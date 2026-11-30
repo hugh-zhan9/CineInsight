@@ -105,4 +105,57 @@ describe('手机标签布局', () => {
     expect(wrapper.find('[data-test="tag-row-more"]').exists()).toBe(false);
     wrapper.unmount();
   });
+
+  it('半屏对照模式支持吸顶插槽、展开收起按钮、抓手拖拽及软键盘小视口自适应', async () => {
+    const viewport = new EventTarget();
+    Object.assign(viewport, { height: 844, width: 390, offsetTop: 0, offsetLeft: 0 });
+    vi.stubGlobal('visualViewport', viewport);
+    const wrapper = mount(FeedSheet, {
+      props: { title: '标签', peek: true, closeStyle: 'done' },
+      slots: { sticky: '<div class="sticky-probe">搜索</div>', default: '<div class="tag-picker">内容</div>' }
+    });
+    const layer = document.querySelector('.sheet-layer');
+    const sheet = document.querySelector('.sheet');
+    expect(layer.classList.contains('sheet-layer--peek')).toBe(true);
+    expect(sheet.classList.contains('sheet--peek')).toBe(true);
+    expect(sheet.classList.contains('sheet--expanded')).toBe(false);
+    expect(sheet.querySelector('.sheet__sticky .sticky-probe')).not.toBeNull();
+    expect(sheet.querySelector('.sheet__body .sticky-probe')).toBeNull();
+
+    const expandBtn = sheet.querySelector('[data-test="sheet-expand"]');
+    expect(expandBtn.getAttribute('aria-expanded')).toBe('false');
+    expandBtn.click();
+    await nextTick();
+    expect(sheet.classList.contains('sheet--expanded')).toBe(true);
+    expect(expandBtn.getAttribute('aria-expanded')).toBe('true');
+
+    // 抓手点击可收起回半屏。
+    const gripBtn = sheet.querySelector('.sheet__grip-btn');
+    gripBtn.click();
+    await nextTick();
+    expect(sheet.classList.contains('sheet--expanded')).toBe(false);
+
+    // 抓手向上拖曳展开，向下拖曳收起，再向下拖曳关闭。
+    const swipeGrip = async (startY, endY) => {
+      gripBtn.dispatchEvent(new TouchEvent('touchstart', { touches: [{ clientY: startY }] }));
+      gripBtn.dispatchEvent(new TouchEvent('touchmove', { touches: [{ clientY: endY }] }));
+      gripBtn.dispatchEvent(new TouchEvent('touchend', { changedTouches: [{ clientY: endY }] }));
+      await nextTick();
+    };
+    await swipeGrip(420, 340);
+    expect(sheet.classList.contains('sheet--expanded')).toBe(true);
+    await swipeGrip(180, 260);
+    expect(sheet.classList.contains('sheet--expanded')).toBe(false);
+    expect(wrapper.emitted('close')).toBeUndefined();
+
+    // 软键盘弹出导致视口低于 480px 时加紧凑类保证输入与列表可用。
+    Object.assign(viewport, { height: 370 });
+    viewport.dispatchEvent(new Event('resize'));
+    await nextTick();
+    expect(sheet.classList.contains('sheet--compact')).toBe(true);
+
+    await swipeGrip(200, 280);
+    expect(wrapper.emitted('close')).toHaveLength(1);
+    wrapper.unmount();
+  });
 });

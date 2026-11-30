@@ -139,6 +139,38 @@ describe('D-MW-01 顶部「推荐 · 收藏」', () => {
     wrapper.unmount();
   });
 
+  it('停在收藏墙且页面切回前台时自动刷新；在推荐流切回前台不请求收藏接口', async () => {
+    let favList = [video(50, { favorited: true })];
+    server({ handlers: { '/short-api/favorites': () => jsonResponse(200, { items: favList }) } });
+    const wrapper = await mountApp();
+    let hidden = true;
+    const hiddenSpy = vi.spyOn(document, 'hidden', 'get').mockImplementation(() => hidden);
+
+    // 在推荐流回到前台不触发收藏刷新。
+    hidden = false;
+    document.dispatchEvent(new Event('visibilitychange'));
+    await flushPromises();
+    expect(callsTo('/short-api/favorites')).toHaveLength(0);
+
+    // 切到收藏墙后切后台再回来，自动同步最新收藏列表。
+    await wrapper.get('[data-test="short-feed-tab-favorites"]').trigger('click');
+    await flushPromises();
+    expect(callsTo('/short-api/favorites')).toHaveLength(1);
+    expect(wrapper.findAll('.favorite-tile')).toHaveLength(1);
+
+    favList = [video(50, { favorited: true }), video(51, { favorited: true })];
+    hidden = true;
+    document.dispatchEvent(new Event('visibilitychange'));
+    hidden = false;
+    document.dispatchEvent(new Event('visibilitychange'));
+    await flushPromises();
+    expect(callsTo('/short-api/favorites')).toHaveLength(2);
+    expect(wrapper.findAll('.favorite-tile')).toHaveLength(2);
+
+    hiddenSpy.mockRestore();
+    wrapper.unmount();
+  });
+
   it('范围按钮写当前范围名，类型收窄时加「· 视频」', async () => {
     window.localStorage.setItem('short-feed-media-kind', 'video');
     server();
@@ -487,8 +519,27 @@ describe('D-MW-04 评分：10 颗星 + 半分滑杆', () => {
     await click(body().querySelector('[data-test="short-feed-rating-clear"]'));
     expect(callsTo('/rating').at(-1).body).toEqual({ rating: null });
     expect(value()).toBe('未评分');
+    expect(wrapper.get('.feed-stage').classes()).toContain('feed-stage--peek');
+    expect(body().querySelector('.sheet').classList.contains('sheet--peek')).toBe(true);
     await click(body().querySelector('[data-test="short-feed-rating-done"]'));
     expect(body().querySelector('.sheet-layer')).toBeNull();
+    expect(wrapper.get('.feed-stage').classes()).not.toContain('feed-stage--peek');
+    wrapper.unmount();
+  });
+
+  it('标签面板采用半屏对照并让舞台避让，搜索栏吸顶且去掉底部提示栏', async () => {
+    server({ tags: [tag(1, '旅行'), tag(2, '海边')] });
+    const wrapper = await mountApp();
+    await wrapper.vm.openTagSheet();
+    await flushPromises();
+    expect(wrapper.get('.feed-stage').classes()).toContain('feed-stage--peek');
+    const sheet = body().querySelector('.sheet');
+    expect(sheet.classList.contains('sheet--peek')).toBe(true);
+    expect(sheet.classList.contains('sheet--tall')).toBe(false);
+    expect(sheet.querySelector('.sheet__sticky .sheet-search')).not.toBeNull();
+    expect(sheet.querySelector('.sheet__note')).toBeNull();
+    await click(sheet.querySelector('[data-test="sheet-close"]'));
+    expect(wrapper.get('.feed-stage').classes()).not.toContain('feed-stage--peek');
     wrapper.unmount();
   });
 

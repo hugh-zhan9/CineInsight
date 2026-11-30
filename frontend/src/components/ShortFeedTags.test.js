@@ -17,7 +17,7 @@ afterEach(() => { wrapper?.unmount(); vi.clearAllTimers(); vi.useRealTimers(); }
 function open(attached = [], mediaKind = 'video') {
   wrapper = shallowMount({ ...ShortFeedApp, mounted() {} }, {
     data: () => ({ sheet: 'tags', feedTags: tags, items: [{ id: 10, media_kind: mediaKind, tags: attached }], index: 0 }),
-    global: { stubs: { FeedSheet: { template: '<div><slot /><slot name="footer" /></div>' } } }
+    global: { stubs: { FeedSheet: { template: '<div><slot name="sticky" /><slot /><slot name="footer" /></div>' } } }
   });
   return wrapper.get('input[aria-label="搜索或新建标签"]');
 }
@@ -68,5 +68,29 @@ describe('网页标签输入', () => {
     expect(input.element.value).toBe(outcome === 'success' ? '' : '新标签');
     expect(wrapper.vm.currentVideo.tags).toEqual(outcome === 'success' ? [tag] : []);
     expect(wrapper.vm.creatingTag).toBe(false);
+  });
+
+  it('搜索框支持一键清空与回车直接新建并添加', async () => {
+    const input = open();
+    expect(wrapper.find('[data-test="short-feed-tag-clear"]').exists()).toBe(false);
+    await input.setValue('旅行');
+    expect(wrapper.find('[data-test="short-feed-tag-clear"]').exists()).toBe(true);
+    // 已存在同名标签时回车不会新建。
+    await input.trigger('keydown.enter');
+    await flushPromises();
+    expect(api.createFeedTag).not.toHaveBeenCalled();
+
+    await wrapper.get('[data-test="short-feed-tag-clear"]').trigger('click');
+    expect(input.element.value).toBe('');
+    expect(wrapper.find('[data-test="short-feed-tag-clear"]').exists()).toBe(false);
+
+    const created = { id: 9, name: '公路片' };
+    api.createFeedTag.mockResolvedValueOnce(created);
+    api.setItemTag.mockResolvedValueOnce({ id: 10, media_kind: 'video', tags: [created] });
+    await input.setValue('公路片');
+    await input.trigger('keydown.enter');
+    await flushPromises();
+    expect(api.createFeedTag).toHaveBeenCalledWith('公路片');
+    expect(wrapper.vm.currentVideo.tags).toEqual([created]);
   });
 });

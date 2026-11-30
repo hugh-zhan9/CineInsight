@@ -27,7 +27,7 @@
     />
 
     <!-- 推荐流与「在收藏里看」共用一个舞台、一套右侧按钮与「更多」。 -->
-    <section v-else class="feed-stage" :class="{ 'feed-stage--notice': !!toast || !!loadError }">
+    <section v-else class="feed-stage" :class="{ 'feed-stage--notice': !!toast || !!loadError, 'feed-stage--peek': peekSheetOpen }">
       <FeedStage
         ref="stage"
         :item="currentVideo"
@@ -137,6 +137,7 @@
       title="个人评分"
       hint="0–10 分，可以打半分"
       close-style="none"
+      peek
       @close="sheet = null"
     >
       <RatingPicker :value="displayRating" @preview="previewRating" @commit="applyRating" />
@@ -146,11 +147,38 @@
       </template>
     </FeedSheet>
 
-    <FeedSheet v-if="sheet === 'tags'" title="标签" close-style="done" tall @close="sheet = null">
-      <label class="sheet-search">
-        <AppIcon name="search" :size="16" />
-        <input v-model="tagKeyword" class="sheet-search__input" type="text" maxlength="64" placeholder="搜索或新建标签" aria-label="搜索或新建标签" />
-      </label>
+    <FeedSheet
+      v-if="sheet === 'tags'"
+      title="标签"
+      subtitle="改动立即同步到电脑端片库 · 自动标签只读"
+      close-style="done"
+      peek
+      @close="sheet = null"
+    >
+      <template #sticky>
+        <label class="sheet-search">
+          <AppIcon name="search" :size="16" />
+          <input
+            v-model="tagKeyword"
+            class="sheet-search__input"
+            type="text"
+            maxlength="64"
+            placeholder="搜索或新建标签"
+            aria-label="搜索或新建标签"
+            @keydown.enter.prevent="onTagSearchEnter"
+          />
+          <button
+            v-if="tagKeyword"
+            type="button"
+            class="btn-icon sheet-search__clear"
+            aria-label="清空搜索"
+            data-test="short-feed-tag-clear"
+            @click="tagKeyword = ''"
+          >
+            <AppIcon name="close" :size="16" />
+          </button>
+        </label>
+      </template>
       <!-- 已打上的排在最前、点一下取消；其余按服务端的名字序。自动标签（如「短视频」）只读展示：
            与桌面端看到同一套标签，但不能手动增删。已打上的普通标签用自己的颜色（与舞台标签行同一份换算），
            自动标签保持虚线、不上色。 -->
@@ -199,9 +227,6 @@
         @click="createTagFromKeyword"
       >{{ creatingTag ? '新建中…' : `＋ 新建「${tagKeyword.trim()}」并添加` }}</button>
       <p v-if="visibleFeedTags.length === 0 && !canCreateTag" class="sheet__empty">还没有标签，输入名称即可新建。</p>
-      <template #footer>
-        <p class="sheet__note">改动立即写回电脑上的库；自动标签只能看，不能改。</p>
-      </template>
     </FeedSheet>
 
     <!-- 范围面板（D-MW-07）：「刷什么」= 类型 × 五个范围，选了就关面板、按新范围取一条。 -->
@@ -476,6 +501,9 @@ export default {
       if (this.seeking) return this.scrubValue;
       if (!this.videoDuration) return 0;
       return Math.round((this.videoCurrentTime / this.videoDuration) * 1000);
+    },
+    peekSheetOpen() {
+      return this.sheet === 'tags' || this.sheet === 'rating';
     },
     fullscreenAvailable() {
       return this.fullscreenSupported || this.nativeFullscreenAvailable;
@@ -780,6 +808,9 @@ export default {
       if (document.hidden && this.autoBrowse) { this.autoPaused = true; this.player()?.pause(); this.stopAutoClock(); }
       if (!document.hidden && this.isPlaying) {
         this.requestWakeLock();
+      }
+      if (!document.hidden && this.view === 'favorites' && !this.authRequired && !this.favoritesLoading) {
+        this.loadFavorites();
       }
     },
     applyPlaybackRate() {
@@ -1170,6 +1201,11 @@ export default {
         if (seq !== this.tagQuerySeq) return;
         // 拉不到就沿用上一次的列表，别把面板清空；但要说一声，否则空面板像是真没标签。
         this.flashToast(`标签列表加载失败：${String(err.message || err)}`);
+      }
+    },
+    onTagSearchEnter() {
+      if (this.canCreateTag) {
+        this.createTagFromKeyword();
       }
     },
     async createTagFromKeyword() {

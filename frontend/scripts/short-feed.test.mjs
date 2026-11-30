@@ -166,7 +166,8 @@ assert.match(api, /q=\$\{encodeURIComponent\(trimmed\)\}/, 'api client should se
 assert.match(source, /tagKeyword\(value\)\s*{[\s\S]*?loadFeedTags\(value\)/, 'typing in the tag search must query the server');
 assert.match(source, /seq !== this\.tagQuerySeq/, 'stale tag query responses must be discarded');
 assert.match(source, /:disabled="tag\.automatic"/, 'automatic tags are shown read-only');
-assert.match(source, /tall @close="sheet = null"/, 'tag sheet should use the tall variant');
+assert.match(source, /v-if="sheet === 'tags'"[\s\S]*?\bpeek\b[\s\S]*?@close="sheet = null"/, 'tag sheet should use the peek variant so the media remains visible');
+assert.match(source, /'feed-stage--peek': peekSheetOpen/, 'stage should lift above peek sheets while tagging or rating');
 assert.match(sheet, /data-test="sheet-more"/, 'sheets must hint when more content is below the fold');
 for (const fn of ['getScopes', 'getFeedTags', 'createFeedTag', 'setRating', 'setWatched', 'setItemTag', 'thumbnailURL']) {
   assert.match(api, new RegExp(`export function ${fn}\\b`), `api client should expose ${fn}`);
