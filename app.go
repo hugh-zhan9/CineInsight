@@ -113,6 +113,11 @@ type App struct {
 	iinaProgress        *services.IINAProgressService
 	semanticIndex       *services.SemanticIndexService
 	libraryWatcher      *services.LibraryWatcherService
+	imageWatcher        *services.LibraryWatcherService
+	presenceMu          sync.Mutex
+	presenceRunning     bool
+	lastPresenceCheck   time.Time
+	windowForeground    bool
 	imageService        *services.ImageService
 	imageEXIFBackfill   *services.ImageEXIFBackfillService
 	imagePHashBackfill  *services.ImagePerceptualHashBackfillService
@@ -181,6 +186,8 @@ func NewApp() *App {
 	videoService := services.NewVideoService(mediaProbeService)
 	videoService.SetBTPathPolicy(services.NewBTPathPolicy(nil))
 	libraryWatcher := services.NewLibraryWatcherService(videoService)
+	imageService := services.NewImageService()
+	imageWatcher := services.NewImageLibraryWatcherService(imageService)
 	subtitleService := services.NewSubtitleService(dataDir)
 	aiTaggingService := services.NewAITaggingService()
 	aiTaggingService.SetTemporaryTranscriptProvider(subtitleService)
@@ -234,7 +241,8 @@ func NewApp() *App {
 		videoEdit:             services.NewVideoEditService(mediaProbeService, mediaWorkSlot, dataDir),
 		iinaProgress:          services.NewIINAProgressService(homeDirForIINA()),
 		libraryWatcher:        libraryWatcher,
-		imageService:          services.NewImageService(),
+		imageWatcher:          imageWatcher,
+		imageService:          imageService,
 		wallpaperService:      services.NewWallpaperService(dataDir),
 		imageEXIFBackfill:     services.NewImageEXIFBackfillService(),
 		imagePHashBackfill:    services.NewImagePerceptualHashBackfillService(imageThumbnail),
@@ -433,6 +441,13 @@ func (a *App) desktopNotificationsEnabled() bool {
 // 后端只在标记为后台时发系统通知；前台时应用内 AppFeedback 已经提示过了。
 func (a *App) SetWindowForeground(foreground bool) {
 	a.desktopNotify.SetForeground(foreground)
+	a.presenceMu.Lock()
+	checkPresence := !a.windowForeground && foreground && a.ctx != nil
+	a.windowForeground = foreground
+	a.presenceMu.Unlock()
+	if checkPresence {
+		go a.triggerMediaPresenceCheck("foreground")
+	}
 }
 
 // startup is called when the app starts. The context is saved
@@ -441,7 +456,9 @@ func (a *App) SetWindowForeground(foreground bool) {
 // darwin 上 Wails 在 goroutine 里调 OnStartup，与页面加载并发：前端可能在这里跑完之前就调用
 // 绑定。必须赶在前端之前做完的事（字幕中断标记）放在 main.go 的 wails.Run 之前。
 func (a *App) startup(ctx context.Context) {
+	a.presenceMu.Lock()
 	a.ctx = ctx
+	a.presenceMu.Unlock()
 	log.Printf("App startup begin startupError=%q", a.startupError)
 	if a.startupError != "" {
 		return
@@ -562,6 +579,7 @@ func (a *App) startup(ctx context.Context) {
 	} else {
 		log.Printf("App startup settings load failed err=%v", err)
 	}
+	go a.triggerMediaPresenceCheck("startup")
 	// 「无字幕」视图与 Jellyfin 的 HasSubtitles 都读 has_sidecar，而它只在全库同步时写入
 	// （D-PC17）：启动完成后安排一轮。同步在后台跑，完成后发 subtitle-index-synced。
 	if _, err := a.subtitleSearchService.SyncSubtitleIndexNow(); err != nil {
@@ -652,6 +670,16 @@ func (a *App) wireStartupHooks(emit func(event string, data any)) {
 			a.triggerWatchlistLibraryMatch("library-watch", event.Result.Added)
 		}
 		emit("library-watcher-reconciled", event)
+	})
+	a.imageWatcher.SetEventEmitters(nil, func(event services.LibraryReconcileEvent) {
+		if event.Result != nil {
+			changed := event.Result.Added + event.Result.Relocated + event.Result.Stale + event.Result.Restored
+			if changed > 0 {
+				a.imageCleanupService.InvalidateAnalysis()
+				a.runPostImageScanAutomation(event.Result.Added, event.Result.Relocated, "image-watch")
+				emit("library-media-changed", libraryMediaChangeEvent{Kind: "image", Action: "watcher", Changed: changed})
+			}
+		}
 	})
 	a.browserDownloads.SetEventEmitter(func(tasks []services.BrowserDownloadTask) {
 		emitTaskState("browser-download-tasks", tasks)
@@ -779,6 +807,11 @@ func (a *App) shutdown(ctx context.Context) {
 	if a.libraryWatcher != nil {
 		if err := a.libraryWatcher.Close(); err != nil {
 			log.Printf("Library watcher shutdown failed: %v", err)
+		}
+	}
+	if a.imageWatcher != nil {
+		if err := a.imageWatcher.Close(); err != nil {
+			log.Printf("Image watcher shutdown failed: %v", err)
 		}
 	}
 	if a.videoStructure != nil {

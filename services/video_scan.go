@@ -63,6 +63,7 @@ type ScanSyncResult struct {
 	// AddedVideoIDs 是本次新增的视频 ID。扫描后自动化要按"本次新增"下手
 	// （D-006 的代理候选就只取这一批），光有计数说不出是哪几条。
 	AddedVideoIDs []uint `json:"added_video_ids"`
+	StaleVideoIDs []uint `json:"stale_video_ids,omitempty"`
 }
 
 // SkipBreakdown 是扫描跳过原因的分项计数（D-PC09）。JSON 键固定，前端按键取值。
@@ -716,6 +717,13 @@ func (s *VideoService) SyncAffectedDirectories(dirs []models.ScanDirectory, affe
 	}
 	result.Directories = len(targets)
 
+	var settings models.Settings
+	if err := database.DB.Select("scan_exclude_paths").First(&settings).Error; err != nil {
+		result.recordError("load_settings", "", "", err)
+		return result
+	}
+	excludedPaths := parseScanExcludePaths(settings.ScanExcludePaths)
+
 	btSnapshot, btErr := s.btPathSnapshot(context.Background())
 	if btErr != nil {
 		result.recordError("bt_policy", "", "", btErr)
@@ -728,6 +736,15 @@ func (s *VideoService) SyncAffectedDirectories(dirs []models.ScanDirectory, affe
 		var filtered SkipBreakdown
 		files, scanErr := s.scanDirectoryForReconciliation(target, &filtered)
 		if scanErr != nil {
+			if errors.Is(scanErr, os.ErrNotExist) && !isScanPathExcluded(target, excludedPaths) {
+				ownerRoot := owningScanRoot(target, roots)
+				if ownerRoot != "" && target != ownerRoot {
+					if info, err := os.Stat(ownerRoot); err == nil && info.IsDir() && mediaVolumeAvailable(ownerRoot) == nil {
+						successfulTargets = append(successfulTargets, target)
+						continue
+					}
+				}
+			}
 			result.recordError("scan_affected", target, "", scanErr)
 			continue
 		}
@@ -889,14 +906,122 @@ func (s *VideoService) SyncAffectedDirectories(dirs []models.ScanDirectory, affe
 			}
 			continue
 		}
-		if err := markVideoStale(video.ID, models.StaleReasonMissingFile).Error; err != nil {
-			result.recordError("mark_stale", video.Directory, video.Path, err)
-			continue
+		update := markVideoStale(video.ID, models.StaleReasonMissingFile)
+		if update.Error != nil {
+			result.recordError("mark_stale", video.Directory, video.Path, update.Error)
+		} else if update.RowsAffected > 0 {
+			result.Stale++
+			result.StaleVideoIDs = append(result.StaleVideoIDs, video.ID)
 		}
-		result.Stale++
 	}
 	if err := database.Transaction(func(tx *gorm.DB) error { return syncShortVideoTags(tx) }); err != nil {
 		result.recordError("short-video-tag", "", "", err)
+	}
+	return result
+}
+
+// ReconcileActiveVideoPresence checks known paths without discovering new files.
+func (s *VideoService) ReconcileActiveVideoPresence(ctx context.Context) *ScanSyncResult {
+	result := &ScanSyncResult{Errors: make([]ScanSyncError, 0)}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	unlock, err := rLockLibraryPaths()
+	if err != nil {
+		result.recordError("lock", "", "", err)
+		return result
+	}
+	defer unlock()
+	s.scanSyncMu.Lock()
+	defer s.scanSyncMu.Unlock()
+	if ctx.Err() != nil {
+		return result
+	}
+
+	db := database.DB.WithContext(ctx)
+	var dirs []models.ScanDirectory
+	if err := db.Find(&dirs).Error; err != nil {
+		result.recordError("load_directories", "", "", err)
+		return result
+	}
+	roots := cleanScanRoots(dirs)
+	if len(roots) == 0 {
+		return result
+	}
+	var settings models.Settings
+	if err := db.Select("scan_exclude_paths").First(&settings).Error; err != nil {
+		result.recordError("load_settings", "", "", err)
+		return result
+	}
+	excluded := parseScanExcludePaths(settings.ScanExcludePaths)
+	removalGuard := make(scanRemovalGuard)
+	var onlineRoots []string
+	for _, root := range roots {
+		if ctx.Err() != nil {
+			return result
+		}
+		if isScanPathExcluded(root, excluded) {
+			continue
+		}
+		if err := removalGuard.capture(root); err != nil {
+			if !errors.Is(err, os.ErrNotExist) {
+				result.recordError("check_root", root, "", err)
+			}
+			continue
+		}
+		onlineRoots = append(onlineRoots, root)
+	}
+	recoverable := []string{models.StaleReasonMissingFile, models.StaleReasonOfflineRoot}
+	videos, err := queryActiveVideosUnderRoots(db.Where("(is_stale = ? OR (is_stale = ? AND stale_reason IN ?))", false, true, recoverable), onlineRoots)
+	if err != nil {
+		result.recordError("load_existing", "", "", err)
+		return result
+	}
+	btSnapshot, err := s.btPathSnapshot(ctx)
+	if err != nil {
+		result.recordError("bt_policy", "", "", err)
+		return result
+	}
+	for _, video := range videos {
+		if ctx.Err() != nil {
+			return result
+		}
+		if _, online := removalGuard[owningScanRoot(video.Path, roots)]; !online || isScanPathExcluded(video.Path, excluded) ||
+			editReplacementPathPending(db, video.Path) {
+			continue
+		}
+		withheld, err := btSnapshot.Withheld(video.Path)
+		if err != nil {
+			result.recordError("bt_policy", "", video.Path, err)
+			return result
+		}
+		if withheld {
+			continue
+		}
+		_, statErr := os.Stat(video.Path)
+		switch {
+		case video.IsStale && statErr == nil:
+			if err := clearVideoStale(video.ID); err != nil {
+				result.recordError("clear_stale", video.Directory, video.Path, err)
+			} else {
+				result.Restored++
+			}
+		case !video.IsStale && errors.Is(statErr, os.ErrNotExist):
+			missing, err := removalGuard.missing(video.Path, excluded)
+			if err != nil {
+				result.recordError("check_missing", video.Directory, video.Path, err)
+			} else if missing {
+				update := markVideoStale(video.ID, models.StaleReasonMissingFile)
+				if update.Error != nil {
+					result.recordError("mark_stale", video.Directory, video.Path, update.Error)
+				} else if update.RowsAffected > 0 {
+					result.Stale++
+					result.StaleVideoIDs = append(result.StaleVideoIDs, video.ID)
+				}
+			}
+		case statErr != nil && !errors.Is(statErr, os.ErrNotExist):
+			result.recordError("check_missing", video.Directory, video.Path, statErr)
+		}
 	}
 	return result
 }
@@ -1145,6 +1270,17 @@ func pathBelongsToAny(path string, parents []string) bool {
 	return false
 }
 
+func owningScanRoot(path string, roots []string) string {
+	path = filepath.Clean(path)
+	var owner string
+	for _, root := range roots {
+		if len(root) > len(owner) && (path == root || strings.HasPrefix(path, scanRootChildPrefix(root))) {
+			owner = root
+		}
+	}
+	return owner
+}
+
 func matchWatcherRelocations(service *VideoService, result *ScanSyncResult, newFiles []ScannedFile, candidates []models.Video, relocatedIDs map[uint]struct{}, consumedPaths map[string]struct{}, exactName bool) {
 	type matchKey struct {
 		name string
@@ -1251,16 +1387,20 @@ func (s *VideoService) getActiveVideosUnderRoots(roots []string) ([]models.Video
 
 // activeVideosUnderRoots 不依赖服务实例，供只持有数据库的调用方（目录更新、路径改写）使用。
 func activeVideosUnderRoots(roots []string) ([]models.Video, error) {
+	return queryActiveVideosUnderRoots(database.DB, roots)
+}
+
+func queryActiveVideosUnderRoots(db *gorm.DB, roots []string) ([]models.Video, error) {
 	if len(roots) == 0 {
 		return []models.Video{}, nil
 	}
 	// Narrow in SQL so a reconciliation batch does not load the whole library. LIKE can
 	// over-match on paths containing wildcards, so videoBelongsToRoots stays authoritative.
-	query := database.DB.Model(&models.Video{})
-	conditions := database.DB.Session(&gorm.Session{NewDB: true})
+	query := db.Model(&models.Video{})
+	conditions := db.Session(&gorm.Session{NewDB: true})
 	for index, root := range roots {
 		prefix := escapeSQLLikePrefix(scanRootChildPrefix(root)) + "%"
-		clause := database.DB.Session(&gorm.Session{NewDB: true}).
+		clause := db.Session(&gorm.Session{NewDB: true}).
 			Where("directory = ?", root).
 			Or(`directory LIKE ? ESCAPE '\'`, prefix).
 			Or(`path LIKE ? ESCAPE '\'`, prefix)

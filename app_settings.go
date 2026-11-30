@@ -201,7 +201,8 @@ func (a *App) UpdateSettings(input models.Settings) error {
 			a.setPerformanceLogEnabled(input.PerformanceLogsEnabled())
 		}
 		a.configureLocalMetadata(input.LocalMetadataEnabled)
-		if bridgeErr != nil || bridgeBefore == nil || bridgeBefore.LibraryWatchEnabled != input.LibraryWatchEnabled || bridgeBefore.ScanExcludePaths != input.ScanExcludePaths {
+		if bridgeErr != nil || bridgeBefore == nil || bridgeBefore.LibraryWatchEnabled != input.LibraryWatchEnabled ||
+			bridgeBefore.ScanExcludePaths != input.ScanExcludePaths || bridgeBefore.ImageScanExcludePaths != input.ImageScanExcludePaths {
 			if watchErr := a.configureLibraryWatcher(input.LibraryWatchEnabled); watchErr != nil {
 				log.Printf("Library watcher settings apply failed err=%v", watchErr)
 			}
@@ -400,10 +401,15 @@ func (a *App) enterDatabaseRestoreMode(closeConnection bool) error {
 		a.localMetadata.StopExport()
 		a.localMetadata.StopBackfill()
 	}
+	var closeErr error
 	if a.libraryWatcher != nil {
-		if err := a.libraryWatcher.Close(); err != nil {
-			return err
-		}
+		closeErr = errors.Join(closeErr, a.libraryWatcher.Close())
+	}
+	if a.imageWatcher != nil {
+		closeErr = errors.Join(closeErr, a.imageWatcher.Close())
+	}
+	if closeErr != nil {
+		return closeErr
 	}
 	if a.technicalBackfill != nil {
 		a.technicalBackfill.StopAndWait()
@@ -676,6 +682,9 @@ func (a *App) DeleteDirectory(id uint) error {
 	marked, err := a.videoService.RemoveScanRoot(removedPath, remaining, func() error { return a.directoryService.DeleteDirectoryLocked(id) })
 	if err == nil {
 		a.reconfigureLibraryWatcher()
+		if marked > 0 {
+			a.emitLibraryMediaChanged("video", "directory_removed", nil, int(marked))
+		}
 	}
 	log.Printf("API DeleteDirectory id=%d path=%s marked_stale=%d err=%v", id, removedPath, marked, err)
 	return err
@@ -726,9 +735,15 @@ func (a *App) configureLibraryWatcher(enabled bool) error {
 		return nil
 	}
 	if !enabled {
-		err := a.libraryWatcher.Close()
+		var closeErr error
+		if a.libraryWatcher != nil {
+			closeErr = errors.Join(closeErr, a.libraryWatcher.Close())
+		}
+		if a.imageWatcher != nil {
+			closeErr = errors.Join(closeErr, a.imageWatcher.Close())
+		}
 		a.emitLibraryWatcherStatus()
-		return err
+		return closeErr
 	}
 	dirs, err := a.directoryService.GetAllDirectories()
 	if err != nil {
@@ -738,17 +753,33 @@ func (a *App) configureLibraryWatcher(enabled bool) error {
 	if err != nil {
 		return err
 	}
+	imageDirs, err := a.imageService.GetAllImageDirectories()
+	if err != nil {
+		return err
+	}
+	imageRoots := make([]models.ScanDirectory, 0, len(imageDirs))
+	for _, dir := range imageDirs {
+		imageRoots = append(imageRoots, models.ScanDirectory{ID: dir.ID, Path: dir.Path, Alias: dir.Alias})
+	}
+	imageExcludePaths := settings.ImageScanExcludePaths
+	if imageExcludePaths == "" {
+		imageExcludePaths = settings.ScanExcludePaths
+	}
 	if a.libraryWatcher.Snapshot().Running {
 		err = a.libraryWatcher.Reconfigure(dirs, settings.ScanExcludePaths)
 	} else {
-		ctx := a.ctx
-		if ctx == nil {
-			ctx = context.Background()
+		err = a.libraryWatcher.Start(a.backgroundContext(), dirs, settings.ScanExcludePaths)
+	}
+	var imageErr error
+	if a.imageWatcher != nil {
+		if a.imageWatcher.Snapshot().Running {
+			imageErr = a.imageWatcher.Reconfigure(imageRoots, imageExcludePaths)
+		} else {
+			imageErr = a.imageWatcher.Start(a.backgroundContext(), imageRoots, imageExcludePaths)
 		}
-		err = a.libraryWatcher.Start(ctx, dirs, settings.ScanExcludePaths)
 	}
 	a.emitLibraryWatcherStatus()
-	return err
+	return errors.Join(err, imageErr)
 }
 
 func (a *App) reconfigureLibraryWatcher() {

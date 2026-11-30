@@ -225,6 +225,64 @@ describe('HomePage hero', () => {
 });
 
 describe('HomePage actions', () => {
+  it.each([true, false])('reloads all blocks and the full tonight batch on a library change (active: %s)', async active => {
+    api.ListContinueWatchingWithFilter.mockResolvedValue({ videos: [] });
+    api.SuggestTonightVideos.mockResolvedValue(Array.from({ length: 9 }, (_, index) => suggestion(11 + index)));
+    const wrapper = await mountPage();
+    expect(wrapper.get('[data-test="home-hero-title"]').text()).toBe('影片11');
+    vi.spyOn(wrapper.get('[data-test="home-hero"]').element, 'matches').mockReturnValue(true);
+    if (!active) await wrapper.setProps({ pageActive: false });
+
+    api.SuggestTonightVideos.mockResolvedValue([suggestion(31), suggestion(32)]);
+    await wrapper.setProps({ videosVersion: 1 });
+    await flushPromises();
+    if (!active) {
+      expect(api.SuggestTonightVideos).toHaveBeenCalledTimes(1);
+      await wrapper.setProps({ pageActive: true });
+      await flushPromises();
+    }
+
+    expect(api.SuggestTonightVideos).toHaveBeenCalledTimes(2);
+    expect(api.SuggestTonightVideos).toHaveBeenLastCalledWith(expect.any(Object), 9);
+    expect(wrapper.findAll('[data-test="home-tonight-item"]')).toHaveLength(2);
+    expect(wrapper.get('[data-test="home-hero-title"]').text()).toBe('影片31');
+    for (const request of [api.ListContinueWatchingWithFilter, api.SearchLibraryVideoPage, api.GetRecap, api.ListCollectionProgress, api.ListWatchlistInLibrary]) {
+      expect(request).toHaveBeenCalledTimes(2);
+    }
+  });
+
+  it('leaves a continue-watching hero that vanished on refresh and shows the guide if nothing remains', async () => {
+    api.SuggestTonightVideos.mockResolvedValue([]);
+    const wrapper = await mountPage();
+    expect(wrapper.get('[data-test="home-hero-title"]').text()).toBe('影片1');
+    api.ListContinueWatchingWithFilter.mockResolvedValue({ videos: [video(3)] });
+    await wrapper.setProps({ pageActive: false });
+    await wrapper.setProps({ pageActive: true });
+    await flushPromises();
+    expect(wrapper.get('[data-test="home-hero-title"]').text()).toBe('影片3');
+
+    api.ListContinueWatchingWithFilter.mockResolvedValue({ videos: [] });
+    await wrapper.setProps({ videosVersion: 1 });
+    await flushPromises();
+    expect(wrapper.find('[data-test="home-hero-title"]').exists()).toBe(false);
+    expect(wrapper.get('[data-test="home-guide"]').exists()).toBe(true);
+  });
+
+  it('keeps the tonight hero when a library refresh and a return rotation leave it in the batch', async () => {
+    api.ListContinueWatchingWithFilter.mockResolvedValue({ videos: [] });
+    const wrapper = await mountPage();
+    api.SuggestTonightVideos.mockResolvedValue([suggestion(31), suggestion(11)]);
+    await wrapper.setProps({ videosVersion: 1 });
+    await flushPromises();
+    expect(wrapper.get('[data-test="home-hero-title"]').text()).toBe('影片11');
+
+    api.SuggestTonightVideos.mockResolvedValue([suggestion(32)]);
+    await wrapper.setProps({ pageActive: false });
+    await wrapper.setProps({ pageActive: true });
+    await flushPromises();
+    expect(wrapper.get('[data-test="home-hero-title"]').text()).toBe('影片11');
+  });
+
   it('rerolls tonight excluding the current batch and updates its recommendation hero', async () => {
     api.ListContinueWatchingWithFilter.mockResolvedValue({ videos: [] });
     const wrapper = await mountPage();

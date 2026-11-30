@@ -637,7 +637,7 @@ func ApplySchema(db *gorm.DB) error {
 			ImageExtensions:              DefaultImageExtensions,
 			PlayWeight:                   2.0, // 默认 1次播放 = 2次随机播放
 			RandomHalfLifeDays:           90,
-			AutoScanOnStartup:            false,
+			AutoScanOnStartup:            true,
 			LibraryWatchEnabled:          true,
 			LocalMetadataEnabled:         true,
 			AIQualityEnabled:             true,

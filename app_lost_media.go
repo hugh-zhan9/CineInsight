@@ -73,7 +73,7 @@ func (a *App) PreviewLostRelinkSearch(request services.LostRelinkSearchRequest) 
 // ApplyLostRelink 执行找回；有条目改了路径时让清理分析结果失效。
 func (a *App) ApplyLostRelink(request services.LostRelinkApplyRequest) (*services.LostMediaBatchResult, error) {
 	result, err := a.dataCare.lost.ApplyLostRelink(a.backgroundContext(), request)
-	a.afterLostMediaChange(request.Kind, result)
+	a.afterLostMediaChange(request.Kind, "lost_relink", result)
 	logLostMediaResult("ApplyLostRelink", request.Kind, result, err)
 	return result, err
 }
@@ -90,7 +90,7 @@ func (a *App) PreviewLostPurge(request services.LostPurgeRequest) (*services.Los
 // ApplyLostPurge 彻底清除（Confirm 必须是「清除记录」）；有条目被清除时让清理分析结果失效。
 func (a *App) ApplyLostPurge(request services.LostPurgeRequest) (*services.LostMediaBatchResult, error) {
 	result, err := a.dataCare.lost.ApplyLostPurge(a.backgroundContext(), request)
-	a.afterLostMediaChange(request.Kind, result)
+	a.afterLostMediaChange(request.Kind, "lost_purge", result)
 	logLostMediaResult("ApplyLostPurge", request.Kind, result, err)
 	return result, err
 }
@@ -112,7 +112,7 @@ func (a *App) CancelLostMediaTask() {
 	a.dataCare.lost.Cancel()
 }
 
-func (a *App) afterLostMediaChange(kind string, result *services.LostMediaBatchResult) {
+func (a *App) afterLostMediaChange(kind, action string, result *services.LostMediaBatchResult) {
 	if result == nil || result.Done == 0 {
 		return
 	}
@@ -122,6 +122,7 @@ func (a *App) afterLostMediaChange(kind string, result *services.LostMediaBatchR
 	if kind == services.LostMediaKindImage && a.imageCleanupService != nil {
 		a.imageCleanupService.InvalidateAnalysis()
 	}
+	a.emitLibraryMediaChanged(kind, action, nil, result.Done)
 }
 
 func logLostMediaResult(method, kind string, result *services.LostMediaBatchResult, err error) {

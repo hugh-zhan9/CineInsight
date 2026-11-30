@@ -15,6 +15,25 @@ it('keeps shared home exposure when mounting with unchanged default conditions',
 beforeEach(() => { api.SuggestTonightVideos.mockReset().mockResolvedValue(rows([1,2,3])); });
 async function page(props = {}) { const w = mount(DiscoverPage, { props, global: { provide: { discoverySession: createDiscoverySession() } } }); await flushPromises(); return w; }
 describe('DiscoverPage', () => {
+  it.each([true, false])('refreshes discoveries with the current filter on a video version change (active: %s)', async active => {
+    const filter = { person_ids: [7] };
+    const w = await page({ initialRequest: { token: 1, filter } });
+    if (!active) await w.setProps({ pageActive: false });
+    api.SuggestTonightVideos.mockResolvedValue(rows([4]));
+
+    await w.setProps({ videosVersion: 1 });
+    await flushPromises();
+    if (!active) {
+      expect(api.SuggestTonightVideos).toHaveBeenCalledTimes(1);
+      expect(w.get('[data-test="discover-item"]').text()).toContain('Video 1');
+      await w.setProps({ pageActive: true });
+      await flushPromises();
+    }
+    expect(api.SuggestTonightVideos).toHaveBeenCalledTimes(2);
+    expect(api.SuggestTonightVideos).toHaveBeenLastCalledWith(expect.objectContaining({ filter }), 12);
+    expect(w.findAll('[data-test="discover-item"]').map(card => card.text())).toEqual(['Video 4']);
+  });
+
   it('requests twelve, keeps the batch on return, and opens details through its host', async () => {
     const w = await page(); expect(api.SuggestTonightVideos).toHaveBeenLastCalledWith(expect.any(Object), 12);
     await w.get('[data-test=discover-item]').trigger('click'); expect(w.emitted('open-video')).toEqual([[1]]);

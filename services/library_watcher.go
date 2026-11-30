@@ -52,6 +52,7 @@ type LibraryReconcileSummary struct {
 	// SkipBreakdown 是 Skipped 的分项，Skipped 等于各项之和（D-PC09）。
 	SkipBreakdown SkipBreakdown `json:"skip_breakdown"`
 	ErrorCount    int           `json:"error_count"`
+	StaleVideoIDs []uint        `json:"stale_video_ids,omitempty"`
 }
 
 type LibraryReconcileEvent struct {
@@ -147,6 +148,35 @@ func NewLibraryWatcherService(videoService *VideoService) *LibraryWatcherService
 		}
 		if _, err := service.videoService.MarkRootOffline(root); err != nil {
 			log.Printf("标记离线扫描根失败 root=%s err=%v", root, err)
+		}
+	}
+	return service
+}
+
+func NewImageLibraryWatcherService(imageService *ImageService) *LibraryWatcherService {
+	service := NewLibraryWatcherService(nil)
+	service.reconcile = func(dirs []models.ScanDirectory, affected []string) *ScanSyncResult {
+		imageDirs := make([]models.ImageDirectory, 0, len(dirs))
+		for _, dir := range dirs {
+			imageDirs = append(imageDirs, models.ImageDirectory{ID: dir.ID, Path: dir.Path, Alias: dir.Alias})
+		}
+		res := imageService.SyncAffectedImageDirectories(imageDirs, affected)
+		result := &ScanSyncResult{
+			Added:     res.Added,
+			Relocated: res.Relocated,
+			Restored:  res.Restored,
+			Stale:     res.Removed,
+			Skipped:   res.Skipped,
+			Errors:    make([]ScanSyncError, 0, len(res.Errors)),
+		}
+		for _, err := range res.Errors {
+			result.Errors = append(result.Errors, ScanSyncError(err))
+		}
+		return result
+	}
+	service.markRootOffline = func(root string) {
+		if _, err := imageService.MarkRootOffline(root); err != nil {
+			log.Printf("标记离线图片扫描根失败 root=%s err=%v", root, err)
 		}
 	}
 	return service
@@ -900,6 +930,7 @@ func summarizeLibraryReconciliation(result *ScanSyncResult) *LibraryReconcileSum
 		Skipped:           result.Skipped,
 		SkipBreakdown:     result.SkipBreakdown,
 		ErrorCount:        len(result.Errors),
+		StaleVideoIDs:     slices.Clone(result.StaleVideoIDs),
 	}
 }
 

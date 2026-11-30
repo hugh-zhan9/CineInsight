@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -138,6 +139,7 @@ func TestAppLibraryWatcherAppliesSavedExclusionsWithoutRestart(t *testing.T) {
 	}
 	app := NewApp()
 	defer app.libraryWatcher.Close()
+	defer app.imageWatcher.Close()
 	if err := app.configureLibraryWatcher(true); err != nil {
 		t.Fatal(err)
 	}
@@ -180,6 +182,8 @@ func TestAppLibraryWatcherSettingControlsLifecycleAndDirectoryCRUD(t *testing.T)
 	}
 	firstRoot := t.TempDir()
 	app := NewApp()
+	defer app.libraryWatcher.Close()
+	defer app.imageWatcher.Close()
 	first, err := app.AddDirectory(firstRoot, "first")
 	if err != nil {
 		t.Fatalf("添加关闭状态下的目录失败: %v", err)
@@ -1428,6 +1432,7 @@ func TestMoveDirectoryReconfiguresLibraryWatcherLIB09(t *testing.T) {
 	}
 	app := NewApp()
 	defer app.libraryWatcher.Close()
+	defer app.imageWatcher.Close()
 	if err := app.configureLibraryWatcher(true); err != nil {
 		t.Fatal(err)
 	}
@@ -1733,5 +1738,188 @@ func TestSyncScanDirectoriesEmitsSummaryWithTriggerLIB08(t *testing.T) {
 		if len(got) != 1 || got[0] != tc.want {
 			t.Fatalf("trigger=%q 应发一次 %q 摘要，实际 %v", tc.in, tc.want, got)
 		}
+	}
+}
+
+func assertLibraryMediaChanges(t *testing.T, events []recordedEvent, want ...libraryMediaChangeEvent) {
+	t.Helper()
+	var got []libraryMediaChangeEvent
+	for _, event := range events {
+		if event.name == "library-media-changed" {
+			payload, ok := event.data[0].(libraryMediaChangeEvent)
+			if !ok {
+				t.Fatalf("unexpected payload: %T", event.data[0])
+			}
+			got = append(got, payload)
+		}
+	}
+	if !slices.EqualFunc(got, want, func(a, b libraryMediaChangeEvent) bool {
+		return a.Kind == b.Kind && a.Action == b.Action && a.Changed == b.Changed && slices.Equal(a.RemovedIDs, b.RemovedIDs)
+	}) {
+		t.Fatalf("library changes = %+v, want %+v", got, want)
+	}
+}
+
+func TestLibraryMediaChangedDeletesAndRestores(t *testing.T) {
+	setupAppTestDB(t)
+	root := t.TempDir()
+	videoDir, imageDir := models.ScanDirectory{Path: root}, models.ImageDirectory{Path: root}
+	video := models.Video{Name: "movie.mp4", Path: filepath.Join(root, "movie.mp4"), Directory: root, Size: 1}
+	photo := models.Image{Name: "photo.jpg", Path: filepath.Join(root, "photo.jpg"), Directory: root, Size: 1}
+	for _, path := range []string{video.Path, photo.Path} {
+		if err := os.WriteFile(path, []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, row := range []any{&models.Settings{VideoExtensions: ".mp4"}, &videoDir, &imageDir, &video, &photo} {
+		if err := database.DB.Create(row).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	events := stubRuntimeEvents(t)
+	app := NewApp()
+	app.ctx = context.Background()
+
+	videos := app.DeleteVideosWithResult([]uint{video.ID, video.ID + 1}, false, "")
+	photos := app.DeleteImagesWithResult([]uint{photo.ID, photo.ID + 1}, false, "")
+	if videos.Succeeded != 1 || videos.Failed != 1 || photos.Succeeded != 1 || photos.Failed != 1 {
+		t.Fatalf("unexpected delete results: video=%+v image=%+v", videos, photos)
+	}
+	if result, err := app.RestoreTrashBatch("video", videos.BatchID); err != nil || result.Succeeded != 1 {
+		t.Fatalf("restore video: %+v, %v", result, err)
+	}
+	if result, err := app.RestoreTrashBatch("image", photos.BatchID); err != nil || result.Succeeded != 1 {
+		t.Fatalf("restore image: %+v, %v", result, err)
+	}
+	if err := app.DeleteDirectory(videoDir.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := app.DeleteImageDirectory(imageDir.ID); err != nil {
+		t.Fatal(err)
+	}
+	assertLibraryMediaChanges(t, events(),
+		libraryMediaChangeEvent{Kind: "video", Action: "delete", RemovedIDs: []uint{video.ID}, Changed: 1},
+		libraryMediaChangeEvent{Kind: "image", Action: "delete", RemovedIDs: []uint{photo.ID}, Changed: 1},
+		libraryMediaChangeEvent{Kind: "video", Action: "restore", Changed: 1},
+		libraryMediaChangeEvent{Kind: "image", Action: "restore", Changed: 1},
+		libraryMediaChangeEvent{Kind: "video", Action: "directory_removed", Changed: 1},
+		libraryMediaChangeEvent{Kind: "image", Action: "directory_removed", Changed: 1},
+	)
+}
+
+func TestLibraryMediaChangedSyncImageDirectories(t *testing.T) {
+	setupAppTestDB(t)
+	root := t.TempDir()
+	photo := models.Image{Name: "missing.jpg", Path: filepath.Join(root, "missing.jpg"), Directory: root, Size: 1}
+	for _, row := range []any{&models.Settings{VideoExtensions: ".mp4"}, &models.ImageDirectory{Path: root}, &photo} {
+		if err := database.DB.Create(row).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	events := stubRuntimeEvents(t)
+	app := NewApp()
+	app.ctx = context.Background()
+	if result, err := app.SyncImageDirectories(); err != nil || result.Removed != 1 {
+		t.Fatalf("sync images: %+v, %v", result, err)
+	}
+	if _, err := app.SyncImageDirectories(); err != nil {
+		t.Fatal(err)
+	}
+	assertLibraryMediaChanges(t, events(), libraryMediaChangeEvent{Kind: "image", Action: "sync", Changed: 1})
+}
+
+func TestPresenceCheckEmitsChangesAndDebouncesForeground(t *testing.T) {
+	setupAppTestDB(t)
+	root := t.TempDir()
+	videos := []models.Video{
+		{Name: "first.mp4", Path: filepath.Join(root, "first.mp4"), Directory: root, Size: 1},
+		{Name: "second.mp4", Path: filepath.Join(root, "second.mp4"), Directory: root, Size: 1},
+	}
+	photo := models.Image{Name: "photo.jpg", Path: filepath.Join(root, "photo.jpg"), Directory: root, Size: 1}
+	for _, path := range []string{videos[0].Path, videos[1].Path, photo.Path} {
+		if err := os.WriteFile(path, []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, row := range []any{&models.Settings{VideoExtensions: ".mp4"}, &models.ScanDirectory{Path: root}, &models.ImageDirectory{Path: root}, &videos, &photo} {
+		if err := database.DB.Create(row).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	events := stubRuntimeEvents(t)
+	app := NewApp()
+	app.ctx = context.Background()
+	for _, path := range []string{videos[0].Path, photo.Path} {
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+	}
+	app.startupError = "database unavailable"
+	app.triggerMediaPresenceCheck("foreground")
+	assertLibraryMediaChanges(t, events())
+	app.startupError = ""
+	app.triggerMediaPresenceCheck("startup")
+	if err := os.Remove(videos[1].Path); err != nil {
+		t.Fatal(err)
+	}
+	app.triggerMediaPresenceCheck("foreground")
+	assertLibraryMediaChanges(t, events(),
+		libraryMediaChangeEvent{Kind: "video", Action: "presence_check", RemovedIDs: []uint{videos[0].ID}, Changed: 1},
+		libraryMediaChangeEvent{Kind: "image", Action: "presence_check", Changed: 1},
+	)
+	var second models.Video
+	if err := database.DB.First(&second, videos[1].ID).Error; err != nil || second.IsStale {
+		t.Fatalf("foreground check ran during cooldown: stale=%v err=%v", second.IsStale, err)
+	}
+	before := len(events())
+	app.lastPresenceCheck = time.Now().Add(-16 * time.Second)
+	app.triggerMediaPresenceCheck("foreground")
+	assertLibraryMediaChanges(t, events()[before:], libraryMediaChangeEvent{
+		Kind: "video", Action: "presence_check", RemovedIDs: []uint{videos[1].ID}, Changed: 1,
+	})
+}
+
+func TestImageWatcherLifecycleAndExclusions(t *testing.T) {
+	setupAppTestDB(t)
+	videoDir, imageDir := models.ScanDirectory{Path: t.TempDir()}, models.ImageDirectory{Path: t.TempDir()}
+	settings := models.Settings{VideoExtensions: ".mp4", LibraryWatchEnabled: true, ScanExcludePaths: imageDir.Path}
+	for _, row := range []any{&settings, &videoDir, &imageDir} {
+		if err := database.DB.Create(row).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	app := NewApp()
+	defer app.libraryWatcher.Close()
+	defer app.imageWatcher.Close()
+	if err := app.configureLibraryWatcher(true); err != nil {
+		t.Fatal(err)
+	}
+	if status := app.GetLibraryWatcherStatus(); !status.Running || len(status.Roots) != 1 || status.Roots[0].State != services.LibraryWatchStateWatching {
+		t.Fatalf("video watcher did not start: %+v", status)
+	}
+	if status := app.imageWatcher.Snapshot(); !status.Running || len(status.Roots) != 1 || status.Roots[0].DirectoryID != imageDir.ID || status.Roots[0].ReasonCode != "excluded" {
+		t.Fatalf("image watcher did not apply the shared exclusion: %+v", status)
+	}
+	settings.ImageScanExcludePaths = videoDir.Path
+	if err := app.UpdateSettings(settings); err != nil {
+		t.Fatal(err)
+	}
+	if status := app.imageWatcher.Snapshot(); !status.Running || len(status.Roots) != 1 || status.Roots[0].State != services.LibraryWatchStateWatching {
+		t.Fatalf("image-only exclusion change did not reconfigure watcher: %+v", status)
+	}
+	if err := app.configureLibraryWatcher(false); err != nil {
+		t.Fatal(err)
+	}
+	if app.libraryWatcher.Snapshot().Running || app.imageWatcher.Snapshot().Running {
+		t.Fatal("both watchers should be stopped")
+	}
+}
+
+func TestWatcherSummaryCopiesStaleVideoIDs(t *testing.T) {
+	result := &services.ScanSyncResult{Stale: 1, StaleVideoIDs: []uint{42}}
+	summary := services.SummarizeScanResult(result)
+	result.StaleVideoIDs[0] = 99
+	if !slices.Equal(summary.StaleVideoIDs, []uint{42}) {
+		t.Fatalf("summary stale video IDs = %v, want [42]", summary.StaleVideoIDs)
 	}
 }

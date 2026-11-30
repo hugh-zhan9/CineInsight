@@ -146,6 +146,7 @@ func (a *App) AddImageDirectory(path, alias string) (*models.ImageDirectory, err
 	dir, err := a.imageService.AddImageDirectory(path, alias)
 	log.Printf("API AddImageDirectory path=%s alias=%s err=%v", path, alias, err)
 	if err == nil {
+		a.reconfigureLibraryWatcher()
 		// 加回一个曾经删掉的图片目录时，之前被按失踪对账软删的记录要能自动回来
 		// （D-S03、D-S04）：扫描发现文件还在就由 restoreStaleImage 复活，标签评分都还在。
 		// 放后台跑，别把添加目录的对话框卡住。图片侧只有全量扫描，没有按目录的窄扫描。
@@ -163,12 +164,16 @@ func (a *App) rescanAfterImageDirectoryAdded(path string) {
 	}
 	log.Printf("加入图片目录后的恢复扫描完成 path=%s added=%d restored=%d",
 		path, result.Added, result.Restored)
+	a.emitLibraryMediaChanged("image", "sync", nil, result.Added+result.Relocated+result.Removed+result.Restored)
 }
 
 // UpdateImageDirectory 更新图片扫描目录
 func (a *App) UpdateImageDirectory(id uint, path, alias string) error {
 	err := a.imageService.UpdateImageDirectory(id, path, alias)
 	log.Printf("API UpdateImageDirectory id=%d path=%s alias=%s err=%v", id, path, alias, err)
+	if err == nil {
+		a.reconfigureLibraryWatcher()
+	}
 	return err
 }
 
@@ -200,6 +205,12 @@ func (a *App) DeleteImageDirectory(id uint) error {
 
 	// 标失效与删配置一起做，并与进行中的对账串行（RemoveImageDirectory）。
 	marked, err := a.imageService.RemoveImageDirectory(id, removedPath, remaining)
+	if err == nil {
+		a.reconfigureLibraryWatcher()
+		if marked > 0 {
+			a.emitLibraryMediaChanged("image", "directory_removed", nil, int(marked))
+		}
+	}
 	log.Printf("API DeleteImageDirectory id=%d path=%s marked_stale=%d err=%v", id, removedPath, marked, err)
 	return err
 }
@@ -213,13 +224,19 @@ func (a *App) SyncImageDirectories() (*services.ImageScanResult, error) {
 	}
 	log.Printf("API SyncImageDirectories added=%d relocated=%d removed=%d skipped=%d errors=%d",
 		result.Added, result.Relocated, result.Removed, result.Skipped, len(result.Errors))
+	a.runPostImageScanAutomation(result.Added, result.Relocated, "image-scan")
+	a.emitLibraryMediaChanged("image", "sync", nil, result.Added+result.Relocated+result.Removed+result.Restored)
+	return result, nil
+}
+
+func (a *App) runPostImageScanAutomation(added, relocated int, trigger string) {
 	// 扫到新图后后台增量生成描述；勿阻塞对账返回。
-	if result.Added > 0 {
-		go a.triggerImageAITaggingAuto("image-scan")
+	if added > 0 {
+		go a.triggerImageAITaggingAuto(trigger)
 	}
 	// EXIF/GPS 补全同样按设置决定要不要自动接着跑。自动路径经空闲门，
 	// 与用户显式点的 StartImageEXIFBackfill 走两条不同的入口（D-030）。
-	if result.Added > 0 || result.Relocated > 0 {
+	if added > 0 || relocated > 0 {
 		settings, settingsErr := a.settingsService.GetSettings()
 		if settingsErr == nil && settings.AutoImageEXIFBackfill {
 			go func() {
@@ -251,7 +268,6 @@ func (a *App) SyncImageDirectories() (*services.ImageScanResult, error) {
 			}()
 		}
 	}
-	return result, nil
 }
 
 // ===== Image Library Methods =====
@@ -331,8 +347,9 @@ func (a *App) BatchAddTagToImages(imageIDs []uint, tagID uint) *services.BatchIm
 func (a *App) DeleteImagesWithResult(imageIDs []uint, deleteFile bool, requestID string) *services.BatchResult {
 	result := a.imageService.DeleteImagesDetailed(imageIDs, deleteFile, a.batchDeleteOptions(requestID))
 	log.Printf("API DeleteImagesWithResult requested=%d succeeded=%d failed=%d cancelled=%d deleteFile=%v", result.Requested, result.Succeeded, result.Failed, result.Cancelled, deleteFile)
-	if result.Succeeded > 0 && a.imageCleanupService != nil {
-		a.imageCleanupService.InvalidateAnalysis()
+	if result.Succeeded > 0 {
+		a.invalidateCleanupAnalysisFor(true)
+		a.emitLibraryMediaChanged("image", "delete", succeededBatchItemIDs(result), result.Succeeded)
 	}
 	return result
 }
@@ -346,8 +363,9 @@ func (a *App) DeleteImagesInDirectoryWithResult(directory string, deleteFile boo
 	}
 	log.Printf("API DeleteImagesInDirectoryWithResult directory=%s requested=%d succeeded=%d failed=%d cancelled=%d deleteFile=%v",
 		directory, result.Requested, result.Succeeded, result.Failed, result.Cancelled, deleteFile)
-	if result.Succeeded > 0 && a.imageCleanupService != nil {
-		a.imageCleanupService.InvalidateAnalysis()
+	if result.Succeeded > 0 {
+		a.invalidateCleanupAnalysisFor(true)
+		a.emitLibraryMediaChanged("image", "delete", succeededBatchItemIDs(result), result.Succeeded)
 	}
 	return result, nil
 }
@@ -356,8 +374,9 @@ func (a *App) DeleteImagesInDirectoryWithResult(directory string, deleteFile boo
 func (a *App) PermanentlyDeleteImages(imageIDs []uint) *services.BatchResult {
 	result := a.imageService.PermanentlyDeleteImages(imageIDs)
 	log.Printf("API PermanentlyDeleteImages requested=%d succeeded=%d failed=%d", result.Requested, result.Succeeded, result.Failed)
-	if result.Succeeded > 0 && a.imageCleanupService != nil {
-		a.imageCleanupService.InvalidateAnalysis()
+	if result.Succeeded > 0 {
+		a.invalidateCleanupAnalysisFor(true)
+		a.emitLibraryMediaChanged("image", "delete", succeededBatchItemIDs(result), result.Succeeded)
 	}
 	return result
 }
@@ -384,6 +403,7 @@ func (a *App) RecheckImages(imageIDs []uint) (*services.ImageScanResult, error) 
 	if a.imageCleanupService != nil {
 		a.imageCleanupService.InvalidateAnalysis()
 	}
+	a.emitLibraryMediaChanged("image", "recheck", nil, result.Added+result.Relocated+result.Removed+result.Restored)
 	return result, nil
 }
 

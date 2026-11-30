@@ -134,6 +134,7 @@
         v-if="homeMounted"
         v-show="currentPage === 'home'"
         :page-active="currentPage === 'home'"
+        :videos-version="videoLibraryVersion"
         @open-video="openVideoByID($event, { from: 'home' })"
         @navigate="navigateTo"
         @open-person="openPerson"
@@ -164,6 +165,8 @@
       <ManageHomePage
         v-if="currentPage === 'manage-home'"
         :page-active="currentPage === 'manage-home'"
+        :videos-version="videoLibraryVersion"
+        :images-version="photoImagesVersion"
         @navigate="navigateTo"
         @run-command="runPendingCommand"
         @open-pending-work="openPendingWork"
@@ -186,6 +189,7 @@
         ref="videoBrowsePage"
         v-show="currentPage === 'videos'"
         :page-active="currentPage === 'videos'"
+        :videos-version="videoLibraryVersion"
         :tags="tags"
         :navigation-request="pageRequests.videos || null"
         @open-video="openVideoByID($event, { from: 'videos' })"
@@ -207,6 +211,7 @@
         @find-similar-scenes="openSimilarScenes"
         @open-video-edit="openVideoEditProject"
         @open-cleanup="openCleanupCenter({ ...$event, tab: 'video', open: true })"
+        @videos-changed="handleLibraryPageVideosChanged"
         @trash-restored="handleLibraryTrashRestored"
         @open-task-center="openTaskCenter"
         @open-query="libraryQueryOpen = true"
@@ -217,6 +222,8 @@
         v-if="recapMounted"
         v-show="currentPage === 'recap'"
         :page-active="currentPage === 'recap'"
+        :videos-version="videoLibraryVersion"
+        :images-version="photoImagesVersion"
         @open-video-id="openVideoByID($event, { from: 'recap' })"
         @open-tag="openLibraryTag"
         @open-image="openPhotoImage"
@@ -232,6 +239,7 @@
         v-if="listsMounted"
         v-show="currentPage === 'lists'"
         :page-active="currentPage === 'lists'"
+        :videos-version="videoLibraryVersion"
         :tab="listsTab"
         :resource-query="pageRequests.lists?.query || ''"
         :resource-request-token="pageRequests.lists?.token || 0"
@@ -265,6 +273,8 @@
         :key="`people-${entityBrowseEpoch}`"
         kind="person"
         :page-active="currentPage === 'people'"
+        :videos-version="videoLibraryVersion"
+        :images-version="photoImagesVersion"
         :focus-entity="entityFocus.person"
         :keyword-request="entityKeywordRequests.person"
         @open-video="openVideoByID($event, { from: 'people' })"
@@ -279,6 +289,8 @@
         :key="`collections-${entityBrowseEpoch}`"
         kind="collection"
         :page-active="currentPage === 'collections'"
+        :videos-version="videoLibraryVersion"
+        :images-version="photoImagesVersion"
         :focus-entity="entityFocus.collection"
         :keyword-request="entityKeywordRequests.collection"
         @open-video="openVideoByID($event, { from: 'collections' })"
@@ -336,8 +348,8 @@
 	    @navigate="navigateTo"
 	  />
 	  <!-- 场景检索：首次进入才挂载，之后只隐藏，点开命中再回来时结果还在。 -->
-      <DiscoverPage ref="discoverPage" v-if="discoverMounted" v-show="currentPage === 'discover'" :page-active="currentPage === 'discover' && appReady && !relaunchRequired" :initial-request="pageRequests.discover || null" :video-count="settings.discover_video_count" @open-video="openVideoByID($event, { from: 'discover' })" />
-      <ExplorePage v-if="exploreMounted" v-show="currentPage === 'explore'" ref="explorePage" :images-version="photoImagesVersion" :page-active="currentPage === 'explore' && appReady && !relaunchRequired" @open-video="openVideoByID($event, { from: 'explore' })" @open-person="openRecapEntity({ type: 'person', ...$event })" @open-in-manage="openImageInManage" @open-cleanup="openCleanupCenter({ tab: 'image', open: true })" />
+      <DiscoverPage ref="discoverPage" v-if="discoverMounted" v-show="currentPage === 'discover'" :page-active="currentPage === 'discover' && appReady && !relaunchRequired" :videos-version="videoLibraryVersion" :initial-request="pageRequests.discover || null" :video-count="settings.discover_video_count" @open-video="openVideoByID($event, { from: 'discover' })" />
+      <ExplorePage v-if="exploreMounted" v-show="currentPage === 'explore'" ref="explorePage" :videos-version="videoLibraryVersion" :images-version="photoImagesVersion" :page-active="currentPage === 'explore' && appReady && !relaunchRequired" @open-video="openVideoByID($event, { from: 'explore' })" @open-person="openRecapEntity({ type: 'person', ...$event })" @open-in-manage="openImageInManage" @open-cleanup="openCleanupCenter({ tab: 'image', open: true })" />
 	  <SearchResultsPage v-if="searchResultsMounted" v-show="currentPage === 'search-results'" :page-active="currentPage === 'search-results'" :initial-request="searchResultsRequest" :watch-whole-video="watchQueueWholeVideo" @open-video="openVideo($event, { from: 'search-results' })" @open-entity="openRecapEntity" />
 	  <ScenesPage v-if="scenesMounted" v-show="currentPage === 'scenes'" :page-active="currentPage === 'scenes'" :scope-request="scenesScope" :watch-whole-video="watchQueueWholeVideo" @open-video-at="openVideoAt($event, { from: 'scenes' })" />
 	  <!-- 视频工作台：首次进入才挂载，之后只隐藏，事件与编辑中的项目都还在。 -->
@@ -374,6 +386,7 @@
 	    :page-active="photoPageVisible"
 	    :settings="settings"
 	    :tags="tags"
+	    @images-changed="handlePhotoLibraryImagesChanged"
 	    @open-settings="navigateTo('settings')"
 	    @open-cleanup="openCleanupCenter({ tab: 'image' })"
 	  />
@@ -589,6 +602,7 @@ export default {
       discoverySession: createDiscoverySession(),
       photosMounted: false,
       photoBrowseMounted: false,
+      videoLibraryVersion: 0,
       // 别处改了图片（离开图片管理、清理中心删除或撤销、数据维护撤销、标签转人物）就递增，照片流据此原地重取。
       photoImagesVersion: 0,
       // 人物、作品集观看页：首次进入才挂载，之后只隐藏（D-P2-06）；离开管理侧「人物与作品集」时换代重挂。
@@ -707,11 +721,12 @@ export default {
     this.loadLibraryCounts();
     this.refreshPendingWorkTotal();
     this._pendingWorkTimer = setInterval(() => this.refreshPendingWorkTotal(), PENDING_WORK_REFRESH_MS);
-    // 扫描完成事件（D-PC09）：库里真的多了、少了或恢复了视频时，顶栏的库规模计数跟着刷新。
-    // 列表本身的刷新归片库页。
     this.registerRuntimeEvent('native-playback-stop-failed', message => notifyError(message));
     this.registerRuntimeEvent('delete-file-choice-changed', value => { this.settings = { ...this.settings, delete_original_file: Boolean(value) }; });
     this.registerRuntimeEvent('library-scan-summary', event => this.handleLibraryScanSummary(event));
+    this.registerRuntimeEvent('library-watcher-reconciled', event => this.handleLibraryWatcherReconciled(event));
+    this.registerRuntimeEvent('library-media-changed', event => this.handleLibraryMediaChanged(event));
+    this.registerRuntimeEvent('iina-progress-synced', () => { this.videoLibraryVersion += 1; });
     this.registerRuntimeEvent('video-edit-state', event => {
       if (event?.item_status === 'completed' && Number(event.item_id) > 0) this.handleVideosChangedElsewhere();
     });
@@ -1086,13 +1101,29 @@ export default {
     },
     // 清理中心的图片标签删除或撤销删除了图片：顶栏计数重取，图片管理重载（原来清理页 @deleted 的那一条路），照片流下次显示时原地重取。
     handleCleanupImagesChanged() {
-      this.loadLibraryCounts();
       this.markViewerImagesChanged();
       return this.$refs.photoLibrary?.handleCleanupDeleted();
+    },
+    markViewerVideosChanged(removedIDs = []) {
+      this.videoLibraryVersion += 1;
+      const ids = Array.isArray(removedIDs) ? removedIDs.map(Number).filter(id => id > 0) : [];
+      if (ids.length > 0) {
+        this.$refs.homePage?.removeDiscoveryVideos?.(ids);
+        this.$refs.discoverPage?.removeDiscoveryVideos?.(ids);
+        this.$refs.videoBrowsePage?.removeVideosByIDs?.(ids);
+      }
+      this.loadLibraryCounts();
     },
     // 别处改了图片：照片流（D-P2-08）下次显示时按同一条件原地重取，滚动位置不动；还没挂载过的不用管（进来就是新取的）。
     markViewerImagesChanged() {
       this.photoImagesVersion += 1;
+      this.loadLibraryCounts();
+    },
+    handleLibraryPageVideosChanged({ removedIDs = [] } = {}) {
+      this.markViewerVideosChanged(removedIDs);
+    },
+    handlePhotoLibraryImagesChanged() {
+      this.markViewerImagesChanged();
     },
     // 照片流看图里存成功的收藏 / 评分（{ id, ...fields }）：并到图片管理已加载的那一张上，没挂载、没加载到就不管
     // （两页原来是同一个实例，改了这边那边当场就是新的）。
@@ -1144,15 +1175,13 @@ export default {
       return target?.applyMissingFilter?.(field);
     },
     // 洞察页「存储体检」删掉或撤销删除了视频：顶栏计数与片库按当前条件重取。
-    // kind 为 image 时是数据维护里撤销了图片的批量编辑：只通知图片库。
+    // kind 为 image 时是数据维护里撤销了图片的批量编辑：不重载视频列表。
     handleVideosChangedElsewhere({ removedIDs = [], kind = 'video' } = {}) {
       if (kind === 'image') {
         this.markViewerImagesChanged();
         return this.$refs.photoLibrary?.markImagesChanged();
       }
-      this.$refs.homePage?.removeDiscoveryVideos?.(removedIDs);
-      this.$refs.discoverPage?.removeDiscoveryVideos?.(removedIDs);
-      this.loadLibraryCounts();
+      this.markViewerVideosChanged(removedIDs);
       return this.$refs.videoListPage?.handleVideosChangedElsewhere(removedIDs);
     },
     // 待处理页、管理首页等的「进入专门工具」：按固定命令 ID 跳到宿主页并打开既有面板（详细设计 §6.1）。
@@ -1466,8 +1495,24 @@ export default {
       recordScanSummary(event);
       const result = event?.result;
       if (!result) return;
-      const changed = Number(result.added || 0) + Number(result.deleted || 0) + Number(result.restored || 0) + Number(result.stale || 0);
-      if (changed > 0) this.loadLibraryCounts();
+      const changed = Number(result.added || 0) + Number(result.deleted || 0) + Number(result.restored || 0) + Number(result.stale || 0) + Number(result.relocated || 0);
+      if (changed > 0) this.markViewerVideosChanged();
+    },
+    handleLibraryWatcherReconciled(event) {
+      const result = event?.result;
+      if (!result) return;
+      const changed = Number(result.added || 0) + Number(result.relocated || 0) + Number(result.stale || 0) + Number(result.restored || 0) + Number(result.metadata_refreshed || 0);
+      if (changed > 0) this.markViewerVideosChanged(result.stale_video_ids || []);
+    },
+    handleLibraryMediaChanged(event) {
+      if (Number(event?.changed || 0) <= 0 && !event?.removed_ids?.length) return;
+      if (event.kind === 'video') {
+        this.markViewerVideosChanged(event.removed_ids || []);
+        this.$refs.videoListPage?.handleVideosChangedElsewhere?.(event.removed_ids || []);
+      } else if (event.kind === 'image') {
+        this.markViewerImagesChanged();
+        this.$refs.photoLibrary?.handleExternalImagesChanged?.();
+      }
     },
     handleTagPersonConverted(result) {
       this.markViewerImagesChanged();

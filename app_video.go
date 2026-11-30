@@ -60,6 +60,9 @@ func (a *App) SyncDirectoryWithProgress(dir, requestID string) *services.ScanSyn
 	}
 	a.runPostScanAutomation(result)
 	a.triggerWatchlistLibraryMatch("scan", result.Added)
+	if changed := result.Added + result.Deleted + result.Restored + result.Stale + result.Relocated; changed > 0 {
+		a.emitLibraryMediaChanged("video", "sync", result.StaleVideoIDs, changed)
+	}
 	return result
 }
 
@@ -82,18 +85,27 @@ func (a *App) SelectVideoFile() (string, error) {
 
 func (a *App) RelocateVideo(id uint, newPath string) error {
 	err := a.videoService.RelocateVideo(id, newPath)
+	if err == nil {
+		a.emitLibraryMediaChanged("video", "relocate", nil, 1)
+	}
 	log.Printf("API RelocateVideo id=%d newPath=%s err=%v", id, newPath, err)
 	return err
 }
 
 func (a *App) MoveVideo(id uint, destinationDirectory string) (*services.FileMigrationResult, error) {
 	result, err := a.videoService.MoveVideo(id, destinationDirectory)
+	if err == nil {
+		a.emitLibraryMediaChanged("video", "move", nil, 1)
+	}
 	log.Printf("API MoveVideo id=%d destination=%s err=%v", id, destinationDirectory, err)
 	return result, err
 }
 
 func (a *App) BatchMoveVideos(videoIDs []uint, destinationDirectory string) *services.BatchVideoOperationResult {
 	result := a.videoService.BatchMoveVideos(videoIDs, destinationDirectory)
+	if result.Succeeded > 0 {
+		a.emitLibraryMediaChanged("video", "move", nil, result.Succeeded)
+	}
 	log.Printf("API BatchMoveVideos requested=%d succeeded=%d failed=%d destination=%s", result.Requested, result.Succeeded, result.Failed, destinationDirectory)
 	return result
 }
@@ -103,6 +115,7 @@ func (a *App) MoveDirectory(sourceDirectory, destinationParent string) (*service
 	if err == nil {
 		// 迁移会连带改写扫描目录与排除规则（rewriteLibraryPathPrefixTx），监听要按新路径重配（D-PC10）。
 		a.reconfigureLibraryWatcher()
+		a.emitLibraryMediaChanged("video", "move", nil, 1)
 	}
 	log.Printf("API MoveDirectory source=%s destinationParent=%s result=%+v err=%v", sourceDirectory, destinationParent, result, err)
 	return result, err
@@ -112,6 +125,7 @@ func (a *App) RenameDirectory(sourceDirectory, newName string) (*services.Folder
 	result, err := a.videoService.RenameDirectory(sourceDirectory, newName)
 	if err == nil {
 		a.reconfigureLibraryWatcher()
+		a.emitLibraryMediaChanged("video", "rename", nil, 1)
 	}
 	log.Printf("API RenameDirectory source=%s newName=%s result=%+v err=%v", sourceDirectory, newName, result, err)
 	return result, err
@@ -120,6 +134,9 @@ func (a *App) RenameDirectory(sourceDirectory, newName string) (*services.Folder
 // RenameVideo 重命名视频文件及数据库记录
 func (a *App) RenameVideo(id uint, newName string) error {
 	err := a.videoService.RenameVideo(id, newName)
+	if err == nil {
+		a.emitLibraryMediaChanged("video", "rename", nil, 1)
+	}
 	log.Printf("API RenameVideo id=%d newName=%s err=%v", id, newName, err)
 	return err
 }
@@ -131,6 +148,7 @@ func (a *App) DeleteVideosWithResult(videoIDs []uint, deleteFile bool, requestID
 	result := a.videoService.DeleteVideosDetailed(videoIDs, deleteFile, a.batchDeleteOptions(requestID))
 	if result.Succeeded > 0 {
 		a.cleanupService.InvalidateAnalysis()
+		a.emitLibraryMediaChanged("video", "delete", succeededBatchItemIDs(result), result.Succeeded)
 	}
 	log.Printf("API DeleteVideosWithResult requested=%d succeeded=%d failed=%d cancelled=%d deleteFile=%v", result.Requested, result.Succeeded, result.Failed, result.Cancelled, deleteFile)
 	return result
@@ -142,6 +160,7 @@ func (a *App) PermanentlyDeleteVideos(videoIDs []uint) *services.BatchResult {
 	result := a.videoService.PermanentlyDeleteVideos(videoIDs)
 	if result.Succeeded > 0 {
 		a.cleanupService.InvalidateAnalysis()
+		a.emitLibraryMediaChanged("video", "delete", succeededBatchItemIDs(result), result.Succeeded)
 	}
 	log.Printf("API PermanentlyDeleteVideos requested=%d succeeded=%d failed=%d", result.Requested, result.Succeeded, result.Failed)
 	return result

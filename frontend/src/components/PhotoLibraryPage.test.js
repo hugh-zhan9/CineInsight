@@ -99,6 +99,58 @@ it('标签转为人物后移除旧筛选并刷新图片及可用标签', async (
   wrapper.unmount();
 });
 
+describe('图片库收到外部变更', () => {
+  it('可见时直接重载列表并刷新标签，不提示手动刷新', async () => {
+    api.SearchImagePage.mockResolvedValueOnce(makePage([makeImage(1)]));
+    const wrapper = await mountPage();
+    api.SearchImagePage.mockResolvedValueOnce(makePage([makeImage(2)]));
+    api.GetImageTags.mockResolvedValueOnce([{ id: 5, name: '新标签' }]);
+    wrapper.vm.folderLoadedOnce = true;
+
+    await wrapper.vm.handleExternalImagesChanged();
+    await flushPromises();
+
+    expect(wrapper.vm.images.map(image => image.id)).toEqual([2]);
+    expect(wrapper.vm.imageTags).toEqual([{ id: 5, name: '新标签' }]);
+    expect(wrapper.vm.folderLoadedOnce).toBe(false);
+    expect(wrapper.find('[data-test="photo-library-refresh"]').exists()).toBe(false);
+    wrapper.unmount();
+  });
+
+  it('隐藏时等切回才重载列表', async () => {
+    api.SearchImagePage.mockResolvedValueOnce(makePage([makeImage(1)]));
+    const wrapper = await mountPage();
+    await wrapper.setProps({ pageActive: false });
+    api.SearchImagePage.mockResolvedValueOnce(makePage([makeImage(2)]));
+
+    await wrapper.vm.handleExternalImagesChanged();
+    expect(api.SearchImagePage).toHaveBeenCalledTimes(1);
+
+    await wrapper.setProps({ pageActive: true });
+    await flushPromises();
+
+    expect(api.SearchImagePage).toHaveBeenCalledTimes(2);
+    expect(wrapper.vm.images.map(image => image.id)).toEqual([2]);
+    expect(wrapper.find('[data-test="photo-library-refresh"]').exists()).toBe(false);
+    wrapper.unmount();
+  });
+
+  it('切回时有选中项则保留选择并提示手动刷新', async () => {
+    api.SearchImagePage.mockResolvedValueOnce(makePage([makeImage(1)]));
+    const wrapper = await mountPage();
+    await wrapper.setProps({ pageActive: false });
+    await wrapper.vm.handleExternalImagesChanged();
+    wrapper.vm.selectedImageIDs = [1];
+
+    await wrapper.setProps({ pageActive: true });
+    await flushPromises();
+
+    expect(api.SearchImagePage).toHaveBeenCalledTimes(1);
+    expect(wrapper.vm.selectedImageIDs).toEqual([1]);
+    expect(wrapper.find('[data-test="photo-library-refresh"]').exists()).toBe(true);
+    wrapper.unmount();
+  });
+});
 
 // 2026-09-01 起「立即扫描 / 清理审阅 / AI 标签审阅 / 回收站」收进了「管理」菜单，
 // 低频筛选收进了「筛选」浮层，测试需要先把它们打开。
@@ -414,6 +466,7 @@ describe('PhotoLibraryPage folder display', () => {
     await flushPromises();
 
     expect(api.DeleteImagesInDirectoryWithResult).toHaveBeenCalledWith('/photos', false, expect.stringMatching(/^[0-9a-f]{32}$/));
+    expect(wrapper.emitted('images-changed')).toEqual([[]]);
     // 删空之后不该还剩一个点进去是空的文件夹
     expect(wrapper.findAll('.photo-folder-card')).toHaveLength(0);
   });
@@ -440,6 +493,7 @@ describe('PhotoLibraryPage folder display', () => {
 
     expect(wrapper.vm.folderGroups).toEqual([]);
     expect(wrapper.vm.folderLoadedOnce).toBe(false);
+    expect(wrapper.emitted('images-changed')).toEqual([[]]);
   });
 
   it('loads independent folder albums and enters a folder with an exact directory filter', async () => {
@@ -531,6 +585,10 @@ describe('PhotoLibraryPage thumbnails and empty state', () => {
 
     expect(api.SyncImageDirectories).toHaveBeenCalledTimes(1);
     expect(wrapper.findAll('.photo-card')).toHaveLength(1);
+    expect(wrapper.emitted('images-changed')).toBeUndefined();
+    api.SyncImageDirectories.mockResolvedValueOnce({ added: 0, restored: 1, relocated: 0, removed: 0, skipped: 0, errors: [] });
+    await wrapper.vm.scanNow();
+    expect(wrapper.emitted('images-changed')).toEqual([[]]);
   });
 });
 
@@ -1163,6 +1221,7 @@ describe('PhotoLibraryPage delete', () => {
     expect(api.DeleteImagesWithResult).toHaveBeenCalledWith([1], true, expect.any(String));
     expect(wrapper.findAll('.photo-card')).toHaveLength(1);
     expect(wrapper.text()).not.toContain('photo-1.jpg');
+    expect(wrapper.emitted('images-changed')).toEqual([[]]);
   });
 
   it('asks for confirmation first when confirm_before_delete is enabled', async () => {

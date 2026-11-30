@@ -146,8 +146,9 @@ it('coalesces library events and refills after returning without refreshing the 
   window.runtime = { EventsOn: (name, fn) => { handlers[name] = fn; return () => {}; } };
   try {
     const api = fixture(), wrapper = await page(api);
+    expect(Object.keys(handlers)).toEqual(['library-scan-summary', 'library-watcher-reconciled', 'library-media-changed', 'exploration-quiesced', 'exploration-resumed']);
     await wrapper.setProps({ pageActive: false });
-    handlers['image-deleted'](); handlers['image-library-changed']();
+    handlers['library-media-changed'](); handlers['library-watcher-reconciled']();
     await wrapper.vm.refill();
     expect(api.update.mock.calls.some(([r]) => r.action === 'replenish')).toBe(false);
     await wrapper.setProps({ pageActive: true }); await wrapper.vm.refill();
@@ -190,13 +191,13 @@ it('ignores a delayed viewport notification containing retired entries', async (
 });
 
 
-it('reconciles image-management changes on return without moving other slots', async () => {
+it.each(['imagesVersion', 'videosVersion'])('reconciles %s changes on return without moving other slots', async version => {
   const api = fixture(), wrapper = await page(api);
   await wrapper.vm.loadCards([1, 2]);
   const second = wrapper.vm.cards[2];
   wrapper.vm.cameraChanged({ scale: 1.2, x: -300, y: -400 });
   await wrapper.setProps({ pageActive: false });
-  await wrapper.setProps({ imagesVersion: 1 });
+  await wrapper.setProps({ [version]: 1 });
   await wrapper.vm.refill();
   expect(api.update.mock.calls.some(([r]) => r.action === 'replenish')).toBe(false);
   await wrapper.setProps({ pageActive: true });

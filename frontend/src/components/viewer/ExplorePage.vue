@@ -76,7 +76,7 @@ import { confirmAction } from '../../utils/feedback.js';
 
 export default {
   name: 'ExplorePage', components: { SegmentedControl, PageHeader, AppBanner, EmptyState, DialogShell, MediaWall, RandomGallery, PhotoLightbox, InlineVideoPlayer },
-  props: { pageActive: { type: Boolean, default: true }, imagesVersion: { type: Number, default: 0 }, api: { type: Object, default: () => mediaExplorationAPI } },
+  props: { pageActive: { type: Boolean, default: true }, videosVersion: { type: Number, default: 0 }, imagesVersion: { type: Number, default: 0 }, api: { type: Object, default: () => mediaExplorationAPI } },
   emits: ['open-video', 'open-person', 'open-in-manage', 'open-cleanup'],
   data() { return { snapshot: null, scope: 'all', view: { mode: 'wall', scale: .35, x: 0, y: 0, selected_id: 0, gallery_id: 0, gallery_entry_ids: [] }, cards: {}, failedCards: {}, retrySignal: 0, loader: markRaw(createExplorationImageLoader()), loading: false, busy: false, frozen: false, error: '', notice: '', libraryChanged: false, focused: true, preview: null, previewSession: null, previewError: '', previewBusy: false, generation: 0, previewGeneration: 0 }; },
   computed: {
@@ -91,6 +91,7 @@ export default {
     remainingFailed() { const unseen = (this.snapshot?.entries || []).filter(e => !e.presented); return this.snapshot?.remaining_count > 0 && this.snapshot.remaining_count <= unseen.length && unseen.length > 0 && unseen.every(e => this.cards[e.entry_id]?.unavailable_reason || this.failedCards[e.entry_id]); }
   },
   watch: {
+    videosVersion() { this.markLibraryChanged(); },
     imagesVersion() { this.markLibraryChanged(); },
     pageActive(active) { if (!active) { this.suspend(); this.flush().catch(error => { this.error = error.message; }); } else { this.focused = document.hasFocus(); if (!this.snapshot) this.start(); else { this.$nextTick(() => this.$refs.wall?.focus()); this.scheduleRefill(); } } }
   },
@@ -107,7 +108,7 @@ export default {
     window.addEventListener(MODAL_OPEN_EVENT, this._modalOpen);
     this._saveTimer = setInterval(() => { if (!this.frozen && this._controller.pending && !this._controller.blocked && !this.busy) this.flush().catch(error => { this.error = error.message; }); }, 1000);
     this._offEvents = [];
-    for (const name of ['videos-changed', 'video-updated', 'video-deleted', 'image-library-changed', 'image-updated', 'image-deleted', 'scan-completed', 'library-changed', 'version-groups-changed', 'library-scan-summary', 'library-watcher-reconciled', 'image-scan-completed']) {
+    for (const name of ['library-scan-summary', 'library-watcher-reconciled', 'library-media-changed']) {
       const off = window.runtime?.EventsOn?.(name, () => this.markLibraryChanged()); if (typeof off === 'function') this._offEvents.push(off);
     }
     for (const [name, handler] of [

@@ -640,7 +640,7 @@ export default {
   // open-cleanup({ relationId? })：进清理中心的视频标签（AI 审阅「去清理」带上要定位的同源对）；
   // trash-restored({ videoIDs, fromTrashDialog })：本页回收站恢复了视频，清理中心的审阅放掉对应的「已移到废纸篓」标记。
   // open-task-center：「管理」菜单发起的任务，提示里点「查看」打开任务中心。
-  emits: ['open-query', 'reload-tags', 'update-settings', 'reload-directories', 'person-converted', 'search-scenes', 'find-similar-scenes', 'open-video-edit', 'open-cleanup', 'trash-restored', 'open-task-center'],
+  emits: ['open-query', 'reload-tags', 'update-settings', 'reload-directories', 'person-converted', 'search-scenes', 'find-similar-scenes', 'open-video-edit', 'open-cleanup', 'trash-restored', 'open-task-center', 'videos-changed'],
   data() {
     return {
       consolidationRefreshVersions: new Map(),
@@ -2462,7 +2462,10 @@ export default {
         this.videos = this.videos.filter(video => !removedIDs.includes(video.id));
         this.selectedVideoIds = this.selectedVideoIds.filter(id => !removedIDs.includes(id));
         banner.showDeleteNotice(outcome);
-        if (removedIDs.length > 0) await this.reloadCurrentView();
+        if (removedIDs.length > 0) {
+          this.$emit('videos-changed', { removedIDs });
+          await this.reloadCurrentView();
+        }
       } catch (err) {
         console.error('删除失败:', err);
         notifyError('删除失败: ' + err);
@@ -2513,6 +2516,7 @@ export default {
     // 恢复的（或整批撤销只回来一部分的）它还会再拉一次清理分析状态（D-P3-02）。
     async afterTrashRestore(videoIDs, fromTrashDialog) {
       this.$emit('trash-restored', { videoIDs: [...(videoIDs || [])], fromTrashDialog: Boolean(fromTrashDialog) });
+      this.$emit('videos-changed', { removedIDs: [] });
       await this.reloadCurrentView();
     },
     // 审阅开着时只记下来，关掉时一起重载；已经关了（例如关掉审阅后从提示或「最近操作」撤销了同源删除）

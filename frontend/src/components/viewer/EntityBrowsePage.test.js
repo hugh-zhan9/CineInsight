@@ -71,6 +71,54 @@ async function mountPage(props) {
 
 const text = wrapper => wrapper.text();
 
+describe('EntityBrowsePage library changes', () => {
+  it.each([['videosVersion', true], ['imagesVersion', false]])('refreshes person details on %s (active: %s)', async (version, active) => {
+    const wrapper = await mountPage({ kind: 'person', focusEntity: { id: 8 } });
+    if (!active) await wrapper.setProps({ pageActive: false });
+    api.GetPersonDetail.mockResolvedValue({ person: person(8, { person: { id: 8, display_name: '新名字' } }) });
+    api.SearchLibraryVideoPage.mockResolvedValue({ videos: [video(23)] });
+    api.GetPersonImages.mockResolvedValue({ images: [{ id: 42, name: 'b.jpg' }] });
+
+    await wrapper.setProps({ [version]: 1 });
+    await flushPromises();
+    if (!active) {
+      expect(api.GetPersonImages).toHaveBeenCalledTimes(1);
+      await wrapper.setProps({ pageActive: true });
+      await flushPromises();
+    }
+    expect(api.GetPersonDetail).toHaveBeenCalledTimes(2);
+    expect(wrapper.get('[data-test="entity-person-name"]').text()).toBe('新名字');
+    expect(wrapper.find('[data-test="entity-person-work-21"]').exists()).toBe(false);
+    expect(wrapper.find('[data-test="entity-person-work-23"]').exists()).toBe(true);
+    expect(wrapper.find('[data-test="entity-person-image-41"]').exists()).toBe(false);
+    expect(wrapper.find('[data-test="entity-person-image-42"]').exists()).toBe(true);
+  });
+
+  it.each([['person', 'imagesVersion', 'ListPeopleByCount'], ['collection', 'videosVersion', 'ListCollections']])(
+    'reloads the %s list on %s', async (kind, version, request) => {
+      const wrapper = await mountPage({ kind });
+      api[request].mockResolvedValue([kind === 'person' ? person(10) : collection(10)]);
+      await wrapper.setProps({ [version]: 1 });
+      await flushPromises();
+      expect(api[request]).toHaveBeenCalledTimes(2);
+      expect(wrapper.text()).toContain(kind === 'person' ? '人物10' : '作品集10');
+    }
+  );
+
+  it('ignores image versions on collections but reloads details and progress on a video version change', async () => {
+    const wrapper = await mountPage({ kind: 'collection', focusEntity: { id: 5 } });
+    await wrapper.setProps({ imagesVersion: 1 });
+    await flushPromises();
+    expect(api.GetCollectionDetail).toHaveBeenCalledTimes(1);
+
+    api.ListCollectionProgress.mockResolvedValue([progressOf(5, { watched_works: 2, next: { video_id: 3, title: '第3部', work_index: 3 } })]);
+    await wrapper.setProps({ videosVersion: 1 });
+    await flushPromises();
+    expect(api.GetCollectionDetail).toHaveBeenCalledTimes(2);
+    expect(wrapper.get('[data-test="entity-collection-progress-text"]').text()).toContain('第 3 / 3 部');
+  });
+});
+
 describe('pure helpers', () => {
   it('watchStateOf：任一版本看过即看过；都没看过、有续播位置即在看', () => {
     expect(watchStateOf([video(1), video(2, { is_watched: true })])).toBe('watched');

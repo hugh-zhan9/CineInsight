@@ -534,6 +534,48 @@ func TestLibraryWatcherRealBackendImportsCreatedVideo(t *testing.T) {
 	t.Fatal("real filesystem event did not import the created video")
 }
 
+func TestLibraryWatcherImageFileDeletionReconciles(t *testing.T) {
+	setupImageServiceTestDB(t)
+	images := NewImageService()
+	root := t.TempDir()
+	dir := imageTestMustAddDirectory(t, images, root)
+	path := filepath.Join(root, "removed.jpg")
+	imageTestWriteFile(t, path, 10)
+	imageTestMustSync(t, images)
+
+	watcher := NewImageLibraryWatcherService(images)
+	watcher.coalesceWindow = 20 * time.Millisecond
+	watcher.stabilityInterval = 20 * time.Millisecond
+	watcher.stabilityTimeout = 2 * time.Second
+	watcher.tickInterval = 5 * time.Millisecond
+	events := make(chan LibraryReconcileEvent, 1)
+	watcher.SetEventEmitters(nil, func(event LibraryReconcileEvent) {
+		select {
+		case events <- event:
+		default:
+		}
+	})
+	if err := watcher.Start(context.Background(), []models.ScanDirectory{{ID: dir.ID, Path: dir.Path, Alias: dir.Alias}}); err != nil {
+		t.Fatal(err)
+	}
+	defer watcher.Close()
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+
+	select {
+	case event := <-events:
+		if event.DirectoryID != dir.ID || event.Error != "" || event.Result == nil || event.Result.Stale != 1 || event.Result.ErrorCount != 0 {
+			t.Fatalf("unexpected image watcher event: %+v result=%+v", event, event.Result)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("image deletion did not emit a watcher reconciliation event")
+	}
+	if count := imageTestActiveCount(t); count != 0 {
+		t.Fatalf("image watcher left %d active images", count)
+	}
+}
+
 func TestLibraryWatcherCloseCancelsPendingReconciliation(t *testing.T) {
 	root := t.TempDir()
 	file := filepath.Join(root, "movie.mp4")

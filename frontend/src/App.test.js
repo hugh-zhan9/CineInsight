@@ -173,7 +173,7 @@ it('洞察页存储体检删除或撤销删除了视频：顶栏计数重取，�
   expect(reload).toHaveBeenCalledWith([7, 8]);
 });
 
-it('数据维护撤销了图片的批量编辑：只通知图片库，片库与顶栏计数不动', async () => {
+it('数据维护撤销了图片的批量编辑：通知图片库并刷新计数，不重载视频片库', async () => {
   const wrapper = await mountApp();
   await wrapper.setData({ photosMounted: true, currentPage: 'data-care' });
   const markImages = vi.fn();
@@ -185,7 +185,32 @@ it('数据维护撤销了图片的批量编辑：只通知图片库，片库与�
   await flushPromises();
   expect(markImages).toHaveBeenCalledOnce();
   expect(reload).not.toHaveBeenCalled();
-  expect(api.GetLibraryCounts.mock.calls.length).toBe(callsBefore);
+  expect(api.GetLibraryCounts.mock.calls.length).toBe(callsBefore + 1);
+  expect(wrapper.vm.photoImagesVersion).toBe(1);
+});
+
+it('视频和图片管理页上报变更时刷新相应版本与计数，不回打来源页', async () => {
+  const wrapper = await mountApp();
+  await wrapper.setData({ photosMounted: true, recapMounted: true });
+  const videos = wrapper.findComponent({ name: 'VideoListPage' });
+  const photos = wrapper.findComponent({ name: 'PhotoLibraryPage' });
+  const recap = wrapper.findComponent({ name: 'RecapPage' });
+  const reloadVideos = videos.vm.handleVideosChangedElsewhere = vi.fn();
+  const reloadImages = photos.vm.handleExternalImagesChanged = vi.fn();
+  const markImages = photos.vm.markImagesChanged = vi.fn();
+
+  videos.vm.$emit('videos-changed', { removedIDs: [7] });
+  await flushPromises();
+  expect(api.GetLibraryCounts).toHaveBeenCalledTimes(2);
+  expect(recap.props()).toMatchObject({ videosVersion: 1, imagesVersion: 0 });
+
+  photos.vm.$emit('images-changed');
+  await flushPromises();
+  expect(api.GetLibraryCounts).toHaveBeenCalledTimes(3);
+  expect(recap.props()).toMatchObject({ videosVersion: 1, imagesVersion: 1 });
+  expect(reloadVideos).not.toHaveBeenCalled();
+  expect(reloadImages).not.toHaveBeenCalled();
+  expect(markImages).not.toHaveBeenCalled();
 });
 
 it('存储体检正在移到废纸篓时不能离开洞察页，结束后可以', async () => {
@@ -851,16 +876,72 @@ describe('启动扫描与扫描摘要', () => {
   });
 
   it('LIB-08 library-scan-summary 报告库里有增减或恢复时刷新顶栏计数，没有变化不刷', async () => {
-    await mountApp();
+    const wrapper = await mountApp();
     expect(api.GetLibraryCounts).toHaveBeenCalledTimes(1);
 
     handlers['library-scan-summary']({ trigger: 'startup', result: { added: 0, deleted: 0, restored: 0, stale: 0 } });
     await flushPromises();
     expect(api.GetLibraryCounts).toHaveBeenCalledTimes(1);
+    expect(wrapper.vm.videoLibraryVersion).toBe(0);
 
-    handlers['library-scan-summary']({ trigger: 'manual', result: { added: 2, deleted: 0, restored: 0, stale: 0 } });
+    handlers['library-scan-summary']({ trigger: 'manual', result: { added: 0, deleted: 0, restored: 0, stale: 0, relocated: 2 } });
     await flushPromises();
     expect(api.GetLibraryCounts).toHaveBeenCalledTimes(2);
+    expect(wrapper.vm.videoLibraryVersion).toBe(1);
+  });
+
+  it('library-watcher-reconciled 只在视频变化时刷新计数、版本并移除失效视频', async () => {
+    const wrapper = await mountApp();
+    const remove = vi.fn();
+    wrapper.findComponent({ name: 'HomePage' }).vm.removeDiscoveryVideos = remove;
+
+    handlers['library-watcher-reconciled']({ result: { added: 0, stale: 0 } });
+    expect(api.GetLibraryCounts).toHaveBeenCalledTimes(1);
+    expect(wrapper.vm.videoLibraryVersion).toBe(0);
+    expect(remove).not.toHaveBeenCalled();
+
+    handlers['library-watcher-reconciled']({ result: { stale: 1, stale_video_ids: ['7', 0] } });
+    await flushPromises();
+    expect(api.GetLibraryCounts).toHaveBeenCalledTimes(2);
+    expect(wrapper.vm.videoLibraryVersion).toBe(1);
+    expect(remove).toHaveBeenCalledWith([7]);
+  });
+
+  it('library-media-changed 只刷新对应的版本和管理页，忽略空变更', async () => {
+    const wrapper = await mountApp();
+    await wrapper.setData({ photosMounted: true });
+    const reloadVideos = vi.fn();
+    const reloadImages = vi.fn();
+    wrapper.findComponent({ name: 'VideoListPage' }).vm.handleVideosChangedElsewhere = reloadVideos;
+    wrapper.findComponent({ name: 'PhotoLibraryPage' }).vm.handleExternalImagesChanged = reloadImages;
+
+    handlers['library-media-changed']({ kind: 'video', action: 'delete', changed: 0, removed_ids: [] });
+    expect(api.GetLibraryCounts).toHaveBeenCalledTimes(1);
+    expect(reloadVideos).not.toHaveBeenCalled();
+
+    handlers['library-media-changed']({ kind: 'video', action: 'delete', removed_ids: [7] });
+    await flushPromises();
+    expect(api.GetLibraryCounts).toHaveBeenCalledTimes(2);
+    expect(wrapper.vm.videoLibraryVersion).toBe(1);
+    expect(wrapper.vm.photoImagesVersion).toBe(0);
+    expect(reloadVideos).toHaveBeenCalledExactlyOnceWith([7]);
+    expect(reloadImages).not.toHaveBeenCalled();
+
+    handlers['library-media-changed']({ kind: 'image', action: 'scan', changed: 2 });
+    await flushPromises();
+    expect(api.GetLibraryCounts).toHaveBeenCalledTimes(3);
+    expect(wrapper.vm.videoLibraryVersion).toBe(1);
+    expect(wrapper.vm.photoImagesVersion).toBe(1);
+    expect(reloadImages).toHaveBeenCalledOnce();
+    expect(reloadVideos).toHaveBeenCalledOnce();
+  });
+
+  it('iina-progress-synced 刷新视频版本但不重取计数', async () => {
+    const wrapper = await mountApp();
+    handlers['iina-progress-synced']();
+    await flushPromises();
+    expect(wrapper.vm.videoLibraryVersion).toBe(1);
+    expect(api.GetLibraryCounts).toHaveBeenCalledTimes(1);
   });
 });
 

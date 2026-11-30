@@ -465,6 +465,7 @@ export default {
   mixins: [randomPlaybackMixin],
   props: {
     pageActive: { type: Boolean, default: true },
+    videosVersion: { type: Number, default: 0 },
     // 全部标签（App 的 GetAllTags），标签筛选从这里挑。
     tags: { type: Array, default: () => [] },
     // { keyword?, watch?, tagId?, token }：见文件头注释。
@@ -587,6 +588,12 @@ export default {
     navigationRequest(request) {
       if (this.applyNavigationRequest(request)) this.reloadNow();
     },
+    videosVersion() {
+      this._videosStale = true;
+      this.$nextTick(() => {
+        if (this.pageActive && this._videosStale) this.refreshInPlace();
+      });
+    },
     // 滚动宿主（.main-view）是各页共用的：离开前记下位置，切回来等内容够高再放回去（与图片页同一做法）。
     // 隐藏期间不跟滚动与宽度（滚的是别的页面，宽度报 0）；离开时视口顶部那张卡（_wallAnchor）留着，回来时按那张卡
     // 放回——窗口宽度变了、墙上面的「追到哪了」高度变了、或整页详情里把它前面的卡标成失效拿掉了都照样落在它上面；
@@ -601,8 +608,11 @@ export default {
         this.detachWall();
         return;
       }
-      this.loadProgress();
-      if (this.totalCount === null) this.loadCountAfterFirstPage(this._tokens.list);
+      if (this._videosStale) this.refreshInPlace();
+      else if (this._refreshing !== this._tokens.list) {
+        this.loadProgress();
+        if (this.totalCount === null) this.loadCountAfterFirstPage(this._tokens.list);
+      }
       this.$nextTick(() => {
         const owner = this.scrollOwner();
         if (!owner) return;
@@ -672,7 +682,7 @@ export default {
       const id = Number(reconcile?.video_id || 0);
       if (!id) return;
       if (reconcile.did_mark_stale) {
-        this.list.items = this.list.items.filter(video => Number(video.id) !== id);
+        this.removeVideosByIDs([id]);
         return;
       }
       if (reconcile.updated_video) this.mergeVideo(id, reconcile.updated_video);
@@ -682,10 +692,18 @@ export default {
       const videoID = Number(id);
       if (!videoID || !changes) return;
       if (changes.is_stale) {
-        this.list.items = this.list.items.filter(video => Number(video.id) !== videoID);
+        this.removeVideosByIDs([videoID]);
         return;
       }
       this.mergeVideo(videoID, changes);
+    },
+    removeVideosByIDs(ids = []) {
+      const removed = new Set(ids.map(Number));
+      const items = this.list.items.filter(video => !removed.has(Number(video.id)));
+      const count = this.list.items.length - items.length;
+      if (!count) return;
+      this.list.items = items;
+      if (this.totalCount !== null) this.totalCount = Math.max(0, this.totalCount - count);
     },
     mergeVideo(id, changes) {
       const index = this.list.items.findIndex(video => Number(video.id) === id);
@@ -760,21 +778,62 @@ export default {
       this.totalCount = null;
       return this.fetchPage(token, null);
     },
+    async refreshInPlace() {
+      this._videosStale = false;
+      // Invalidate older pages, but keep the anchor for this same browse.
+      const anchor = this._wallAnchor;
+      const token = this._refreshing = ++this._tokens.list;
+      if (anchor?.token === token - 1) anchor.token = token;
+      this._tokens.count += 1;
+      const filter = this.currentFilter();
+      const depth = Math.max(this.list.items.length, VIDEO_BROWSE_PAGE_SIZE);
+      const items = [], groups = {}, seen = new Set();
+      let cursor = null;
+      this.loadProgress();
+      try {
+        do {
+          const page = await this.fetchRawPage(cursor, Math.min(depth - items.length, 200), filter);
+          if (token !== this._tokens.list) return;
+          const videos = page?.videos || [];
+          for (const video of videos) {
+            const id = Number(video.id);
+            if (seen.has(id)) continue;
+            seen.add(id);
+            items.push(video);
+          }
+          Object.assign(groups, page?.version_groups);
+          cursor = videos.length ? page?.next_cursor || null : null;
+        } while (cursor && items.length < depth);
+        this.versionGroups = groups;
+        this.list = { ...emptyList(), items, cursor, hasMore: Boolean(cursor), loaded: true };
+        this.totalCount = null;
+        this.loadCountAfterFirstPage(token);
+        this.$nextTick(() => {
+          if (token === this._tokens.list && this._sentinelVisible && this.pageActive) this.loadMore();
+        });
+      } catch (err) {
+        if (token !== this._tokens.list) return;
+        const message = translateBackendError(err?.message || err);
+        this.list = { ...this.list, loading: false, loadingMore: false, loaded: true, error: message };
+        if (this.list.items.length) notifyError(message);
+      } finally {
+        if (this._refreshing === token) this._refreshing = null;
+      }
+    },
     loadMore() {
       const list = this.list;
-      if (list.loading || list.loadingMore || !list.hasMore || !list.cursor) return null;
+      if (this._refreshing === this._tokens.list || list.loading || list.loadingMore || !list.hasMore || !list.cursor) return null;
       this.list = { ...list, loadingMore: true, moreError: '' };
       return this.fetchPage(this._tokens.list, list.cursor);
     },
     // 一页：「最近播放」走 ListRecentlyPlayedWithFilter 的键集分页（游标是 { lastPlayedAt, id }），其余走
     // SearchLibraryVideoPage（游标是后端给的 next_cursor）。两条路同样按代次丢弃晚到的旧页、翻页去重。
-    async fetchRawPage(cursor) {
-      const filter = this.currentFilter();
-      if (this.recentlyPlayed) {
-        const videos = (await ListRecentlyPlayedWithFilter(filter, cursor?.lastPlayedAt || '', Number(cursor?.id || 0), VIDEO_BROWSE_PAGE_SIZE)) || [];
-        return { videos, next_cursor: recentlyPlayedNextCursor(videos), version_groups: {} };
+    async fetchRawPage(cursor, limit = VIDEO_BROWSE_PAGE_SIZE, filter = this.currentFilter()) {
+      if (filter.smart_view === RECENTLY_PLAYED_VIEW) {
+        const videos = (await ListRecentlyPlayedWithFilter(filter, cursor?.lastPlayedAt || '', Number(cursor?.id || 0), limit)) || [];
+        return { videos, next_cursor: recentlyPlayedNextCursor(videos, limit), version_groups: {} };
       }
-      const request = { filter, limit: VIDEO_BROWSE_PAGE_SIZE };
+      const request = { filter, limit };
       if (cursor) request.cursor = cursor;
       return SearchLibraryVideoPage(request);
     },

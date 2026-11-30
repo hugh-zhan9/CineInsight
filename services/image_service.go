@@ -253,6 +253,62 @@ func (s *ImageService) SyncImageDirectories() (*ImageScanResult, error) {
 		}
 	}
 
+	relocatedImageIDs := s.reconcileScannedImages(scannedByPath, existingByPath, missingImages, result)
+
+	s.reconcileOrphanedImages(configuredRoots, result)
+
+	if err := database.DB.Select("scan_exclude_paths, image_scan_exclude_paths").First(&settings).Error; err != nil {
+		result.recordError("reload_scan_blacklist", "", "", err)
+		return result, nil
+	}
+	excludedPaths = parseScanExcludePaths(settings.ImageScanExcludePaths)
+	if len(excludedPaths) == 0 {
+		excludedPaths = parseScanExcludePaths(settings.ScanExcludePaths)
+	}
+	for _, image := range append(duplicateImages, missingImages...) {
+		if _, relocated := relocatedImageIDs[image.ID]; relocated {
+			continue
+		}
+		missing, guardErr := removalGuard.missing(image.Path, excludedPaths)
+		if guardErr != nil {
+			result.recordError("check_delete", image.Directory, image.Path, guardErr)
+			if err := s.markMissingImageStale(image.ID); err != nil {
+				result.recordError("mark_stale", image.Directory, image.Path, err)
+			}
+			continue
+		}
+		if !missing {
+			continue
+		}
+		if err := s.deleteMissingImageRecord(image.ID); err != nil {
+			result.recordError("delete", image.Directory, image.Path, err)
+			continue
+		}
+		result.Removed++
+	}
+
+	for root := range removalGuard {
+		if err := removalGuard.verify(root); err != nil {
+			result.recordError("verify_root", root, "", err)
+			images, loadErr := s.getActiveImagesUnderRoots([]string{root})
+			if loadErr != nil {
+				result.recordError("load_offline", root, "", loadErr)
+			}
+			for _, image := range images {
+				if err := s.markMissingImageStale(image.ID); err != nil {
+					result.recordError("mark_stale", root, image.Path, err)
+				}
+			}
+		}
+	}
+
+	log.Printf("图片目录对账完成 dirs=%d scanned=%d added=%d restored=%d relocated=%d removed=%d skipped=%d errors=%d",
+		len(roots), len(scannedByPath), result.Added, result.Restored, result.Relocated, result.Removed, result.Skipped, len(result.Errors))
+	return result, nil
+}
+
+// reconcileScannedImages preserves identity for unique moves, then restores or adds the remaining files.
+func (s *ImageService) reconcileScannedImages(scannedByPath map[string]ScannedFile, existingByPath map[string]models.Image, missingImages []models.Image, result *ImageScanResult) map[uint]struct{} {
 	newFiles := make([]ScannedFile, 0)
 	for _, file := range scannedByPath {
 		if _, exists := existingByPath[file.Path]; !exists {
@@ -325,57 +381,245 @@ func (s *ImageService) SyncImageDirectories() (*ImageScanResult, error) {
 		}
 		result.Added++
 	}
+	return relocatedImageIDs
+}
 
-	s.reconcileOrphanedImages(configuredRoots, result)
+// SyncAffectedImageDirectories reconciles only the subtrees in a watcher batch.
+func (s *ImageService) SyncAffectedImageDirectories(dirs []models.ImageDirectory, affected []string) *ImageScanResult {
+	imagePathMutationMu.RLock()
+	defer imagePathMutationMu.RUnlock()
+	s.scanSyncMu.Lock()
+	defer s.scanSyncMu.Unlock()
+	refreshLegacyTrashDirsContext(context.Background())
 
-	if err := database.DB.Select("scan_exclude_paths, image_scan_exclude_paths").First(&settings).Error; err != nil {
-		result.recordError("reload_scan_blacklist", "", "", err)
-		return result, nil
+	result := &ImageScanResult{Errors: make([]ImageScanError, 0)}
+	var settings models.Settings
+	if err := database.DB.Select("image_extensions, scan_exclude_paths, image_scan_exclude_paths").First(&settings).Error; err != nil {
+		result.recordError("load_settings", "", "", err)
+		return result
 	}
-	excludedPaths = parseScanExcludePaths(settings.ImageScanExcludePaths)
-	if len(excludedPaths) == 0 {
-		excludedPaths = parseScanExcludePaths(settings.ScanExcludePaths)
+	extensions := parseImageExtensions(settings.ImageExtensions)
+	excluded := parseScanExcludePaths(settings.ImageScanExcludePaths)
+	if len(excluded) == 0 {
+		excluded = parseScanExcludePaths(settings.ScanExcludePaths)
 	}
-	for _, image := range append(duplicateImages, missingImages...) {
-		if _, relocated := relocatedImageIDs[image.ID]; relocated {
+	roots := make([]string, 0, len(dirs))
+	for _, dir := range dirs {
+		if root := filepath.Clean(strings.TrimSpace(dir.Path)); root != "." {
+			roots = append(roots, root)
+		}
+	}
+	targets, err := normalizeAffectedScanDirectories(roots, affected)
+	if err != nil {
+		result.recordError("validate_affected", "", "", err)
+		return result
+	}
+
+	removalGuard := make(scanRemovalGuard)
+	var onlineRoots []string
+	for _, root := range roots {
+		if isScanPathExcluded(root, excluded) {
 			continue
 		}
-		missing, guardErr := removalGuard.missing(image.Path, excludedPaths)
-		if guardErr != nil {
-			result.recordError("check_delete", image.Directory, image.Path, guardErr)
+		for _, target := range targets {
+			if !pathBelongsToAny(root, []string{target}) && owningScanRoot(target, roots) != root {
+				continue
+			}
+			if err := removalGuard.capture(root); err != nil {
+				result.recordError("scan_affected", root, "", err)
+			} else {
+				onlineRoots = append(onlineRoots, root)
+			}
+			break
+		}
+	}
+
+	scannedByPath := make(map[string]ScannedFile)
+	var successfulTargets []string
+	for _, target := range targets {
+		ownerRoot := owningScanRoot(target, roots)
+		if _, online := removalGuard[ownerRoot]; !online {
+			continue
+		}
+		files, err := scanImageDirectory(target, extensions, excluded)
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) && target != ownerRoot && !isScanPathExcluded(target, excluded) &&
+				removalGuard.verify(ownerRoot) == nil {
+				successfulTargets = append(successfulTargets, target)
+				continue
+			}
+			result.recordError("scan_affected", target, "", err)
+			continue
+		}
+		successfulTargets = append(successfulTargets, target)
+		for _, file := range files {
+			if _, online := removalGuard[owningScanRoot(file.Path, roots)]; online {
+				scannedByPath[file.Path] = file
+			}
+		}
+	}
+
+	images, err := s.getActiveImagesUnderRoots(onlineRoots)
+	if err != nil {
+		result.recordError("load_existing", "", "", err)
+		return result
+	}
+	existingByPath := make(map[string]models.Image)
+	var missingImages []models.Image
+	for _, image := range images {
+		if _, online := removalGuard[owningScanRoot(image.Path, roots)]; !online ||
+			!pathBelongsToAny(image.Path, successfulTargets) || isScanPathExcluded(image.Path, excluded) {
+			continue
+		}
+		existingByPath[image.Path] = image
+		_, statErr := os.Stat(image.Path)
+		switch {
+		case image.IsStale && statErr == nil:
+			if err := database.DB.Model(&models.Image{}).Where("id = ?", image.ID).Update("is_stale", false).Error; err != nil {
+				result.recordError("clear_stale", image.Directory, image.Path, err)
+			} else {
+				result.Restored++
+			}
+		case errors.Is(statErr, os.ErrNotExist):
+			if missing, err := removalGuard.missing(image.Path, excluded); err != nil {
+				result.recordError("check_missing", image.Directory, image.Path, err)
+			} else if missing {
+				missingImages = append(missingImages, image)
+			}
+		case statErr != nil:
+			result.recordError("check_missing", image.Directory, image.Path, statErr)
+		}
+	}
+
+	relocatedIDs := s.reconcileScannedImages(scannedByPath, existingByPath, missingImages, result)
+	for _, image := range missingImages {
+		if _, relocated := relocatedIDs[image.ID]; relocated {
+			continue
+		}
+		missing, err := removalGuard.missing(image.Path, excluded)
+		if err != nil {
+			result.recordError("check_delete", image.Directory, image.Path, err)
 			if err := s.markMissingImageStale(image.ID); err != nil {
 				result.recordError("mark_stale", image.Directory, image.Path, err)
 			}
-			continue
+		} else if missing {
+			if err := s.deleteMissingImageRecord(image.ID); err != nil {
+				result.recordError("delete", image.Directory, image.Path, err)
+			} else {
+				result.Removed++
+			}
 		}
-		if !missing {
-			continue
-		}
-		if err := s.deleteMissingImageRecord(image.ID); err != nil {
-			result.recordError("delete", image.Directory, image.Path, err)
-			continue
-		}
-		result.Removed++
+	}
+	return result
+}
+
+// MarkRootOffline hides active images that aren't covered by another configured root.
+func (s *ImageService) MarkRootOffline(root string) (int64, error) {
+	imagePathMutationMu.RLock()
+	defer imagePathMutationMu.RUnlock()
+	s.scanSyncMu.Lock()
+	defer s.scanSyncMu.Unlock()
+
+	dirs, err := s.GetAllImageDirectories()
+	if err != nil {
+		return 0, err
+	}
+	remaining := make([]string, 0, len(dirs))
+	for _, dir := range dirs {
+		remaining = append(remaining, dir.Path)
+	}
+	marked, err := s.markImagesStaleUnderRemovedRootLocked(root, remaining)
+	return int64(marked), err
+}
+
+// ReconcileActiveImagePresence checks known active image paths without discovering new files.
+func (s *ImageService) ReconcileActiveImagePresence(ctx context.Context) (*ImageScanResult, error) {
+	imagePathMutationMu.RLock()
+	defer imagePathMutationMu.RUnlock()
+	s.scanSyncMu.Lock()
+	defer s.scanSyncMu.Unlock()
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	result := &ImageScanResult{Errors: make([]ImageScanError, 0)}
+	if err := ctx.Err(); err != nil {
+		return result, err
 	}
 
-	for root := range removalGuard {
-		if err := removalGuard.verify(root); err != nil {
-			result.recordError("verify_root", root, "", err)
-			images, loadErr := s.getActiveImagesUnderRoots([]string{root})
-			if loadErr != nil {
-				result.recordError("load_offline", root, "", loadErr)
+	dirs, err := s.GetAllImageDirectoriesContext(ctx)
+	if err != nil {
+		return result, err
+	}
+	roots := make([]string, 0, len(dirs))
+	for _, dir := range dirs {
+		if root := filepath.Clean(strings.TrimSpace(dir.Path)); root != "." {
+			roots = append(roots, root)
+		}
+	}
+	if len(roots) == 0 {
+		return result, ctx.Err()
+	}
+	var settings models.Settings
+	if err := database.DB.WithContext(ctx).Select("scan_exclude_paths, image_scan_exclude_paths").First(&settings).Error; err != nil {
+		return result, err
+	}
+	excluded := parseScanExcludePaths(settings.ImageScanExcludePaths)
+	if len(excluded) == 0 {
+		excluded = parseScanExcludePaths(settings.ScanExcludePaths)
+	}
+
+	removalGuard := make(scanRemovalGuard)
+	var onlineRoots []string
+	for _, root := range roots {
+		if err := ctx.Err(); err != nil {
+			return result, err
+		}
+		if isScanPathExcluded(root, excluded) {
+			continue
+		}
+		if err := removalGuard.capture(root); err != nil {
+			if !errors.Is(err, os.ErrNotExist) {
+				result.recordError("check_root", root, "", err)
 			}
-			for _, image := range images {
-				if err := s.markMissingImageStale(image.ID); err != nil {
-					result.recordError("mark_stale", root, image.Path, err)
+			continue
+		}
+		onlineRoots = append(onlineRoots, root)
+	}
+	images, err := s.getActiveImagesUnderRoots(onlineRoots)
+	if err != nil {
+		return result, err
+	}
+	for _, image := range images {
+		if err := ctx.Err(); err != nil {
+			return result, err
+		}
+		if _, online := removalGuard[owningScanRoot(image.Path, roots)]; !online || isScanPathExcluded(image.Path, excluded) {
+			continue
+		}
+		_, statErr := os.Stat(image.Path)
+		switch {
+		case image.IsStale && statErr == nil:
+			if err := database.DB.Model(&models.Image{}).Where("id = ?", image.ID).Update("is_stale", false).Error; err != nil {
+				result.recordError("clear_stale", image.Directory, image.Path, err)
+			} else {
+				result.Restored++
+			}
+		case !image.IsStale && errors.Is(statErr, os.ErrNotExist):
+			missing, err := removalGuard.missing(image.Path, excluded)
+			if err != nil {
+				result.recordError("check_missing", image.Directory, image.Path, err)
+			} else if missing {
+				if err := s.deleteMissingImageRecord(image.ID); err != nil {
+					result.recordError("delete", image.Directory, image.Path, err)
+				} else {
+					result.Removed++
 				}
 			}
+		case statErr != nil && !errors.Is(statErr, os.ErrNotExist):
+			result.recordError("check_missing", image.Directory, image.Path, statErr)
 		}
 	}
-
-	log.Printf("图片目录对账完成 dirs=%d scanned=%d added=%d restored=%d relocated=%d removed=%d skipped=%d errors=%d",
-		len(roots), len(scannedByPath), result.Added, result.Restored, result.Relocated, result.Removed, result.Skipped, len(result.Errors))
-	return result, nil
+	return result, ctx.Err()
 }
 
 // scanImageDirectory 按扩展名遍历单个图片目录。过滤链（设计 4.1.2）：

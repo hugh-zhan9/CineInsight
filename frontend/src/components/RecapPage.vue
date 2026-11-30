@@ -372,7 +372,11 @@ export default {
     RecapListDialog, RecapLiveFeed, RecapMediaCard, RecapMonthStrip, SegmentedControl, SkeletonBlock, StatTile, TagPill
   },
   directives: { reveal },
-  props: { pageActive: { type: Boolean, default: true } },
+  props: {
+    pageActive: { type: Boolean, default: true },
+    videosVersion: { type: Number, default: 0 },
+    imagesVersion: { type: Number, default: 0 }
+  },
   emits: ['open-video-id', 'open-tag', 'open-image', 'open-entity', 'navigate'],
   data() {
     return {
@@ -548,6 +552,8 @@ export default {
   },
   watch: {
     key() { this.load(); },
+    videosVersion() { if (this.pageActive) this.load({ silent: this.resultKey === this.key }); },
+    imagesVersion() { if (this.pageActive) this.load({ silent: this.resultKey === this.key }); },
     pageActive(active) {
       this.syncPolling();
       // 回到本页时静默刷新一次：期间可能播放过、看过图。

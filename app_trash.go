@@ -122,6 +122,7 @@ func (a *App) afterTrashChange(kind string, result *services.BatchResult) {
 	if kind == "image" && a.imageCleanupService != nil {
 		a.imageCleanupService.InvalidateAnalysis()
 	}
+	a.emitLibraryMediaChanged(kind, "restore", nil, result.Succeeded)
 }
 
 func logTrashResult(method, kind string, result *services.BatchResult, err error) {

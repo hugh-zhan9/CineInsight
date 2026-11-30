@@ -897,7 +897,7 @@ export default {
     pageActive: { type: Boolean, default: true }
   },
   // open-cleanup：「管理」菜单的「清理审阅」进清理中心的图片标签（D-P3-02，原来是本页整页接管的清理审阅页）。
-  emits: ['open-settings', 'open-cleanup'],
+  emits: ['open-settings', 'open-cleanup', 'images-changed'],
   data() {
     return {
       viewerDirectoryError: '',
@@ -1081,6 +1081,10 @@ export default {
     },
     // 网格是否真的在视野里：切走标签页时不是。
     gridActive() { return this.pageActive; },
+    canRefreshExternalImages() {
+      return !this.batchBusy && !this.selectedImageIDs.length && !this.batchDeletePending && !this.deleteTarget && !this.folderDeleting
+        && !this.toolsImage && !this.comparisonImages && this.searchMode !== 'semantic';
+    },
     layout() {
       return buildPhotoLayout({
         items: this.images,
@@ -1265,7 +1269,7 @@ export default {
     },
     // 滚动容器（.main-view）是各页共用的：切走时别的页面会把 scrollTop 改掉，
     // 所以离开前记下位置，切回来再放回去，不用从头往下滑。
-    pageActive(active) {
+    async pageActive(active) {
       // 离开本页时查看器虽然还开着，但图已经不在眼前：取消未到点的查看计时，回来再重新计。
       this.scheduleViewRecord(active ? this.viewerImage?.id : null);
       if (!active) {
@@ -1274,8 +1278,16 @@ export default {
         this.inactiveScrollTop = this.scrollOwnerEl?.scrollTop || 0;
         return;
       }
-      this.$nextTick(() => this.restoreScrollPosition());
-      this.checkLibraryFreshness();
+      if (this._externalRefreshPending) {
+        this._externalRefreshPending = false;
+        if (this.canRefreshExternalImages) await this.reload();
+        else this.libraryChanged = true;
+      } else {
+        this.checkLibraryFreshness();
+      }
+      this.$nextTick(() => {
+        if (this.pageActive) this.restoreScrollPosition();
+      });
     }
   },
   mounted() {
@@ -1379,6 +1391,7 @@ export default {
     async deleteFolder(folder) {
       if (!folder?.directory || this.folderDeleting) return;
       const deleteFile = Boolean(this.settings?.delete_original_file);
+      this.folderDeleting = true;
       // 按文件夹整批处理、事先没有逐张看过，所以先确认（D-UD-07 第 2 级：写清数量与影响）。
       const confirmed = await confirmAction(deleteFile
         ? {
@@ -1397,8 +1410,10 @@ export default {
           level: 'confirm',
           danger: true
         });
-      if (!confirmed) return;
-      this.folderDeleting = true;
+      if (!confirmed) {
+        this.folderDeleting = false;
+        return;
+      }
       this.error = '';
       try {
         const banner = this.$refs.trashUndo;
@@ -1415,6 +1430,7 @@ export default {
         this.folderGroups = [];
         this.folderLoadedOnce = false;
         if (this.activeFolder?.directory === folder.directory) this.activeFolder = null;
+        if (outcome.removedIDs.length) this.$emit('images-changed');
         await this.reload();
         refreshPhotoCleanupStatus();
       } catch (err) {
@@ -1996,7 +2012,9 @@ export default {
       this.scanning = true;
       this.error = '';
       try {
-        await SyncImageDirectories();
+        const result = await SyncImageDirectories();
+        const changed = Number(result?.added || 0) + Number(result?.removed || 0) + Number(result?.restored || 0) + Number(result?.relocated || 0);
+        if (changed > 0) this.$emit('images-changed');
         await this.loadImageDirectories();
         await this.reload();
       } catch (err) {
@@ -2173,6 +2191,22 @@ export default {
       this.libraryChanged = true;
       this.loadImageTags();
     },
+    async handleExternalImagesChanged() {
+      this.loadImageTags();
+      this.folderLoadedOnce = false;
+      if (!this.canRefreshExternalImages) {
+        this.libraryChanged = true;
+        return;
+      }
+      if (!this.pageActive) {
+        this._externalRefreshPending = true;
+        return;
+      }
+      this.inactiveScrollTop = this.scrollOwnerEl?.scrollTop || 0;
+      await this.reload();
+      await this.$nextTick();
+      if (this.pageActive) this.restoreScrollPosition();
+    },
     requestBatchDelete() {
       if (!this.selectedImageIDs.length || this.batchBusy) return;
       if (!this.settings.confirm_before_delete) {
@@ -2211,6 +2245,7 @@ export default {
         if (this.folderModeActive && this.activeFolder) {
           this.activeFolder = { ...this.activeFolder, count: Math.max(0, Number(this.activeFolder.count || 0) - removed.size) };
         }
+        if (removed.size) this.$emit('images-changed');
         refreshPhotoCleanupStatus();
       } catch (err) {
         this.error = `批量删除失败：${err}`;
@@ -2725,6 +2760,7 @@ export default {
           this.folderLoadedOnce = false;
         }
         // 后端已把清理分析标记为过期，空闲时不轮询，得主动同步一次。
+        this.$emit('images-changed');
         refreshPhotoCleanupStatus();
         return true;
       } catch (err) {
@@ -2756,6 +2792,7 @@ export default {
       // 文件夹分组与当前文件夹的计数由 reload 重拉。
       this.folderGroups = [];
       this.folderLoadedOnce = false;
+      this.$emit('images-changed');
       await this.reload();
       refreshPhotoCleanupStatus();
     }

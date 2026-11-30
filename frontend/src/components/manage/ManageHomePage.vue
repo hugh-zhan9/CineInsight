@@ -108,7 +108,11 @@ export default {
   components: { PageHeader, StatTile },
   mixins: [runtimeEventsMixin],
   // pageActive：宿主把页面切回来时为 true，这里静默重取一遍（离开期间计数可能变了）。
-  props: { pageActive: { type: Boolean, default: true } },
+  props: {
+    pageActive: { type: Boolean, default: true },
+    videosVersion: { type: Number, default: 0 },
+    imagesVersion: { type: Number, default: 0 }
+  },
   emits: ['navigate', 'run-command', 'open-pending-work', 'open-task-center'],
   data() {
     return {
@@ -147,7 +151,9 @@ export default {
     }
   },
   watch: {
-    pageActive(active) { if (active) this.load(); }
+    pageActive(active) { if (active) this.load(); },
+    videosVersion() { if (this.pageActive) this.load(); },
+    imagesVersion() { if (this.pageActive) this.load(); }
   },
   mounted() {
     this.registerRuntimeEvent('background-tasks', running => { this.tasks = { loading: false, ready: true, error: '', running: running || [] }; });

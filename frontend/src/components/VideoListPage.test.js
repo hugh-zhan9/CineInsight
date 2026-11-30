@@ -1595,6 +1595,7 @@ describe('P-030 删除与回收站接线', () => {
     expect(banner.showDeleteNotice).toHaveBeenCalledTimes(1);
     expect(wrapper.vm.videos.map(video => video.id)).toEqual([3]);
     expect(wrapper.vm.selectedVideoIds).toEqual([3]);
+    expect(wrapper.emitted('videos-changed')).toEqual([[{ removedIDs: [1, 2] }]]);
     expect(reload).toHaveBeenCalledTimes(1);
     expect(wrapper.vm.deletingIds).toEqual([]);
     wrapper.unmount();
@@ -1637,6 +1638,7 @@ describe('P-030 删除与回收站接线', () => {
 
     await wrapper.vm.afterTrashRestore([2, 3], false);
     expect(wrapper.emitted('trash-restored')).toEqual([[{ videoIDs: [2, 3], fromTrashDialog: false }]]);
+    expect(wrapper.emitted('videos-changed')).toEqual([[{ removedIDs: [] }]]);
     expect(reload).toHaveBeenCalledTimes(1);
 
     await wrapper.vm.afterTrashRestore([], true);

@@ -466,6 +466,8 @@ export default {
     kind: { type: String, required: true, validator: kind => kind === 'person' || kind === 'collection' },
     // 宿主切回本页时为 true：作品集的进度可能在别处看过片后变了，回来时重取（保留现有内容，不闪骨架）。
     pageActive: { type: Boolean, default: true },
+    videosVersion: { type: Number, default: 0 },
+    imagesVersion: { type: Number, default: 0 },
     // 命令面板、首页、整页详情、回顾指定要打开的对象：{ id, name }，置一次即消费。
     focusEntity: { type: Object, default: null },
     // 带关键词进来（命令面板「查看全部」）：{ keyword, token }。每次交接是新的对象（token 递增），回到列表并按它搜索。
@@ -498,6 +500,7 @@ export default {
   },
   computed: {
     isPeople() { return this.kind === 'person'; },
+    libraryVersions() { return [this.videosVersion, this.isPeople ? this.imagesVersion : 0]; },
     noun() { return NOUNS[this.kind]; },
     gridClass() { return this.isPeople ? 'entity-browse__people' : 'entity-browse__collections'; },
     listSubtitle() {
@@ -565,6 +568,12 @@ export default {
     },
     focusEntity(focus) { this.applyFocus(focus); },
     keywordRequest(request) { if (request) this.applyKeywordRequest(request); },
+    libraryVersions() {
+      this._libraryStale = true;
+      this.$nextTick(() => {
+        if (this.pageActive && this._libraryStale) this.refreshForLibraryChange();
+      });
+    },
     pageActive(active) { if (active) this.refreshOnReturn(); }
   },
   created() {
@@ -763,9 +772,19 @@ export default {
     },
     // 回到本页：作品集的进度可能变了（在整页详情里看过、标了已看）。对象页重取作品集与进度，列表重取已加载卡片的进度。
     refreshOnReturn() {
+      if (this._libraryStale) return this.refreshForLibraryChange();
       if (this.isPeople) return;
       if (this.selected) this.loadCollection();
       else this.loadCardProgress(this.list.items.map(item => this.itemID(item)));
+    },
+    refreshForLibraryChange() {
+      this._libraryStale = false;
+      if (!this.selected) return this.reloadList();
+      const token = ++this.entityToken;
+      if (!this.isPeople) return this.loadCollection();
+      this.loadPersonHero(token);
+      this.loadWorks(token, { reset: true });
+      this.loadImages(token, { reset: true });
     },
     openVideo(id) {
       const videoID = Number(id || 0);
@@ -800,8 +819,7 @@ export default {
       }
     },
     async loadWorks(token, { reset }) {
-      if (token !== this.entityToken || !this.selected || this.works.loading) return;
-      if (!reset && !this.works.cursor) return;
+      if (token !== this.entityToken || !this.selected || (!reset && (this.works.loading || !this.works.cursor))) return;
       const id = this.selected.id;
       const request = { filter: { person_ids: [id], collapse_versions: true, sort_mode: 'year_desc' }, limit: PERSON_WORKS_PAGE_SIZE };
       if (!reset) request.cursor = this.works.cursor;
@@ -824,8 +842,7 @@ export default {
       }
     },
     async loadImages(token, { reset }) {
-      if (token !== this.entityToken || !this.selected || this.images.loading) return;
-      if (!reset && !this.images.cursor) return;
+      if (token !== this.entityToken || !this.selected || (!reset && (this.images.loading || !this.images.cursor))) return;
       const id = this.selected.id;
       this.images = { ...this.images, loading: true, error: '' };
       try {

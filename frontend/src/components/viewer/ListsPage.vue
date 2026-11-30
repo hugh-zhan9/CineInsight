@@ -10,13 +10,13 @@
          榜单一挂载就会报一次 OpenMovieChartYear（可能起后台抓取），不在这个标签上时不该有那个副作用；
          观影记录每次进来重读本地标记表，不用自己做失效。 -->
     <div v-if="pageActive && activeTab.key === 'watchlist'" id="lists-panel-watchlist" class="lists-page__panel" role="tabpanel" aria-labelledby="lists-tab-watchlist">
-      <WatchlistPage embedded @find-resources="$emit('find-resources', $event)" @open-video-id="$emit('open-video-id', $event)" />
+      <WatchlistPage ref="watchlist" embedded @find-resources="$emit('find-resources', $event)" @open-video-id="$emit('open-video-id', $event)" />
     </div>
     <div v-if="pageActive && activeTab.key === 'movie-chart'" id="lists-panel-movie-chart" class="lists-page__panel" role="tabpanel" aria-labelledby="lists-tab-movie-chart">
       <MovieChartPage embedded />
     </div>
     <div v-if="pageActive && activeTab.key === 'watched-movies'" id="lists-panel-watched-movies" class="lists-page__panel" role="tabpanel" aria-labelledby="lists-tab-watched-movies">
-      <WatchedMoviesPage embedded @navigate="$emit('navigate', $event)" @open-video="$emit('open-video', $event)" />
+      <WatchedMoviesPage ref="watchedMovies" embedded @navigate="$emit('navigate', $event)" @open-video="$emit('open-video', $event)" />
     </div>
     <div v-if="resourcesMounted" v-show="activeTab.key === 'resources'" id="lists-panel-resources" class="lists-page__panel" role="tabpanel" aria-labelledby="lists-tab-resources">
       <BTDownloadsPanel :key="resourceRequestToken" :api="btAPI" :episode-api="episodeAPI" :active="resourcesVisible" :initial-query="resourceQuery" @settings="$emit('settings', 'bt')" @play="$emit('open-video-id', $event)" />
@@ -24,6 +24,7 @@
     <!-- 观看笔记首次进入才挂载，之后只隐藏：去原片核对再回来，编辑中的日记、年份与翻页都还在。 -->
     <div v-if="notesMounted" v-show="activeTab.key === 'viewing-notes'" id="lists-panel-viewing-notes" class="lists-page__panel" role="tabpanel" aria-labelledby="lists-tab-viewing-notes">
       <ViewingNotesPage :chapter-request="chapterRequest" @open-chapter="$emit('open-chapter',$event)" @subtitle-tools="$emit('subtitle-tools',$event)" @settings="$emit('settings','ai-tags')"
+        ref="viewingNotes"
         embedded
         :page-active="pageActive && activeTab.key === 'viewing-notes'"
         @open-bookmark="$emit('open-bookmark', $event)"
@@ -66,7 +67,8 @@ export default {
     resourceQuery: { type: String, default: '' },
     resourceRequestToken: { type: Number, default: 0 },
     tab: { type: String, default: DEFAULT_LIST_TAB },
-    pageActive: { type: Boolean, default: true }
+    pageActive: { type: Boolean, default: true },
+    videosVersion: { type: Number, default: 0 }
   },
   emits: ['open-chapter','subtitle-tools','settings', 'find-resources', 'update:tab', 'navigate', 'open-video', 'open-video-id', 'open-bookmark'],
   data() {
@@ -87,6 +89,17 @@ export default {
     }
   },
   watch: {
+    videosVersion() {
+      if (!this.pageActive) return;
+      if (this.activeTab.key === 'viewing-notes') {
+        this.$refs.viewingNotes?.load?.();
+        this.$refs.viewingNotes?.loadReview?.();
+      } else if (this.activeTab.key === 'watchlist') {
+        this.$refs.watchlist?.load?.();
+      } else if (this.activeTab.key === 'watched-movies') {
+        this.$refs.watchedMovies?.load?.();
+      }
+    },
     resourcesVisible: { immediate: true, handler(visible) { if (visible) this.resourcesMounted = true; } },
     notesVisible: {
       immediate: true,

@@ -135,6 +135,46 @@ describe('VideoBrowsePage pure helpers', () => {
 });
 
 describe('VideoBrowsePage list', () => {
+  it.each([true, false])('refreshes the current browse in place on a video version change (active: %s)', async active => {
+    const wrapper = await mountPage({ navigationRequest: { watch: 'favorites' } });
+    if (!active) await wrapper.setProps({ pageActive: false });
+    let finish;
+    api.SearchLibraryVideoPage.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    api.CountLibraryVideos.mockResolvedValue(1);
+
+    await wrapper.setProps({ videosVersion: 1 });
+    await flushPromises();
+    if (!active) {
+      expect(api.SearchLibraryVideoPage).toHaveBeenCalledTimes(1);
+      await wrapper.setProps({ pageActive: true });
+      await flushPromises();
+    }
+    expect(api.SearchLibraryVideoPage).toHaveBeenCalledTimes(2);
+    expect(lastRequest()).toEqual({ filter: { ...DEFAULT_FILTER, smart_view: 'favorites' }, limit: 60 });
+    expect(wrapper.findAll('[data-test="browse-card"]')).toHaveLength(2);
+    expect(wrapper.find('[data-test="browse-loading"]').exists()).toBe(false);
+    finish(page([video(3)]));
+    await flushPromises();
+    expect(wrapper.get('[data-test="browse-card"]').text()).toContain('影片3');
+    expect(wrapper.find('.ui-page-header__subtitle').text()).toBe('筛选出 1 部');
+    expect(api.ListCollectionProgress).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not let a superseded video refresh replace the newest list', async () => {
+    const wrapper = await mountPage();
+    let finish;
+    api.SearchLibraryVideoPage.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    await wrapper.setProps({ videosVersion: 1 });
+    await flushPromises();
+
+    api.SearchLibraryVideoPage.mockResolvedValue(page([video(3)]));
+    await wrapper.setProps({ videosVersion: 2 });
+    await flushPromises();
+    finish(page([video(4)]));
+    await flushPromises();
+    expect(wrapper.get('[data-test="browse-card"]').text()).toContain('影片3');
+  });
+
   it('loads the first batch of 60 with the default filter, the card count and the continue strip', async () => {
     api.SearchLibraryVideoPage.mockResolvedValue(page(
       [video(1, { watch_position_seconds: 300 }), video(2, { is_watched: true }), video(3, { year: 0, display_title: '' })],
@@ -980,6 +1020,36 @@ describe('VideoBrowsePage poster wall windowing', () => {
     await flushPromises();
     expect(host.scrollTop).toBe(WALL_TOP + 49 * PITCH + 100);
     expect(wrapper.get('[data-index="299"] [data-test="browse-card-mark"]').text()).toBe('看过');
+  });
+
+  it('removes matching IDs once, updates the count, and keeps the wall anchor', async () => {
+    const { wrapper, host, scroll } = await mountWall(600);
+    await scroll(WALL_TOP + 50 * PITCH + 100);
+
+    wrapper.vm.removeVideosByIDs([11, '11', 9999]);
+    await flushPromises();
+    expect(wrapper.find('.ui-page-header__subtitle').text()).toBe('共 1,233 部');
+    expect(host.scrollTop).toBe(WALL_TOP + 49 * PITCH + 100);
+    expect(wrapper.get('[data-index="299"]').text()).toContain('影片301');
+  });
+
+  it('refreshes beyond the first 200 items without moving the viewport off its anchor', async () => {
+    const { wrapper, host, scroll } = await mountWall(420);
+    await scroll(WALL_TOP + 50 * PITCH + 100);
+    const updated = many(420).filter(item => item.id !== 11);
+    const first = { id: 201 }, second = { id: 401 };
+    api.SearchLibraryVideoPage
+      .mockResolvedValueOnce(page(updated.slice(0, 200), first))
+      .mockResolvedValueOnce(page(updated.slice(200, 400), second))
+      .mockResolvedValueOnce(page(updated.slice(400)));
+
+    await wrapper.setProps({ videosVersion: 1 });
+    await flushPromises();
+    expect(api.SearchLibraryVideoPage.mock.calls.slice(1).map(([{ limit, cursor }]) => [limit, cursor])).toEqual([
+      [200, undefined], [200, first], [20, second]
+    ]);
+    expect(host.scrollTop).toBe(WALL_TOP + 49 * PITCH + 100);
+    expect(wrapper.get('[data-index="299"]').text()).toContain('影片301');
   });
 
   it('restores the position when coming back from the full-page detail, re-anchoring if the width changed meanwhile', async () => {

@@ -28,7 +28,7 @@ import { translateBackendError } from '../../utils/feedback.js';
 export default {
   name: 'DiscoverPage', components: { PageHeader, RecapMediaCard },
   inject: { discoverySession: { default: createDiscoverySession } },
-  props: { pageActive: { type: Boolean, default: true }, initialRequest: { type: Object, default: null }, videoCount: { type: Number, default: DEFAULT_DISCOVER_VIDEO_COUNT } },
+  props: { pageActive: { type: Boolean, default: true }, videosVersion: { type: Number, default: 0 }, initialRequest: { type: Object, default: null }, videoCount: { type: Number, default: DEFAULT_DISCOVER_VIDEO_COUNT } },
   emits: ['open-video'],
   data: () => ({ items: [], filter: {}, watchState: 'any', minutes: 0, favoritesOnly: false, loading: false, error: '', notice: '', generation: 0 }),
   computed: {
@@ -43,9 +43,20 @@ export default {
       this.loading = false;
       if (this.pageActive) this.load();
     },
+    videosVersion() {
+      this._videosStale = true;
+      this.$nextTick(() => {
+        if (!this.pageActive || !this._videosStale) return;
+        this._videosStale = false;
+        this.load(false);
+      });
+    },
     pageActive(active) {
       if (!active) { this.generation++; this.loading = false; this._observer?.disconnect(); }
-      else if (!this.items.length) this.load();
+      else if (this._videosStale || !this.items.length) {
+        this._videosStale = false;
+        this.load(false);
+      }
       else this.observe();
     },
     items: { flush: 'post', handler() { this.observe(); } }

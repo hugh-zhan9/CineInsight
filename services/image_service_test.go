@@ -2,6 +2,7 @@ package services
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -10,6 +11,147 @@ import (
 	"video-master/internal/dbtest"
 	"video-master/models"
 )
+
+func TestSyncAffectedImageDirectories(t *testing.T) {
+	setupImageServiceTestDB(t)
+	service := NewImageService()
+	root := t.TempDir()
+	dir := imageTestMustAddDirectory(t, service, root)
+	dirs := []models.ImageDirectory{*dir}
+
+	changes := filepath.Join(root, "changes")
+	deletedPath := filepath.Join(changes, "deleted.jpg")
+	gone := filepath.Join(root, "gone")
+	gonePath := filepath.Join(gone, "gone.jpg")
+	source := filepath.Join(root, "source")
+	destination := filepath.Join(root, "renamed")
+	movedPath := filepath.Join(source, "move.jpg")
+	imageTestWriteFile(t, deletedPath, 10)
+	imageTestWriteFile(t, gonePath, 20)
+	imageTestWriteFile(t, movedPath, 30)
+	imageTestMustSync(t, service)
+	var moved, goneImage models.Image
+	for path, image := range map[string]*models.Image{movedPath: &moved, gonePath: &goneImage} {
+		if err := database.DB.Where("path = ?", path).First(image).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if err := os.Remove(deletedPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(gone); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(source, destination); err != nil {
+		t.Fatal(err)
+	}
+	imageTestWriteFile(t, filepath.Join(changes, "new.jpg"), 40)
+	imageTestWriteFile(t, filepath.Join(root, "untouched", "untracked.jpg"), 50)
+
+	result := service.SyncAffectedImageDirectories(dirs, []string{changes, gone, source, destination})
+	if len(result.Errors) != 0 || result.Added != 1 || result.Removed != 2 || result.Relocated != 1 || imageTestActiveCount(t) != 2 {
+		t.Fatalf("unexpected reconciliation result: %+v", result)
+	}
+	if err := database.DB.First(&moved, moved.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if moved.Path != filepath.Join(destination, "move.jpg") {
+		t.Fatalf("path changed without preserving the original record: %+v", moved)
+	}
+	for _, path := range []string{deletedPath, gonePath} {
+		var removed models.Image
+		if err := database.DB.Unscoped().Where("path = ?", path).First(&removed).Error; err != nil {
+			t.Fatal(err)
+		}
+		if !removed.DeletedAt.IsValid() || !removed.IsStale || removed.DeletedBy != "scanner" {
+			t.Fatalf("missing image not soft-deleted by scanner: %+v", removed)
+		}
+	}
+
+	imageTestWriteFile(t, gonePath, 20)
+	result = service.SyncAffectedImageDirectories(dirs, []string{gone})
+	if len(result.Errors) != 0 || result.Restored != 1 || result.Added != 0 {
+		t.Fatalf("unexpected restoration result: %+v", result)
+	}
+	if err := database.DB.First(&goneImage, goneImage.ID).Error; err != nil || goneImage.IsStale {
+		t.Fatalf("original image not restored: %+v, err=%v", goneImage, err)
+	}
+}
+
+func TestImageMarkRootOffline(t *testing.T) {
+	setupImageServiceTestDB(t)
+	service := NewImageService()
+	root := t.TempDir()
+	nested := filepath.Join(root, "nested")
+	imageTestMustAddDirectory(t, service, root)
+	imageTestMustAddDirectory(t, service, nested)
+	rootImage := filepath.Join(root, "root.jpg")
+	nestedImage := filepath.Join(nested, "nested.jpg")
+	imageTestWriteFile(t, rootImage, 10)
+	imageTestWriteFile(t, nestedImage, 20)
+	imageTestMustSync(t, service)
+
+	marked, err := service.MarkRootOffline(root + string(os.PathSeparator))
+	if err != nil || marked != 1 {
+		t.Fatalf("mark offline: marked=%d err=%v", marked, err)
+	}
+	for path, wantStale := range map[string]bool{rootImage: true, nestedImage: false} {
+		var image models.Image
+		if err := database.DB.Where("path = ?", path).First(&image).Error; err != nil || image.IsStale != wantStale {
+			t.Fatalf("offline mark path=%q stale=%v want=%v err=%v", path, image.IsStale, wantStale, err)
+		}
+	}
+	if again, err := service.MarkRootOffline(root); err != nil || again != 0 {
+		t.Fatalf("offline marking repeated: marked=%d err=%v", again, err)
+	}
+}
+
+func TestReconcileActiveImagePresence(t *testing.T) {
+	setupImageServiceTestDB(t)
+	service := NewImageService()
+	root := t.TempDir()
+	offline := filepath.Join(root, "offline")
+	imageTestMustAddDirectory(t, service, root)
+	imageTestMustAddDirectory(t, service, offline)
+	missing := filepath.Join(root, "missing.jpg")
+	returned := filepath.Join(root, "returned.jpg")
+	offlinePath := filepath.Join(offline, "offline.jpg")
+	imageTestWriteFile(t, missing, 10)
+	imageTestWriteFile(t, returned, 20)
+	imageTestWriteFile(t, offlinePath, 30)
+	imageTestMustSync(t, service)
+	if err := database.DB.Model(&models.Image{}).Where("path = ?", returned).Update("is_stale", true).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(missing); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(offline); err != nil {
+		t.Fatal(err)
+	}
+	imageTestWriteFile(t, filepath.Join(root, "untracked.jpg"), 40)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := service.ReconcileActiveImagePresence(ctx); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled patrol: %v", err)
+	}
+	result, err := service.ReconcileActiveImagePresence(context.Background())
+	if err != nil || len(result.Errors) != 0 || result.Removed != 1 || result.Restored != 1 || result.Added != 0 {
+		t.Fatalf("unexpected presence result: %+v, err=%v", result, err)
+	}
+	for path, wantRemoved := range map[string]bool{missing: true, returned: false, offlinePath: false} {
+		var image models.Image
+		if err := database.DB.Unscoped().Where("path = ?", path).First(&image).Error; err != nil ||
+			image.IsStale != wantRemoved || image.DeletedAt.IsValid() != wantRemoved {
+			t.Fatalf("unexpected presence state path=%q image=%+v err=%v", path, image, err)
+		}
+	}
+	if count := imageTestActiveCount(t); count != 2 {
+		t.Fatalf("patrol discovered an untracked image: active count=%d", count)
+	}
+}
 
 func setupImageServiceTestDB(t *testing.T) {
 	t.Helper()

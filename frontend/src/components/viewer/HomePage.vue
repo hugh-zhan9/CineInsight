@@ -297,7 +297,7 @@ export default {
   components: { CapabilitySetupPrompt, MediaRail, AppBanner, AppIcon, HeroHeader, RecapBackdrop, RecapCountUp, RecapIcon, RecapMediaCard, SkeletonBlock, StatTile, ViewAllDialog },
   // pageActive：宿主把首页切回来时为 true，这里重取会变的区块（继续观看、追到哪了、最近添加、想看已在库、本月回顾；期间可能看过片），
   // 取回之前保留现有内容。今晚看什么返回时轮换部分，播放后单项补位；推荐大图随明确批次变化更新。
-  props: { pageActive: { type: Boolean, default: true } },
+  props: { pageActive: { type: Boolean, default: true }, videosVersion: { type: Number, default: 0 } },
   // open-video(id)：进整页详情；open-person({ id, name })：进人物页；navigate(pageKey, params?)：回顾页、片库、设置，
   // 「查看全部」带 { watch } 去「视频」页。
   emits: ['open-video', 'navigate', 'open-person', 'open-setup'],
@@ -308,7 +308,7 @@ export default {
       continueBlock: { loading: true, loaded: false, error: '', items: [], more: false },
       progressBlock: { loading: true, loaded: false, error: '', items: [], more: false },
       watchlistBlock: { loading: true, loaded: false, error: '', items: [], more: false },
-      tonightBlock: { loading: true, loaded: false, error: '', items: [], first: null, notice: '' },
+      tonightBlock: { loading: true, loaded: false, error: '', items: [], first: null, notice: '', libraryChange: false },
       recentBlock: { loading: true, loaded: false, error: '', items: [], more: false },
       // 开着的「查看全部」弹窗：'' | 'progress' | 'watchlist'。
       viewAll: '',
@@ -325,8 +325,17 @@ export default {
     heroPick() {
       const lock = this.heroLock;
       if (!lock) return this.livePick;
-      const fresh = lock.from === 'continue' ? this.continueBlock.items.find(item => Number(item.id) === Number(lock.video.id)) : null;
-      return fresh ? { ...lock, video: fresh } : lock;
+      if (lock.from === 'continue') {
+        const { items, loaded, loading } = this.continueBlock;
+        const fresh = items.find(item => Number(item.id) === Number(lock.video.id));
+        if (fresh) return { ...lock, video: fresh };
+        if (loaded && !loading) return this.livePick;
+      } else if (lock.from === 'tonight') {
+        const { items, loaded, loading, libraryChange } = this.tonightBlock;
+        if (loaded && !loading && (libraryChange || !items.length) &&
+            !items.some(item => Number(item.video.id) === Number(lock.video.id))) return this.livePick;
+      }
+      return lock;
     },
     heroVideoID() { return this.heroPick.state === 'ready' ? Number(this.heroPick.video?.id || 0) : 0; },
     hero() {
@@ -389,11 +398,18 @@ export default {
     'tonightBlock.items': { flush: 'post', handler() { this.observeTonight(); } },
     livePick(pick) { if (!this.heroLock && pick.state === 'ready') this.heroLock = pick; },
     heroVideoID(id) { this.loadHeroArtwork(id); },
+    videosVersion() {
+      this._libraryStale = true;
+      this.$nextTick(() => {
+        if (this.pageActive && this._libraryStale) this.refreshFromLibraryChange();
+      });
+    },
     // 离开时记下视口顶部那一块（此刻首页还显示着），隐藏期间不跟滚动；回来时接着跟、重取会变的几块。
     pageActive(active) {
       if (!active) {
         this.captureViewAnchor();
         this.cancelDeferredHome();
+        if (this.tonightBlock.loading && this.tonightBlock.libraryChange) this._libraryStale = true;
         for (const name of ['continueBlock', 'tonightBlock', 'recentBlock', 'progressBlock', 'watchlistBlock', 'recapBlock']) {
           this._tokens[name] = (this._tokens[name] || 0) + 1;
         }
@@ -404,7 +420,8 @@ export default {
       this.attachScrollWatch();
       this.clearPendingTonight();
       this.observeTonight();
-      this.refresh();
+      if (this._libraryStale) this.refreshFromLibraryChange();
+      else this.refresh();
     },
     // 任一块的数据变了（重取开始、结果到了）或大图换了状态：DOM 更新完看视口顶部那一块挪没挪，挪了就放回原处。
     layoutState: {
@@ -448,6 +465,7 @@ export default {
     updateTonightHero() {
       const first = this.tonightBlock.items[0];
       if (!first || !this.heroLock || this.heroLock.from === 'continue') return;
+      if (this.tonightBlock.items.some(item => Number(item.video.id) === Number(this.heroLock.video.id))) return;
       const hero = this.$el?.querySelector('[data-test="home-hero"]');
       if (hero?.matches(':hover, :focus-within')) return;
       this.heroLock = { state: 'ready', from: 'tonight', video: first.video, reasons: first.reasons || [] };
@@ -465,6 +483,10 @@ export default {
     load() { return this.loadHomeBlocks(false); },
     // 回到首页保留锚点，重取动态区块并轮换少量推荐。
     refresh() { return this.loadHomeBlocks(true); },
+    refreshFromLibraryChange() {
+      this._libraryStale = false;
+      return this.loadHomeBlocks(false, true);
+    },
     cancelDeferredHome() {
       const waiting = this._deferredHome;
       if (!waiting) return;
@@ -472,10 +494,10 @@ export default {
       clearTimeout(waiting.timer);
       waiting.release();
     },
-    async loadHomeBlocks(refresh) {
+    async loadHomeBlocks(refresh, libraryChange = false) {
       if (!this.pageActive || this._disposed) return;
       this.cancelDeferredHome();
-      const primary = [this.loadContinue(), refresh ? this.rotateTonight() : this.loadTonight()];
+      const primary = [this.loadContinue(), refresh ? this.rotateTonight() : this.loadTonight({ libraryChange })];
       const waiting = {};
       const deadline = new Promise(resolve => {
         waiting.release = resolve;
@@ -519,13 +541,18 @@ export default {
       return this.runBlock('recapBlock', '本月回顾', async () => ({ result: await GetRecap(recapRequest('month', currentCursor())) }));
     },
     // 一块的取数：只接受这块最新一次请求的结果；失败只写这一块的错误，已有内容留着。
-    async runBlock(name, label, fetch) {
+    async runBlock(name, label, fetch, libraryChange = false) {
       const token = (this._tokens[name] = (this._tokens[name] || 0) + 1);
+      if (name === 'tonightBlock') this.tonightBlock.libraryChange = libraryChange;
       this[name] = { ...this[name], loading: true, error: '' };
       try {
         const patch = await fetch();
         if (token === this._tokens[name]) {
           this[name] = { ...this[name], ...patch, loading: false, loaded: true };
+          // heroPick falls back to livePick only when the held video is no longer valid.
+          if ((name === 'continueBlock' || name === 'tonightBlock') && this.heroLock && this.heroPick === this.livePick) {
+            this.heroLock = this.livePick.state === 'ready' ? this.livePick : null;
+          }
           return true;
         }
       } catch (err) {
@@ -580,7 +607,7 @@ export default {
     },
     // 默认条件（不限观看状态、不限收藏与时长、不带片库筛选）。换一批在原条件上排除当前这一批，
     // 抽不出新的就留着这一批并说明（与「今晚看什么」弹窗同一口径）。大图只认首次取到的第一条，换一批不换大图。
-    async loadTonight({ reroll = false } = {}) {
+    async loadTonight({ reroll = false, libraryChange = false } = {}) {
       const previous = this.tonightBlock.items;
       const token = (this._tokens.tonightBlock || 0) + 1;
       const applied = await this.runBlock('tonightBlock', '今晚看什么', async () => {
@@ -590,7 +617,7 @@ export default {
         if (!result) return {};
         if (!result.items.length && reroll) return { notice: '符合条件的内容都在这里了，暂时没有新的候选。' };
         return { items: result.items, first: result.items[0] || null, notice: result.newRound ? '开始新一轮发现' : '' };
-      });
+      }, libraryChange);
       if (applied) this.updateTonightHero();
     },
     async rotateTonight() {
