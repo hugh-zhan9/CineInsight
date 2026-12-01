@@ -10,6 +10,7 @@ import (
 func (s *NativePlaybackService) runSession(ctx context.Context, n *nativeSession) {
 	started := time.Now()
 	lastVerify := time.Time{}
+	var lastBufferedEndMS int64
 	sampledDecoded, sampledVisible := false, false
 	defer func() {
 		n.mu.Lock()
@@ -110,6 +111,15 @@ func (s *NativePlaybackService) runSession(ctx context.Context, n *nativeSession
 
 		n.state.PositionMS = int64(math.Round(math.Max(0, raw.Position) * 1000))
 		n.state.DurationMS = int64(math.Round(math.Max(0, raw.Duration) * 1000))
+		n.state.BufferedStartMS, n.state.BufferedEndMS = 0, 0
+		if finiteNative(raw.BufferedEnd) && raw.BufferedEnd > 0 {
+			n.state.BufferedEndMS = int64(math.Round(raw.BufferedEnd * 1000))
+			if finiteNative(raw.BufferedDuration) && raw.BufferedDuration > 0 {
+				n.state.BufferedStartMS = min(n.state.PositionMS, max(0, n.state.BufferedEndMS-int64(math.Round(raw.BufferedDuration*1000))))
+			}
+		}
+		n.state.Buffering = raw.Buffering
+		n.state.BufferingPercent = min(100, max(0, raw.BufferingPercent))
 		n.state.VideoWidth = raw.Width
 		n.state.VideoHeight = raw.Height
 		n.state.Muted = raw.Muted
@@ -158,11 +168,15 @@ func (s *NativePlaybackService) runSession(ctx context.Context, n *nativeSession
 		activate := n.initialized && n.seekTarget == nil && !n.desiredPaused && raw.Paused && !raw.Ended && n.viewport.Visible && n.viewport.Width > 0 && n.viewport.Height > 0
 		compare := n.state
 		compare.PositionMS = previous.PositionMS
+		compare.BufferedStartMS = previous.BufferedStartMS
+		compare.BufferedEndMS = previous.BufferedEndMS
 		compare.Seq = previous.Seq
-		emit := compare != previous || time.Since(n.lastEmit) >= 250*time.Millisecond
+		bufferedDelta := n.state.BufferedEndMS - lastBufferedEndMS
+		emit := compare != previous || bufferedDelta > 500 || bufferedDelta < -500 || time.Since(n.lastEmit) >= 250*time.Millisecond
 		if emit {
 			n.state.Seq++
 			n.lastEmit = time.Now()
+			lastBufferedEndMS = n.state.BufferedEndMS
 		}
 		state := n.state
 		n.mu.Unlock()

@@ -1,6 +1,7 @@
 package services
 
 import (
+	"bufio"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -622,6 +623,30 @@ func (s *ShortFeedHTTPServer) writeMediaError(w http.ResponseWriter, err error) 
 	writeShortFeedError(w, http.StatusInternalServerError, "media_unavailable", "媒体暂时无法读取")
 }
 
+type bufferedReadSeeker struct {
+	file   *os.File
+	reader *bufio.Reader
+}
+
+func newBufferedReadSeeker(file *os.File) *bufferedReadSeeker {
+	return &bufferedReadSeeker{file: file, reader: bufio.NewReaderSize(file, 256<<10)}
+}
+
+func (r *bufferedReadSeeker) Read(p []byte) (int, error) {
+	return r.reader.Read(p)
+}
+
+func (r *bufferedReadSeeker) Seek(offset int64, whence int) (int64, error) {
+	if whence == io.SeekCurrent {
+		offset -= int64(r.reader.Buffered())
+	}
+	pos, err := r.file.Seek(offset, whence)
+	if err == nil {
+		r.reader.Reset(r.file)
+	}
+	return pos, err
+}
+
 // serveMediaFile 统一用 ServeContent 下发，Range/If-Range/Last-Modified 免费获得。
 func (s *ShortFeedHTTPServer) serveMediaFile(w http.ResponseWriter, r *http.Request, media *ShortFeedMedia) {
 	file, err := os.Open(media.Path)
@@ -639,7 +664,11 @@ func (s *ShortFeedHTTPServer) serveMediaFile(w http.ResponseWriter, r *http.Requ
 		w.Header().Set("Content-Type", media.MIME)
 	}
 	w.Header().Set("Cache-Control", "private, max-age=300")
-	http.ServeContent(w, r, media.DisplayName, media.ModTime, file)
+	var content io.ReadSeeker = file
+	if r.Method == http.MethodGet && strings.HasPrefix(media.MIME, "video/") {
+		content = newBufferedReadSeeker(file)
+	}
+	http.ServeContent(w, r, media.DisplayName, media.ModTime, content)
 }
 
 // parseShortFeedItemAction 解析 /short-api/items/{kind}/{id}/{action}。

@@ -838,6 +838,7 @@ import ImageViewport from './ImageViewport.vue';
 import ImageCompareDialog from './ImageCompareDialog.vue';
 import ImageToolsDialog from './ImageToolsDialog.vue';
 import { formatBytes } from '../utils/mediaDetails.js';
+import { createImagePreloadCache } from '../utils/imagePreloadCache.js';
 import { logFrontend } from '../utils/frontendLog.js';
 import { photoCleanupStore, startPhotoCleanupPolling, stopPhotoCleanupPolling, refreshPhotoCleanupStatus } from '../utils/photoCleanupStore.js';
 import { registerCommands, unregisterCommands } from '../utils/commandRegistry.js';
@@ -1247,6 +1248,9 @@ export default {
       this.viewerImageLoaded = false;
       this.viewerDirectoryError = '';
       this.scheduleViewRecord(id);
+      if (!id) { this._viewerPreloadCache?.clear(); return; }
+      const urls = [-2, -1, 1, 2].map(offset => this.images[this.viewerIndex + offset]).filter(Boolean).map(image => `/preview/image/${image.id}`);
+      (this._viewerPreloadCache ||= createImagePreloadCache(8)).preload(urls);
     },
     'filters.keyword'() {
       if (this.focusedImage && this.filters.keyword !== this.focusedImage.name) this.focusedImage = null;
@@ -1321,6 +1325,7 @@ export default {
     });
   },
   beforeUnmount() {
+    this._viewerPreloadCache?.clear();
     clearTimeout(this._viewRecordTimer);
     unregisterCommands('photo-library');
     clearTimeout(this._keywordTimer);

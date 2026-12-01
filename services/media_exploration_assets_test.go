@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 	"video-master/database"
 	"video-master/models"
 )
@@ -50,7 +51,9 @@ func TestMediaExplorationAssetPinsSourceAndRechecksVisibility(t *testing.T) {
 	if err := os.WriteFile(path, []byte("new fixture"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	asset.Reader.Seek(0, io.SeekStart)
+	if _, err := asset.Reader.Seek(0, io.SeekStart); !errors.Is(err, ErrBookmarkSourceChanged) {
+		t.Fatal("seek accepted replaced source", err)
+	}
 	if _, err := asset.Reader.Read(make([]byte, 4)); !errors.Is(err, ErrBookmarkSourceChanged) {
 		t.Fatal("body kept reading after replacement", err)
 	}
@@ -90,6 +93,9 @@ func TestMediaExplorationAssetRejectsForgedSceneAndCancelledRead(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer asset.Close()
+	if _, err := asset.Reader.Read(make([]byte, 10)); err != nil {
+		t.Fatal(err)
+	}
 	cancel()
 	if _, err := asset.Reader.Read(make([]byte, 10)); !errors.Is(err, context.Canceled) {
 		t.Fatal("late image read after cancellation", err)
@@ -128,10 +134,61 @@ func TestMediaExplorationAssetOriginalPhotoRetainsExactBytesAndSourceGuard(t *te
 	if err := os.WriteFile(path, expected, 0600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := asset.Reader.Seek(0, io.SeekStart); err != nil {
-		t.Fatal(err)
+	if _, err := asset.Reader.Seek(0, io.SeekStart); !errors.Is(err, ErrBookmarkSourceChanged) {
+		t.Fatalf("seek accepted replaced source: %v", err)
 	}
 	if _, err := asset.Reader.Read(make([]byte, 4)); !errors.Is(err, ErrBookmarkSourceChanged) {
 		t.Fatalf("source replacement was not rejected: %v", err)
+	}
+}
+
+func TestMediaExplorationReaderChecksFirstReadAndReadThresholds(t *testing.T) {
+	for _, trigger := range []string{"first read", "256 KiB", "200 ms"} {
+		t.Run(trigger, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "source")
+			if err := os.WriteFile(path, make([]byte, 512<<10), 0600); err != nil {
+				t.Fatal(err)
+			}
+			file, err := os.Open(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer file.Close()
+			info, err := file.Stat()
+			if err != nil {
+				t.Fatal(err)
+			}
+			r := &explorationAssetReader{reader: file, ctx: context.Background(), source: file, sourcePath: path, sourceInfo: info}
+			if _, err := r.Seek(0, io.SeekStart); err != nil {
+				t.Fatal(err)
+			}
+			p := make([]byte, 32<<10)
+			if trigger != "first read" {
+				if _, err := io.ReadFull(r, p); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := os.Rename(path, path+".old"); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, []byte("replacement"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			switch trigger {
+			case "256 KiB":
+				// Isolate the byte threshold from elapsed wall time.
+				r.lastCheck = time.Now().Add(time.Hour)
+				for i := 0; i < 7; i++ {
+					if _, err := io.ReadFull(r, p); err != nil {
+						t.Fatalf("read %d checked before byte threshold: %v", i, err)
+					}
+				}
+			case "200 ms":
+				r.lastCheck = time.Now().Add(-200 * time.Millisecond)
+			}
+			if _, err := r.Read(p); !errors.Is(err, ErrBookmarkSourceChanged) {
+				t.Fatalf("read accepted replaced source: %v", err)
+			}
+		})
 	}
 }

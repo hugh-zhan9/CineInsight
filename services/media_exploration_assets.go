@@ -223,7 +223,7 @@ func (s *MediaExplorationService) resolveAssetUnderAdmission(ctx context.Context
 	guardDelivery := delivery
 	if asset == "image" && delivery == source {
 		// Ordinary originals reuse the same descriptor. The source guard
-		// still checks both the path and descriptor on every read; do not
+		// still checks both the path and descriptor; do not
 		// stat that same descriptor a second time as a delivery artifact.
 		guardDelivery = nil
 	}
@@ -243,13 +243,16 @@ func (s *MediaExplorationService) resolveAssetUnderAdmission(ctx context.Context
 }
 
 type explorationAssetReader struct {
-	reader       io.ReadSeeker
-	ctx          context.Context
-	source       *os.File
-	sourcePath   string
-	sourceInfo   os.FileInfo
-	delivery     *os.File
-	deliveryInfo os.FileInfo
+	reader          io.ReadSeeker
+	ctx             context.Context
+	source          *os.File
+	sourcePath      string
+	sourceInfo      os.FileInfo
+	delivery        *os.File
+	deliveryInfo    os.FileInfo
+	checkedOnce     bool
+	lastCheck       time.Time
+	bytesSinceCheck int64
 }
 
 func (r *explorationAssetReader) check() error {
@@ -278,16 +281,27 @@ func (r *explorationAssetReader) check() error {
 			return ErrBookmarkSourceChanged
 		}
 	}
+	r.lastCheck = time.Now()
+	r.bytesSinceCheck = 0
 	return nil
 }
 func (r *explorationAssetReader) Read(p []byte) (int, error) {
-	if err := r.check(); err != nil {
+	if err := r.ctx.Err(); err != nil {
 		return 0, err
 	}
-	return r.reader.Read(p)
+	if !r.checkedOnce || r.bytesSinceCheck >= 256<<10 || time.Since(r.lastCheck) >= 200*time.Millisecond {
+		if err := r.check(); err != nil {
+			return 0, err
+		}
+		r.checkedOnce = true
+	}
+	n, err := r.reader.Read(p)
+	r.bytesSinceCheck += int64(n)
+	return n, err
 }
 func (r *explorationAssetReader) Seek(offset int64, whence int) (int64, error) {
-	if err := r.ctx.Err(); err != nil {
+	if err := r.check(); err != nil {
+		r.checkedOnce = false
 		return 0, err
 	}
 	return r.reader.Seek(offset, whence)

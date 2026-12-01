@@ -38,7 +38,7 @@
       <p v-if="remainingFailed" class="explore-status">剩余内容暂时无法预览，可重试当前内容或重新洗牌。</p>
     </template>
 
-    <PhotoLightbox v-if="pageActive && preview?.entry.kind === 'image'" :image="preview.image" :asset-url="photoAssetURL" :thumbnail-asset-url="preview.card.thumbnail_url || ''" progressive :allow-remove="false" mixed-media :has-prev="previewIndex > 0" :has-next="previewIndex < snapshot.entries.length - 1" @close="closePreview" @prev="stepPreview(-1)" @next="stepPreview(1)" @patch="patchImage" @open-person="openPerson" @open-in-manage="openImageManage" @open-cleanup="closePreview(); $emit('open-cleanup')" />
+    <PhotoLightbox v-if="pageActive && preview?.entry.kind === 'image'" :image="preview.image" :asset-url="photoAssetURL" :thumbnail-asset-url="preview.card.thumbnail_url || ''" :neighbors="photoNeighbors" :preload-url-builder="photoPreloadURL" progressive :allow-remove="false" mixed-media :has-prev="previewIndex > 0" :has-next="previewIndex < snapshot.entries.length - 1" @close="closePreview" @prev="stepPreview(-1)" @next="stepPreview(1)" @patch="patchImage" @open-person="openPerson" @open-in-manage="openImageManage" @open-cleanup="closePreview(); $emit('open-cleanup')" />
     <Teleport v-if="pageActive && preview?.entry.kind === 'video'" to="body">
       <DialogShell :title="preview.card.title || '视频预览'" size="xl" data-test="explore-preview" @close="closePreview">
         <AppBanner v-if="previewError" tone="danger" :title="previewError" />
@@ -68,6 +68,7 @@ import DialogShell from '../ui/DialogShell.vue';
 import MediaWall from '../explore/MediaWall.vue';
 import RandomGallery from '../explore/RandomGallery.vue';
 import PhotoLightbox from './PhotoPreview.vue';
+import { photoOriginalURL } from './PhotoLightbox.vue';
 import InlineVideoPlayer from '../player/InlineVideoPlayer.vue';
 import { createExplorationController, createExplorationImageLoader, explorationAssetURL, explorationContext, mediaExplorationAPI } from '../../utils/mediaExploration.js';
 import { createMediaExposureTracker } from '../../utils/mediaExposure.js';
@@ -86,6 +87,9 @@ export default {
     previewIndex() { return this.snapshot?.entries.findIndex(e => e.entry_id === this.preview?.entry.entry_id) ?? -1; },
     previewRange() { const row = this.snapshot?.entries.find(e => e.entry_id === this.preview?.entry.entry_id); const point = row?.samples?.at(-1); if (!point || point.source_version !== this.previewSession?.source_version) return null; return { videoID: row.media_id, startMS: point.start_ms, endMS: point.end_ms, sourceToken: point.source_version, requestID: `${row.entry_id}:${point.start_ms}:${point.source_version}` }; },
     photoAssetURL() { return this.preview ? explorationAssetURL(`/preview/image/${this.preview.entry.media_id}`, this.snapshot, this.preview.entry.entry_id) : ''; },
+    photoNeighbors() {
+      return this.snapshot.entries.filter(entry => entry.kind === 'image').map(entry => ({ id: entry.media_id, entryID: entry.entry_id }));
+    },
     previewFrameURL() { if (!this.preview) return ''; if (!this.previewRange) return this.preview.card.thumbnail_url ? `${this.preview.card.thumbnail_url}&edge=256` : ''; return explorationAssetURL(`/preview/frame/${this.preview.entry.media_id}?ms=${this.previewRange.startMS}&w=960`, this.snapshot, this.preview.entry.entry_id, this.previewRange.sourceToken); },
     failedCount() { return Object.values(this.failedCards).filter(Boolean).length; },
     remainingFailed() { const unseen = (this.snapshot?.entries || []).filter(e => !e.presented); return this.snapshot?.remaining_count > 0 && this.snapshot.remaining_count <= unseen.length && unseen.length > 0 && unseen.every(e => this.cards[e.entry_id]?.unavailable_reason || this.failedCards[e.entry_id]); }
@@ -119,6 +123,10 @@ export default {
   },
   beforeUnmount() { this._disposed = true; clearTimeout(this._refillTimer); this.suspend(); clearInterval(this._saveTimer); window.removeEventListener(MODAL_OPEN_EVENT, this._modalOpen); window.removeEventListener('focus', this._focus); window.removeEventListener('blur', this._focus); document.removeEventListener('visibilitychange', this._focus); for (const off of this._offEvents || []) off(); },
   methods: {
+    photoPreloadURL(item) {
+      const url = photoOriginalURL(item.id);
+      return item.entryID ? explorationAssetURL(url, this.snapshot, item.entryID) : url;
+    },
     markLibraryChanged() { this.libraryChanged = true; this._libraryRevision++; this.scheduleRefill(); },
     scheduleRefill() {
       clearTimeout(this._refillTimer);

@@ -158,7 +158,9 @@ int cine_native_create(const char *library,CineNativePlayer **out,char *error,in
  if (loadLibrary(library,error,size)<0) return -1;
  CineNativePlayer *player=calloc(1,sizeof(*player)); player->core=p_mpv_create();
  if(!player->core){free(player);snprintf(error,size,"mpv_create failed");return -1;}
- const char *options[][2]={{"vo","libmpv"},{"config","no"},{"load-scripts","no"},{"input-default-bindings","no"},{"osc","no"},{"ytdl","no"},{"sub-auto","no"},{"sid","no"},{"audio-file-auto","no"},{"idle","yes"},{"keep-open","yes"},{"pause","yes"},{"mute","yes"},{"hwdec","auto-safe"},{"hr-seek-framedrop","no"},{"demuxer","lavf"},{"vd-lavc-threads","2"},{"ad-lavc-threads","2"},{"access-references","no"}};
+ const char *options[][2]={{"vo","libmpv"},{"config","no"},{"load-scripts","no"},{"input-default-bindings","no"},{"osc","no"},{"ytdl","no"},{"sub-auto","no"},{"sid","no"},{"audio-file-auto","no"},{"idle","yes"},{"keep-open","yes"},{"pause","yes"},{"mute","yes"},{"hwdec","auto-safe"},{"hr-seek-framedrop","no"},{"demuxer","lavf"},{"vd-lavc-threads","2"},{"ad-lavc-threads","2"},{"access-references","no"},
+  {"cache","yes"},{"cache-secs","30"},{"demuxer-max-bytes","134217728"},{"demuxer-max-back-bytes","33554432"},
+  {"demuxer-readahead-secs","30"},{"cache-pause","yes"},{"cache-pause-wait","1"},{"cache-pause-initial","no"}};
  for (int i=0;i<sizeof(options)/sizeof(options[0]);i++) { int code=p_mpv_set_option_string(player->core,options[i][0],options[i][1]); if(code<0){snprintf(error,size,"Native option %s: %s",options[i][0],p_mpv_error_string(code));cine_native_destroy(player);return code;} }
  char *keys[]={"protocol_whitelist","format_whitelist"};
  mpv_node values[2]={{.format=MPV_FORMAT_STRING,.u.string="file"},{.format=MPV_FORMAT_STRING,.u.string="avi,rm,matroska,webm,mov,mpeg,mpegts,asf,flv,ogg,nut"}};
@@ -261,9 +263,15 @@ char *cine_native_snapshot(CineNativePlayer *player) { @autoreleasepool {
  p_mpv_get_property(player->core,"mute",MPV_FORMAT_FLAG,&muted);p_mpv_get_property(player->core,"volume",MPV_FORMAT_DOUBLE,&volume);p_mpv_get_property(player->core,"speed",MPV_FORMAT_DOUBLE,&rate);
  p_mpv_get_property(player->core,"seeking",MPV_FORMAT_FLAG,&seeking);
  p_mpv_get_property(player->core,"width",MPV_FORMAT_INT64,&width);p_mpv_get_property(player->core,"height",MPV_FORMAT_INT64,&height);
+ double bufferedEnd=0,bufferedDuration=0;int buffering=0;int64_t bufferingPercent=100;
+ if(p_mpv_get_property(player->core,"demuxer-cache-time",MPV_FORMAT_DOUBLE,&bufferedEnd)<0||!isfinite(bufferedEnd))bufferedEnd=0;
+ if(p_mpv_get_property(player->core,"demuxer-cache-duration",MPV_FORMAT_DOUBLE,&bufferedDuration)<0||!isfinite(bufferedDuration))bufferedDuration=0;
+ if(p_mpv_get_property(player->core,"paused-for-cache",MPV_FORMAT_FLAG,&buffering)<0)buffering=0;
+ if(p_mpv_get_property(player->core,"cache-buffering-state",MPV_FORMAT_INT64,&bufferingPercent)<0)bufferingPercent=0;
  __block BOOL front=NO,windowVisible=NO;__block NSString *captionText=nil;__block NSUInteger frames=0;__block BOOL hidden=YES;__block NSRect css=NSZeroRect;
  onMain(^{front=player->view.window==NSApp.keyWindow;windowVisible=player->view.window.visible&&!player->view.window.miniaturized;captionText=[player->caption.text copy];frames=player->view.frames;hidden=player->view.hidden;css=[player->webview convertRect:player->view.bounds fromView:player->view];if(!player->webview.isFlipped)css.origin.y=player->webview.bounds.size.height-css.origin.y-css.size.height;});
- NSDictionary *state=@{@"front_window":@(front),@"window_visible":@(windowVisible),@"subtitle_text":captionText?:@"",@"position":@(position),@"duration":@(duration),@"seeking":[NSNumber numberWithBool:seeking!=0],@"paused":[NSNumber numberWithBool:paused!=0],@"ended":[NSNumber numberWithBool:eof!=0],@"muted":[NSNumber numberWithBool:muted!=0],@"volume":@(volume/100),@"rate":@(rate),@"width":@(width),@"height":@(height),@"decoded_frames":@(player->view.decodedFrames),@"frames":@(frames),@"hidden":@(hidden),@"error":@(player->error?:player->view.renderError),@"x":@(css.origin.x),@"y":@(css.origin.y),@"render_width":@(css.size.width),@"render_height":@(css.size.height)};
+ NSDictionary *state=@{@"front_window":@(front),@"window_visible":@(windowVisible),@"subtitle_text":captionText?:@"",@"position":@(position),@"duration":@(duration),@"seeking":[NSNumber numberWithBool:seeking!=0],@"paused":[NSNumber numberWithBool:paused!=0],@"ended":[NSNumber numberWithBool:eof!=0],@"muted":[NSNumber numberWithBool:muted!=0],@"volume":@(volume/100),@"rate":@(rate),@"width":@(width),@"height":@(height),@"decoded_frames":@(player->view.decodedFrames),@"frames":@(frames),@"hidden":@(hidden),@"error":@(player->error?:player->view.renderError),@"x":@(css.origin.x),@"y":@(css.origin.y),@"render_width":@(css.size.width),@"render_height":@(css.size.height),
+  @"buffered_end":@(bufferedEnd),@"buffered_duration":@(bufferedDuration),@"buffering":[NSNumber numberWithBool:buffering!=0],@"buffering_percent":@(bufferingPercent)};
  NSData *json=[NSJSONSerialization dataWithJSONObject:state options:0 error:nil];[captionText release];return strndup(json.bytes,json.length);
 } }
 void cine_native_destroy(CineNativePlayer *player) {

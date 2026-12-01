@@ -11,7 +11,7 @@ const api={
 };
 const abort=()=>new DOMException('播放已取消','AbortError');
 const tracks=()=>{const target=new EventTarget();return Object.assign([],{addEventListener:target.addEventListener.bind(target),removeEventListener:target.removeEventListener.bind(target),getTrackById:()=>null});};
-const range=(duration,enabled)=>({length:enabled?1:0,start(index){if(index!==0||!enabled)throw new DOMException('时间范围无效','IndexSizeError');return 0;},end(index){if(index!==0||!enabled)throw new DOMException('时间范围无效','IndexSizeError');return duration;}});
+const range=(start,end,enabled)=>({length:enabled?1:0,start(index){if(index!==0||!enabled)throw new DOMException('时间范围无效','IndexSizeError');return start;},end(index){if(index!==0||!enabled)throw new DOMException('时间范围无效','IndexSizeError');return end;}});
 export class NativeMediaElement extends HTMLElement {
  constructor(){super();this.nativePlayback=true;this._state={seq:-1,state:'opening',position_ms:0,duration_ms:0,paused:true,muted:true,volume:1,rate:1};this._generation=0;this._commands=Promise.resolve();this._playVersion=0;this._waiters=[];this._tracks=tracks();this._seq=0;this._revision=0;this._subtitleRevision=0;this._closed=true;}
  get playbackSource(){return this._source;}set playbackSource(value){const key=JSON.stringify(value?{video_id:value.video_id,source_version:value.source_version,queue_token:value.queue_token}:null);if(key===this._sourceKey){this._source=value;return;}this._sourceKey=key;this._source=value;if(this.isConnected){if(value)this._start();else this.close('replaced').catch(()=>{});}}
@@ -50,8 +50,10 @@ export class NativeMediaElement extends HTMLElement {
  if(state.video_width&&state.video_height)this.style.aspectRatio=`${state.video_width} / ${state.video_height}`;
  if(!wasReady&&this.readyState){this._event('loadedmetadata');this._event('durationchange');this._event('canplay');}
  if(old.state!=='seeking'&&this.seeking)this._event('seeking');if(old.state==='seeking'&&!this.seeking)this._event('seeked');
+ if(old.buffered_end_ms!==state.buffered_end_ms||old.buffered_start_ms!==state.buffered_start_ms)this._event('progress');
+ if(!old.buffering&&state.buffering)this._event('waiting');
  if(old.paused!==state.paused){this._event(state.paused?'pause':'play');if(state.paused)releaseActivePlayer(this.activePlayerOwner||this);}
- if(state.state==='playing'&&old.state!=='playing')this._event('playing');
+ if(!state.buffering&&((state.state==='playing'&&old.state!=='playing')||(old.buffering&&!state.paused)))this._event('playing');
  if(old.volume!==state.volume||old.muted!==state.muted)this._event('volumechange');if(old.rate!==state.rate)this._event('ratechange');
  this._event('timeupdate');
  if(state.state==='ended'&&old.state!=='ended'){releaseActivePlayer(this.activePlayerOwner||this);this._event('ended');}
@@ -99,7 +101,9 @@ export class NativeMediaElement extends HTMLElement {
  get volume(){return this._state.volume;}set volume(value){if(!this._opened||this._closed){this._initialVolume=value;return;}const generation=this._generation;this._command('set_volume',value).catch(error=>this._reportError(error,'native_decode_failed',generation));}
  get muted(){return this._state.muted;}set muted(value){if(!this._opened||this._closed){this._initialMuted=Boolean(value);return;}const generation=this._generation;this._command('set_muted',Boolean(value)).catch(error=>this._reportError(error,'native_decode_failed',generation));}
  get playbackRate(){return this._state.rate;}set playbackRate(value){if(!this._opened||this._closed)return;const generation=this._generation;this._command('set_rate',value).catch(error=>this._reportError(error,'native_decode_failed',generation));}
- get buffered(){return range(0,false);}get seekable(){return range(this.duration,this._state.seekable&&this.duration>0);}
+ get buffered(){return range(Math.max(0,Number(this._state.buffered_start_ms||0)/1000),Number(this._state.buffered_end_ms)/1000,this._state.buffered_end_ms>0);}
+ get buffering(){return Boolean(this._state.buffering);}get bufferingPercent(){return Number(this._state.buffering_percent||0);}
+ get seekable(){return range(0,this.duration,this._state.seekable&&this.duration>0);}
  get textTracks(){return this._tracks;}get audioTracks(){return this._tracks;}get videoTracks(){return this._tracks;}
  get error(){return this._error;}get sourceAvailable(){return !['source_changed','source_unavailable','native_owner_revoked'].includes(this._error?.nativeCode);}
  get currentSrc(){return this._source?`native:${this._source.video_id}:${this._source.source_version}`:'';}

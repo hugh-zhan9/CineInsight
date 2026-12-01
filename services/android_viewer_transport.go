@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/tls"
 	"errors"
+	"io"
 	"log"
 	"math"
 	"mime"
@@ -165,8 +166,13 @@ func (s *ShortFeedHTTPServer) androidAsset(w http.ResponseWriter, r *http.Reques
 		contentType = "application/octet-stream"
 	}
 	w.Header().Set("Content-Type", contentType)
-	if parts[0] == "media" && ref.Kind == ShortFeedMediaVideo {
+	videoMedia := parts[0] == "media" && ref.Kind == ShortFeedMediaVideo
+	if videoMedia {
 		w.Header().Set("ETag", strconv.Quote(videoSourceVersion(ref.ID, current.Size(), current.ModTime().UnixNano())))
+		w.Header().Set("Cache-Control", "private, max-age=60")
+	} else {
+		w.Header().Set("ETag", strconv.Quote(strconv.FormatInt(current.Size(), 16)+"-"+strconv.FormatInt(current.ModTime().UnixNano(), 16)))
+		w.Header().Set("Cache-Control", "private, max-age=300")
 	}
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	if parts[0] == "media" && r.Method == http.MethodGet {
@@ -178,7 +184,11 @@ func (s *ShortFeedHTTPServer) androidAsset(w http.ResponseWriter, r *http.Reques
 			defer observer(false)
 		}
 	}
-	http.ServeContent(w, r, "media", current.ModTime(), file)
+	var content io.ReadSeeker = file
+	if videoMedia && r.Method == http.MethodGet {
+		content = newBufferedReadSeeker(file)
+	}
+	http.ServeContent(w, r, "media", current.ModTime(), content)
 }
 
 func (s *ShortFeedHTTPServer) androidSubtitle(w http.ResponseWriter, r *http.Request, rawID string) {

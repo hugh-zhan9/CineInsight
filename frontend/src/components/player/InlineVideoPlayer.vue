@@ -57,12 +57,16 @@
           :key="previewMediaGeneration"
           class="preview-drawer__video"
           playsinline
-          preload="metadata"
+          preload="auto"
           @volumechange="rememberAudio"
           @click="$refs.controls?.togglePlayback()"
           @loadedmetadata="handleLoadedMetadata"
           @play="handlePlay"
           @playing="handlePlaying"
+          @waiting="handleWaiting"
+          @stalled="handleWaiting"
+          @canplay="handleCanPlay"
+          @progress="handleProgress"
           @timeupdate="handleTimeUpdate"
           @seeking="handleSeeking"
           @seeked="handleSeeked"
@@ -73,6 +77,9 @@
           <source v-if="activeSession.mode === 'inline'" :src="activeSession.inline_source.locator_value" :type="activeSession.inline_source.mime" @error="handleSourceError" />
         </component>
         <div v-if="ending" slot="centered-chrome" class="inline-player__ending"><slot name="ending" :ending="ending" :replay="replayEnded" :retire="retireEnded" /></div>
+        <div v-if="buffering && !ending" slot="centered-chrome" noautohide class="inline-player__buffering" data-test="inline-player-buffering" role="status">
+          <AppSpinner /> {{ bufferingPercent > 0 && bufferingPercent < 100 ? `正在缓冲 ${bufferingPercent}%…` : '正在缓冲…' }}
+        </div>
         <PlaybackControls :key="`controls-${previewMediaGeneration}`" ref="controls" :video-element="() => $refs.videoElement" :dialog-element="() => $refs.playerShell" :surface-element="() => $refs.playerSurface" @seek-hover="handleSeekPointerMove" @seek-leave="seekPreview = null">
           <template v-if="!browsePreview" #settings><PlaybackSubtitleControls :key="`subtitles-${previewMediaGeneration}`" :video-id="Number(videoId)" :source-version="activeSession.source_version" :video-element="() => $refs.videoElement" :leave-fullscreen="() => $refs.controls?.leaveFullscreen()" :playback-range="bookmarkRangeActive ? readyBookmark : null" @menu-change="$refs.controls?.holdControls($event)" /></template>
           <template v-if="activeSeekSprite" #seek-preview>
@@ -133,6 +140,7 @@
 <script>
 import { restorePlaybackAudio, rememberPlaybackAudio } from '../../utils/playbackAudio.js';
 import { handlePlaybackKey } from '../../utils/playbackKeyboard.js';
+import AppSpinner from '../ui/AppSpinner.vue';
 import PlaybackSubtitleControls from './PlaybackSubtitleControls.vue';
 import PlaybackControls from './PlaybackControls.vue';
 import { markRaw } from 'vue';
@@ -148,7 +156,7 @@ import { installPlaybackBarrier, claimActivePlayer, releaseActivePlayer } from '
 
 export default {
   name: 'InlineVideoPlayer',
-  components: { PlaybackControls, PlaybackSubtitleControls },
+  components: { AppSpinner, PlaybackControls, PlaybackSubtitleControls },
   props: {
     videoId: { type: Number, required: true },
     usage: { type: String, default: 'playback', validator: value => ['playback', 'browse-preview'].includes(value) },
@@ -171,6 +179,7 @@ export default {
       bookmarkRangeActive: false, previewRangeEnded: false,
       seekPreview: null, seekSpriteUnavailable: false, seekSpriteRetryCount: 0, seekSpriteRetryTimer: null,
       inlinePlaybackFailed: false,
+      buffering: false, bufferingPercent: 0,
       playbackProxy: null, proxyBusy: false, proxyError: '', proxyNotice: '',
       // 自动请求被后端挡下的原因：too_large（只给手动生成）、unavailable（没有 ffmpeg，只给系统播放器）。
       proxyBlocked: '',
@@ -324,6 +333,7 @@ installPlaybackBarrier(this.$refs.videoElement,this._activeHandle);
     },
     // 换片（含初次挂载）：之前那部的代理请求与结果一律作废，重读这一部的代理与队列排位；不受控时重取会话。
     resetForVideo() {
+      this.handleCanPlay();
       const videoID = Number(this.videoId);
       // 换了片：上一部的自动代理跟着预览走，取消掉。
       this.cancelAutoProxy();
@@ -536,6 +546,7 @@ installPlaybackBarrier(this.$refs.videoElement,this._activeHandle);
       return Number.isFinite(duration) && duration > 0 ? duration : 0;
     },
     handleEnded() {
+      this.handleCanPlay();
       releaseActivePlayer(this._activeHandle);
       this.emitWatchProgress(true, true);
       const session = this.viewSession;
@@ -545,7 +556,7 @@ installPlaybackBarrier(this.$refs.videoElement,this._activeHandle);
       }
       if (session) session.ended = true;
     },
-    handleSeeked() { if (!this.$refs.videoElement?.paused) this.endingSeek = false; },
+    handleSeeked() { this.handleCanPlay(); if (!this.$refs.videoElement?.paused) this.endingSeek = false; },
     async replayEnded() { const video = this.$refs.videoElement; if (!video) throw new Error('播放器已关闭'); video.currentTime = 0; await video.play(); },
     async retireEnded() { await this.$refs.controls?.leaveFullscreen(); await this.pauseAndReportProgress();if(this.$refs.videoElement?.nativePlayback)await this.$refs.videoElement.retire(); },
     handlePlay() {
@@ -565,17 +576,20 @@ installPlaybackBarrier(this.$refs.videoElement,this._activeHandle);
       session.accumulator.breakSegment();
     },
     handlePlaying() {
+      this.handleCanPlay();
       if (!this.viewSession || this.viewSession.started) return;
       this.viewSession.started = true;
       this.$emit('playback-started', this.viewSession.videoID);
     },
     // 暂停与拖动都断开当前一段累计：之后的一大步不能被墙钟放行成「播放」。
     handlePause() {
+      this.handleCanPlay();
       releaseActivePlayer(this._activeHandle);
       this.viewSession?.accumulator.breakSegment();
       if(!this._stoppingProgress)this.emitWatchProgress(true, false);
     },
     handleSeeking() {
+      this.handleWaiting();
       this.endingSeek = true;
       this.viewSession?.accumulator.breakSegment();
       if (this.browsePreview && this.readyBookmark && this.$refs.videoElement) {
@@ -584,8 +598,15 @@ installPlaybackBarrier(this.$refs.videoElement,this._activeHandle);
         if (position !== video.currentTime) video.currentTime = position;
       }
     },
+    handleWaiting() {
+      this.buffering = true;
+      this.handleProgress();
+    },
+    handleCanPlay() { this.buffering = false; this.bufferingPercent = 0; },
+    handleProgress() { this.bufferingPercent = this.$refs.videoElement?.bufferingPercent ?? 0; },
     handleTimeUpdate() {
       const video = this.$refs.videoElement;
+      if (this.buffering && video?.nativePlayback) this.handleProgress();
       if (video && !video.paused && !video.seeking) this.viewSession?.accumulator.sample(video.currentTime, Date.now(), video.playbackRate);
       if (video && this.readyBookmark && this.bookmarkRangeActive && Number(video.currentTime) * 1000 >= this.readyBookmark.endMS) {
         this.bookmarkRangeActive = this.browsePreview;
@@ -633,6 +654,7 @@ installPlaybackBarrier(this.$refs.videoElement,this._activeHandle);
     // 内嵌播放器报错（PLAY-05）：<video> 自己的 error 带 MediaError（解码失败、源不支持）；
     // <source> 的 error 只在它还带着地址时才算数——换会话时清掉地址再 load() 也会触发一次。
     handleVideoError(event) {
+      this.handleCanPlay();
       if (this.resettingVideo || !event?.target?.error) return;
 if(event.target.nativePlayback){this.emitWatchProgress(true,false);this.hasPlaybackStarted=false;}
       this.markInlinePlaybackFailed();
@@ -645,10 +667,12 @@ if(event.target.nativePlayback){this.emitWatchProgress(true,false);this.hasPlayb
     retryNativePlayback(){if(this.controlled)this.$emit('preview-session-stale',Number(this.videoId));else this.loadOwnSession(Number(this.videoId),this._loadToken,true);},
     markInlinePlaybackFailed() {
       if (this.inlinePlaybackFailed) return;
+      this.handleCanPlay();
       this.inlinePlaybackFailed = true;
       if (this.activeSession?.mode!=='native' && !this.playingThroughProxy) this.requestAutoProxy();
     },
     resetVideoElement() {
+      this.handleCanPlay();
       const video = this.$refs.videoElement; if (!video) return; if(video.nativePlayback){video.close('replaced').catch(()=>{});return;} this.resettingVideo = true;
       try { video.pause(); } catch (err) {} try { video.currentTime = 0; } catch (err) {}
       this.appliedSeekKey = ''; video.removeAttribute('src'); const source = video.querySelector('source'); if (source) source.removeAttribute('src'); video.load();
@@ -714,4 +738,15 @@ if(event.target.nativePlayback){this.emitWatchProgress(true,false);this.hasPlayb
 .preview-drawer__proxy-progress { margin: 0; color: var(--text-secondary); font-size: var(--fs-caption); }
 
 .inline-player__ending { width: min(900px, 100%); max-height: 100%; overflow-y: auto; pointer-events: auto; }
+.inline-player__buffering {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-pill);
+  background: var(--media-badge-bg);
+  color: var(--media-badge-fg);
+  font-size: var(--fs-caption);
+  pointer-events: none;
+}
 </style>

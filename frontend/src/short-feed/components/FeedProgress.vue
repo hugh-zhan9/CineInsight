@@ -25,6 +25,7 @@
       @keydown.stop.prevent="$emit('seek-key', $event)"
     >
       <div class="progress-track">
+        <div class="progress-buffered" :style="{ width: `${buffered / 10}%` }"></div>
         <div class="progress-fill" :style="{ width: `${value / 10}%` }"></div>
         <div class="progress-thumb" :style="{ left: `${value / 10}%` }"></div>
       </div>
@@ -38,6 +39,7 @@ export default {
   props: {
     visible: { type: Boolean, default: false },
     value: { type: Number, default: 0 },
+    buffered: { type: Number, default: 0 },
     valueText: { type: String, default: '' }
   },
   emits: ['seek-start', 'seek-move', 'seek-end', 'seek-cancel', 'seek-key']

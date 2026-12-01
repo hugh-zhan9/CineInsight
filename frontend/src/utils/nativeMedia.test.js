@@ -18,6 +18,21 @@ async function media(){const element=document.createElement('cine-native-media')
 it('opens source identity without paths and provides honest native media ranges',async()=>{
  const element=await media();expect(api.AcquireNativePlaybackOwner).toHaveBeenCalledWith(expect.objectContaining({window_epoch:7}));expect(api.OpenNativePlayback).toHaveBeenCalledWith(expect.objectContaining({...owner,video_id:1,source_version:'source',paused:true,muted:true}));expect(api.OpenNativePlayback.mock.calls[0][0]).not.toHaveProperty('path');expect(element.videoWidth).toBe(640);expect(element.buffered.length).toBe(0);expect(element.seekable.end(0)).toBe(10);expect(element.querySelector('track')).toBeNull();
 });
+it('dispatches buffer updates and resumes playback only after leaving buffering unpaused',async()=>{
+ const element=await media(),apply=listeners.get('native-playback-state');
+ const progress=vi.fn(),waiting=vi.fn(),playing=vi.fn();
+ element.addEventListener('progress',progress);element.addEventListener('waiting',waiting);element.addEventListener('playing',playing);
+ apply(snapshot({seq:2,state:'playing',paused:false,buffered_start_ms:-100,buffered_end_ms:4200,buffering:true,buffering_percent:38}));
+ expect(element.buffered.length).toBe(1);expect(element.buffered.start(0)).toBe(0);expect(element.buffered.end(0)).toBe(4.2);
+ expect(element.buffering).toBe(true);expect(element.bufferingPercent).toBe(38);
+ expect(progress).toHaveBeenCalledOnce();expect(waiting).toHaveBeenCalledOnce();expect(playing).not.toHaveBeenCalled();
+ apply(snapshot({seq:3,state:'playing',paused:false,buffered_start_ms:1500,buffered_end_ms:4200,buffering:true,buffering_percent:70}));
+ expect(element.buffered.start(0)).toBe(1.5);expect(progress).toHaveBeenCalledTimes(2);expect(waiting).toHaveBeenCalledOnce();
+ apply(snapshot({seq:4,state:'playing',paused:false,buffered_start_ms:1500,buffered_end_ms:4200,buffering:false}));
+ expect(element.buffering).toBe(false);expect(element.bufferingPercent).toBe(0);expect(playing).toHaveBeenCalledOnce();
+ apply(snapshot({seq:5,state:'playing',paused:false,buffering:true}));
+ apply(snapshot({seq:6}));expect(element.buffered.length).toBe(0);expect(playing).toHaveBeenCalledOnce();
+});
 it('discards stale and foreign events while reflecting actual playback facts',async()=>{
  const element=await media();const apply=listeners.get('native-playback-state');const ended=vi.fn();element.addEventListener('ended',ended);
  apply(snapshot({session_id:'other',seq:99,position_ms:9000}));apply(snapshot({seq:1,position_ms:8000}));expect(element.currentTime).toBe(0);

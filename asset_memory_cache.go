@@ -8,11 +8,13 @@ import (
 	"os"
 	"sync"
 	"time"
+
+	"video-master/internal/perfdiag"
 )
 
 const (
 	defaultHotAssetCacheBytes = 64 << 20 // 64 MiB hot thumbnail bytes in RAM
-	maxHotAssetEntryBytes     = 512 << 10
+	maxHotAssetEntryBytes     = 1 << 20
 )
 
 type hotAssetKey struct {
@@ -26,25 +28,32 @@ type hotAssetEntry struct {
 	modTime time.Time
 }
 
-// hotAssetByteCache keeps recently served thumbnail bytes in memory so WKWebView
+// hotAssetByteCache keeps recently served image bytes in memory so WKWebView
 // custom-protocol reloads (which ignore HTTP Cache-Control) hit RAM instead of
 // repeatedly opening and reading files on every virtual-list scroll.
 type hotAssetByteCache struct {
-	mu       sync.Mutex
-	maxBytes int64
-	curBytes int64
-	lru      *list.List
-	items    map[hotAssetKey]*list.Element
+	mu                   sync.Mutex
+	maxBytes             int64
+	maxEntryBytes        int64
+	curBytes             int64
+	lru                  *list.List
+	items                map[hotAssetKey]*list.Element
+	openStage, readStage *perfdiag.Stage
 }
 
 func newHotAssetByteCache(maxBytes int64) *hotAssetByteCache {
+	return newHotAssetByteCacheWithLimit(maxBytes, maxHotAssetEntryBytes)
+}
+
+func newHotAssetByteCacheWithLimit(maxBytes, maxEntryBytes int64) *hotAssetByteCache {
 	if maxBytes <= 0 {
 		maxBytes = defaultHotAssetCacheBytes
 	}
 	return &hotAssetByteCache{
-		maxBytes: maxBytes,
-		lru:      list.New(),
-		items:    make(map[hotAssetKey]*list.Element),
+		maxBytes:      maxBytes,
+		maxEntryBytes: maxEntryBytes,
+		lru:           list.New(),
+		items:         make(map[hotAssetKey]*list.Element),
 	}
 }
 
@@ -64,7 +73,7 @@ func (c *hotAssetByteCache) Get(path string, modTime time.Time) ([]byte, bool) {
 }
 
 func (c *hotAssetByteCache) Put(path string, modTime time.Time, data []byte) {
-	if c == nil || path == "" || len(data) == 0 || int64(len(data)) > maxHotAssetEntryBytes || int64(len(data)) > c.maxBytes {
+	if c == nil || path == "" || len(data) == 0 || int64(len(data)) > c.maxEntryBytes || int64(len(data)) > c.maxBytes {
 		return
 	}
 	key := hotAssetKey{path: path, modTimeNS: modTime.UnixNano()}
@@ -107,15 +116,30 @@ func (c *hotAssetByteCache) serveFile(w http.ResponseWriter, r *http.Request, pa
 		http.ServeContent(w, r, name, modTime, bytes.NewReader(data))
 		return nil
 	}
+	var openStart time.Time
+	if c.openStage != nil {
+		openStart = perfdiag.Start()
+	}
 	file, err := os.Open(path)
+	if c.openStage != nil {
+		c.openStage.End(openStart, err != nil)
+	}
 	if err != nil {
 		return err
 	}
 	defer file.Close()
 	info, statErr := file.Stat()
-	if statErr == nil && info.Size() > 0 && info.Size() <= maxHotAssetEntryBytes {
-		data, readErr := io.ReadAll(io.LimitReader(file, maxHotAssetEntryBytes+1))
-		if readErr == nil && len(data) > 0 && int64(len(data)) <= maxHotAssetEntryBytes {
+	limit := min(c.maxEntryBytes, c.maxBytes)
+	if r.Method == http.MethodGet && statErr == nil && info.Size() > 0 && info.Size() <= limit {
+		var readStart time.Time
+		if c.readStage != nil {
+			readStart = perfdiag.Start()
+		}
+		data, readErr := io.ReadAll(io.LimitReader(file, limit+1))
+		if c.readStage != nil {
+			c.readStage.End(readStart, readErr != nil)
+		}
+		if readErr == nil && len(data) > 0 && int64(len(data)) <= limit {
 			c.Put(path, modTime, data)
 			if contentType != "" {
 				w.Header().Set("Content-Type", contentType)
@@ -134,6 +158,10 @@ func (c *hotAssetByteCache) serveFile(w http.ResponseWriter, r *http.Request, pa
 	if cacheControl != "" {
 		w.Header().Set("Cache-Control", cacheControl)
 	}
-	http.ServeContent(w, r, name, modTime, file)
+	if c.readStage != nil {
+		servePhotoAsset(w, r, name, modTime, file, c.readStage)
+	} else {
+		http.ServeContent(w, r, name, modTime, file)
+	}
 	return nil
 }

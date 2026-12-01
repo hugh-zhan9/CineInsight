@@ -54,3 +54,39 @@ func TestHotAssetByteCacheServesFromMemoryAndEvictsLRU(t *testing.T) {
 		t.Fatalf("old entry should have been evicted by LRU budget")
 	}
 }
+
+func TestHotAssetByteCacheCustomEntryLimit(t *testing.T) {
+	cache := newHotAssetByteCacheWithLimit(20, 12)
+	dir := t.TempDir()
+	modTime := time.Now()
+	serve := func(name, contents string) string {
+		t.Helper()
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, []byte(contents), 0600); err != nil {
+			t.Fatal(err)
+		}
+		rec := httptest.NewRecorder()
+		if err := cache.serveFile(rec, httptest.NewRequest(http.MethodGet, "/", nil), path, name, modTime, "image/png", ""); err != nil {
+			t.Fatal(err)
+		}
+		if rec.Code != http.StatusOK || rec.Body.String() != contents {
+			t.Fatalf("serve %s: status=%d body=%q", name, rec.Code, rec.Body.String())
+		}
+		return path
+	}
+	first := serve("first.png", "012345678901")
+	if data, ok := cache.Get(first, modTime); !ok || string(data) != "012345678901" {
+		t.Fatal("entry at limit did not hit")
+	}
+	oversized := serve("oversized.png", "0123456789012")
+	if _, ok := cache.Get(oversized, modTime); ok {
+		t.Fatal("oversized entry was cached")
+	}
+	second := serve("second.png", "abcdefghijkl")
+	if _, ok := cache.Get(first, modTime); ok {
+		t.Fatal("old entry survived total byte limit")
+	}
+	if _, ok := cache.Get(second, modTime); !ok {
+		t.Fatal("new entry was not retained")
+	}
+}

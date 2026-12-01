@@ -32,8 +32,11 @@
         ref="stage"
         :item="currentVideo"
         :auto-browse="autoBrowse" :paused="autoBrowse && autoPaused"
-        @active-ready="onActiveReady" @prepared="onAutoPrepared" @ended="onVideoEnded"
-        @buffering="prefetchPreload = 'metadata'"
+        @active-ready="onActiveReady" @prepared="onAutoPrepared" @ended="mediaBuffering = false; onVideoEnded()"
+        :media-buffering="mediaBuffering"
+        @waiting="mediaBuffering = true; prefetchPreload = 'metadata'"
+        @canplay="onVideoCanPlay"
+        @progress="syncVideoBuffer"
         :prefetched="stagePrefetched"
         :muted="muted"
         :zoomed="photoZoomed"
@@ -48,6 +51,7 @@
         @time-update="onTimeUpdate"
         @play="onVideoPlay"
         @pause="onVideoPause"
+        @playing="mediaBuffering = false"
         @media-error="onMediaError"
         @stage-tap="handleStageTap"
         @zoom-reset="resetPhotoZoom"
@@ -90,6 +94,7 @@
         v-if="!isImageItem && currentVideo && currentVideo.media_url"
         :visible="chromeVisible"
         :value="progressValue"
+        :buffered="bufferedValue"
         :value-text="`${formatClock(videoCurrentTime)} / ${formatClock(videoDuration)}`"
         @seek-start="startSeeking"
         @seek-move="moveSeeking"
@@ -371,6 +376,8 @@ export default {
       // 评分面板里正在拖或正在写的分（{ value }）；写完或失败后清掉，显示回到条目上的分（D-MW-04）。
       ratingDraft: null,
       prefetchedVideo: null,
+      bufferedValue: 0,
+      mediaBuffering: false,
       // 预取视频的下载档位：换到新的一条先回到 metadata，当前条缓冲够了再放开。
       prefetchPreload: 'metadata',
       prefetching: false,
@@ -637,6 +644,8 @@ export default {
     },
     activateCurrent() {
       this.resetAutoItem();
+      this.bufferedValue = 0;
+      this.mediaBuffering = false;
       const video = this.currentVideo;
       if (!video) return;
       // 更多、评分、标签面板操作的是当前这一条：当前条目换了（删除完成后前进、历史裁掉了正看着的那条…）就收起，
@@ -680,6 +689,11 @@ export default {
     },
     onVideoBuffered() {
       this.prefetchPreload = 'auto';
+    },
+    onVideoCanPlay() {
+      this.mediaBuffering = false;
+      this.onVideoBuffered();
+      this.syncVideoBuffer();
     },
     // 改动后的整条 DTO 由后端回来，就地换掉同一条，不猜写入结果。推荐流、收藏流与收藏墙里同一条都换掉，
     // 切回去不显示旧值。按回来的这一条认，不按回包那一刻的当前条目：请求在路上时当前条目可能已经换了
@@ -775,6 +789,7 @@ export default {
     },
     onVideoPause() {
       this.isPlaying = false;
+      this.mediaBuffering = false;
       this._viewAccumulator?.breakSegment();
       this.showControls();
       this.clearControlsHideTimer();
@@ -947,6 +962,7 @@ export default {
       }
     },
     onMediaError() {
+      this.mediaBuffering = false;
       if (!this.currentVideo) return;
       if (this.autoBrowse) { this.failAuto('当前内容加载失败，请重试或手动切换'); return; }
       if (this.isImageItem) {
@@ -967,7 +983,21 @@ export default {
       this.videoDuration = Number.isFinite(player.duration) ? player.duration : 0;
       this.videoCurrentTime = Number.isFinite(player.currentTime) ? player.currentTime : 0;
     },
+    syncVideoBuffer() {
+      const player = this.player();
+      if (!player || !Number.isFinite(player.duration) || player.duration <= 0) return;
+      const { buffered, currentTime, duration } = player;
+      let end = buffered.length ? buffered.end(buffered.length - 1) : 0;
+      for (let i = 0; i < buffered.length; i++) {
+        if (currentTime < buffered.start(i) || currentTime > buffered.end(i)) continue;
+        end = buffered.end(i);
+        if (this.isPlaying && end - currentTime >= 2) this.onVideoBuffered();
+        break;
+      }
+      this.bufferedValue = Math.min(1000, Math.round(end / duration * 1000));
+    },
     onTimeUpdate() {
+      this.syncVideoBuffer();
       if (this.seeking) return;
       this.syncVideoTime();
       this.trackViewProgress();

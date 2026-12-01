@@ -22,7 +22,16 @@ import (
 	"gorm.io/gorm"
 )
 
+type previewAssetHandler struct {
+	app            *App
+	viewImageCache *hotAssetByteCache
+}
+
 func newAssetHandler(app *App) http.Handler {
+	viewImageCache := newHotAssetByteCacheWithLimit(192<<20, 24<<20)
+	viewImageCache.openStage = &photoViewOpenStage
+	viewImageCache.readStage = &photoViewReadStage
+	handler := previewAssetHandler{app: app, viewImageCache: viewImageCache}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasPrefix(r.URL.Path, "/preview/processing/") {
 			app.serveProcessingAsset(w, r)
@@ -110,7 +119,7 @@ func newAssetHandler(app *App) http.Handler {
 				http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 				return
 			}
-			app.serveImageView(w, r)
+			handler.serveImageView(w, r)
 			return
 		}
 		if r.Method == http.MethodGet || r.Method == http.MethodHead {
@@ -234,15 +243,9 @@ func (a *App) serveCollectionCover(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "collection cover unavailable", http.StatusInternalServerError)
 		return
 	}
-	file, err := os.Open(asset.Path)
-	if err != nil {
+	if err := a.hotAssetCache.serveFile(w, r, asset.Path, asset.DisplayName, asset.ModTime, asset.MIME, "no-store"); err != nil {
 		http.Error(w, "collection cover not found", http.StatusNotFound)
-		return
 	}
-	defer file.Close()
-	w.Header().Set("Content-Type", asset.MIME)
-	w.Header().Set("Cache-Control", "no-store")
-	http.ServeContent(w, r, asset.DisplayName, asset.ModTime, file)
 }
 
 func (a *App) servePersonAvatar(w http.ResponseWriter, r *http.Request) {
@@ -260,15 +263,9 @@ func (a *App) servePersonAvatar(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "person avatar unavailable", http.StatusInternalServerError)
 		return
 	}
-	file, err := os.Open(asset.Path)
-	if err != nil {
+	if err := a.hotAssetCache.serveFile(w, r, asset.Path, asset.DisplayName, asset.ModTime, asset.MIME, "no-store"); err != nil {
 		http.Error(w, "person avatar not found", http.StatusNotFound)
-		return
 	}
-	defer file.Close()
-	w.Header().Set("Content-Type", asset.MIME)
-	w.Header().Set("Cache-Control", "no-store")
-	http.ServeContent(w, r, asset.DisplayName, asset.ModTime, file)
 }
 
 // serveWatchlistPoster 取想看条目补全下来的海报（D-WM09），形态照
@@ -288,15 +285,9 @@ func (a *App) serveWatchlistPoster(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "watchlist poster unavailable", http.StatusInternalServerError)
 		return
 	}
-	file, err := os.Open(asset.Path)
-	if err != nil {
+	if err := a.hotAssetCache.serveFile(w, r, asset.Path, asset.DisplayName, asset.ModTime, asset.MIME, "private, max-age=300"); err != nil {
 		http.Error(w, "watchlist poster not found", http.StatusNotFound)
-		return
 	}
-	defer file.Close()
-	w.Header().Set("Content-Type", asset.MIME)
-	w.Header().Set("Cache-Control", "no-store")
-	http.ServeContent(w, r, asset.DisplayName, asset.ModTime, file)
 }
 
 // 年度电影榜单的海报（需求设计文档 §6.2，D-MC14 取代 D-MC09）。
@@ -579,15 +570,14 @@ func (r *photoAssetRead) Read(p []byte) (int, error) {
 	return n, err
 }
 
-func servePhotoAsset(w http.ResponseWriter, r *http.Request, media *services.ImageMedia, file *os.File, stage *perfdiag.Stage) {
-	name := filepath.Base(media.Path)
+func servePhotoAsset(w http.ResponseWriter, r *http.Request, name string, modTime time.Time, file *os.File, stage *perfdiag.Stage) {
 	start := perfdiag.Start()
 	if start.IsZero() {
-		http.ServeContent(w, r, name, media.ModTime, file)
+		http.ServeContent(w, r, name, modTime, file)
 		return
 	}
 	read := &photoAssetRead{ReadSeeker: file}
-	http.ServeContent(w, r, name, media.ModTime, read)
+	http.ServeContent(w, r, name, modTime, read)
 	if read.didRead {
 		stage.Record(start, start.Add(read.elapsed), read.failed)
 	}
@@ -637,16 +627,16 @@ func (a *App) serveImageThumbnail(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "image/jpeg")
 	w.Header().Set("Cache-Control", "private, max-age=300")
-	servePhotoAsset(w, r, media, file, &photoThumbnailReadStage)
+	servePhotoAsset(w, r, filepath.Base(media.Path), media.ModTime, file, &photoThumbnailReadStage)
 }
 
-func (a *App) serveImageView(w http.ResponseWriter, r *http.Request) {
+func (h *previewAssetHandler) serveImageView(w http.ResponseWriter, r *http.Request) {
 	imageID, err := assetVideoIDFromPath(r.URL.Path, "/preview/image/")
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	media, err := a.imageThumbnail.ResolveImageView(r.Context(), imageID)
+	media, err := h.app.imageThumbnail.ResolveImageView(r.Context(), imageID)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) || errors.Is(err, services.ErrImageDecodeUnsupported) {
 			http.Error(w, "image not found", http.StatusNotFound)
@@ -655,22 +645,13 @@ func (a *App) serveImageView(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, fmt.Sprintf("image unavailable: %v", err), http.StatusInternalServerError)
 		return
 	}
-	openStart := perfdiag.Start()
-	file, err := os.Open(media.Path)
-	photoViewOpenStage.End(openStart, err != nil)
-	if err != nil {
+	if err := h.viewImageCache.serveFile(w, r, media.Path, filepath.Base(media.Path), media.ModTime, media.MIME, "private, max-age=300"); err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			http.Error(w, "image not found", http.StatusNotFound)
 			return
 		}
 		http.Error(w, fmt.Sprintf("open image failed: %v", err), http.StatusInternalServerError)
-		return
 	}
-	defer file.Close()
-	if media.MIME != "" {
-		w.Header().Set("Content-Type", media.MIME)
-	}
-	servePhotoAsset(w, r, media, file, &photoViewReadStage)
 }
 
 func (a *App) servePreviewMedia(w http.ResponseWriter, r *http.Request) {

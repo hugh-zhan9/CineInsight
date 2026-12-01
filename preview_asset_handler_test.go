@@ -169,7 +169,7 @@ func TestImageThumbnailHandlerUnsupportedDecodeReturns404(t *testing.T) {
 	}
 }
 
-func TestImageViewHandlerServesOriginalFile(t *testing.T) {
+func TestServeImageViewCachesOriginalFile(t *testing.T) {
 	setupAppTestDB(t)
 	root := t.TempDir()
 	sourcePath := filepath.Join(root, "photo.png")
@@ -177,13 +177,18 @@ func TestImageViewHandlerServesOriginalFile(t *testing.T) {
 	if err := os.WriteFile(sourcePath, content, 0644); err != nil {
 		t.Fatalf("写入图片夹具失败: %v", err)
 	}
+	stamp := time.Unix(1700000000, 0)
+	if err := os.Chtimes(sourcePath, stamp, stamp); err != nil {
+		t.Fatal(err)
+	}
 	img := imageHandlerTestCreateImage(t, sourcePath, "png")
 
 	app := NewApp()
 	app.imageThumbnail = services.NewImageThumbnailService(root)
+	handler := newAssetHandler(app)
 	req := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/preview/image/%d", img.ID), nil)
 	rec := httptest.NewRecorder()
-	newAssetHandler(app).ServeHTTP(rec, req)
+	handler.ServeHTTP(rec, req)
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("期望 200，实际 %d body=%s", rec.Code, rec.Body.String())
@@ -194,10 +199,26 @@ func TestImageViewHandlerServesOriginalFile(t *testing.T) {
 	if rec.Body.String() != string(content) {
 		t.Fatalf("响应体错误: got=%q want=%q", rec.Body.String(), string(content))
 	}
+	if got := rec.Header().Get("Cache-Control"); got != "private, max-age=300" {
+		t.Fatalf("Cache-Control = %q", got)
+	}
+
+	// Keep the resolved file's mtime but change its bytes to distinguish RAM from disk.
+	if err := os.WriteFile(sourcePath, bytes.Repeat([]byte("x"), len(content)), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(sourcePath, stamp, stamp); err != nil {
+		t.Fatal(err)
+	}
+	cached := httptest.NewRecorder()
+	handler.ServeHTTP(cached, req)
+	if cached.Code != http.StatusOK || cached.Body.String() != string(content) || cached.Header().Get("Cache-Control") != "private, max-age=300" {
+		t.Fatalf("cached response: status=%d body=%q headers=%v", cached.Code, cached.Body.String(), cached.Header())
+	}
 
 	headReq := httptest.NewRequest(http.MethodHead, fmt.Sprintf("/preview/image/%d", img.ID), nil)
 	headRec := httptest.NewRecorder()
-	newAssetHandler(app).ServeHTTP(headRec, headReq)
+	handler.ServeHTTP(headRec, headReq)
 	if headRec.Code != http.StatusOK {
 		t.Fatalf("HEAD 期望 200，实际 %d", headRec.Code)
 	}

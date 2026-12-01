@@ -126,20 +126,38 @@ describe('PhotoLightbox 看图', () => {
     expect(viewport.vm.view.zoom).toBe(1);
   });
 
-  it('shows a bounded filmstrip and preloads only adjacent originals without recording them', async () => {
+  it('predecodes the current image and two neighbors in each direction without discarding them on navigation', async () => {
     vi.useFakeTimers();
+    const preloads = [];
+    vi.stubGlobal('Image', class {
+      constructor() { preloads.push(this); }
+      decode = vi.fn().mockResolvedValue();
+      removeAttribute = vi.fn();
+    });
     try {
-      const wrapper = await mountLightbox({ image: image(2), neighbors: [image(1), image(2), image(3), image(4)] });
+      const wrapper = await mountLightbox({ image: image(3), neighbors: [1, 2, 3, 4, 5, 6].map(id => image(id)) });
       await wrapper.get('[data-test=photo-lightbox-img]').trigger('load');
-      expect(wrapper.vm._preloads.map(item => item.getAttribute('src'))).toEqual(['/preview/image/1', '/preview/image/3']);
+      expect(preloads.map(item => item.src).sort()).toEqual([1, 2, 3, 4, 5].map(photoOriginalURL));
+      expect(preloads.every(item => item.decode.mock.calls.length === 1)).toBe(true);
       await wrapper.get('[aria-label="查看 p4.jpg"]').trigger('click');
       expect(wrapper.emitted('select-neighbor')).toEqual([[4]]);
       await vi.advanceTimersByTimeAsync(VIEW_RECORD_DELAY_MS + 1);
       expect(api.RecordImageView).toHaveBeenCalledTimes(1);
-      expect(api.RecordImageView).toHaveBeenCalledWith(2);
-      const preloads = [...wrapper.vm._preloads]; wrapper.unmount();
-      expect(preloads.every(item => !item.hasAttribute('src'))).toBe(true);
-    } finally { vi.useRealTimers(); }
+      expect(api.RecordImageView).toHaveBeenCalledWith(3);
+      await wrapper.setProps({ image: image(4) });
+      expect(preloads).toHaveLength(6);
+      expect(preloads[5].src).toBe('/preview/image/6');
+      expect(preloads.every(item => item.removeAttribute.mock.calls.length === 0)).toBe(true);
+      wrapper.unmount();
+      expect(preloads.every(item => item.removeAttribute.mock.calls.length === 1)).toBe(true);
+    } finally { vi.unstubAllGlobals(); vi.useRealTimers(); }
+  });
+
+  it('uses the supplied scoped asset builder for neighboring originals', async () => {
+    const preloadUrlBuilder = vi.fn(item => `${photoOriginalURL(item.id)}?entry=${item.id}`);
+    const wrapper = await mountLightbox({ image: image(2), assetUrl: '/preview/image/2?entry=2', neighbors: [image(1), image(2), image(3)], preloadUrlBuilder });
+    expect(preloadUrlBuilder.mock.calls.map(([item]) => item.id)).toEqual([1, 3]);
+    expect(wrapper.vm.preloadURLs).toEqual([1, 3, 2].map(id => `/preview/image/${id}?entry=${id}`));
   });
 
   it('opens comparison without recording a view of either comparison pane', async () => {

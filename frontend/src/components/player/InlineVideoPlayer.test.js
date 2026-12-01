@@ -77,6 +77,35 @@ afterEach(() => {
 });
 
 describe('InlineVideoPlayer 会话（D-UI-11）', () => {
+  it('preloads media and shows buffering, updating percentages until the video is ready', async () => {
+    const wrapper = await mountPlayer();
+    const video = wrapper.get('video');
+    const capsule = '[data-test="inline-player-buffering"]';
+    expect(video.attributes('preload')).toBe('auto');
+    await video.trigger('waiting');
+    expect(wrapper.get(capsule).text()).toBe('正在缓冲…');
+    video.element.bufferingPercent = 48;
+    await video.trigger('progress');
+    expect(wrapper.get(capsule).text()).toBe('正在缓冲 48%…');
+    await video.trigger('canplay');
+    expect(wrapper.find(capsule).exists()).toBe(false);
+
+    await video.trigger('seeking');
+    expect(wrapper.find(capsule).exists()).toBe(true);
+    await video.trigger('seeked');
+    expect(wrapper.find(capsule).exists()).toBe(false);
+    for (const event of ['playing', 'pause', 'ended', 'error']) {
+      await video.trigger('stalled');
+      expect(wrapper.find(capsule).exists()).toBe(true);
+      await video.trigger(event);
+      expect(wrapper.find(capsule).exists()).toBe(false);
+    }
+
+    await video.trigger('waiting');
+    await wrapper.setProps({ videoId: 2, session: inlineSession(2) });
+    expect(wrapper.find(capsule).exists()).toBe(false);
+  });
+
   it('探索用途不生成代理，也不创建正式观看会话', async () => {
     const preparing = await mountPlayer({ usage: 'browse-preview', session: preparingSession(1) });
     expect(api.RequestPreviewProxy).not.toHaveBeenCalled();

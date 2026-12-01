@@ -3,6 +3,7 @@ package services
 import (
 	"context"
 	"errors"
+	"math"
 	"os"
 	"path/filepath"
 	"sync"
@@ -139,6 +140,83 @@ func waitNativeTest(t *testing.T, test func() bool) {
 	}
 	t.Fatal("native state did not settle")
 }
+
+func TestNativePlaybackBufferingStateAndEvents(t *testing.T) {
+	s, _, players := nativeManagerFixture(t)
+	events := make(chan NativePlaybackState, 32)
+	s.SetEmitter(func(state NativePlaybackState) { events <- state })
+	owner, opened := nativeOpenFixture(t, s, "buffering")
+	player := <-players
+	ref := NativePlaybackRef{OwnerID: owner.OwnerID, OwnerToken: owner.OwnerToken, SessionID: opened.SessionID}
+	session, err := s.session(ref)
+	if err != nil {
+		t.Fatal(err)
+	}
+	update := func(change func(*playback.Snapshot)) {
+		session.mu.Lock()
+		defer session.mu.Unlock()
+		// Suppress the heartbeat to test only change-driven emits.
+		session.lastEmit = time.Now().Add(time.Hour)
+		player.mu.Lock()
+		change(&player.state)
+		player.mu.Unlock()
+	}
+	next := func(match func(NativePlaybackState) bool) NativePlaybackState {
+		t.Helper()
+		timeout := time.After(3 * time.Second)
+		for {
+			select {
+			case state := <-events:
+				if match(state) {
+					return state
+				}
+			case <-timeout:
+				t.Fatal("buffer change did not emit")
+			}
+		}
+	}
+	update(func(raw *playback.Snapshot) {
+		raw.Position = 10.1234
+		raw.BufferedEnd = 15.2346
+		raw.BufferedDuration = 5.2396
+		raw.Buffering, raw.BufferingPercent = true, 101
+	})
+	initial := next(func(state NativePlaybackState) bool { return state.Buffering })
+	if initial.State != "paused" || initial.BufferedStartMS != 9995 || initial.BufferedEndMS != 15235 || initial.BufferingPercent != 100 {
+		t.Fatalf("wrong buffer mapping: %+v", initial)
+	}
+	for _, end := range []float64{15.235, 15.735} {
+		update(func(raw *playback.Snapshot) {
+			raw.BufferedEnd = end
+			raw.BufferedDuration = 2
+		})
+		waitNativeTest(t, func() bool {
+			state, err := s.Snapshot(ref)
+			if err != nil || state.BufferedEndMS != int64(math.Round(end*1000)) || state.BufferedStartMS != state.PositionMS {
+				return false
+			}
+			if state.Seq != initial.Seq {
+				t.Fatalf("sub-threshold buffer change emitted: %+v", state)
+			}
+			return true
+		})
+	}
+	update(func(raw *playback.Snapshot) { raw.BufferedEnd = 15.736 })
+	advanced := next(func(state NativePlaybackState) bool { return state.BufferedEndMS == 15736 })
+	update(func(raw *playback.Snapshot) { raw.Buffering = false })
+	stopped := next(func(state NativePlaybackState) bool { return state.Seq > advanced.Seq && !state.Buffering })
+	if stopped.State != "paused" || stopped.BufferedEndMS != advanced.BufferedEndMS {
+		t.Fatalf("buffering transition changed playback state: %+v", stopped)
+	}
+	update(func(raw *playback.Snapshot) {
+		raw.BufferedEnd, raw.BufferedDuration, raw.BufferingPercent = math.NaN(), math.Inf(1), -1
+	})
+	reset := next(func(state NativePlaybackState) bool { return state.Seq > stopped.Seq })
+	if reset.BufferedStartMS != 0 || reset.BufferedEndMS != 0 || reset.BufferingPercent != 0 {
+		t.Fatalf("unavailable buffer not reset: %+v", reset)
+	}
+}
+
 func TestNativeOwnerIdempotencyAndIsolation(t *testing.T) {
 	s, _, players := nativeManagerFixture(t)
 	owner, state := nativeOpenFixture(t, s, "component")

@@ -1,9 +1,12 @@
 <template>
   <dialog open ref="playerShell" class="queue-inline-player playback-shell surface-cinema" aria-label="队列播放器" tabindex="0" @keydown.capture="handlePlaybackKey">
     <component :is="'media-controller'" ref="playerSurface" :id="`queue-media-${$.uid}`" class="playback-surface" tabindex="0" lang="zh-CN" nohotkeys gesturesdisabled novolumepref nomutedpref nosubtitleslangpref noautoseektolive defaultstreamtype="on-demand" @mediaseekrequest.capture="seekRequest" @mediaplayrequest.capture="guardPlayRequest">
-    <component :is="identity.media_mode==='native' ? 'cine-native-media' : 'video'" :playbackSource.prop="nativePlaybackSource" slot="media" ref="video" :src="identity.media_mode==='native'?undefined:identity.locator" playsinline preload="metadata" @click="togglePlayback" data-test="queue-inline-video"
-      @volumechange="rememberAudio" @loadedmetadata="loaded" @play="claimActive" @playing="playing" @pause="paused" @seeking="seeking" @seeked="seeked"
+    <component :is="identity.media_mode==='native' ? 'cine-native-media' : 'video'" :playbackSource.prop="nativePlaybackSource" slot="media" ref="video" :src="identity.media_mode==='native'?undefined:identity.locator" playsinline preload="auto" @click="togglePlayback" data-test="queue-inline-video"
+      @volumechange="rememberAudio" @loadedmetadata="loaded" @play="claimActive" @playing="playing" @waiting="handleWaiting" @stalled="handleWaiting" @canplay="handleCanPlay" @progress="handleProgress" @pause="paused" @seeking="seeking" @seeked="seeked"
       @ratechange="scheduleClipEnd" @timeupdate="progress" @ended="ended" @error="failed" />
+    <div v-if="buffering && !wasEnded" slot="centered-chrome" noautohide class="queue-inline-player__buffering" data-test="queue-player-buffering" role="status">
+      <AppSpinner /> {{ bufferingPercent > 0 && bufferingPercent < 100 ? `正在缓冲 ${bufferingPercent}%…` : '正在缓冲…' }}
+    </div>
     <PlaybackControls v-if="!retired && (!isClip || clipRange)" ref="controls" :seek-range="clipRange" :seek-disabled="isClip && (!initialized || clipCompleting)" @seek="seekClip" :video-element="() => $refs.video" :dialog-element="() => $refs.playerShell" :surface-element="() => $refs.playerSurface">
       <template #settings><PlaybackSubtitleControls :video-id="identity.video_id" :source-version="identity.source_version" :queue-token="identity.token" :playback-range="clipRange" :video-element="() => $refs.video" :leave-fullscreen="() => $refs.controls?.leaveFullscreen()" @menu-change="$refs.controls?.holdControls($event)" /></template>
     </PlaybackControls>
@@ -18,6 +21,7 @@ import { restorePlaybackAudio, rememberPlaybackAudio } from '../utils/playbackAu
 import { queueClipRange, clampClipSeconds } from '../utils/playbackClip.js';
 import { isWatchCompleted } from '../utils/watchState.js';
 import { handlePlaybackKey, isPlaybackKeyboardControl } from '../utils/playbackKeyboard.js';
+import AppSpinner from './ui/AppSpinner.vue';
 import PlaybackSubtitleControls from './player/PlaybackSubtitleControls.vue';
 import PlaybackControls from './player/PlaybackControls.vue';
 import { GetPlaybackQueue, ReportInlineQueuePlayback } from '../../wailsjs/go/main/App';
@@ -27,11 +31,11 @@ const DESYNC_MESSAGE = '播放状态与待播队列不同步，已暂停。请�
 const STALE_MESSAGE = '播放器已重新载入，已暂停。请在队列中重新播放此项。';
 export default {
   name: 'QueueInlinePlayer',
-  components: { PlaybackControls, PlaybackSubtitleControls },
+  components: { AppSpinner, PlaybackControls, PlaybackSubtitleControls },
   props: { session: { type: Object, required: true } },
   emits: ['error'],
   data() {
-    return { clipTimer: null, clipCompleting: false, identity: { ...this.session }, seq: 0, cycle: Number(this.session.view_cycle || 1), wasEnded: false, endConsumed: false, initialized: false, seekingNow: false, lastProgressAt: 0, error: '', retired: false, desynced: false };
+    return { clipTimer: null, clipCompleting: false, identity: { ...this.session }, seq: 0, cycle: Number(this.session.view_cycle || 1), wasEnded: false, endConsumed: false, initialized: false, seekingNow: false, buffering: false, bufferingPercent: 0, lastProgressAt: 0, error: '', retired: false, desynced: false };
   },
   // 同一时间只有一个内嵌播放器在播（D-UI-11，utils/activePlayer.js）：这里开始播放会暂停详情 / 抽屉里的播放器，
   // 反过来那边开始播放时暂停这里；被暂停照常按 paused 上报队列。
@@ -156,14 +160,26 @@ if(this.$refs.video?.nativePlayback)this.$refs.video.close('navigate').catch(()=
         this.failed();
       });
     },
-    playing() { if (this.isClip && (!this.initialized || this.clipCompleting || this.desynced)) { this.$refs.video?.pause(); return; } if (!this.initialized || this.retired) return; this.wasEnded = false; this.seekingNow = false; this.report('playing'); this.scheduleClipEnd(); },
+    handleWaiting() {
+      if (this.retired) return;
+      this.buffering = true;
+      this.bufferingPercent = Number(this.$refs.video?.bufferingPercent || 0);
+    },
+    handleCanPlay() {
+      this.buffering = false;
+      this.bufferingPercent = 0;
+    },
+    handleProgress() {
+      if (this.buffering) this.bufferingPercent = Number(this.$refs.video?.bufferingPercent || 0);
+    },
+    playing() { if (this.isClip && (!this.initialized || this.clipCompleting || this.desynced)) { this.$refs.video?.pause(); return; } if (!this.initialized || this.retired) return; this.buffering = false; this.bufferingPercent = 0; this.wasEnded = false; this.seekingNow = false; this.report('playing'); this.scheduleClipEnd(); },
     claimActive() { if (!this.retired) claimActivePlayer(this._activeHandle); },
-    paused() { this.clearClipTimer(); releaseActivePlayer(this._activeHandle); if (this.initialized && !this.wasEnded) this.report('paused'); },
-    seeking() { if (!this.initialized || this.clipCompleting) return; this.clearClipTimer(); this.seekingNow = true; if (this.isClip) { const target = clampClipSeconds(this.$refs.video.currentTime, this.clipRange); if (target !== this.$refs.video.currentTime) this.$refs.video.currentTime = target; } this.report('seeking'); this.checkClipBoundary(); },
-    seeked() { this.seekingNow = false; if (!this.initialized || this.clipCompleting) return; if (this.checkClipBoundary()) return; this.report('seeked'); if (!this.$refs.video.paused) this.playing(); },
+    paused() { this.buffering = false; this.bufferingPercent = 0; this.clearClipTimer(); releaseActivePlayer(this._activeHandle); if (this.initialized && !this.wasEnded) this.report('paused'); },
+    seeking() { if (!this.initialized || this.clipCompleting) return; this.buffering = true; this.clearClipTimer(); this.seekingNow = true; if (this.isClip) { const target = clampClipSeconds(this.$refs.video.currentTime, this.clipRange); if (target !== this.$refs.video.currentTime) this.$refs.video.currentTime = target; } this.report('seeking'); this.checkClipBoundary(); },
+    seeked() { this.buffering = false; this.bufferingPercent = 0; this.seekingNow = false; if (!this.initialized || this.clipCompleting) return; if (this.checkClipBoundary()) return; this.report('seeked'); if (!this.$refs.video.paused) this.playing(); },
     progress() { if (this.checkClipBoundary()) return; this.scheduleClipEnd(); if (!this.initialized || this.seekingNow || this.$refs.video?.paused || performance.now() - this.lastProgressAt < 1000) return; this.lastProgressAt = performance.now(); this.report('progress'); },
-    ended() { if (!this.initialized || this.retired || this.seekingNow || this.wasEnded) return; if (this.isClip) { if (this.$refs.video.currentTime < this.clipRange.endMS / 1000) { this.clearClipTimer(); this.report('error'); this.desync('原片在预览终点前结束，请重新核对。'); } else this.completeClip(); return; } this.wasEnded = true; this.report('ended'); },
-    failed() { if (this.retired || (this.isClip && this.desynced)) return; this.error = '无法播放当前文件，可在详情中生成播放代理后重试。'; this.report('error'); this.$emit('error', this.error); }
+    ended() { this.buffering = false; this.bufferingPercent = 0; if (!this.initialized || this.retired || this.seekingNow || this.wasEnded) return; if (this.isClip) { if (this.$refs.video.currentTime < this.clipRange.endMS / 1000) { this.clearClipTimer(); this.report('error'); this.desync('原片在预览终点前结束，请重新核对。'); } else this.completeClip(); return; } this.wasEnded = true; this.report('ended'); },
+    failed() { this.buffering = false; this.bufferingPercent = 0; if (this.retired || (this.isClip && this.desynced)) return; this.error = '无法播放当前文件，可在详情中生成播放代理后重试。'; this.report('error'); this.$emit('error', this.error); }
   }
 };
 </script>
@@ -175,4 +191,5 @@ if(this.$refs.video?.nativePlayback)this.$refs.video.close('navigate').catch(()=
 .queue-inline-player video, .queue-inline-player cine-native-media { display: block; width: 100%; height: 100%; object-fit: contain; }
 .queue-inline-player p { color: var(--media-badge-fg); padding: var(--space-2); margin: 0; }
 .queue-inline-player__ending { width: min(900px, 100%); max-height: 100%; overflow-y: auto; pointer-events: auto; }
+.queue-inline-player__buffering { display: inline-flex; align-items: center; gap: var(--space-2); padding: var(--space-2) var(--space-3); border-radius: var(--radius-pill); background: var(--media-badge-bg); color: var(--media-badge-fg); font-size: var(--fs-caption); pointer-events: none; }
 </style>

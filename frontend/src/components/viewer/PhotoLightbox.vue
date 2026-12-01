@@ -60,7 +60,7 @@
             <button type="button" class="btn btn--secondary btn--sm" data-test="photo-lightbox-compare" @click="comparePicker = true">对比图片…</button>
             <button type="button" class="btn btn--secondary btn--sm" data-test="photo-lightbox-edit" @click="toolsOpen = true">处理图片…</button>
           </div>
-          <nav v-if="neighbors.length > 1" class="photo-lightbox__filmstrip" aria-label="附近图片" data-test="photo-lightbox-filmstrip">
+          <nav v-if="!mixedMedia && neighbors.length > 1" class="photo-lightbox__filmstrip" aria-label="附近图片" data-test="photo-lightbox-filmstrip">
             <button v-for="item in neighbors.slice(0, 9)" :key="item.id" type="button" class="btn btn--ghost" :aria-label="`查看 ${item.name}`"
               :aria-current="Number(item.id) === Number(image.id) ? 'true' : undefined" @click="$emit('select-neighbor', Number(item.id))">
               <img :src="`/preview/image-thumbnail/${Number(item.id)}`" :alt="item.name" />
@@ -149,6 +149,7 @@ import ImageToolsDialog from '../ImageToolsDialog.vue';
 import { translateBackendError } from '../../utils/feedback.js';
 import { logFrontend } from '../../utils/frontendLog.js';
 import { isTextEntryTarget } from '../../utils/keyboardShortcuts.js';
+import { createImagePreloadCache } from '../../utils/imagePreloadCache.js';
 
 export function photoOriginalURL(id) {
   return `/preview/image/${Number(id)}`;
@@ -206,7 +207,8 @@ export default {
     // 正在为「下一张」续载下一批；续载失败的原因（宿主的翻页错误）。
     loadingNext: { type: Boolean, default: false },
     nextError: { type: String, default: '' },
-    neighbors: { type: Array, default: () => [] }
+    neighbors: { type: Array, default: () => [] },
+    preloadUrlBuilder: { type: Function, default: item => photoOriginalURL(item.id) }
   },
   emits: ['delete-image', 'close', 'prev', 'next', 'patch', 'changed', 'open-person', 'open-in-manage', 'select-neighbor', 'open-cleanup'],
   data() {
@@ -226,7 +228,11 @@ export default {
   computed: {
     originalURL() { return this.assetUrl || photoOriginalURL(this.image.id); },
     comparisonLeft() { return { ...this.image, asset_url: this.originalURL }; },
-    preloadKey() { return JSON.stringify([this.image.id, ...this.neighbors.map(item => item.id)]); },
+    preloadURLs() {
+      const index = this.neighbors.findIndex(item => Number(item.id) === Number(this.image.id));
+      const adjacent = index < 0 ? [] : [-2, -1, 1, 2].map(offset => this.neighbors[index + offset]).filter(Boolean);
+      return [...adjacent.map(this.preloadUrlBuilder), this.originalURL];
+    },
     facts() { return photoLightboxFacts(this.image); },
     rating() {
       const value = this.image?.personal_rating;
@@ -246,7 +252,7 @@ export default {
         this.scheduleViewRecord(Number(id));
       }
     },
-    preloadKey: { immediate: true, handler() { this.preloadNeighbors(); } },
+    preloadURLs: { immediate: true, handler(urls) { (this._preloadCache ||= createImagePreloadCache(8)).preload(urls); } },
     comparePicker() { this.updateNestedView(); },
     compareImage() { this.updateNestedView(); },
     toolsOpen() { this.updateNestedView(); }
@@ -258,22 +264,13 @@ export default {
   beforeUnmount() {
     document.removeEventListener('keydown', this.handleKeydown);
     document.removeEventListener('keyup', this.handleKeyup);
-    this.clearPreloads();
+    this._preloadCache?.clear();
     clearTimeout(this._viewTimer);
     this._detailToken = (this._detailToken || 0) + 1;
   },
   methods: {
     selectComparison(image) { if (Number(image.id) !== Number(this.image.id)) { this.compareImage = image; this.comparePicker = false; } },
     updateNestedView() { if (this.comparePicker || this.compareImage || this.toolsOpen) clearTimeout(this._viewTimer); else this.scheduleViewRecord(Number(this.image.id)); },
-    clearPreloads() { for (const item of this._preloads || []) item.removeAttribute('src'); this._preloads = []; },
-    preloadNeighbors() {
-      this.clearPreloads();
-      const index = this.neighbors.findIndex(item => Number(item.id) === Number(this.image.id));
-      if (index < 0) return;
-      this._preloads = [this.neighbors[index - 1], this.neighbors[index + 1]].filter(Boolean).map(item => {
-        const preload = new Image(); preload.src = photoOriginalURL(item.id); return preload;
-      });
-    },
     handleKeyup(event) { if (event.code === 'Space' || event.key === ' ') this.$refs.viewport?.restoreTemporary(); },
     async loadDetail(id) {
       const token = this._detailToken = (this._detailToken || 0) + 1;

@@ -1,6 +1,7 @@
 package services
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"encoding/json"
@@ -9,6 +10,7 @@ import (
 	"image/color"
 	"image/png"
 	"io"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
@@ -103,7 +105,7 @@ func TestAndroidViewerTabsAndBoundaries(t *testing.T) {
 	media := fmt.Sprintf("media/video/%d", video.ID)
 	head := call("HEAD", media, "", key, true)
 	tag := head.Header().Get("ETag")
-	if len(tag) != 66 || head.Code != 200 || head.Body.Len() != 0 {
+	if len(tag) != 66 || head.Code != 200 || head.Body.Len() != 0 || head.Header().Get("Cache-Control") != "private, max-age=60" {
 		t.Fatal("invalid media HEAD", head.Code, tag)
 	}
 	part := call("GET", media, "", key, true, "Range", "bytes=0-0", "If-Match", tag)
@@ -157,6 +159,52 @@ func TestAndroidViewerTabsAndBoundaries(t *testing.T) {
 	out = call("POST", fmt.Sprintf("item/video/%d/favorite", video.ID), `{"favorite":false}`, key, true)
 	if out.Code != 404 {
 		t.Fatal(out.Code)
+	}
+}
+
+func TestAndroidViewerAssetCachingAndLargeRange(t *testing.T) {
+	server, key, video := androidFixture(t)
+	handler := server.Handler()
+	get := func(route, header, value string) *httptest.ResponseRecorder {
+		req := shortFeedRequest(http.MethodGet, "/short-api/android/v1/"+route, "", "127.0.0.1:5000")
+		req.TLS = &tls.ConnectionState{}
+		req.Header.Set("X-CineInsight-Viewer", key)
+		if header != "" {
+			req.Header.Set(header, value)
+		}
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		return rec
+	}
+	var photo models.Image
+	if err := database.DB.First(&photo).Error; err != nil {
+		t.Fatal(err)
+	}
+	for _, kind := range []string{"thumb", "media"} {
+		t.Run(kind, func(t *testing.T) {
+			route := fmt.Sprintf("%s/image/%d", kind, photo.ID)
+			res := get(route, "", "")
+			tag := res.Header().Get("ETag")
+			if res.Code != http.StatusOK || res.Body.Len() == 0 || len(tag) < 3 || res.Header().Get("Cache-Control") != "private, max-age=300" {
+				t.Fatalf("invalid asset response: status=%d bytes=%d headers=%v", res.Code, res.Body.Len(), res.Header())
+			}
+			cached := get(route, "If-None-Match", tag)
+			if cached.Code != http.StatusNotModified || cached.Body.Len() != 0 || cached.Header().Get("ETag") != tag || cached.Header().Get("Cache-Control") != "private, max-age=300" {
+				t.Fatalf("conditional response: status=%d bytes=%d headers=%v", cached.Code, cached.Body.Len(), cached.Header())
+			}
+		})
+	}
+	data := make([]byte, 768<<10)
+	for i := range data {
+		data[i] = byte(i*37 + (i>>8)*11 + (i>>16)*19)
+	}
+	if err := os.WriteFile(video.Path, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	const start, end = 12345, 373456
+	res := get(fmt.Sprintf("media/video/%d", video.ID), "Range", fmt.Sprintf("bytes=%d-%d", start, end))
+	if res.Code != http.StatusPartialContent || res.Header().Get("Content-Range") != fmt.Sprintf("bytes %d-%d/%d", start, end, len(data)) || !bytes.Equal(res.Body.Bytes(), data[start:end+1]) {
+		t.Fatalf("large Range response: status=%d bytes=%d headers=%v", res.Code, res.Body.Len(), res.Header())
 	}
 }
 

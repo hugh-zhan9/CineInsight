@@ -92,20 +92,24 @@ type NativePlaybackSubtitleResult struct {
 	SubtitleFingerprint string `json:"subtitle_fingerprint"`
 }
 type NativePlaybackState struct {
-	SessionID     string  `json:"session_id"`
-	Seq           uint64  `json:"seq"`
-	VideoID       uint    `json:"video_id"`
-	SourceVersion string  `json:"source_version"`
-	State         string  `json:"state"`
-	PositionMS    int64   `json:"position_ms"`
-	DurationMS    int64   `json:"duration_ms"`
-	VideoWidth    int64   `json:"video_width"`
-	VideoHeight   int64   `json:"video_height"`
-	Paused        bool    `json:"paused"`
-	Muted         bool    `json:"muted"`
-	Volume        float64 `json:"volume"`
-	Rate          float64 `json:"rate"`
-	Seekable      bool    `json:"seekable"`
-	ErrorCode     string  `json:"error_code,omitempty"`
-	ErrorMessage  string  `json:"error_message,omitempty"`
+	SessionID        string  `json:"session_id"`
+	Seq              uint64  `json:"seq"`
+	VideoID          uint    `json:"video_id"`
+	SourceVersion    string  `json:"source_version"`
+	State            string  `json:"state"`
+	PositionMS       int64   `json:"position_ms"`
+	DurationMS       int64   `json:"duration_ms"`
+	BufferedStartMS  int64   `json:"buffered_start_ms,omitempty"`
+	BufferedEndMS    int64   `json:"buffered_end_ms,omitempty"`
+	Buffering        bool    `json:"buffering,omitempty"`
+	BufferingPercent int     `json:"buffering_percent,omitempty"`
+	VideoWidth       int64   `json:"video_width"`
+	VideoHeight      int64   `json:"video_height"`
+	Paused           bool    `json:"paused"`
+	Muted            bool    `json:"muted"`
+	Volume           float64 `json:"volume"`
+	Rate             float64 `json:"rate"`
+	Seekable         bool    `json:"seekable"`
+	ErrorCode        string  `json:"error_code,omitempty"`
+	ErrorMessage     string  `json:"error_message,omitempty"`
 }

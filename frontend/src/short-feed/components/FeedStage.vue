@@ -5,15 +5,15 @@
       :class="{ 'feed-media-slot--pending': !isCurrent(entry) }" :aria-hidden="!isCurrent(entry) || undefined">
       <video v-if="entry.media_kind !== 'image'" :ref="el => setMedia(entry, el)"
         class="feed-video" :class="{ 'feed-video--landscape': isCurrent(entry) ? landscape : entry.width > entry.height }"
-        :src="entry.media_url" :muted="!isCurrent(entry) || muted"
+        :src="entry.media_url" :poster="thumbnailURL(entry)" :muted="!isCurrent(entry) || muted"
         :preload="isCurrent(entry) ? 'auto' : prefetchPreload" :autoplay="isCurrent(entry) && !paused" playsinline
         :loop="isCurrent(entry) && !autoBrowse"
         @pointerdown.prevent="forward(entry, 'press-start', $event)" @pointermove.prevent="forward(entry, 'press-move', $event)"
         @pointerup.prevent="forward(entry, 'press-end', $event)" @pointercancel.prevent="forward(entry, 'press-cancel', $event)"
         @pointerleave.prevent="forward(entry, 'press-cancel', $event)" @contextmenu.prevent
         @loadedmetadata="isCurrent(entry) && onVideoMetadata($event)"
-        @canplay="ready(entry)" @canplaythrough="ready(entry); forward(entry, 'buffered')"
-        @waiting="forward(entry, 'buffering')" @timeupdate="forward(entry, 'time-update')"
+        @canplay="ready(entry); forward(entry, 'canplay')" @canplaythrough="ready(entry); forward(entry, 'buffered')"
+        @waiting="forward(entry, 'waiting')" @progress="forward(entry, 'progress')" @timeupdate="forward(entry, 'time-update')"
         @play="forward(entry, 'play')" @pause="forward(entry, 'pause')" @playing="forward(entry, 'playing')"
         @ended="forward(entry, 'ended')" @error="failed(entry, $event)"
         @webkitbeginfullscreen="forward(entry, 'native-fullscreen', true)" @webkitendfullscreen="forward(entry, 'native-fullscreen', false)" />
@@ -26,6 +26,9 @@
           @load="imageLoaded(entry, $event)" @error="failed(entry, $event)" />
         <button v-if="isCurrent(entry) && zoomed" type="button" class="btn btn--secondary photo-zoom-reset" data-test="photo-zoom-reset" @click.stop="$emit('zoom-reset')">恢复适屏</button>
       </div>
+      <div v-if="isCurrent(entry) && isVideo && mediaBuffering" class="feed-buffering" data-test="short-feed-buffering" role="status">
+        <AppSpinner /> 正在缓冲…
+      </div>
     </div>
 
     <div v-if="!item || !item.media_url" class="feed-empty" @click="$emit('stage-tap', $event)">
@@ -35,8 +38,12 @@
 </template>
 
 <script>
+import AppSpinner from '../../components/ui/AppSpinner.vue';
+import { thumbnailURL } from '../api.js';
+
 export default {
   name: 'FeedStage',
+  components: { AppSpinner },
   props: {
     paused: { type: Boolean, default: false },
     autoBrowse: { type: Boolean, default: false },
@@ -45,12 +52,13 @@ export default {
     muted: { type: Boolean, default: true },
     zoomed: { type: Boolean, default: false },
     statusText: { type: String, default: '' },
+    mediaBuffering: { type: Boolean, default: false },
     // 预取档位由当前播放的缓冲情况控制；auto允许浏览器提前缓冲下一项。
     prefetchPreload: { type: String, default: 'metadata' }
   },
   emits: [
     'press-start', 'press-move', 'press-end', 'press-cancel',
-    'media-loaded', 'prepared', 'active-ready', 'ended', 'buffering', 'buffered', 'time-update', 'play', 'pause', 'playing', 'media-error', 'stage-tap', 'zoom-reset',
+    'media-loaded', 'prepared', 'active-ready', 'ended', 'waiting', 'canplay', 'progress', 'buffered', 'time-update', 'play', 'pause', 'playing', 'media-error', 'stage-tap', 'zoom-reset',
     // iPhone 系统播放器全屏只在 <video> 上发 webkitbegin/endfullscreen，宿主靠它同步全屏态。
     'native-fullscreen'
   ],
@@ -63,7 +71,7 @@ export default {
   },
   computed: {
     entries() {
-      const entries = [this.item, this.prefetched].filter(entry => entry?.media_url && (this.isCurrent(entry) || entry.media_kind !== 'image' || this.prefetchPreload === 'auto'));
+      const entries = [this.item, this.prefetched].filter(entry => entry?.media_url);
       return entries.filter((entry, index) => entries.findIndex(other => this.mediaKey(other) === this.mediaKey(entry)) === index);
     },
     isVideo() { return this.item?.media_kind !== 'image'; },
@@ -86,13 +94,14 @@ export default {
         if (this.state(this.item) === 'error') { this.$emit('media-error'); return; }
         if (this.state(this.item) === 'ready') {
           this.$emit('active-ready'); this.onVideoMetadata();
-          if (this.player()?.readyState === 4) this.$emit('buffered');
+          if (this.player()?.readyState >= 3) this.$emit('canplay');
         }
       });
     }
   },
   beforeUnmount() { for (const el of Object.values(this._media || {})) this.release(el); },
   methods: {
+    thumbnailURL,
     mediaKey(entry) { return entry ? `${entry.media_kind}:${entry.id}:${entry.media_url}` : ''; },
     isCurrent(entry) { return this.mediaKey(entry) === this.mediaKey(this.item); },
     state(entry) { return this.readiness[this.mediaKey(entry)] || 'loading'; },

@@ -21,6 +21,56 @@ afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllGlobals(
 async function app() { const w = mount(ShortFeedApp); await flushPromises(); vi.useFakeTimers(); return w; }
 async function ready(w, kind, id) { await w.get(`[src="/short-media/${kind}/${id}"]`).trigger(kind === 'image' ? 'load' : 'canplay'); await flushPromises(); }
 async function tick(ms) { await vi.advanceTimersByTimeAsync(ms); await flushPromises(); }
+describe('video buffering', () => {
+  it('shows the cover and real buffer progress, and upgrades the next video without canplaythrough', async () => {
+    queue = [item('video', 1), item('video', 2), item('image', 3)];
+    const w = await app();
+    const current = w.get('video[src="/short-media/video/1"]');
+    const next = w.get('video[src="/short-media/video/2"]');
+    const indicator = '[data-test="short-feed-buffering"]';
+    const width = () => w.get('.progress-buffered').element.style.width;
+    let ranges = [[0, 2], [8, 15]];
+    Object.defineProperties(current.element, {
+      duration: { value: 20 },
+      buffered: { get: () => ({ length: ranges.length, start: i => ranges[i][0], end: i => ranges[i][1] }) }
+    });
+    current.element.currentTime = 1;
+    expect(current.attributes('poster')).toBe('/short-thumb/video/1');
+    expect(next.attributes('preload')).toBe('metadata');
+    await next.trigger('canplay');
+    expect(next.attributes('preload')).toBe('metadata');
+
+    await current.trigger('play');
+    await current.trigger('waiting');
+    expect(w.get(indicator).text()).toBe('正在缓冲…');
+    await current.trigger('progress');
+    expect(width()).toBe('10%');
+    expect(next.attributes('preload')).toBe('metadata');
+
+    current.element.currentTime = 4;
+    await current.trigger('timeupdate');
+    expect(width()).toBe('75%');
+    expect(next.attributes('preload')).toBe('metadata');
+
+    ranges = [[0, 6], [8, 15]];
+    await current.trigger('progress');
+    expect(width()).toBe('30%');
+    expect(next.attributes('preload')).toBe('auto');
+
+    await current.trigger('waiting');
+    expect(next.attributes('preload')).toBe('metadata');
+    await current.trigger('canplay');
+    expect(w.find(indicator).exists()).toBe(false);
+    expect(next.attributes('preload')).toBe('auto');
+
+    await current.trigger('waiting');
+    await w.vm.nextVideo();
+    await flushPromises();
+    expect(w.vm.currentVideo.id).toBe(2);
+    expect(width()).toBe('0%');
+    expect(w.find(indicator).exists()).toBe(false);
+  });
+});
 describe('automatic mobile browsing', () => {
   it('counts five seconds only after the current image is decoded and reuses the next player', async () => {
     const w = await app(); await tick(6000); expect(w.vm.currentVideo.id).toBe(1);
@@ -94,7 +144,7 @@ describe('bounded media reuse', () => {
   });
   it.each([['image','image'],['image','video'],['video','image'],['video','video']])('reuses the prefetched element for %s to %s', async (from, to) => {
     const a = item(from, 1), b = item(to, 2), c = item('image', 3);
-    const w = mount(FeedStage, { props: { item: a, prefetched: b, prefetchPreload: 'auto' } }); const next = w.get(`[src="${b.media_url}"]`).element;
+    const w = mount(FeedStage, { props: { item: a, prefetched: b } }); const next = w.get(`[src="${b.media_url}"]`).element;
     await w.setProps({ item: b, prefetched: c }); expect(w.get(`[src="${b.media_url}"]`).element).toBe(next);
     expect(w.find(`[src="${a.media_url}"]`).exists()).toBe(false); expect(w.findAll('.feed-media-slot')).toHaveLength(2);
   });
