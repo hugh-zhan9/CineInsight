@@ -172,33 +172,40 @@ func TestConvertTagToPersonRejectsStaleOrInvalidInput(t *testing.T) {
 	assertConversionCount(t, "video_tags", "tag_id = ?", []any{tag.ID}, 2)
 }
 
-func TestConvertTagToPersonRejectsNonPersonCategoryAndChangedCategory(t *testing.T) {
-	tag, _, _ := conversionFixture(t)
+func TestConvertTagToPersonAllowsAllNonAutomaticCategoriesAndUndoRestoresCategory(t *testing.T) {
 	svc := &TagService{}
-	preview, err := svc.PreviewTagPersonConversion(tag.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	// Even a previously valid preview cannot authorize conversion after the
-	// saved tag moves out of the person category.
-	request := TagPersonConversionRequest{TagID: tag.ID, TagName: preview.TagName, CreateNew: true}
-	for _, category := range []string{"", "场景", "人物关系"} {
+	for _, category := range []string{"", "场景", "人物关系", "人物"} {
+		tag, _, _ := conversionFixture(t)
 		if err := database.DB.Model(&tag).Update("namespace", category).Error; err != nil {
 			t.Fatal(err)
 		}
-		if _, err := svc.PreviewTagPersonConversion(tag.ID); err == nil {
-			t.Fatalf("preview accepted category %q", category)
+		preview, err := svc.PreviewTagPersonConversion(tag.ID)
+		if err != nil {
+			t.Fatalf("category %q preview failed: %v", category, err)
 		}
-		if _, err := svc.ConvertTagToPerson(request); err == nil {
-			t.Fatalf("conversion accepted category %q", category)
+		if preview.VideoCount != 2 || preview.ImageCount != 2 {
+			t.Fatalf("category %q preview counts=%+v", category, preview)
 		}
-	}
-	assertConversionCount(t, "tags", "id = ? AND deleted_at IS NULL", []any{tag.ID}, 1)
-	assertConversionCount(t, "people", "1=1", nil, 0)
-	for _, table := range []string{"video_tags", "image_tags"} {
-		assertConversionCount(t, table, "tag_id = ?", []any{tag.ID}, 2)
-	}
-	for _, table := range []string{"video_people", "image_people"} {
-		assertConversionCount(t, table, "1=1", nil, 0)
+		result, err := svc.ConvertTagToPerson(TagPersonConversionRequest{
+			TagID: tag.ID, TagName: preview.TagName, CreateNew: true,
+		})
+		if err != nil {
+			t.Fatalf("category %q conversion failed: %v", category, err)
+		}
+		assertConversionCount(t, "tags", "id = ? AND deleted_at IS NOT NULL", []any{tag.ID}, 1)
+		assertConversionCount(t, "video_people", "person_id = ?", []any{result.Person.ID}, 2)
+		assertConversionCount(t, "image_people", "person_id = ?", []any{result.Person.ID}, 2)
+
+		undo, err := svc.UndoTagPersonConversion(result.ConversionID)
+		if err != nil {
+			t.Fatalf("category %q undo failed: %v", category, err)
+		}
+		if undo.Tag.Namespace != category || !undo.PersonDeleted {
+			t.Fatalf("category %q undo=%+v", category, undo)
+		}
+		assertConversionCount(t, "tags", "id = ? AND deleted_at IS NULL", []any{tag.ID}, 1)
+		assertConversionCount(t, "video_tags", "tag_id = ?", []any{tag.ID}, 2)
+		assertConversionCount(t, "image_tags", "tag_id = ?", []any{tag.ID}, 2)
+		assertConversionCount(t, "people", "1=1", nil, 0)
 	}
 }

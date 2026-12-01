@@ -105,17 +105,22 @@ describe('标签转为人物入口', () => {
     wrapper.unmount();
   });
 
-  it('其他分类和未分类不显示转换入口，也不能直接调用动作', async () => {
-    const categorized = tags.map((tag, index) => ({ ...tag, namespace: ['人物', '场景', '', '人物关系', '人物'][index] }));
+  it('所有非自动标签（含未分类与其他分类）均显示转换入口，自动标签不显示也不能转换', async () => {
+    const categorized = tags.map((tag, index) => ({ ...tag, namespace: ['人物', '场景', '', '人物关系', '自动'][index] }));
     const wrapper = mount(TagManagerDialog, { props: { visible: true, tags: categorized } });
-    expect(wrapper.findAll('.tag-edit-row').map(row => row.text().includes('转为人物'))).toEqual([true, false, false, false, false]);
-    for (const tag of categorized.slice(1)) wrapper.vm.openPersonConversion(tag);
+    expect(wrapper.findAll('.tag-edit-row').map(row => row.text().includes('转为人物'))).toEqual([true, true, true, true, false]);
+    wrapper.vm.openPersonConversion(categorized[4]);
     expect(wrapper.vm.conversionTagID).toBe(0);
     expect(api.PreviewTagPersonConversion).not.toHaveBeenCalled();
+
+    const unclassifiedRow = wrapper.findAll('.tag-edit-row')[2];
+    await unclassifiedRow.findAll('button').find(button => button.text() === '转为人物').trigger('click');
+    await flushPromises();
+    expect(api.PreviewTagPersonConversion).toHaveBeenCalledWith(3);
     wrapper.unmount();
   });
 
-  it('刚改为人物分类但尚未保存时不能转换，改出人物分类立即隐藏入口', async () => {
+  it('修改分类但尚未保存时不能转换，还原后才允许打开转换面板', async () => {
     const wrapper = mount(TagManagerDialog, { props: { visible: true, tags: personTags } });
     const row = wrapper.findAll('.tag-edit-row')[1];
     await row.get('.tag-category-edit').setValue('人物');
@@ -123,7 +128,10 @@ describe('标签转为人物入口', () => {
     expect(api.PreviewTagPersonConversion).not.toHaveBeenCalled();
     expect(feedback.notifyError).toHaveBeenCalledWith(expect.stringContaining('先保存'));
     await row.get('.tag-category-edit').setValue('');
-    expect(row.text()).not.toContain('转为人物');
+    expect(row.text()).toContain('转为人物');
+    await row.findAll('button').find(button => button.text() === '转为人物').trigger('click');
+    await flushPromises();
+    expect(api.PreviewTagPersonConversion).toHaveBeenCalledWith(2);
     wrapper.unmount();
   });
 });
@@ -522,6 +530,84 @@ describe('D-P3-06 标签转人物可撤销', () => {
     expect(feedback.notify).toHaveBeenCalledWith('这次转换已经撤销过了。');
     expect(recentOperations.list()).toEqual([]);
     expect(wrapper.emitted('conversion-undone')).toBeUndefined();
+    wrapper.unmount();
+  });
+});
+
+describe('TagManagerDialog 工作台快筛与批量保存交互', () => {
+  const categorizedTags = [
+    { id: 1, name: '旅行', color: '#111111', namespace: '场景', automatic_kind: '' },
+    { id: 2, name: '旅游', color: '#222222', namespace: '场景', automatic_kind: '' },
+    { id: 3, name: '张三', color: '#333333', namespace: '人物', automatic_kind: '' },
+    { id: 4, name: '激烈动作', color: '#444444', namespace: '', automatic_kind: '' },
+    { id: 5, name: '短视频', color: '#555555', namespace: '自动', automatic_kind: 'short_video' }
+  ];
+
+  it('支持主题分类胶囊快筛、与搜索叠加、清空搜索并在重开后重置为全部', async () => {
+    const wrapper = mount(TagManagerDialog, { props: { visible: true, tags: categorizedTags } });
+    expect(wrapper.find('[role="tab"]').exists()).toBe(false);
+    expect(wrapper.get('.tag-list-count').text()).toBe('共 5 个');
+
+    const chips = wrapper.findAll('.tag-cat-chip');
+    expect(chips.map(chip => chip.text())).toEqual(['全部5', '未分类1', '场景2', '人物1', '自动1']);
+    expect(chips[0].attributes('aria-pressed')).toBe('true');
+
+    await chips.find(chip => chip.text().startsWith('场景')).trigger('click');
+    expect(wrapper.findAll('.tag-edit-row')).toHaveLength(2);
+    expect(wrapper.get('.tag-list-count').text()).toBe('显示 2 / 5');
+
+    await wrapper.get('.tag-filter-input').setValue('游');
+    expect(wrapper.findAll('.tag-edit-row').map(row => row.get('input[type="text"]').element.value)).toEqual(['旅游']);
+    expect(wrapper.get('.tag-list-count').text()).toBe('显示 1 / 5');
+
+    await wrapper.get('.tag-filter-clear').trigger('click');
+    expect(wrapper.get('.tag-filter-input').element.value).toBe('');
+    expect(wrapper.findAll('.tag-edit-row')).toHaveLength(2);
+
+    await chips.find(chip => chip.text().startsWith('未分类')).trigger('click');
+    expect(wrapper.findAll('.tag-edit-row').map(row => row.get('input[type="text"]').element.value)).toEqual(['激烈动作']);
+
+    await wrapper.setProps({ visible: false });
+    await wrapper.setProps({ visible: true });
+    expect(wrapper.get('.tag-list-count').text()).toBe('共 5 个');
+    expect(wrapper.findAll('.tag-edit-row')).toHaveLength(5);
+    wrapper.unmount();
+  });
+
+  it('未保存变更操作条支持全部保存（只刷新一次）、还原修改以及行内回车保存', async () => {
+    api.UpdateTagWithCategory.mockResolvedValue();
+    const wrapper = mount(TagManagerDialog, { props: { visible: true, tags: categorizedTags } });
+    expect(wrapper.find('[data-test="tag-unsaved-bar"]').exists()).toBe(false);
+
+    const rows = wrapper.findAll('.tag-edit-row');
+    await rows[0].get('input[type="text"]').setValue('旅行日记');
+    await rows[1].get('.tag-category-edit').setValue('人物');
+
+    const unsavedBar = wrapper.get('[data-test="tag-unsaved-bar"]');
+    expect(unsavedBar.text()).toContain('有 2 项未保存修改');
+    expect(rows[0].get('button').classes()).toContain('btn--primary');
+
+    await wrapper.get('[data-test="tag-revert-all"]').trigger('click');
+    expect(wrapper.find('[data-test="tag-unsaved-bar"]').exists()).toBe(false);
+    expect(wrapper.findAll('.tag-edit-row')[0].get('input[type="text"]').element.value).toBe('旅行');
+    expect(wrapper.findAll('.tag-edit-row')[1].get('.tag-category-edit').element.value).toBe('场景');
+
+    await wrapper.findAll('.tag-edit-row')[0].get('input[type="text"]').setValue('旅行V2');
+    await wrapper.findAll('.tag-edit-row')[2].get('input[type="text"]').setValue('李四');
+    await wrapper.get('[data-test="tag-save-all"]').trigger('click');
+    await flushPromises();
+
+    expect(api.UpdateTagWithCategory).toHaveBeenCalledTimes(2);
+    expect(api.UpdateTagWithCategory).toHaveBeenNthCalledWith(1, 1, '旅行V2', '#111111', '场景');
+    expect(api.UpdateTagWithCategory).toHaveBeenNthCalledWith(2, 3, '李四', '#333333', '人物');
+    expect(wrapper.emitted('tags-changed')).toHaveLength(1);
+    expect(api.TriggerAITagging).toHaveBeenCalledTimes(1);
+
+    await wrapper.findAll('.tag-edit-row')[3].get('input[type="text"]').setValue('超级动作');
+    await wrapper.findAll('.tag-edit-row')[3].get('input[type="text"]').trigger('keyup.enter');
+    await flushPromises();
+    expect(api.UpdateTagWithCategory).toHaveBeenNthCalledWith(3, 4, '超级动作', '#444444', '');
+    expect(wrapper.emitted('tags-changed')).toHaveLength(2);
     wrapper.unmount();
   });
 });

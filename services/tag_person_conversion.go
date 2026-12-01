@@ -54,9 +54,6 @@ func validatePersonConversionTag(tag models.Tag) error {
 	if tag.AutomaticKind != "" {
 		return fmt.Errorf("自动标签不能转为人物")
 	}
-	if strings.TrimSpace(tag.Namespace) != personTagNamespace {
-		return fmt.Errorf("只有“人物”分类的标签可以转为人物")
-	}
 	_, _, err := validatePersonNames(tag.Name, "")
 	return err
 }
@@ -169,8 +166,8 @@ func (s *TagService) ConvertTagToPerson(input TagPersonConversionRequest) (*TagP
 			return fmt.Errorf("写入转换记录失败: %w", err)
 		}
 		result.ConversionID = record.ID
-		// 「人物」分类的标签不在词表内：deleteTagTx 走定向对账（只重置删完就没有人工标签的
-		// 视频、只作废指向它的候选），不再额外做一次全库重排（META-01）。
+		// deleteTagTx 按标签是否属于 AI 词表自动选择对账策略：「人物」分类走定向对账（META-01），
+		// 其他进入 AI 词表的非自动标签同步触发词表对账。
 		return deleteTagTx(tx, &tag)
 	})
 	if err != nil {
@@ -364,9 +361,12 @@ func (s *TagService) UndoTagPersonConversion(conversionID uint) (*TagPersonConve
 				return err
 			}
 		}
-		// ⑥ 词表对账：只转换「人物」分类标签，而人物分类不在 AI 词表里（规则 6），撤销只是把它
-		// 加回来，词表内容不变；恢复关系的视频重新有了人工标签，自动路径本就会跳过它们（规则 1）。
-		// 因此不做全库重置——那会把所有无标签视频打回 pending、重抽证据（复审 B 裁决）。
+		// ⑥ 词表对账：「人物」分类标签不在 AI 词表内（规则 6），撤销只是把它加回来，词表内容不变，
+		// 不做全库重置（复审 B 裁决）；其他进入 AI 词表的非自动标签被还原后，按 createTag 同口径
+		// 触发词表对账。
+		if isAITagEligible(tag) {
+			return resetAITaggingAfterLibraryChange(tx)
+		}
 		return nil
 	})
 	if err != nil {

@@ -850,11 +850,20 @@ final class VideoDetailScreen implements ViewerActivity.OverlayScreen {
           () -> DetailSheets.showEditMetadataSheet(ui, api, card, info, this::loadDetails));
     }
 
+    if (version.length() == 64) {
+      addQuickAction(R.drawable.ic_trash, "删除", false, true, this::openTrashSheet);
+    }
+
     addQuickAction(R.drawable.ic_more, "更多", false, this::showMoreSheet);
   }
 
   private View[] addQuickAction(
       int iconRes, String label, boolean active, Runnable onClick) {
+    return addQuickAction(iconRes, label, active, false, onClick);
+  }
+
+  private View[] addQuickAction(
+      int iconRes, String label, boolean active, boolean danger, Runnable onClick) {
     LinearLayout col = UiTheme.box(ui, true);
     col.setGravity(Gravity.CENTER_HORIZONTAL);
     col.setClickable(true);
@@ -864,11 +873,12 @@ final class VideoDetailScreen implements ViewerActivity.OverlayScreen {
     col.setOnClickListener(v -> onClick.run());
 
     FrameLayout circle = new FrameLayout(ui);
-    circle.setBackground(UiTheme.interactiveBg(ui,
-        active ? UiTheme.ACCENT_SOFT : UiTheme.SURFACE,
-        active ? UiTheme.ACCENT : UiTheme.STROKE, 999, UiTheme.RIPPLE_LIGHT));
-    ImageView icon = UiTheme.icon(
-        ui, iconRes, 20, active ? UiTheme.ACCENT : UiTheme.TEXT_PRIMARY);
+    int bg = danger ? UiTheme.DANGER_SOFT : (active ? UiTheme.ACCENT_SOFT : UiTheme.SURFACE);
+    int stroke = danger ? UiTheme.DANGER : (active ? UiTheme.ACCENT : UiTheme.STROKE);
+    int iconColor = danger ? UiTheme.DANGER : (active ? UiTheme.ACCENT : UiTheme.TEXT_PRIMARY);
+    int textColor = danger ? UiTheme.DANGER : (active ? UiTheme.ACCENT : UiTheme.TEXT_SECONDARY);
+    circle.setBackground(UiTheme.interactiveBg(ui, bg, stroke, 999, UiTheme.RIPPLE_LIGHT));
+    ImageView icon = UiTheme.icon(ui, iconRes, 20, iconColor);
     circle.addView(icon, new FrameLayout.LayoutParams(
         UiTheme.dp(ui, 20), UiTheme.dp(ui, 20), Gravity.CENTER));
 
@@ -877,8 +887,7 @@ final class VideoDetailScreen implements ViewerActivity.OverlayScreen {
     cLp.bottomMargin = UiTheme.dp(ui, 6);
     col.addView(circle, cLp);
 
-    TextView tv = UiTheme.text(
-        ui, label, 11.5f, active ? UiTheme.ACCENT : UiTheme.TEXT_SECONDARY, active);
+    TextView tv = UiTheme.text(ui, label, 11.5f, textColor, active);
     tv.setSingleLine(true);
     col.addView(tv);
 
@@ -2082,29 +2091,37 @@ final class VideoDetailScreen implements ViewerActivity.OverlayScreen {
     sheet.body.addView(clearCacheBtn, cLp);
 
     if (version.length() == 64) {
-      final JSONObject targetCard = card;
-      final long targetVid = targetCard.optLong("id");
-      final String targetVer = version;
-      LinearLayout trashBtn = UiTheme.pillButton(ui, "删除视频…", R.drawable.ic_trash,
+      LinearLayout trashBtn = UiTheme.pillButton(ui, "删除视频", R.drawable.ic_trash,
           UiTheme.DANGER_SOFT, UiTheme.DANGER, UiTheme.DANGER, () -> {
             sheet.dismiss();
-            DetailSheets.showTrashSheet(ui, api, targetCard, targetVer, () -> {
-              stopDownload();
-              if (player != null && card == targetCard)
-                player.pause();
-            }, () -> {
-              if (!closed && card == targetCard) {
-                releaseCurrentPlayer(false);
-                if (ui.isTopOverlay(this) && card.optLong("id") == targetVid)
-                  ui.popOverlay(true);
-              }
-            });
+            openTrashSheet();
           });
       sheet.body.addView(trashBtn, new LinearLayout.LayoutParams(-1, -2));
     } else {
       sheet.body.addView(UiTheme.text(ui, "原片版本校验中或暂不可用，无法执行删除", 12.5f,
           UiTheme.TEXT_MUTED, false));
     }
+  }
+
+  private void openTrashSheet() {
+    if (version.length() != 64) {
+      ui.toast("原片版本校验中或暂不可用，稍后再试");
+      return;
+    }
+    final JSONObject targetCard = card;
+    final long targetVid = targetCard.optLong("id");
+    final String targetVer = version;
+    DetailSheets.showTrashSheet(ui, api, targetCard, targetVer, () -> {
+      stopDownload();
+      if (player != null && card == targetCard)
+        player.pause();
+    }, () -> {
+      if (!closed && card == targetCard) {
+        releaseCurrentPlayer(false);
+        if (ui.isTopOverlay(this) && card.optLong("id") == targetVid)
+          ui.popOverlay(true);
+      }
+    });
   }
 
   private void handleRecoveryClick() {

@@ -567,38 +567,76 @@ final class DetailSheets {
 
   static void showTrashSheet(ViewerActivity ui, LanClient api, JSONObject card, String version,
       Runnable onStopDownload, Runnable onRemoved) {
-    UiTheme.BottomSheetOverlay sheet = ui.openSheet("移除或移入废纸篓");
-    Runnable[] showChoices = new Runnable[1];
-    Runnable[] showConfirm = new Runnable[1];
+    UiTheme.BottomSheetOverlay sheet = ui.openSheet("删除视频");
+    final boolean[] submitted = {false};
 
-    showChoices[0] = () -> {
-      sheet.body.removeAllViews();
-      sheet.titleView.setText("选择移除方式");
-      LinearLayout recordCard = makeChoiceCard(ui, "仅从片库移除（保留电脑原文件）",
-          "只移除片库索引记录，电脑硬盘里的视频文件保持原样。", false,
-          () -> showConfirm[0].run());
-      LinearLayout.LayoutParams rLp = new LinearLayout.LayoutParams(-1, -2);
-      rLp.bottomMargin = UiTheme.dp(ui, 10);
-      sheet.body.addView(recordCard, rLp);
+    String title = card.optString("title");
+    TextView msg = UiTheme.text(ui,
+        (title.isEmpty() ? "" : "「" + title + "」\n")
+            + "不会永久删除，可在电脑回收站恢复。",
+        13.5f, UiTheme.TEXT_SECONDARY, false);
+    msg.setLineSpacing(UiTheme.dpF(ui, 4), 1f);
+    LinearLayout.LayoutParams mLp = new LinearLayout.LayoutParams(-1, -2);
+    mLp.bottomMargin = UiTheme.dp(ui, 14);
+    sheet.body.addView(msg, mLp);
 
-      LinearLayout trashCard = makeChoiceCard(ui, "将电脑原文件移入系统废纸篓",
-          "把电脑上的视频文件移到系统废纸篓；不会永久删除，可在桌面回收站查看。", true, () -> {
-            sheet.body.removeAllViews();
-            sheet.titleView.setText("确认移入废纸篓");
-            addConfirmRemovalBody(
-                ui, api, card, version, true, sheet, onStopDownload, onRemoved, showChoices[0]);
-          });
-      sheet.body.addView(trashCard, new LinearLayout.LayoutParams(-1, -2));
-    };
+    LinearLayout trashCard = makeChoiceCard(ui, "移入电脑废纸篓",
+        "把电脑上的原文件移入系统废纸篓", true,
+        () -> executeTrash(ui, api, card, version, true, sheet, submitted, onStopDownload,
+            onRemoved));
+    LinearLayout.LayoutParams tLp = new LinearLayout.LayoutParams(-1, -2);
+    tLp.bottomMargin = UiTheme.dp(ui, 10);
+    sheet.body.addView(trashCard, tLp);
 
-    showConfirm[0] = () -> {
-      sheet.body.removeAllViews();
-      sheet.titleView.setText("确认仅从片库移除");
-      addConfirmRemovalBody(
-          ui, api, card, version, false, sheet, onStopDownload, onRemoved, showChoices[0]);
-    };
+    LinearLayout recordCard = makeChoiceCard(ui, "仅从片库移除",
+        "只删除片库记录，保留电脑原文件", false,
+        () -> executeTrash(ui, api, card, version, false, sheet, submitted, onStopDownload,
+            onRemoved));
+    LinearLayout.LayoutParams rLp = new LinearLayout.LayoutParams(-1, -2);
+    rLp.bottomMargin = UiTheme.dp(ui, 12);
+    sheet.body.addView(recordCard, rLp);
 
-    showChoices[0].run();
+    LinearLayout cancelBtn = UiTheme.pillButton(
+        ui, "取消", 0, UiTheme.SURFACE, UiTheme.TEXT_SECONDARY, UiTheme.STROKE, sheet::dismiss);
+    sheet.body.addView(cancelBtn, new LinearLayout.LayoutParams(-1, -2));
+  }
+
+  private static void executeTrash(ViewerActivity ui, LanClient api, JSONObject card,
+      String version, boolean moveFile, UiTheme.BottomSheetOverlay sheet, boolean[] submitted,
+      Runnable onStopDownload, Runnable onRemoved) {
+    if (submitted[0])
+      return;
+    submitted[0] = true;
+    sheet.dismiss();
+    if (onStopDownload != null)
+      onStopDownload.run();
+    long id = card.optLong("id");
+    ui.writes.execute(() -> {
+      try {
+        api.json(LanClient.API + "item/" + card.optString("kind") + "/" + id + "/trash",
+            data("mode", moveFile ? "trash" : "record", "version", version));
+        boolean cleared;
+        try {
+          ui.transfers.submit(() -> {
+            PlaybackCache.forget(ui, api, id);
+            return null;
+          }).get();
+          cleared = true;
+        } catch (Exception err) {
+          cleared = false;
+        }
+        final String notice = cleared
+            ? (moveFile ? "已移入电脑废纸篓，可在桌面回收站恢复" : "已从片库移除，原文件保留在电脑")
+            : "已从片库移除，请在手机首页清除播放缓存";
+        ui.runOnUiThread(() -> {
+          ui.toast(notice);
+          if (onRemoved != null)
+            onRemoved.run();
+        });
+      } catch (Exception e) {
+        ui.runOnUiThread(() -> ui.toast("未能删除，请重新核对资料或在电脑处理"));
+      }
+    });
   }
 
   private static LinearLayout makeChoiceCard(ViewerActivity ui, String title, String subtitle,
@@ -619,64 +657,6 @@ final class DetailSheets {
     UiTheme.attachPressSpring(card);
     card.setOnClickListener(v -> onClick.run());
     return card;
-  }
-
-  private static void addConfirmRemovalBody(ViewerActivity ui, LanClient api, JSONObject card,
-      String version, boolean moveFile, UiTheme.BottomSheetOverlay sheet,
-      Runnable onStopDownload, Runnable onRemoved, Runnable onBack) {
-    TextView msg = UiTheme.text(ui,
-        card.optString("title") + "\n\n"
-            + (moveFile ? "将把电脑上的原文件移入系统废纸篓，不会永久删除。"
-                        : "只删除片库记录，电脑原文件保留在原路径。"),
-        14f, UiTheme.TEXT_SECONDARY, false);
-    msg.setLineSpacing(UiTheme.dpF(ui, 4), 1f);
-    LinearLayout.LayoutParams mLp = new LinearLayout.LayoutParams(-1, -2);
-    mLp.bottomMargin = UiTheme.dp(ui, 16);
-    sheet.body.addView(msg, mLp);
-
-    LinearLayout actions = UiTheme.box(ui, false);
-    LinearLayout backBtn = UiTheme.pillButton(
-        ui, "返回上一步", 0, UiTheme.SURFACE, UiTheme.TEXT_SECONDARY, UiTheme.STROKE, onBack);
-    LinearLayout.LayoutParams bLp = new LinearLayout.LayoutParams(0, -2, 1f);
-    bLp.rightMargin = UiTheme.dp(ui, 10);
-    actions.addView(backBtn, bLp);
-
-    LinearLayout confirmBtn = UiTheme.pillButton(ui,
-        moveFile ? "移入废纸篓" : "仅移除记录", R.drawable.ic_trash,
-        moveFile ? UiTheme.DANGER : UiTheme.ACCENT,
-        moveFile ? 0xFF1A0707 : UiTheme.ACCENT_DARK, 0, () -> {
-          sheet.dismiss();
-          if (onStopDownload != null)
-            onStopDownload.run();
-          long id = card.optLong("id");
-          ui.writes.execute(() -> {
-            try {
-              api.json(LanClient.API + "item/" + card.optString("kind") + "/" + id + "/trash",
-                  data("mode", moveFile ? "trash" : "record", "version", version));
-              boolean cleared;
-              try {
-                ui.transfers.submit(() -> {
-                  PlaybackCache.forget(ui, api, id);
-                  return null;
-                }).get();
-                cleared = true;
-              } catch (Exception err) {
-                cleared = false;
-              }
-              final String notice =
-                  cleared ? "已移除，可在电脑回收站查看" : "已从片库移除，请在手机首页清除播放缓存";
-              ui.runOnUiThread(() -> {
-                ui.toast(notice);
-                if (onRemoved != null)
-                  onRemoved.run();
-              });
-            } catch (Exception e) {
-              ui.runOnUiThread(() -> ui.toast("未能删除，请重新核对资料或在电脑处理"));
-            }
-          });
-        });
-    actions.addView(confirmBtn, new LinearLayout.LayoutParams(0, -2, 1f));
-    sheet.body.addView(actions);
   }
 
   static void submitAction(ViewerActivity ui, LanClient api, JSONObject card, String action,
