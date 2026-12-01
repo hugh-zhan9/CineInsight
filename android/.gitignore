@@ -1,0 +1,6 @@
+/out/
+/build/
+/qa/build/
+/.gradle/
+/local.properties
+__pycache__/

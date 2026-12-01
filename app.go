@@ -929,6 +929,18 @@ func (a *App) startShortFeedServer(ctx context.Context) {
 		return
 	}
 	a.shortFeedServer = services.NewShortFeedHTTPServer(a.shortFeedService, distFS, services.ShortFeedHTTPServerConfig{})
+	if dir, err := appdata.Resolve(); err == nil {
+		a.shortFeedServer.ConfigureAndroidViewer(dir, a.thumbnailService, a.imageThumbnail)
+		a.shortFeedServer.SetAndroidQueueAction(func(ctx context.Context, id uint) error {
+			return a.queueRPC(func(queue *services.PlaybackQueueService) error {
+				state, err := queue.Snapshot(ctx, services.QueueQuery{Limit: 1})
+				if err != nil {
+					return err
+				}
+				return queue.Edit(ctx, services.QueueEdit{ExpectedRevision: state.State.Revision, Action: "append_videos", VideoIDs: []uint{id}})
+			})
+		})
+	}
 	if a.videoStructure != nil {
 		a.shortFeedServer.SetMediaActivityObserver(a.videoStructure.MediaTransfer)
 	}

@@ -30,6 +30,8 @@ type ShortFeedHTTPServerConfig struct {
 }
 
 type ShortFeedHTTPServer struct {
+	viewer        *AndroidViewer
+	androidServer *http.Server
 	mediaActivity func(bool)
 	feed          *ShortFeedService
 	assets        fs.FS
@@ -112,6 +114,7 @@ func (s *ShortFeedHTTPServer) Start(ctx context.Context) {
 		FallbackUsed: selectedPort != s.config.PortStart,
 	}
 	server := s.server
+	s.startAndroidTLSLocked()
 	s.mu.Unlock()
 
 	go func() {
@@ -135,11 +138,16 @@ func (s *ShortFeedHTTPServer) Stop(ctx context.Context) error {
 	s.mu.Lock()
 	server := s.server
 	s.server = nil
+	android := s.androidServer
+	s.androidServer = nil
 	s.listener = nil
 	if s.status.StartupError == "" {
 		s.status.Running = false
 	}
 	s.mu.Unlock()
+	if android != nil {
+		_ = android.Close()
+	}
 	if server == nil {
 		return nil
 	}
@@ -299,6 +307,7 @@ func (s *ShortFeedHTTPServer) routes() []shortFeedRoute {
 		{"/short-api/feed/scopes", http.HandlerFunc(s.handleScopes)},
 		{"/short-api/tags", http.HandlerFunc(s.handleTags)},
 		{"/short-api/favorites", http.HandlerFunc(s.handleFavorites)},
+		{"/short-api/android/v1/", http.HandlerFunc(s.handleAndroidViewer)},
 		{"/short-api/items/", http.HandlerFunc(s.handleItemMutation)},
 		{"/short-media/", http.HandlerFunc(s.handleMedia)},
 		{"/short-thumb/", http.HandlerFunc(s.handleThumbnail)},

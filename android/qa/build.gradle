@@ -1,0 +1,6 @@
+plugins { id 'com.android.application' }
+android {
+    namespace 'com.cineinsight.handsetcheck'
+    compileSdk 35
+    defaultConfig { applicationId 'com.cineinsight.handsetcheck'; minSdk 24; targetSdk 34 }
+}

@@ -1,0 +1,31 @@
+plugins { id 'com.android.application' version '8.9.1' }
+
+android {
+    buildFeatures { buildConfig true }
+    namespace 'com.cineinsight.viewer'
+    compileSdk 35
+    buildToolsVersion '35.0.0'
+    defaultConfig {
+        applicationId 'com.cineinsight.viewer'
+        minSdk 24
+        targetSdk 34
+        versionCode 4
+        versionName '1.2'
+        buildConfigField 'int', 'VIEWER_PORT', '18443'
+    }
+    sourceSets.main { manifest.srcFile 'AndroidManifest.xml'; java.srcDirs = ['src']; res.srcDirs = ['res'] }
+    buildTypes {
+        release { minifyEnabled false }
+        handsetFixture {
+            initWith release
+            versionNameSuffix '-fixture'
+            buildConfigField 'int', 'VIEWER_PORT', '18444'
+            matchingFallbacks = ['release']
+        }
+    }
+}
+
+dependencies {
+    implementation 'androidx.media3:media3-exoplayer:1.5.1'
+    implementation 'androidx.media3:media3-ui:1.5.1'
+}
