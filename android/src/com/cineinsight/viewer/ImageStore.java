@@ -3,6 +3,7 @@ package com.cineinsight.viewer;
 import android.content.Context;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
+import android.graphics.drawable.BitmapDrawable;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Handler;
 import android.os.Looper;
@@ -20,6 +21,8 @@ import java.util.Arrays;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.PriorityBlockingQueue;
@@ -47,12 +50,17 @@ final class ImageStore {
   private final ThreadPoolExecutor fullPool;
   private final ExecutorService maintenance = Executors.newSingleThreadExecutor();
   private final AtomicLong sequence = new AtomicLong();
+  private final AtomicLong prefetchEpoch = new AtomicLong();
   private final Object diskLock = new Object();
+  private final Object[] inFlightLocks = new Object[64];
+  private final Set<String> inFlightKeys = ConcurrentHashMap.newKeySet();
   private volatile LanClient client;
   private volatile String clientIdentity = "";
   private volatile long lastPruneMs = 0;
 
   ImageStore(Context context) {
+    for (int i = 0; i < inFlightLocks.length; i++)
+      inFlightLocks[i] = new Object();
     int maxMemory = (int) Math.max(24L << 20, Math.min(96L << 20, Runtime.getRuntime().maxMemory() / 8L));
     memory = new LruCache<String, Bitmap>(maxMemory) {
       @Override
@@ -64,8 +72,12 @@ final class ImageStore {
     if (!diskDir.exists())
       diskDir.mkdirs();
 
-    thumbPool = new ThreadPoolExecutor(4, 4, 30L, TimeUnit.SECONDS, new PriorityBlockingQueue<>());
+    thumbPool = new ThreadPoolExecutor(6, 6, 30L, TimeUnit.SECONDS, new PriorityBlockingQueue<>());
     fullPool = new ThreadPoolExecutor(2, 2, 30L, TimeUnit.SECONDS, new PriorityBlockingQueue<>());
+  }
+
+  void cancelPrefetches() {
+    prefetchEpoch.incrementAndGet();
   }
 
   void setClient(LanClient client) {
@@ -95,6 +107,9 @@ final class ImageStore {
   }
 
   void shutdown() {
+    setClient(null);
+    cancelPrefetches();
+    main.removeCallbacksAndMessages(null);
     thumbPool.shutdownNow();
     fullPool.shutdownNow();
     maintenance.shutdownNow();
@@ -129,40 +144,77 @@ final class ImageStore {
   void bindThumb(ImageView view, String path, int cornerRadiusDp) {
     if (view == null || path == null || path.isEmpty())
       return;
+    view.animate().cancel();
+    view.setAlpha(1f);
     String key = memKey(path, false);
-    view.setTag(key);
     Bitmap cached = memory.get(key);
     if (cached != null && !cached.isRecycled()) {
-      view.animate().cancel();
-      view.setAlpha(1f);
+      view.setTag(key);
       view.setImageBitmap(cached);
       return;
     }
-    view.setImageDrawable(placeholder(view.getContext(), cornerRadiusDp));
-    view.setAlpha(1f);
+    boolean sameKey = key.equals(view.getTag());
+    if (sameKey) {
+      if (view.getDrawable() instanceof BitmapDrawable) {
+        Bitmap current = ((BitmapDrawable) view.getDrawable()).getBitmap();
+        if (current != null && !current.isRecycled())
+          return;
+      }
+    } else {
+      view.setTag(key);
+      view.setImageDrawable(placeholder(view.getContext(), cornerRadiusDp));
+    }
     final LanClient api = client;
     if (api == null)
       return;
+    enqueueThumb(view, api, path, key, true);
+  }
+
+  private void enqueueThumb(
+      ImageView view, LanClient api, String path, String key, boolean allowRetry) {
     final long seq = sequence.incrementAndGet();
     thumbPool.execute(new PriorityTask(2, seq) {
       @Override
       public void run() {
         if (!key.equals(view.getTag()))
           return;
-        Bitmap bmp = loadBitmap(api, path, key, false, 720, MAX_THUMB_BYTES);
-        if (bmp == null)
-          return;
-        main.post(() -> {
-          if (key.equals(view.getTag())) {
-            view.setAlpha(0f);
-            view.setImageBitmap(bmp);
-            view.animate()
-                .alpha(1f)
-                .setDuration(160)
-                .setInterpolator(new DecelerateInterpolator())
-                .start();
+        try {
+          Bitmap bmp = loadBitmapOrThrow(api, path, key, false, 720, MAX_THUMB_BYTES);
+          if (bmp == null)
+            return;
+          main.post(() -> {
+            if (key.equals(view.getTag())) {
+              view.animate().cancel();
+              view.setAlpha(0f);
+              view.setImageBitmap(bmp);
+              view.animate()
+                  .alpha(1f)
+                  .setDuration(160)
+                  .setInterpolator(new DecelerateInterpolator())
+                  .start();
+            }
+          });
+        } catch (Exception error) {
+          if (error instanceof LanClient.Failure) {
+            int status = ((LanClient.Failure) error).status;
+            if (status == 401 || status == 403)
+              return;
           }
-        });
+          if (allowRetry && key.equals(view.getTag()) && api == client) {
+            main.postDelayed(() -> {
+              if (!key.equals(view.getTag()) || api != client)
+                return;
+              Bitmap mem = memory.get(key);
+              if (mem != null && !mem.isRecycled()) {
+                view.animate().cancel();
+                view.setAlpha(1f);
+                view.setImageBitmap(mem);
+              } else {
+                enqueueThumb(view, api, path, key, false);
+              }
+            }, 1200L);
+          }
+        }
       }
     });
   }
@@ -232,17 +284,18 @@ final class ImageStore {
     final LanClient api = client;
     if (api == null || paths == null || paths.isEmpty())
       return;
+    final long epoch = prefetchEpoch.get();
     for (String path : paths) {
       if (path == null || path.isEmpty())
         continue;
       String key = memKey(path, false);
-      if (memory.get(key) != null)
+      if (memory.get(key) != null || inFlightKeys.contains(key))
         continue;
       long seq = sequence.incrementAndGet();
       thumbPool.execute(new PriorityTask(0, seq) {
         @Override
         public void run() {
-          if (memory.get(key) != null)
+          if (epoch != prefetchEpoch.get() || memory.get(key) != null || inFlightKeys.contains(key))
             return;
           loadBitmap(api, path, key, false, 720, MAX_THUMB_BYTES);
         }
@@ -280,7 +333,7 @@ final class ImageStore {
     byte[] data = readFileBytes(img);
     if (data == null || data.length == 0)
       return null;
-    Bitmap bmp = decodeSampled(data, maxDim);
+    Bitmap bmp = decodeSampled(data, maxDim, false);
     if (bmp != null) {
       memory.put(key, bmp);
       img.setLastModified(System.currentTimeMillis());
@@ -304,81 +357,106 @@ final class ImageStore {
     if (mem != null && !mem.isRecycled())
       return mem;
 
-    String hash = diskHash(key);
-    File imgFile = new File(diskDir, hash + ".img");
-    File metaFile = new File(diskDir, hash + ".meta");
-    byte[] diskData = null;
-    String etag = "";
-    String lastMod = "";
+    Object lock = inFlightLocks[key.hashCode() & 63];
+    synchronized (lock) {
+      mem = memory.get(key);
+      if (mem != null && !mem.isRecycled())
+        return mem;
 
-    synchronized (diskLock) {
-      if (imgFile.exists()) {
-        diskData = readFileBytes(imgFile);
-        if (metaFile.exists()) {
-          String[] lines = readMeta(metaFile);
-          etag = lines[0];
-          lastMod = lines[1];
+      inFlightKeys.add(key);
+      try {
+        String hash = diskHash(key);
+        File imgFile = new File(diskDir, hash + ".img");
+        File metaFile = new File(diskDir, hash + ".meta");
+        byte[] diskData = null;
+        String etag = "";
+        String lastMod = "";
+
+        synchronized (diskLock) {
+          if (imgFile.exists()) {
+            diskData = readFileBytes(imgFile);
+            if (metaFile.exists()) {
+              String[] lines = readMeta(metaFile);
+              etag = lines[0];
+              lastMod = lines[1];
+            }
+          }
         }
-      }
-    }
 
-    if (diskData != null && diskData.length > 0) {
-      long age = System.currentTimeMillis() - imgFile.lastModified();
-      if (age >= 0 && age < REVALIDATE_TTL_MS) {
-        Bitmap bmp = decodeSampled(diskData, maxDim);
-        if (bmp != null) {
-          imgFile.setLastModified(System.currentTimeMillis());
+        if (diskData != null && diskData.length > 0) {
+          long age = System.currentTimeMillis() - imgFile.lastModified();
+          if (age >= 0 && age < REVALIDATE_TTL_MS) {
+            Bitmap bmp = decodeSampled(diskData, maxDim, full);
+            if (bmp != null) {
+              imgFile.setLastModified(System.currentTimeMillis());
+              memory.put(key, bmp);
+              return bmp;
+            }
+          }
+        }
+
+        HttpsURLConnection conn = null;
+        try {
+          conn = api.open(path);
+          if (diskData != null && diskData.length > 0) {
+            if (!etag.isEmpty())
+              conn.setRequestProperty("If-None-Match", etag);
+            if (!lastMod.isEmpty())
+              conn.setRequestProperty("If-Modified-Since", lastMod);
+          }
+          int status = conn.getResponseCode();
+          if (status == 304 && diskData != null && diskData.length > 0) {
+            try (java.io.InputStream ignored = conn.getInputStream()) {
+            } catch (IOException ignored) {
+            }
+            conn = null;
+            Bitmap bmp = decodeSampled(diskData, maxDim, full);
+            if (bmp != null) {
+              imgFile.setLastModified(System.currentTimeMillis());
+              memory.put(key, bmp);
+              return bmp;
+            }
+            synchronized (diskLock) {
+              imgFile.delete();
+              metaFile.delete();
+            }
+            diskData = null;
+            conn = api.open(path);
+            status = conn.getResponseCode();
+          }
+          if (status < 200 || status >= 300) {
+            api.check(conn);
+          }
+          String newEtag = conn.getHeaderField("ETag");
+          String newLastMod = conn.getHeaderField("Last-Modified");
+          byte[] downloaded = LanClient.bytes(conn.getInputStream(), maxBytes);
+          conn = null;
+          Bitmap bmp = decodeSampled(downloaded, maxDim, full);
+          if (bmp == null)
+            throw new IOException("图片格式不支持");
+          writeDiskCache(imgFile, metaFile, downloaded, newEtag, newLastMod);
           memory.put(key, bmp);
+          schedulePruneIfNeeded();
           return bmp;
+        } catch (LanClient.Failure err) {
+          if (conn != null)
+            conn.disconnect();
+          throw err;
+        } catch (IOException err) {
+          if (conn != null)
+            conn.disconnect();
+          if (diskData != null && diskData.length > 0) {
+            Bitmap fallback = decodeSampled(diskData, maxDim, full);
+            if (fallback != null) {
+              memory.put(key, fallback);
+              return fallback;
+            }
+          }
+          throw err;
         }
+      } finally {
+        inFlightKeys.remove(key);
       }
-    }
-
-    HttpsURLConnection conn = null;
-    try {
-      conn = api.open(path);
-      if (diskData != null && diskData.length > 0) {
-        if (!etag.isEmpty())
-          conn.setRequestProperty("If-None-Match", etag);
-        if (!lastMod.isEmpty())
-          conn.setRequestProperty("If-Modified-Since", lastMod);
-      }
-      int status = conn.getResponseCode();
-      if (status == 304 && diskData != null && diskData.length > 0) {
-        Bitmap bmp = decodeSampled(diskData, maxDim);
-        if (bmp != null) {
-          imgFile.setLastModified(System.currentTimeMillis());
-          memory.put(key, bmp);
-          return bmp;
-        }
-      }
-      if (status < 200 || status >= 300) {
-        api.check(conn);
-      }
-      byte[] downloaded = LanClient.bytes(conn.getInputStream(), maxBytes);
-      Bitmap bmp = decodeSampled(downloaded, maxDim);
-      if (bmp == null)
-        throw new IOException("图片格式不支持");
-      String newEtag = conn.getHeaderField("ETag");
-      String newLastMod = conn.getHeaderField("Last-Modified");
-      writeDiskCache(imgFile, metaFile, downloaded, newEtag, newLastMod);
-      memory.put(key, bmp);
-      schedulePruneIfNeeded();
-      return bmp;
-    } catch (LanClient.Failure err) {
-      throw err;
-    } catch (IOException err) {
-      if (diskData != null && diskData.length > 0) {
-        Bitmap fallback = decodeSampled(diskData, maxDim);
-        if (fallback != null) {
-          memory.put(key, fallback);
-          return fallback;
-        }
-      }
-      throw err;
-    } finally {
-      if (conn != null)
-        conn.disconnect();
     }
   }
 
@@ -473,7 +551,7 @@ final class ImageStore {
     return new String[] {raw.substring(0, idx).trim(), raw.substring(idx + 1).trim()};
   }
 
-  private static Bitmap decodeSampled(byte[] data, int maxDim) {
+  private static Bitmap decodeSampled(byte[] data, int maxDim, boolean full) {
     BitmapFactory.Options opt = new BitmapFactory.Options();
     opt.inJustDecodeBounds = true;
     BitmapFactory.decodeByteArray(data, 0, data.length, opt);
@@ -483,7 +561,7 @@ final class ImageStore {
     while (Math.max(opt.outWidth, opt.outHeight) / sample > maxDim) sample *= 2;
     opt.inJustDecodeBounds = false;
     opt.inSampleSize = sample;
-    opt.inPreferredConfig = Bitmap.Config.ARGB_8888;
+    opt.inPreferredConfig = full ? Bitmap.Config.ARGB_8888 : Bitmap.Config.RGB_565;
     return BitmapFactory.decodeByteArray(data, 0, data.length, opt);
   }
 

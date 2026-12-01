@@ -4,6 +4,7 @@ import android.app.Activity;
 import android.app.DatePickerDialog;
 import android.content.Intent;
 import android.content.res.Configuration;
+import android.graphics.Rect;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Bundle;
 import android.text.TextUtils;
@@ -65,6 +66,9 @@ public final class ViewerActivity extends Activity {
 
   private final class EntityReturn {
     final JSONObject owner;
+    final List<JSONObject> ownerPlaylist;
+    final int ownerPlaylistIndex;
+    final boolean ownerPreview;
     final String activeTab = tab;
     final String activeFilter = filter;
     final String query = term;
@@ -77,8 +81,18 @@ public final class ViewerActivity extends Activity {
     final boolean additional = more;
     final ArrayList<JSONObject> cards = new ArrayList<>(items);
 
-    EntityReturn(JSONObject owner) {
-      this.owner = owner;
+    EntityReturn(VideoDetailScreen ownerScreen) {
+      if (ownerScreen != null) {
+        this.owner = ownerScreen.card;
+        this.ownerPlaylist = ownerScreen.playlistSnapshot();
+        this.ownerPlaylistIndex = ownerScreen.currentPlaylistIndex();
+        this.ownerPreview = ownerScreen.isPreviewMode();
+      } else {
+        this.owner = null;
+        this.ownerPlaylist = null;
+        this.ownerPlaylistIndex = 0;
+        this.ownerPreview = false;
+      }
     }
 
     void restore() {
@@ -101,7 +115,7 @@ public final class ViewerActivity extends Activity {
       grid.setSelection(savedIndex);
       showListStatus();
       if (owner != null)
-        openVideoDetail(owner, tab.equals("explore"));
+        openVideoDetail(owner, ownerPreview, ownerPlaylist, ownerPlaylistIndex);
     }
   }
 
@@ -137,6 +151,8 @@ public final class ViewerActivity extends Activity {
   int columns = 2;
   int savedIndex;
   int nextOffset;
+  int lastPrefetchedEnd;
+  int scrollState = AbsListView.OnScrollListener.SCROLL_STATE_IDLE;
   boolean loading;
   boolean more;
   boolean resumed;
@@ -218,6 +234,12 @@ public final class ViewerActivity extends Activity {
 
       int maxW = Math.min(getResources().getDisplayMetrics().widthPixels, UiTheme.dp(this, 440));
       pairStage.addView(card, new LinearLayout.LayoutParams(maxW, -2));
+      pairStage.setOnApplyWindowInsetsListener((v, insets) -> {
+        Rect safe = UiTheme.safeInsets(insets);
+        pairStage.setPadding(UiTheme.dp(this, 24) + safe.left, UiTheme.dp(this, 24) + safe.top,
+            UiTheme.dp(this, 24) + safe.right, UiTheme.dp(this, 24) + safe.bottom);
+        return insets;
+      });
       stageRoot.addView(pairStage, new FrameLayout.LayoutParams(-1, -1));
     } else {
       pairStage.setVisibility(View.VISIBLE);
@@ -339,13 +361,18 @@ public final class ViewerActivity extends Activity {
     });
     grid.setOnScrollListener(new AbsListView.OnScrollListener() {
       @Override
-      public void onScrollStateChanged(AbsListView view, int scrollState) {}
+      public void onScrollStateChanged(AbsListView view, int state) {
+        scrollState = state;
+        if (state == AbsListView.OnScrollListener.SCROLL_STATE_IDLE && !items.isEmpty())
+          prefetchAhead(grid.getLastVisiblePosition() + 1);
+      }
 
       @Override
       public void onScroll(AbsListView view, int first, int count, int total) {
         if (view != grid || count <= 0 || total <= 0)
           return;
-        prefetchAhead(first + count);
+        if (!items.isEmpty() && scrollState != AbsListView.OnScrollListener.SCROLL_STATE_FLING)
+          prefetchAhead(first + count);
         if (more && !loading && first + count >= total - 4
             && (tab.equals("home") || tab.equals("videos") || tab.equals("images")
                    || tab.equals("people") || tab.equals("collections") || tab.equals("lists"))) {
@@ -367,11 +394,12 @@ public final class ViewerActivity extends Activity {
 
     // Floating Bottom Navigation Dock
     bottomNav = UiTheme.box(this, false);
+    bottomNav.setGravity(Gravity.CENTER_VERTICAL);
     bottomNav.setBackground(
-        UiTheme.cardBg(this, 0xEE18202C, 22, UiTheme.STROKE_STRONG));
+        UiTheme.cardBg(this, 0xEE18202C, 24, UiTheme.STROKE_STRONG));
     bottomNav.setElevation(UiTheme.dpF(this, 12));
     bottomNav.setPadding(
-        UiTheme.dp(this, 6), UiTheme.dp(this, 6), UiTheme.dp(this, 6), UiTheme.dp(this, 6));
+        UiTheme.dp(this, 8), UiTheme.dp(this, 4), UiTheme.dp(this, 8), UiTheme.dp(this, 4));
     FrameLayout.LayoutParams navLp =
         new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
     navLp.leftMargin = UiTheme.dp(this, 14);
@@ -380,6 +408,25 @@ public final class ViewerActivity extends Activity {
     contentFrame.addView(bottomNav, navLp);
 
     mainStage.addView(contentFrame, new LinearLayout.LayoutParams(-1, 0, 1f));
+    mainStage.setOnApplyWindowInsetsListener((v, insets) -> {
+      Rect safe = UiTheme.safeInsets(insets);
+      headerBar.setPadding(UiTheme.dp(this, 16) + safe.left, UiTheme.dp(this, 12) + safe.top,
+          UiTheme.dp(this, 14) + safe.right, UiTheme.dp(this, 8));
+      grid.setPadding(UiTheme.dp(this, 14) + safe.left, UiTheme.dp(this, 2),
+          UiTheme.dp(this, 14) + safe.right, UiTheme.dp(this, 84) + safe.bottom);
+      loadMoreBar.setPadding(0, UiTheme.dp(this, 6), 0, UiTheme.dp(this, 76) + safe.bottom);
+      FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) bottomNav.getLayoutParams();
+      int lm = UiTheme.dp(this, 14) + safe.left;
+      int rm = UiTheme.dp(this, 14) + safe.right;
+      int bm = UiTheme.dp(this, 10) + safe.bottom;
+      if (lp.leftMargin != lm || lp.rightMargin != rm || lp.bottomMargin != bm) {
+        lp.leftMargin = lm;
+        lp.rightMargin = rm;
+        lp.bottomMargin = bm;
+        bottomNav.setLayoutParams(lp);
+      }
+      return insets;
+    });
   }
 
   private int activeNavGroup() {
@@ -550,28 +597,30 @@ public final class ViewerActivity extends Activity {
     for (int i = 0; i < 5; i++) {
       final int group = i;
       boolean selected = group == activeGroup;
-      LinearLayout item = UiTheme.box(this, true);
-      item.setGravity(Gravity.CENTER);
+      FrameLayout item = new FrameLayout(this);
       item.setClickable(true);
       item.setFocusable(true);
-      item.setPadding(0, UiTheme.dp(this, 5), 0, UiTheme.dp(this, 4));
+      item.setContentDescription(titles[i]);
       UiTheme.attachPressSpring(item);
 
-      FrameLayout iconPill = new FrameLayout(this);
-      if (selected)
-        iconPill.setBackground(UiTheme.pillBg(this, UiTheme.ACCENT_SOFT, 0));
-      iconPill.setPadding(
-          UiTheme.dp(this, 14), UiTheme.dp(this, 4), UiTheme.dp(this, 14), UiTheme.dp(this, 4));
-      ImageView iv = UiTheme.icon(
-          this, icons[i], 20, selected ? UiTheme.ACCENT : UiTheme.TEXT_SECONDARY);
-      iconPill.addView(iv, new FrameLayout.LayoutParams(
-          UiTheme.dp(this, 20), UiTheme.dp(this, 20), Gravity.CENTER));
-      item.addView(iconPill, new LinearLayout.LayoutParams(-2, -2));
+      if (selected) {
+        View pill = new View(this);
+        pill.setBackground(UiTheme.pillBg(this, UiTheme.ACCENT_SOFT, 0));
+        item.addView(pill,
+            new FrameLayout.LayoutParams(UiTheme.dp(this, 50), UiTheme.dp(this, 34), Gravity.CENTER));
 
-      TextView tv = UiTheme.text(this, titles[i], 11f,
-          selected ? UiTheme.ACCENT : UiTheme.TEXT_SECONDARY, selected);
-      tv.setPadding(0, UiTheme.dp(this, 3), 0, 0);
-      item.addView(tv);
+        View dot = new View(this);
+        dot.setBackground(UiTheme.pillBg(this, UiTheme.ACCENT, 0));
+        FrameLayout.LayoutParams dotLp = new FrameLayout.LayoutParams(
+            UiTheme.dp(this, 4), UiTheme.dp(this, 4), Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+        dotLp.bottomMargin = UiTheme.dp(this, 2);
+        item.addView(dot, dotLp);
+      }
+
+      ImageView iv = UiTheme.icon(
+          this, icons[i], 23, selected ? UiTheme.ACCENT : UiTheme.TEXT_SECONDARY);
+      item.addView(iv,
+          new FrameLayout.LayoutParams(UiTheme.dp(this, 23), UiTheme.dp(this, 23), Gravity.CENTER));
 
       item.setOnClickListener(v -> {
         switch (group) {
@@ -592,7 +641,10 @@ public final class ViewerActivity extends Activity {
             break;
         }
       });
-      bottomNav.addView(item, new LinearLayout.LayoutParams(0, -2, 1f));
+      LinearLayout.LayoutParams itemLp =
+          new LinearLayout.LayoutParams(0, UiTheme.dp(this, 48), 1f);
+      itemLp.gravity = Gravity.CENTER;
+      bottomNav.addView(item, itemLp);
     }
   }
 
@@ -704,6 +756,8 @@ public final class ViewerActivity extends Activity {
     final int version = ++epoch;
     final int offset = append ? nextOffset : 0;
     if (!append) {
+      images.cancelPrefetches();
+      lastPrefetchedEnd = 0;
       more = false;
       items.clear();
       adapter.notifyDataSetChanged();
@@ -753,7 +807,7 @@ public final class ViewerActivity extends Activity {
           }
           listTitle = page.optString("title");
           showListStatus();
-          prefetchAhead(0);
+          prefetchAhead(6);
         });
       } catch (Exception error) {
         runOnUiThread(() -> {
@@ -794,17 +848,20 @@ public final class ViewerActivity extends Activity {
   private void prefetchAhead(int startIndex) {
     if (client == null || items.isEmpty())
       return;
-    int end = Math.min(items.size(), startIndex + 12);
-    if (startIndex >= end)
+    int from = Math.max(0, Math.max(startIndex, lastPrefetchedEnd));
+    int end = Math.min(items.size(), Math.max(0, startIndex) + 6);
+    if (from >= end)
       return;
+    lastPrefetchedEnd = end;
     List<String> paths = new ArrayList<>();
-    for (int i = startIndex; i < end; i++) {
+    for (int i = from; i < end; i++) {
       JSONObject c = items.get(i);
       String kind = c.optString("kind");
       if (kind.equals("video") || kind.equals("image"))
         paths.add(client.asset(c, true));
     }
-    images.prefetch(paths);
+    if (!paths.isEmpty())
+      images.prefetch(paths);
   }
 
   void refreshVisibleCards() {
@@ -839,14 +896,50 @@ public final class ViewerActivity extends Activity {
     if (kind.equals("image")) {
       openPhotoViewer(card);
     } else {
-      JSONObject detailCard = card;
-      if (tab.equals("lists") && filter.equals("bookmarks")) {
-        try {
-          detailCard = new JSONObject(card.toString());
-        } catch (Exception ignored) {
+      boolean isBookmarks = tab.equals("lists") && filter.equals("bookmarks");
+      List<JSONObject> playlist = new ArrayList<>();
+      int targetIdx = -1;
+      for (JSONObject item : items) {
+        if ("video".equals(item.optString("kind"))) {
+          if (targetIdx < 0 && item == card)
+            targetIdx = playlist.size();
+          JSONObject entry = item;
+          if (isBookmarks) {
+            try {
+              entry = new JSONObject(item.toString());
+              long bmMs = Math.max(0L, Math.round(item.optDouble("position", 0) * 1000.0));
+              entry.put("bookmark_start_ms", bmMs);
+            } catch (Exception ignored) {
+            }
+          }
+          playlist.add(entry);
         }
       }
-      openVideoDetail(detailCard, tab.equals("explore"));
+      if (targetIdx < 0) {
+        for (int i = 0; i < playlist.size(); i++) {
+          if (playlist.get(i).optLong("id") == card.optLong("id")) {
+            targetIdx = i;
+            break;
+          }
+        }
+      }
+      JSONObject detailCard;
+      if (targetIdx >= 0) {
+        detailCard = playlist.get(targetIdx);
+      } else {
+        detailCard = card;
+        if (isBookmarks) {
+          try {
+            detailCard = new JSONObject(card.toString());
+            detailCard.put("bookmark_start_ms",
+                Math.max(0L, Math.round(card.optDouble("position", 0) * 1000.0)));
+          } catch (Exception ignored) {
+          }
+        }
+        targetIdx = 0;
+        playlist.add(detailCard);
+      }
+      openVideoDetail(detailCard, tab.equals("explore"), playlist, targetIdx);
     }
   }
 
@@ -869,29 +962,22 @@ public final class ViewerActivity extends Activity {
     pushOverlay(new VideoDetailScreen(this, client, card, fromExplore));
   }
 
-  void openPlayer(JSONObject card, boolean preview, long startMs, String expectedVersion,
-      PlayerMedia prewarmed) {
-    pushOverlay(new CinePlayerScreen(this, client, card, preview, startMs, expectedVersion,
-        prewarmed, this::refreshVisibleCards));
-  }
-
-  void replaceTopWithPlayer(JSONObject card, boolean preview, long startMs,
-      String expectedVersion, PlayerMedia prewarmed) {
-    popOverlayImmediate();
-    openPlayer(card, preview, startMs, expectedVersion, prewarmed);
+  void openVideoDetail(
+      JSONObject card, boolean fromExplore, List<JSONObject> playlist, int playlistIndex) {
+    pushOverlay(new VideoDetailScreen(this, client, card, fromExplore, playlist, playlistIndex));
   }
 
   void browseEntity(String kind, JSONObject entity) {
-    JSONObject ownerCard = null;
+    VideoDetailScreen ownerScreen = null;
     for (OverlayScreen screen : overlayStack) {
       if (screen instanceof VideoDetailScreen) {
-        ownerCard = ((VideoDetailScreen) screen).card;
+        ownerScreen = (VideoDetailScreen) screen;
         break;
       }
     }
     if (entityTrail.size() >= 8)
       entityTrail.removeLast();
-    entityTrail.push(new EntityReturn(ownerCard));
+    entityTrail.push(new EntityReturn(ownerScreen));
 
     clearOverlays(false);
     returnTab = tab;
@@ -912,6 +998,7 @@ public final class ViewerActivity extends Activity {
     overlayStack.push(screen);
     View v = screen.root();
     stageRoot.addView(v, new FrameLayout.LayoutParams(-1, -1));
+    v.requestApplyInsets();
     UiTheme.animatePushEnter(v);
   }
 
@@ -932,14 +1019,6 @@ public final class ViewerActivity extends Activity {
     } else {
       refreshVisibleCards();
     }
-  }
-
-  private void popOverlayImmediate() {
-    if (overlayStack.isEmpty())
-      return;
-    OverlayScreen top = overlayStack.pop();
-    top.onDestroy();
-    stageRoot.removeView(top.root());
   }
 
   private void clearOverlays(boolean animate) {
@@ -965,7 +1044,11 @@ public final class ViewerActivity extends Activity {
     return sheet;
   }
 
-  private void dismissAllSheets() {
+  boolean isTopOverlay(OverlayScreen screen) {
+    return !overlayStack.isEmpty() && overlayStack.peek() == screen;
+  }
+
+  void dismissAllSheets() {
     while (!activeSheets.isEmpty()) {
       UiTheme.BottomSheetOverlay sheet = activeSheets.pop();
       sheet.forceDetach();

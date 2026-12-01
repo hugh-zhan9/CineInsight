@@ -5,16 +5,20 @@ import android.animation.AnimatorListenerAdapter;
 import android.content.Context;
 import android.content.res.ColorStateList;
 import android.graphics.Color;
+import android.graphics.Rect;
 import android.graphics.Typeface;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
+import android.os.Build;
 import android.text.TextUtils;
 import android.util.TypedValue;
+import android.view.DisplayCutout;
 import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.WindowInsets;
 import android.view.animation.AccelerateInterpolator;
 import android.view.animation.DecelerateInterpolator;
 import android.view.animation.OvershootInterpolator;
@@ -53,6 +57,41 @@ final class UiTheme {
 
   static float dpF(Context context, float value) {
     return value * context.getResources().getDisplayMetrics().density;
+  }
+
+  static Rect safeInsets(WindowInsets insets) {
+    if (insets == null)
+      return new Rect(0, 0, 0, 0);
+    if (Build.VERSION.SDK_INT >= 30)
+      return Api30.safeInsets(insets);
+    Rect out = new Rect(
+        insets.getSystemWindowInsetLeft(),
+        insets.getSystemWindowInsetTop(),
+        insets.getSystemWindowInsetRight(),
+        insets.getSystemWindowInsetBottom());
+    if (Build.VERSION.SDK_INT >= 28)
+      Api28.expandCutout(insets, out);
+    return out;
+  }
+
+  private static final class Api30 {
+    static Rect safeInsets(WindowInsets insets) {
+      android.graphics.Insets sys = insets.getInsets(
+          WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
+      return new Rect(sys.left, sys.top, sys.right, sys.bottom);
+    }
+  }
+
+  private static final class Api28 {
+    static void expandCutout(WindowInsets insets, Rect out) {
+      DisplayCutout cutout = insets.getDisplayCutout();
+      if (cutout != null) {
+        out.left = Math.max(out.left, cutout.getSafeInsetLeft());
+        out.top = Math.max(out.top, cutout.getSafeInsetTop());
+        out.right = Math.max(out.right, cutout.getSafeInsetRight());
+        out.bottom = Math.max(out.bottom, cutout.getSafeInsetBottom());
+      }
+    }
   }
 
   static GradientDrawable cardBg(Context context, int fill, int radiusDp, int strokeColor) {
@@ -393,6 +432,13 @@ final class UiTheme {
       FrameLayout.LayoutParams sheetLp =
           new FrameLayout.LayoutParams(maxW, -2, Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
       addView(sheet, sheetLp);
+
+      setOnApplyWindowInsetsListener((v, insets) -> {
+        Rect safe = safeInsets(insets);
+        sheet.setPadding(
+            dp(context, 18), dp(context, 10), dp(context, 18), dp(context, 22) + safe.bottom);
+        return insets;
+      });
 
       setAlpha(0f);
       sheet.setTranslationY(dpF(context, 240));

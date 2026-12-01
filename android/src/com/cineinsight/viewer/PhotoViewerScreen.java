@@ -107,6 +107,22 @@ final class PhotoViewerScreen implements ViewerActivity.OverlayScreen {
     bottomBar.addView(statusView);
 
     root.addView(bottomBar, new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM));
+
+    root.setOnApplyWindowInsetsListener((v, insets) -> {
+      android.graphics.Rect safe = UiTheme.safeInsets(insets);
+      topBar.setPadding(
+          UiTheme.dp(ui, 14) + safe.left,
+          UiTheme.dp(ui, 14) + safe.top,
+          UiTheme.dp(ui, 14) + safe.right,
+          UiTheme.dp(ui, 20));
+      bottomBar.setPadding(
+          UiTheme.dp(ui, 18) + safe.left,
+          UiTheme.dp(ui, 24),
+          UiTheme.dp(ui, 18) + safe.right,
+          UiTheme.dp(ui, 18) + safe.bottom);
+      return insets;
+    });
+
     bindCurrentPhoto();
   }
 

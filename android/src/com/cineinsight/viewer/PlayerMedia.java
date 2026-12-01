@@ -35,8 +35,12 @@ final class PlayerMedia {
       tag = head.getHeaderField("ETag");
       if (length <= 0 || tag == null || !tag.matches("\"[a-f0-9]{64}\""))
         throw new IOException("桌面服务不支持原片校验");
-    } finally {
+      try (InputStream ignored = head.getInputStream()) {
+      } catch (IOException ignored) {
+      }
+    } catch (IOException error) {
       head.disconnect();
+      throw error;
     }
     if (!preview) {
       try {
@@ -196,7 +200,7 @@ final class PlayerMedia {
         if (input != null)
           input.close();
       } finally {
-        if (conn != null)
+        if (conn != null && remaining > 0)
           conn.disconnect();
         if (uri != null)
           transferEnded();

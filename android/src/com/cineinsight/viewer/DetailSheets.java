@@ -157,8 +157,8 @@ final class DetailSheets {
     sheet.body.addView(actions);
   }
 
-  static void showBookmarkSheet(ViewerActivity ui, LanClient api, JSONObject card, long atMs,
-      String version, Runnable onSaved) {
+  static UiTheme.BottomSheetOverlay showBookmarkSheet(ViewerActivity ui, LanClient api,
+      JSONObject card, long atMs, String version, Runnable onSaved) {
     UiTheme.BottomSheetOverlay sheet = ui.openSheet("在当前断点记书签");
     LinearLayout badge = UiTheme.box(ui, false);
     badge.setGravity(Gravity.CENTER_VERTICAL);
@@ -201,6 +201,7 @@ final class DetailSheets {
           });
         });
     sheet.body.addView(saveBtn, new LinearLayout.LayoutParams(-1, -2));
+    return sheet;
   }
 
   static void showRatingSheet(ViewerActivity ui, LanClient api, JSONObject card, JSONObject info,

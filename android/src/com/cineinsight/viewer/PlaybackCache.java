@@ -10,7 +10,7 @@ import java.io.*;
 import java.util.concurrent.atomic.AtomicLong;
 
 final class PlaybackCache {
-  static final int BLOCK = 4 << 20;
+  static final int BLOCK = 1 << 20;
   static final long AHEAD = 128L << 20;
   private static SimpleCache store;
   private static long capacity;
@@ -60,6 +60,47 @@ final class PlaybackCache {
     for (String key : cache.getKeys())
       if (key.startsWith(prefix))
         cache.removeResource(key);
+  }
+
+  static int inspectCachedPercent(
+      Context context, LanClient client, long id, String etag, long length) {
+    if (context == null || client == null || etag == null || etag.isEmpty() || length <= 0)
+      return 0;
+    String normalized = (etag.startsWith("\"") && etag.endsWith("\""))
+        ? etag
+        : ("\"" + etag + "\"");
+    try {
+      SimpleCache cache = get(context);
+      String fullKey = prefix(client, id) + normalized;
+      return cachedPercentIn(cache, fullKey, length);
+    } catch (IOException unavailable) {
+      return 0;
+    }
+  }
+
+  private static int cachedPercentIn(SimpleCache cache, String key, long length) {
+    if (cache == null || key == null || length <= 0)
+      return 0;
+    long cached = 0;
+    long pos = 0;
+    while (pos < length) {
+      long span = cache.getCachedLength(key, pos, length - pos);
+      if (span > 0) {
+        cached += span;
+        pos += span;
+      } else {
+        long gap = -span;
+        if (gap <= 0)
+          break;
+        pos += gap;
+      }
+    }
+    if (cached <= 0)
+      return 0;
+    if (cached >= length)
+      return 100;
+    int pct = (int) (cached * 100L / length);
+    return Math.max(1, Math.min(99, pct));
   }
 
   final SimpleCache cache;
@@ -167,6 +208,10 @@ final class PlaybackCache {
 
   synchronized boolean isFullyCached() {
     return length > 0 && cache.isCached(key, 0, length);
+  }
+
+  synchronized int cachedPercent() {
+    return cachedPercentIn(cache, key, length);
   }
 
   synchronized boolean hasReservoir(long target) {

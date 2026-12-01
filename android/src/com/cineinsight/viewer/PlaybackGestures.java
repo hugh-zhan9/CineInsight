@@ -27,7 +27,8 @@ final class PlaybackGestures implements View.OnTouchListener {
   private static final int MODE_BRIGHTNESS = 2;
   private static final int MODE_VOLUME = 3;
 
-  private final CinePlayerScreen screen;
+  private final VideoDetailScreen screen;
+  private final Context ctx;
   private final AudioManager audio;
   private final GestureDetector detector;
   private final Handler handler = new Handler(Looper.getMainLooper());
@@ -67,9 +68,9 @@ final class PlaybackGestures implements View.OnTouchListener {
     }
   };
 
-  PlaybackGestures(CinePlayerScreen screen, FrameLayout overlayContainer) {
+  PlaybackGestures(VideoDetailScreen screen, FrameLayout overlayContainer) {
     this.screen = screen;
-    Context ctx = screen.ui;
+    this.ctx = screen.ui;
     audio = (AudioManager) ctx.getSystemService(Context.AUDIO_SERVICE);
     slop = ViewConfiguration.get(ctx).getScaledTouchSlop();
 
@@ -319,6 +320,35 @@ final class PlaybackGestures implements View.OnTouchListener {
       mode = MODE_NONE;
     }
     return true;
+  }
+
+  void applySafeInsets(android.graphics.Rect safe) {
+    FrameLayout.LayoutParams boostLp =
+        (FrameLayout.LayoutParams) speedBoostPill.getLayoutParams();
+    boostLp.topMargin = UiTheme.dp(ctx, 22) + safe.top;
+    speedBoostPill.setLayoutParams(boostLp);
+
+    FrameLayout.LayoutParams leftLp =
+        (FrameLayout.LayoutParams) leftBurstLabel.getLayoutParams();
+    leftLp.leftMargin = UiTheme.dp(ctx, 28) + safe.left;
+    leftBurstLabel.setLayoutParams(leftLp);
+
+    FrameLayout.LayoutParams rightLp =
+        (FrameLayout.LayoutParams) rightBurstLabel.getLayoutParams();
+    rightLp.rightMargin = UiTheme.dp(ctx, 28) + safe.right;
+    rightBurstLabel.setLayoutParams(rightLp);
+  }
+
+  void resetInteraction() {
+    handler.removeCallbacks(hideBurstRunnable);
+    endLongPress();
+    centerHud.setVisibility(View.GONE);
+    leftBurstLabel.setVisibility(View.GONE);
+    rightBurstLabel.setVisibility(View.GONE);
+    burstSide = 0;
+    burstAccumSeconds = 0;
+    burstBaseTargetMs = -1;
+    mode = MODE_NONE;
   }
 
   void release() {

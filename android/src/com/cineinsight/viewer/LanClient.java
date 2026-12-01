@@ -24,6 +24,7 @@ final class LanClient {
   final JSONObject pair;
   private final String key;
   private final SSLSocketFactory sockets;
+  private final HostnameVerifier verifier;
   private final ConnectivityManager connectivity;
   private final InetAddress peer;
   private volatile String cookie = "";
@@ -71,6 +72,7 @@ final class LanClient {
     SSLContext tls = SSLContext.getInstance("TLS");
     tls.init(null, new TrustManager[] {trust}, null);
     sockets = tls.getSocketFactory();
+    verifier = (name, session) -> name.equals(host);
   }
 
   void invalidateNetworkCache() {
@@ -128,7 +130,7 @@ final class LanClient {
       throw error;
     }
     conn.setSSLSocketFactory(sockets);
-    conn.setHostnameVerifier((name, session) -> name.equals(host));
+    conn.setHostnameVerifier(verifier);
     conn.setInstanceFollowRedirects(false);
     conn.setUseCaches(false);
     conn.setConnectTimeout(5000);
@@ -197,9 +199,11 @@ final class LanClient {
           new String(bytes(conn.getInputStream(), maxBytes), StandardCharsets.UTF_8));
     } catch (IOException error) {
       invalidateNetworkCache();
-      throw error;
-    } finally {
       conn.disconnect();
+      throw error;
+    } catch (Exception error) {
+      conn.disconnect();
+      throw error;
     }
   }
 
