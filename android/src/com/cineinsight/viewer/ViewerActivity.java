@@ -1,50 +1,88 @@
 package com.cineinsight.viewer;
 
-import android.app.*;
+import android.app.Activity;
+import android.app.DatePickerDialog;
 import android.content.Intent;
-import android.graphics.*;
+import android.content.res.Configuration;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Bundle;
-import android.text.InputType;
-import android.util.LruCache;
-import android.view.*;
-import android.widget.*;
-import java.io.*;
-import java.util.*;
-import java.util.concurrent.*;
-import javax.net.ssl.HttpsURLConnection;
-import org.json.*;
+import android.text.TextUtils;
+import android.util.AtomicFile;
+import android.view.Gravity;
+import android.view.View;
+import android.view.ViewGroup;
+import android.view.ViewOutlineProvider;
+import android.widget.AbsListView;
+import android.widget.BaseAdapter;
+import android.widget.FrameLayout;
+import android.widget.GridView;
+import android.widget.HorizontalScrollView;
+import android.widget.ImageButton;
+import android.widget.ImageView;
+import android.widget.LinearLayout;
+import android.widget.TextView;
+import android.widget.Toast;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.text.SimpleDateFormat;
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Calendar;
+import java.util.Date;
+import java.util.List;
+import java.util.Locale;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import org.json.JSONArray;
+import org.json.JSONObject;
 
 public final class ViewerActivity extends Activity {
-  static final int BG = 0xff101419, PANEL = 0xff1e2630, FG = 0xffecf0f2, MUTED = 0xffa4b3bf,
-                   ACCENT = 0xffa9e3cf;
-  static final String[] KEYS = {
-      "home", "discover", "explore", "videos", "people", "collections", "images", "lists", "recap"};
-  static final String[] LABELS = {
-      "首页", "发现", "探索", "视频", "人物", "作品集", "图片", "片单", "回顾"};
+  interface OverlayScreen {
+    View root();
+    boolean onBackPressed();
+    void onPause();
+    void onResume();
+    void onConfigurationChanged(Configuration config);
+    void onDestroy();
+  }
+
+  private static final int NAV_HOME = 0;
+  private static final int NAV_DISCOVER = 1;
+  private static final int NAV_EXPLORE = 2;
+  private static final int NAV_LIBRARY = 3;
+  private static final int NAV_MORE = 4;
+
   final ExecutorService network = Executors.newFixedThreadPool(3);
   final ExecutorService writes = Executors.newSingleThreadExecutor();
   final ExecutorService transfers = Executors.newSingleThreadExecutor();
-  final ThreadPoolExecutor art = new ThreadPoolExecutor(3, 3, 0, TimeUnit.SECONDS,
-      new ArrayBlockingQueue<>(36), new ThreadPoolExecutor.DiscardOldestPolicy());
-  final LruCache<String, Bitmap> cache = new LruCache<String, Bitmap>(12 << 20) {
-    protected int sizeOf(String key, Bitmap value) {
-      return value.getByteCount();
-    }
-  };
+  ImageStore images;
+
   final ArrayList<JSONObject> items = new ArrayList<>();
-  final ArrayDeque<JSONObject> detailTrail = new ArrayDeque<>();
-  final ArrayDeque<EntityReturn> entityTrail = new ArrayDeque<>();
-  final class EntityReturn {
-    final JSONObject owner = detail.card;
-    final String activeTab = tab, activeFilter = filter, query = term, groupName = parentName,
-                 previous = returnTab, caption = listTitle;
+  private final ArrayDeque<OverlayScreen> overlayStack = new ArrayDeque<>();
+  private final ArrayDeque<UiTheme.BottomSheetOverlay> activeSheets = new ArrayDeque<>();
+  private final ArrayDeque<EntityReturn> entityTrail = new ArrayDeque<>();
+
+  private final class EntityReturn {
+    final JSONObject owner;
+    final String activeTab = tab;
+    final String activeFilter = filter;
+    final String query = term;
+    final String groupName = parentName;
+    final String previous = returnTab;
+    final String caption = listTitle;
     final long group = parent;
-    final int index = savedIndex, offset = nextOffset;
+    final int index = savedIndex;
+    final int offset = nextOffset;
     final boolean additional = more;
     final ArrayList<JSONObject> cards = new ArrayList<>(items);
-    final ArrayDeque<JSONObject> trail = new ArrayDeque<>(detailTrail);
+
+    EntityReturn(JSONObject owner) {
+      this.owner = owner;
+    }
+
     void restore() {
+      epoch++;
       tab = activeTab;
       filter = activeFilter;
       term = query;
@@ -58,330 +96,613 @@ public final class ViewerActivity extends Activity {
       loading = false;
       items.clear();
       items.addAll(cards);
-      detailTrail.clear();
-      detailTrail.addAll(trail);
-      present(owner, false, false);
+      updateMainChrome();
+      adapter.notifyDataSetChanged();
+      grid.setSelection(savedIndex);
+      showListStatus();
+      if (owner != null)
+        openVideoDetail(owner, tab.equals("explore"));
     }
   }
-  LanClient client;
-  LinearLayout root, content, tools;
-  GridView grid;
-  TextView heading, status;
-  Button next;
-  Cards adapter;
-  ViewerDetail detail;
-  String tab = "home", filter = "", term = "", parentName = "", returnTab = "";
-  long parent = 0;
-  int epoch, columns = 2, savedIndex, nextOffset;
-  boolean loading, more, resumed;
-  String listTitle = "";
 
-  public void onCreate(Bundle saved) {
+  LanClient client;
+  private FrameLayout stageRoot;
+  private LinearLayout pairStage;
+  private LinearLayout mainStage;
+
+  private LinearLayout headerBar;
+  private TextView heading;
+  private ImageButton backEntityBtn;
+  private ImageButton searchBtn;
+  private ImageButton refreshBtn;
+  private LinearLayout subSegmentRow;
+  private LinearLayout filterRow;
+  private TextView statusText;
+  private LinearLayout clearCacheChip;
+  private GridView grid;
+  private LinearLayout loadMoreBar;
+  private LinearLayout bottomNav;
+  private Cards adapter;
+
+  String tab = "home";
+  String filter = "";
+  String term = "";
+  String parentName = "";
+  String returnTab = "";
+  String listTitle = "";
+  String lastLibraryTab = "videos";
+  String lastMoreTab = "lists";
+  long parent = 0;
+  int epoch;
+  int columns = 2;
+  int savedIndex;
+  int nextOffset;
+  boolean loading;
+  boolean more;
+  boolean resumed;
+
+  @Override
+  protected void onCreate(Bundle saved) {
     super.onCreate(saved);
-    getWindow().setStatusBarColor(BG);
-    getWindow().setNavigationBarColor(BG);
+    getWindow().setStatusBarColor(UiTheme.BG);
+    getWindow().setNavigationBarColor(UiTheme.BG);
+    images = new ImageStore(this);
+    stageRoot = new FrameLayout(this);
+    stageRoot.setBackgroundColor(UiTheme.BG);
+    setContentView(stageRoot);
     loadPair();
   }
+
   void loadPair() {
     try {
       client = new LanClient(
-          new JSONObject(
-              new String(new android.util.AtomicFile(UsbPairing.file(this)).readFully(), "UTF-8")),
+          new JSONObject(new String(
+              new AtomicFile(UsbPairing.file(this)).readFully(), StandardCharsets.UTF_8)),
           this);
-      screen();
+      images.setClient(client);
+      showMainStage();
       load(false);
     } catch (Exception error) {
       client = null;
-      pairScreen();
+      images.setClient(null);
+      showPairStage();
     }
   }
-  int dp(int value) {
-    return Math.round(value * getResources().getDisplayMetrics().density);
+
+  private void showPairStage() {
+    clearOverlays(false);
+    if (mainStage != null)
+      mainStage.setVisibility(View.GONE);
+    if (pairStage == null) {
+      pairStage = UiTheme.box(this, true);
+      pairStage.setGravity(Gravity.CENTER);
+      pairStage.setBackgroundColor(UiTheme.BG);
+      pairStage.setPadding(
+          UiTheme.dp(this, 24), UiTheme.dp(this, 24), UiTheme.dp(this, 24), UiTheme.dp(this, 24));
+
+      LinearLayout card = UiTheme.box(this, true);
+      card.setBackground(
+          UiTheme.cardBg(this, UiTheme.SURFACE, 22, UiTheme.STROKE_STRONG));
+      card.setPadding(
+          UiTheme.dp(this, 24), UiTheme.dp(this, 28), UiTheme.dp(this, 24), UiTheme.dp(this, 24));
+
+      FrameLayout emblem = new FrameLayout(this);
+      emblem.setBackground(UiTheme.pillBg(this, UiTheme.ACCENT_SOFT, UiTheme.ACCENT));
+      emblem.addView(UiTheme.icon(this, R.drawable.ic_play, 28, UiTheme.ACCENT),
+          new FrameLayout.LayoutParams(
+              UiTheme.dp(this, 28), UiTheme.dp(this, 28), Gravity.CENTER));
+      LinearLayout.LayoutParams eLp =
+          new LinearLayout.LayoutParams(UiTheme.dp(this, 56), UiTheme.dp(this, 56));
+      eLp.bottomMargin = UiTheme.dp(this, 18);
+      card.addView(emblem, eLp);
+
+      TextView title = UiTheme.text(this, "连接析微影策", 24f, UiTheme.TEXT_PRIMARY, true);
+      card.addView(title);
+
+      TextView desc = UiTheme.text(this,
+          "让手机与电脑连入同一局域网 Wi-Fi。在 Mac 上运行安卓安装脚本即可通过 USB 安全配对，也可手动导入配对文件。",
+          14.5f, UiTheme.TEXT_SECONDARY, false);
+      desc.setLineSpacing(UiTheme.dpF(this, 5), 1f);
+      desc.setPadding(0, UiTheme.dp(this, 10), 0, UiTheme.dp(this, 22));
+      card.addView(desc);
+
+      LinearLayout retryBtn = UiTheme.pillButton(this, "重新读取 USB 配对",
+          R.drawable.ic_refresh, UiTheme.ACCENT, UiTheme.ACCENT_DARK, 0, this::loadPair);
+      LinearLayout.LayoutParams rLp = new LinearLayout.LayoutParams(-1, -2);
+      rLp.bottomMargin = UiTheme.dp(this, 10);
+      card.addView(retryBtn, rLp);
+
+      LinearLayout importBtn = UiTheme.pillButton(this, "导入配对文件", R.drawable.ic_link,
+          UiTheme.SURFACE_ELEVATED, UiTheme.TEXT_PRIMARY, UiTheme.STROKE, this::importPair);
+      card.addView(importBtn, new LinearLayout.LayoutParams(-1, -2));
+
+      int maxW = Math.min(getResources().getDisplayMetrics().widthPixels, UiTheme.dp(this, 440));
+      pairStage.addView(card, new LinearLayout.LayoutParams(maxW, -2));
+      stageRoot.addView(pairStage, new FrameLayout.LayoutParams(-1, -1));
+    } else {
+      pairStage.setVisibility(View.VISIBLE);
+    }
   }
-  LinearLayout box(boolean vertical) {
-    LinearLayout layout = new LinearLayout(this);
-    layout.setOrientation(vertical ? 1 : 0);
-    return layout;
+
+  private void showMainStage() {
+    if (pairStage != null)
+      pairStage.setVisibility(View.GONE);
+    if (mainStage == null) {
+      buildMainStage();
+      stageRoot.addView(mainStage, 0, new FrameLayout.LayoutParams(-1, -1));
+    } else {
+      mainStage.setVisibility(View.VISIBLE);
+    }
+    updateMainChrome();
   }
-  TextView text(String value, int size, int color) {
-    TextView view = new TextView(this);
-    view.setText(value);
-    view.setTextSize(size);
-    view.setTextColor(color);
-    return view;
+
+  private void buildMainStage() {
+    mainStage = UiTheme.box(this, true);
+    mainStage.setBackgroundColor(UiTheme.BG);
+
+    // Top Header Bar
+    headerBar = UiTheme.box(this, false);
+    headerBar.setGravity(Gravity.CENTER_VERTICAL);
+    headerBar.setPadding(
+        UiTheme.dp(this, 16), UiTheme.dp(this, 12), UiTheme.dp(this, 14), UiTheme.dp(this, 8));
+
+    backEntityBtn = UiTheme.iconButton(this, R.drawable.ic_back, 36, 20, UiTheme.TEXT_PRIMARY,
+        UiTheme.SURFACE, UiTheme.STROKE, "返回", this::onBackPressed);
+    LinearLayout.LayoutParams beLp =
+        new LinearLayout.LayoutParams(UiTheme.dp(this, 36), UiTheme.dp(this, 36));
+    beLp.rightMargin = UiTheme.dp(this, 10);
+    backEntityBtn.setVisibility(View.GONE);
+    headerBar.addView(backEntityBtn, beLp);
+
+    heading = UiTheme.text(this, "首页", 24f, UiTheme.TEXT_PRIMARY, true);
+    heading.setSingleLine(true);
+    heading.setEllipsize(TextUtils.TruncateAt.END);
+    headerBar.addView(heading, new LinearLayout.LayoutParams(0, -2, 1f));
+
+    searchBtn = UiTheme.iconButton(this, R.drawable.ic_search, 38, 19, UiTheme.TEXT_PRIMARY,
+        UiTheme.SURFACE, UiTheme.STROKE, "搜索", this::openSearchSheet);
+    LinearLayout.LayoutParams sbLp =
+        new LinearLayout.LayoutParams(UiTheme.dp(this, 38), UiTheme.dp(this, 38));
+    sbLp.rightMargin = UiTheme.dp(this, 8);
+    headerBar.addView(searchBtn, sbLp);
+
+    refreshBtn = UiTheme.iconButton(this, R.drawable.ic_refresh, 38, 19, UiTheme.TEXT_PRIMARY,
+        UiTheme.SURFACE, UiTheme.STROKE, "刷新", () -> load(false));
+    LinearLayout.LayoutParams rbLp =
+        new LinearLayout.LayoutParams(UiTheme.dp(this, 38), UiTheme.dp(this, 38));
+    rbLp.rightMargin = UiTheme.dp(this, 8);
+    headerBar.addView(refreshBtn, rbLp);
+
+    ImageButton linkBtn = UiTheme.iconButton(this, R.drawable.ic_link, 38, 19, UiTheme.ACCENT,
+        UiTheme.ACCENT_SOFT, UiTheme.ACCENT, "局域网连接", this::openConnectionSheet);
+    headerBar.addView(linkBtn);
+    mainStage.addView(headerBar);
+
+    // Segmented Sub-Tab Row (for 片库 & 更多)
+    subSegmentRow = UiTheme.box(this, false);
+    subSegmentRow.setBackground(UiTheme.cardBg(this, UiTheme.SURFACE, 12, UiTheme.STROKE));
+    subSegmentRow.setPadding(
+        UiTheme.dp(this, 4), UiTheme.dp(this, 4), UiTheme.dp(this, 4), UiTheme.dp(this, 4));
+    LinearLayout.LayoutParams segLp = new LinearLayout.LayoutParams(-1, -2);
+    segLp.leftMargin = UiTheme.dp(this, 16);
+    segLp.rightMargin = UiTheme.dp(this, 16);
+    segLp.bottomMargin = UiTheme.dp(this, 8);
+    subSegmentRow.setVisibility(View.GONE);
+    mainStage.addView(subSegmentRow, segLp);
+
+    // Horizontal Filter Pills
+    filterRow = UiTheme.box(this, false);
+    filterRow.setPadding(UiTheme.dp(this, 16), 0, UiTheme.dp(this, 16), 0);
+    HorizontalScrollView filterScroll = new HorizontalScrollView(this);
+    filterScroll.setHorizontalScrollBarEnabled(false);
+    filterScroll.addView(filterRow);
+    LinearLayout.LayoutParams fsLp = new LinearLayout.LayoutParams(-1, -2);
+    fsLp.bottomMargin = UiTheme.dp(this, 8);
+    mainStage.addView(filterScroll, fsLp);
+
+    // Status Row
+    LinearLayout statusBar = UiTheme.box(this, false);
+    statusBar.setGravity(Gravity.CENTER_VERTICAL);
+    statusBar.setPadding(
+        UiTheme.dp(this, 16), 0, UiTheme.dp(this, 16), UiTheme.dp(this, 8));
+    statusText = UiTheme.text(this, "", 12.5f, UiTheme.TEXT_SECONDARY, false);
+    statusText.setSingleLine(true);
+    statusText.setEllipsize(TextUtils.TruncateAt.END);
+    statusBar.addView(statusText, new LinearLayout.LayoutParams(0, -2, 1f));
+
+    clearCacheChip = UiTheme.pillButton(this, "清缓存", R.drawable.ic_trash, UiTheme.SURFACE,
+        UiTheme.TEXT_SECONDARY, UiTheme.STROKE, this::confirmClearAllCache);
+    clearCacheChip.setPadding(
+        UiTheme.dp(this, 10), UiTheme.dp(this, 4), UiTheme.dp(this, 10), UiTheme.dp(this, 4));
+    clearCacheChip.setVisibility(View.GONE);
+    statusBar.addView(clearCacheChip);
+    mainStage.addView(statusBar);
+
+    // Content Area + Floating Bottom Nav
+    FrameLayout contentFrame = new FrameLayout(this);
+
+    LinearLayout gridWrap = UiTheme.box(this, true);
+    grid = new GridView(this);
+    grid.setPadding(
+        UiTheme.dp(this, 14), UiTheme.dp(this, 2), UiTheme.dp(this, 14), UiTheme.dp(this, 86));
+    grid.setClipToPadding(false);
+    grid.setHorizontalSpacing(UiTheme.dp(this, 10));
+    grid.setVerticalSpacing(UiTheme.dp(this, 12));
+    grid.setStretchMode(GridView.STRETCH_COLUMN_WIDTH);
+    grid.setCacheColorHint(UiTheme.BG);
+    grid.setSelector(android.R.color.transparent);
+    adapter = new Cards();
+    grid.setAdapter(adapter);
+    grid.setOnItemClickListener((v, cell, idx, id) -> {
+      if (idx >= 0 && idx < items.size())
+        openItem(items.get(idx));
+    });
+    grid.setOnScrollListener(new AbsListView.OnScrollListener() {
+      @Override
+      public void onScrollStateChanged(AbsListView view, int scrollState) {}
+
+      @Override
+      public void onScroll(AbsListView view, int first, int count, int total) {
+        if (view != grid || count <= 0 || total <= 0)
+          return;
+        prefetchAhead(first + count);
+        if (more && !loading && first + count >= total - 4
+            && (tab.equals("home") || tab.equals("videos") || tab.equals("images")
+                   || tab.equals("people") || tab.equals("collections") || tab.equals("lists"))) {
+          load(true);
+        }
+      }
+    });
+    gridWrap.addView(grid, new LinearLayout.LayoutParams(-1, 0, 1f));
+
+    loadMoreBar = UiTheme.box(this, false);
+    loadMoreBar.setGravity(Gravity.CENTER);
+    loadMoreBar.setPadding(0, UiTheme.dp(this, 6), 0, UiTheme.dp(this, 78));
+    loadMoreBar.setVisibility(View.GONE);
+    loadMoreBar.addView(UiTheme.pillButton(this, "加载更多", 0, UiTheme.SURFACE_ELEVATED,
+        UiTheme.ACCENT, UiTheme.STROKE, () -> load(true)));
+    gridWrap.addView(loadMoreBar, new LinearLayout.LayoutParams(-1, -2));
+
+    contentFrame.addView(gridWrap, new FrameLayout.LayoutParams(-1, -1));
+
+    // Floating Bottom Navigation Dock
+    bottomNav = UiTheme.box(this, false);
+    bottomNav.setBackground(
+        UiTheme.cardBg(this, 0xEE18202C, 22, UiTheme.STROKE_STRONG));
+    bottomNav.setElevation(UiTheme.dpF(this, 12));
+    bottomNav.setPadding(
+        UiTheme.dp(this, 6), UiTheme.dp(this, 6), UiTheme.dp(this, 6), UiTheme.dp(this, 6));
+    FrameLayout.LayoutParams navLp =
+        new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+    navLp.leftMargin = UiTheme.dp(this, 14);
+    navLp.rightMargin = UiTheme.dp(this, 14);
+    navLp.bottomMargin = UiTheme.dp(this, 10);
+    contentFrame.addView(bottomNav, navLp);
+
+    mainStage.addView(contentFrame, new LinearLayout.LayoutParams(-1, 0, 1f));
   }
-  void weight(LinearLayout layout, View view) {
-    layout.addView(view,
-        layout.getOrientation() == 1 ? new LinearLayout.LayoutParams(-1, 0, 1)
-                                     : new LinearLayout.LayoutParams(0, -2, 1));
+
+  private int activeNavGroup() {
+    if (tab.equals("home"))
+      return NAV_HOME;
+    if (tab.equals("discover"))
+      return NAV_DISCOVER;
+    if (tab.equals("explore"))
+      return NAV_EXPLORE;
+    if (tab.equals("lists") || tab.equals("recap"))
+      return NAV_MORE;
+    return NAV_LIBRARY;
   }
-  Button button(String label, Runnable action) {
-    Button button = new Button(this, null, android.R.attr.borderlessButtonStyle);
-    button.setText(label);
-    button.setTextColor(ACCENT);
-    button.setMinWidth(0);
-    button.setMinimumWidth(0);
-    button.setTextSize(14);
-    button.setPadding(dp(10), 0, dp(10), 0);
-    button.setOnClickListener(v -> action.run());
-    return button;
+
+  private String navGroupTitle() {
+    if (parent > 0)
+      return parentName;
+    switch (activeNavGroup()) {
+      case NAV_HOME:
+        return "首页";
+      case NAV_DISCOVER:
+        return "发现";
+      case NAV_EXPLORE:
+        return "探索";
+      case NAV_MORE:
+        return tab.equals("recap") ? "观影回顾" : "片单与记录";
+      default:
+        return "片库";
+    }
   }
-  GradientDrawable surface(int color, int radius) {
-    GradientDrawable shape = new GradientDrawable();
-    shape.setColor(color);
-    shape.setCornerRadius(dp(radius));
-    return shape;
+
+  private void updateMainChrome() {
+    if (mainStage == null)
+      return;
+    heading.setText(navGroupTitle());
+    backEntityBtn.setVisibility(parent > 0 ? View.VISIBLE : View.GONE);
+
+    boolean searchable =
+        Arrays.asList("people", "collections", "videos", "images", "lists").contains(tab);
+    searchBtn.setVisibility(searchable ? View.VISIBLE : View.GONE);
+    searchBtn.setColorFilter(term.isEmpty() ? UiTheme.TEXT_PRIMARY : UiTheme.ACCENT);
+
+    clearCacheChip.setVisibility(parent == 0 && tab.equals("home") ? View.VISIBLE : View.GONE);
+
+    rebuildSubSegments();
+    rebuildFilters();
+    rebuildBottomNav();
+    grid.setNumColumns(gridColumns());
   }
-  void base() {
-    epoch++;
-    art.getQueue().clear();
-    root = box(true);
-    root.setBackgroundColor(BG);
-    root.setPadding(dp(12), dp(10), dp(12), dp(6));
-    setContentView(root);
+
+  private void rebuildSubSegments() {
+    subSegmentRow.removeAllViews();
+    int nav = activeNavGroup();
+    if (parent > 0 || (nav != NAV_LIBRARY && nav != NAV_MORE)) {
+      subSegmentRow.setVisibility(View.GONE);
+      return;
+    }
+    subSegmentRow.setVisibility(View.VISIBLE);
+    String[] keys = nav == NAV_LIBRARY ? new String[] {"videos", "images", "people", "collections"}
+                                       : new String[] {"lists", "recap"};
+    String[] labels = nav == NAV_LIBRARY ? new String[] {"视频", "图片", "人物", "作品集"}
+                                         : new String[] {"片单", "回顾"};
+    for (int i = 0; i < keys.length; i++) {
+      final String k = keys[i];
+      boolean selected = k.equals(tab);
+      TextView seg = UiTheme.text(this, labels[i], 13f,
+          selected ? UiTheme.ACCENT_DARK : UiTheme.TEXT_SECONDARY, selected);
+      seg.setGravity(Gravity.CENTER);
+      seg.setPadding(0, UiTheme.dp(this, 8), 0, UiTheme.dp(this, 8));
+      seg.setBackground(selected ? UiTheme.cardBg(this, UiTheme.ACCENT, 9, 0) : null);
+      seg.setOnClickListener(v -> {
+        if (!k.equals(tab))
+          navigate(k);
+      });
+      subSegmentRow.addView(seg, new LinearLayout.LayoutParams(0, -2, 1f));
+    }
   }
-  void pairScreen() {
-    base();
-    root.addView(text("连接析微影策", 25, FG));
-    root.addView(text("让手机与电脑连入同一 Wi-Fi。在 Mac "
-            + "上运行安卓安装脚本即可安全配对，也可从文件导入配对资料。",
-        16, MUTED));
-    root.addView(button("重新读取 USB 配对", this::loadPair));
-    root.addView(button("导入配对文件", this::importPair));
+
+  private void rebuildFilters() {
+    filterRow.removeAllViews();
+    if (parent > 0) {
+      if (filter.equals("person")) {
+        addFilterAction(tab.equals("videos") ? "查看关联图片" : "查看关联视频", () -> {
+          tab = tab.equals("videos") ? "images" : "videos";
+          updateMainChrome();
+          load(false);
+        });
+      }
+      return;
+    }
+    if (tab.equals("home")) {
+      addFilterPill("全部视频", "");
+      addFilterPill("继续观看", "resume");
+      addFilterPill("追到哪了", "progress");
+      addFilterPill("今晚看什么", "tonight");
+      addFilterPill("最近添加", "recent");
+      addFilterPill("想看已在库", "watchlist");
+      addFilterPill("本月回顾", "month");
+    } else if (tab.equals("videos") || tab.equals("images")) {
+      addFilterPill("全部", "");
+      addFilterPill("收藏", "favorite");
+      if (tab.equals("videos"))
+        addFilterPill("继续观看", "resume");
+    } else if (tab.equals("explore")) {
+      addFilterPill("混合", "");
+      addFilterPill("视频", "video");
+      addFilterPill("图片", "image");
+      addFilterAction("列数 · " + columns + "列", () -> {
+        columns = columns % 3 + 1;
+        grid.setNumColumns(columns);
+        rebuildFilters();
+      });
+    } else if (tab.equals("lists")) {
+      addFilterPill("想看", "");
+      addFilterPill("榜单", "chart");
+      addFilterPill("观影记录", "diary");
+      addFilterPill("观看书签", "bookmarks");
+    } else if (tab.equals("recap")) {
+      addFilterPill("今天", "");
+      addFilterPill("本月", new SimpleDateFormat("yyyy-MM", Locale.US).format(new Date()));
+      addFilterPill("今年", new SimpleDateFormat("yyyy", Locale.US).format(new Date()));
+      addFilterAction("选择月份", () -> {
+        Calendar now = Calendar.getInstance();
+        new DatePickerDialog(this,
+            (picker, y, m, d) -> setFilter(String.format(Locale.US, "%04d-%02d", y, m + 1)),
+            now.get(Calendar.YEAR), now.get(Calendar.MONTH), 1)
+            .show();
+      });
+    }
+    if (!term.isEmpty()) {
+      addFilterAction("搜索: " + term + " ×", () -> {
+        term = "";
+        updateMainChrome();
+        load(false);
+      });
+    }
   }
+
+  private void addFilterPill(String label, String value) {
+    boolean active = value.equals(filter);
+    LinearLayout pill = UiTheme.pillButton(this, label, 0,
+        active ? UiTheme.ACCENT_SOFT : UiTheme.SURFACE,
+        active ? UiTheme.ACCENT : UiTheme.TEXT_SECONDARY,
+        active ? UiTheme.ACCENT : UiTheme.STROKE, () -> setFilter(value));
+    pill.setPadding(
+        UiTheme.dp(this, 13), UiTheme.dp(this, 7), UiTheme.dp(this, 13), UiTheme.dp(this, 7));
+    LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, -2);
+    lp.rightMargin = UiTheme.dp(this, 8);
+    filterRow.addView(pill, lp);
+  }
+
+  private void addFilterAction(String label, Runnable action) {
+    LinearLayout pill = UiTheme.pillButton(this, label, 0, UiTheme.SURFACE_ELEVATED,
+        UiTheme.TEXT_PRIMARY, UiTheme.STROKE, action);
+    pill.setPadding(
+        UiTheme.dp(this, 13), UiTheme.dp(this, 7), UiTheme.dp(this, 13), UiTheme.dp(this, 7));
+    LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, -2);
+    lp.rightMargin = UiTheme.dp(this, 8);
+    filterRow.addView(pill, lp);
+  }
+
+  private void rebuildBottomNav() {
+    bottomNav.removeAllViews();
+    int activeGroup = activeNavGroup();
+    String[] titles = {"首页", "发现", "探索", "片库", "更多"};
+    int[] icons = {R.drawable.ic_home, R.drawable.ic_discover, R.drawable.ic_explore,
+        R.drawable.ic_library, R.drawable.ic_lists};
+    for (int i = 0; i < 5; i++) {
+      final int group = i;
+      boolean selected = group == activeGroup;
+      LinearLayout item = UiTheme.box(this, true);
+      item.setGravity(Gravity.CENTER);
+      item.setClickable(true);
+      item.setFocusable(true);
+      item.setPadding(0, UiTheme.dp(this, 5), 0, UiTheme.dp(this, 4));
+      UiTheme.attachPressSpring(item);
+
+      FrameLayout iconPill = new FrameLayout(this);
+      if (selected)
+        iconPill.setBackground(UiTheme.pillBg(this, UiTheme.ACCENT_SOFT, 0));
+      iconPill.setPadding(
+          UiTheme.dp(this, 14), UiTheme.dp(this, 4), UiTheme.dp(this, 14), UiTheme.dp(this, 4));
+      ImageView iv = UiTheme.icon(
+          this, icons[i], 20, selected ? UiTheme.ACCENT : UiTheme.TEXT_SECONDARY);
+      iconPill.addView(iv, new FrameLayout.LayoutParams(
+          UiTheme.dp(this, 20), UiTheme.dp(this, 20), Gravity.CENTER));
+      item.addView(iconPill, new LinearLayout.LayoutParams(-2, -2));
+
+      TextView tv = UiTheme.text(this, titles[i], 11f,
+          selected ? UiTheme.ACCENT : UiTheme.TEXT_SECONDARY, selected);
+      tv.setPadding(0, UiTheme.dp(this, 3), 0, 0);
+      item.addView(tv);
+
+      item.setOnClickListener(v -> {
+        switch (group) {
+          case NAV_HOME:
+            navigate("home");
+            break;
+          case NAV_DISCOVER:
+            navigate("discover");
+            break;
+          case NAV_EXPLORE:
+            navigate("explore");
+            break;
+          case NAV_LIBRARY:
+            navigate(lastLibraryTab);
+            break;
+          case NAV_MORE:
+            navigate(lastMoreTab);
+            break;
+        }
+      });
+      bottomNav.addView(item, new LinearLayout.LayoutParams(0, -2, 1f));
+    }
+  }
+
+  private int gridColumns() {
+    if (tab.equals("lists") || tab.equals("recap") || tab.equals("people")
+        || tab.equals("collections"))
+      return 1;
+    if (tab.equals("images"))
+      return 3;
+    if (tab.equals("explore"))
+      return columns;
+    return 2;
+  }
+
+  private void navigate(String key) {
+    clearOverlays(false);
+    entityTrail.clear();
+    returnTab = "";
+    tab = key;
+    if (key.equals("videos") || key.equals("images") || key.equals("people")
+        || key.equals("collections"))
+      lastLibraryTab = key;
+    else if (key.equals("lists") || key.equals("recap"))
+      lastMoreTab = key;
+    filter = "";
+    term = "";
+    parent = 0;
+    parentName = "";
+    savedIndex = 0;
+    updateMainChrome();
+    load(false);
+  }
+
+  private void setFilter(String value) {
+    filter = value;
+    savedIndex = 0;
+    updateMainChrome();
+    load(false);
+  }
+
+  private void openSearchSheet() {
+    DetailSheets.showInputSheet(this, "搜索" + navGroupTitle(), "输入关键词…", term, false,
+        "搜索", value -> {
+          term = value;
+          updateMainChrome();
+          load(false);
+        });
+  }
+
+  private void openConnectionSheet() {
+    if (client == null)
+      return;
+    DetailSheets.showConnectionSheet(this, client,
+        () -> DetailSheets.showInputSheet(this, "修改电脑局域网 IPv4", "例如 192.168.1.100",
+            client.host, false, "保存并重连", value -> {
+              try {
+                JSONObject changed = new JSONObject(client.pair.toString()).put("host", value);
+                UsbPairing.save(this, changed.toString().getBytes(StandardCharsets.UTF_8));
+                images.clearAll();
+                loadPair();
+              } catch (Exception error) {
+                toast("局域网地址无效");
+              }
+            }),
+        this::importPair);
+  }
+
+  private void confirmClearAllCache() {
+    DetailSheets.showConfirmSheet(this, "清除手机播放缓存？",
+        "只清除这部手机已缓冲的视频片段与本地图片缓存，不改动电脑上的原片或断点。", "全部清除", false,
+        () -> transfers.execute(() -> {
+          try {
+            PlaybackCache.clear(this);
+            images.clearAll();
+            runOnUiThread(() -> toast("手机缓存已清除"));
+          } catch (IOException error) {
+            runOnUiThread(() -> toast("缓存清除失败"));
+          }
+        }));
+  }
+
   void importPair() {
     Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT)
                         .setType("*/*")
                         .addCategory(Intent.CATEGORY_OPENABLE);
     startActivityForResult(intent, 71);
   }
+
+  @Override
   protected void onActivityResult(int code, int result, Intent data) {
     super.onActivityResult(code, result, data);
-    if (code == 71 && result == RESULT_OK && data != null) {
+    if (code == 71 && result == RESULT_OK && data != null && data.getData() != null) {
       try {
         UsbPairing.save(
             this, LanClient.bytes(getContentResolver().openInputStream(data.getData()), 4096));
-        cache.evictAll();
+        images.clearAll();
         loadPair();
       } catch (Exception error) {
         toast("配对文件无效");
       }
     }
   }
-  void toast(String message) {
-    Toast.makeText(this, message, Toast.LENGTH_LONG).show();
-  }
-  String label() {
-    for (int index = 0; index < KEYS.length; index++)
-      if (KEYS[index].equals(tab))
-        return LABELS[index];
-    return tab;
-  }
-  void navigate(String key) {
-    detailTrail.clear();
-    entityTrail.clear();
-    returnTab = "";
-    tab = key;
-    filter = "";
-    term = "";
-    parent = 0;
-    parentName = "";
-    savedIndex = 0;
-    screen();
-    load(false);
-  }
-  HorizontalScrollView strip(LinearLayout row) {
-    HorizontalScrollView scroll = new HorizontalScrollView(this);
-    scroll.setHorizontalScrollBarEnabled(false);
-    scroll.addView(row);
-    return scroll;
-  }
-  void screen() {
-    base();
-    detail = null;
-    LinearLayout header = box(false);
-    header.setGravity(Gravity.CENTER_VERTICAL);
-    heading = text(parent > 0 ? parentName : label(), 26, FG);
-    heading.setSingleLine(true);
-    weight(header, heading);
-    header.addView(button("连接", this::connection));
-    root.addView(header);
-    LinearLayout tabs = box(false);
-    HorizontalScrollView rail = strip(tabs);
-    for (int index = 0; index < KEYS.length; index++) {
-      final String key = KEYS[index];
-      Button choice = button(LABELS[index], () -> navigate(key));
-      tabs.addView(choice);
-      if (key.equals(tab)) {
-        choice.setBackground(surface(PANEL, 18));
-        rail.post(() -> rail.scrollTo(choice.getLeft() - dp(90), 0));
-      }
-    }
-    root.addView(rail);
-    tools = box(false);
-    root.addView(strip(tools));
-    controls();
-    status = text("", 13, MUTED);
-    status.setPadding(dp(4), dp(5), 0, dp(6));
-    root.addView(status);
-    grid = new GridView(this);
-    grid.setNumColumns(gridColumns());
-    grid.setHorizontalSpacing(dp(8));
-    grid.setVerticalSpacing(dp(8));
-    grid.setStretchMode(GridView.STRETCH_COLUMN_WIDTH);
-    grid.setCacheColorHint(BG);
-    adapter = new Cards();
-    grid.setAdapter(adapter);
-    grid.setOnItemClickListener((view, cell, index, id) -> open(items.get(index)));
-    weight(root, grid);
-    next = button("加载更多", () -> load(true));
-    root.addView(next);
-    next.setVisibility(View.GONE);
-    grid.setOnScrollListener(new AbsListView.OnScrollListener() {
-      public void onScrollStateChanged(AbsListView list, int state) {}
-      public void onScroll(AbsListView list, int first, int count, int total) {
-        if (list == grid && tab.equals("home") && first > 0 && count > 0 && total > 0
-            && first + count >= total - 2 && more && !loading)
-          load(true);
-      }
-    });
-  }
-  int gridColumns() {
-    return tab.equals("lists") || tab.equals("recap") ? 1 : tab.equals("explore") ? columns : 2;
-  }
-  void controls() {
-    tools.removeAllViews();
-    if (parent > 0) {
-      tools.addView(button("‹ 返回", this::onBackPressed));
-      if (filter.equals("person")) {
-        tools.addView(button(tab.equals("videos") ? "看图片" : "看视频", () -> {
-          tab = tab.equals("videos") ? "images" : "videos";
-          screen();
-          load(false);
-        }));
-      }
-    } else if (tab.equals("home")) {
-      option("全部视频", "");
-      option("继续观看", "resume");
-      option("追到哪了", "progress");
-      option("今晚看什么", "tonight");
-      option("最近添加", "recent");
-      option("想看已在库", "watchlist");
-      option("本月回顾", "month");
-    } else if (tab.equals("videos") || tab.equals("images")) {
-      option("全部", "");
-      option("收藏", "favorite");
-      if (tab.equals("videos"))
-        option("继续观看", "resume");
-    } else if (tab.equals("lists")) {
-      option("想看", "");
-      option("榜单", "chart");
-      option("观影记录", "diary");
-      option("观看书签", "bookmarks");
-    } else if (tab.equals("recap")) {
-      option("今天", "");
-      option("本月", new java.text.SimpleDateFormat("yyyy-MM", Locale.US).format(new Date()));
-      option("今年", new java.text.SimpleDateFormat("yyyy", Locale.US).format(new Date()));
-      tools.addView(button("选择日期", () -> {
-        Calendar now = Calendar.getInstance();
-        new DatePickerDialog(this,
-            (picker, y, m, d)
-                -> setFilter(String.format(Locale.US, "%04d-%02d", y, m + 1)),
-            now.get(Calendar.YEAR), now.get(Calendar.MONTH), 1)
-            .show();
-      }));
-    } else if (tab.equals("explore")) {
-      option("混合", "");
-      option("视频", "video");
-      option("图片", "image");
-      tools.addView(button("缩放", () -> {
-        columns = columns % 3 + 1;
-        grid.setNumColumns(columns);
-      }));
-    }
-    if (Arrays.asList("people", "collections", "videos", "images", "lists").contains(tab))
-      tools.addView(button(term.isEmpty() ? "搜索" : "搜索: " + term,
-          () -> input("搜索" + label(), term, false, value -> {
-            term = value;
-            controls();
-            load(false);
-          })));
-    tools.addView(button(tab.equals("discover") || tab.equals("explore") || filter.equals("tonight")
-            ? "换一批"
-            : "刷新",
-        () -> load(false)));
-    if (tab.equals("home"))
-      tools.addView(button("清除播放缓存",
-          ()
-              -> new AlertDialog.Builder(this)
-                  .setTitle("清除手机播放缓存？")
-                  .setMessage("只清除这部手机已缓冲的视频，不改动电脑上的文件或断点。")
-                  .setNegativeButton("取消", null)
-                  .setPositiveButton("清除", (dialog, which) -> transfers.execute(() -> {
-                    try {
-                      PlaybackCache.clear(this);
-                      runOnUiThread(() -> toast("播放缓存已清除"));
-                    } catch (IOException error) {
-                      runOnUiThread(() -> toast("缓存清除失败"));
-                    }
-                  }))
-                  .show()));
-  }
-  void option(String name, String value) {
-    Button b = button(name, () -> setFilter(value));
-    if (value.equals(filter))
-      b.setTextColor(FG);
-    tools.addView(b);
-  }
-  void setFilter(String value) {
-    filter = value;
-    savedIndex = 0;
-    controls();
-    load(false);
-  }
-  interface Answer {
-    void set(String value);
-  }
-  void input(String title, String initial, boolean secret, Answer callback) {
-    EditText field = new EditText(this);
-    field.setSingleLine(true);
-    if (secret)
-      field.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
-    field.setText(initial);
-    new AlertDialog.Builder(this)
-        .setTitle(title)
-        .setView(field)
-        .setNegativeButton("取消", null)
-        .setPositiveButton(
-            "确定", (dialog, index) -> callback.set(field.getText().toString().trim()))
-        .show();
-  }
-  void connection() {
-    new AlertDialog.Builder(this)
-        .setTitle("局域网连接")
-        .setMessage("已配对电脑：" + client.host
-            + "\nHTTPS · 证书指纹校验。更换 Wi-Fi 后可修改地址，仍只信任原电脑。")
-        .setPositiveButton("修改地址",
-            (dialog, index)
-                -> input("电脑局域网 IPv4", client.host, false,
-                    value -> {
-                      try {
-                        JSONObject changed =
-                            new JSONObject(client.pair.toString()).put("host", value);
-                        UsbPairing.save(this, changed.toString().getBytes("UTF-8"));
-                        loadPair();
-                      } catch (Exception error) {
-                        toast("局域网地址无效");
-                      }
-                    }))
-        .setNeutralButton("重新配对", (dialog, index) -> importPair())
-        .setNegativeButton("关闭", null)
-        .show();
-  }
+
   void load(boolean append) {
+    if (client == null)
+      return;
     if (append && (loading || !more))
       return;
-    final int version = ++epoch, offset = append ? nextOffset : 0;
+    final int version = ++epoch;
+    final int offset = append ? nextOffset : 0;
     if (!append) {
       more = false;
       items.clear();
@@ -389,11 +710,14 @@ public final class ViewerActivity extends Activity {
       grid.setSelection(0);
     }
     loading = true;
-    status.setText("正在读取电脑片库…");
-    next.setVisibility(View.GONE);
-    final String activeTab = tab, activeFilter = filter, keyword = term;
+    statusText.setText("正在读取电脑片库…");
+    loadMoreBar.setVisibility(View.GONE);
+    final String activeTab = tab;
+    final String activeFilter = filter;
+    final String keyword = term;
     final long group = parent;
     final LanClient api = client;
+
     network.execute(() -> {
       try {
         String endpointTab =
@@ -410,9 +734,13 @@ public final class ViewerActivity extends Activity {
           if (version != epoch)
             return;
           JSONArray rows = page.optJSONArray("items");
-          if (rows != null)
-            for (int index = 0; index < rows.length(); index++)
-              items.add(rows.optJSONObject(index));
+          if (rows != null) {
+            for (int index = 0; index < rows.length(); index++) {
+              JSONObject item = rows.optJSONObject(index);
+              if (item != null)
+                items.add(item);
+            }
+          }
           more = page.optBoolean("more");
           nextOffset = page.optInt("next_offset", offset + (rows == null ? 0 : rows.length()));
           if (nextOffset <= offset)
@@ -425,107 +753,147 @@ public final class ViewerActivity extends Activity {
           }
           listTitle = page.optString("title");
           showListStatus();
+          prefetchAhead(0);
         });
       } catch (Exception error) {
         runOnUiThread(() -> {
           if (version != epoch)
             return;
           loading = false;
-          status.setText("读取失败 · " + error.getLocalizedMessage());
+          statusText.setText("读取失败 · " + error.getLocalizedMessage());
           if (error instanceof LanClient.Failure && ((LanClient.Failure) error).status == 401)
-            pin();
+            promptPin();
         });
       }
     });
   }
-  void pin() {
-    input("输入桌面手机访问 PIN", "", true, value -> {
-      final LanClient api = client;
-      network.execute(() -> {
-        try {
-          api.json("/short-api/auth", new JSONObject().put("pin", value));
-          runOnUiThread(() -> load(false));
-        } catch (Exception error) {
-          runOnUiThread(() -> toast(error.getMessage()));
-        }
-      });
-    });
+
+  private void promptPin() {
+    DetailSheets.showInputSheet(this, "输入桌面手机访问 PIN", "请输入 PIN 码", "", true, "验证",
+        value -> {
+          final LanClient api = client;
+          if (api == null)
+            return;
+          network.execute(() -> {
+            try {
+              api.json("/short-api/auth", new JSONObject().put("pin", value));
+              runOnUiThread(() -> load(false));
+            } catch (Exception error) {
+              runOnUiThread(() -> toast(error.getMessage() == null ? "PIN 验证失败" : error.getMessage()));
+            }
+          });
+        });
   }
-  void open(JSONObject card) {
+
+  private void showListStatus() {
+    statusText.setText((listTitle.isEmpty() ? "" : listTitle + " · ")
+        + (items.isEmpty() ? "暂无内容" : "已显示 " + items.size() + " 项"));
+    loadMoreBar.setVisibility(more ? View.VISIBLE : View.GONE);
+  }
+
+  private void prefetchAhead(int startIndex) {
+    if (client == null || items.isEmpty())
+      return;
+    int end = Math.min(items.size(), startIndex + 12);
+    if (startIndex >= end)
+      return;
+    List<String> paths = new ArrayList<>();
+    for (int i = startIndex; i < end; i++) {
+      JSONObject c = items.get(i);
+      String kind = c.optString("kind");
+      if (kind.equals("video") || kind.equals("image"))
+        paths.add(client.asset(c, true));
+    }
+    images.prefetch(paths);
+  }
+
+  void refreshVisibleCards() {
+    if (adapter != null)
+      adapter.notifyDataSetChanged();
+  }
+
+  private void openItem(JSONObject card) {
     String kind = card.optString("kind");
     if (kind.equals("person") || kind.equals("collection")) {
+      savedIndex = grid.getFirstVisiblePosition();
+      if (entityTrail.size() >= 8)
+        entityTrail.removeLast();
+      entityTrail.push(new EntityReturn(null));
       returnTab = tab;
       tab = "videos";
       filter = kind;
       term = "";
       parent = card.optLong("id");
       parentName = card.optString("title");
-      screen();
+      savedIndex = 0;
+      updateMainChrome();
       load(false);
       return;
     }
     if (kind.equals("note")) {
-      new AlertDialog.Builder(this)
-          .setTitle(card.optString("title"))
-          .setMessage(card.optString("detail"))
-          .setPositiveButton("关闭", null)
-          .show();
+      DetailSheets.showConfirmSheet(this, card.optString("title"), card.optString("detail"),
+          "知道了", false, () -> {});
       return;
     }
     savedIndex = grid.getFirstVisiblePosition();
-    present(card, false, false);
-  }
-  void present(JSONObject card, boolean playerPage, boolean preview) {
-    present(card, playerPage, preview, -1, "");
-  }
-  void present(JSONObject card, boolean playerPage, boolean preview, long at, String version) {
-    if (detail != null)
-      detail.close();
-    base();
-    detail = new ViewerDetail(this, client, card, preview, playerPage);
-    detail.requestedStart = at;
-    detail.expectedVersion = version;
-    detail.show();
-  }
-  void showListStatus() {
-    status.setText((listTitle.isEmpty() ? "" : listTitle + "  ·  ")
-        + (items.isEmpty() ? "暂无内容" : "已显示 " + items.size() + " 项"));
-    next.setVisibility(more ? View.VISIBLE : View.GONE);
-  }
-  void leaveDetail(boolean refresh) {
-    if (detail == null)
-      return;
-    detail.close();
-    detail = null;
-    if (!detailTrail.isEmpty() && !refresh) {
-      present(detailTrail.pop(), false, false);
-      return;
-    }
-    detailTrail.clear();
-    screen();
-    loading = false;
-    if (refresh) {
-      savedIndex = 0;
-      load(false);
+    if (kind.equals("image")) {
+      openPhotoViewer(card);
     } else {
-      showListStatus();
-      grid.setSelection(savedIndex);
-      savedIndex = 0;
+      JSONObject detailCard = card;
+      if (tab.equals("lists") && filter.equals("bookmarks")) {
+        try {
+          detailCard = new JSONObject(card.toString());
+        } catch (Exception ignored) {
+        }
+      }
+      openVideoDetail(detailCard, tab.equals("explore"));
     }
   }
-  void related(JSONObject owner, JSONObject target) {
-    if (detailTrail.size() >= 20)
-      detailTrail.removeLast();
-    detailTrail.push(owner);
-    present(target, false, false);
+
+  private void openPhotoViewer(JSONObject tapped) {
+    List<JSONObject> photos = new ArrayList<>();
+    int targetIdx = 0;
+    for (JSONObject item : items) {
+      if (item.optString("kind").equals("image")) {
+        if (item == tapped || item.optLong("id") == tapped.optLong("id"))
+          targetIdx = photos.size();
+        photos.add(item);
+      }
+    }
+    if (photos.isEmpty())
+      photos.add(tapped);
+    pushOverlay(new PhotoViewerScreen(this, client, photos, targetIdx));
   }
+
+  void openVideoDetail(JSONObject card, boolean fromExplore) {
+    pushOverlay(new VideoDetailScreen(this, client, card, fromExplore));
+  }
+
+  void openPlayer(JSONObject card, boolean preview, long startMs, String expectedVersion,
+      PlayerMedia prewarmed) {
+    pushOverlay(new CinePlayerScreen(this, client, card, preview, startMs, expectedVersion,
+        prewarmed, this::refreshVisibleCards));
+  }
+
+  void replaceTopWithPlayer(JSONObject card, boolean preview, long startMs,
+      String expectedVersion, PlayerMedia prewarmed) {
+    popOverlayImmediate();
+    openPlayer(card, preview, startMs, expectedVersion, prewarmed);
+  }
+
   void browseEntity(String kind, JSONObject entity) {
+    JSONObject ownerCard = null;
+    for (OverlayScreen screen : overlayStack) {
+      if (screen instanceof VideoDetailScreen) {
+        ownerCard = ((VideoDetailScreen) screen).card;
+        break;
+      }
+    }
     if (entityTrail.size() >= 8)
       entityTrail.removeLast();
-    entityTrail.push(new EntityReturn());
-    if (detail != null)
-      detail.close();
-    detailTrail.clear();
+    entityTrail.push(new EntityReturn(ownerCard));
+
+    clearOverlays(false);
     returnTab = tab;
     tab = "videos";
     filter = kind;
@@ -533,20 +901,92 @@ public final class ViewerActivity extends Activity {
     parent = entity.optLong("id");
     parentName = entity.optString("name");
     savedIndex = 0;
-    screen();
+    updateMainChrome();
     load(false);
   }
+
+  private void pushOverlay(OverlayScreen screen) {
+    dismissAllSheets();
+    if (!overlayStack.isEmpty())
+      overlayStack.peek().onPause();
+    overlayStack.push(screen);
+    View v = screen.root();
+    stageRoot.addView(v, new FrameLayout.LayoutParams(-1, -1));
+    UiTheme.animatePushEnter(v);
+  }
+
+  void popOverlay(boolean refreshList) {
+    dismissAllSheets();
+    if (overlayStack.isEmpty())
+      return;
+    OverlayScreen top = overlayStack.pop();
+    top.onDestroy();
+    View v = top.root();
+    v.setClickable(false);
+    UiTheme.animatePushExit(v, () -> stageRoot.removeView(v));
+    if (!overlayStack.isEmpty() && resumed)
+      overlayStack.peek().onResume();
+    if (refreshList) {
+      savedIndex = 0;
+      load(false);
+    } else {
+      refreshVisibleCards();
+    }
+  }
+
+  private void popOverlayImmediate() {
+    if (overlayStack.isEmpty())
+      return;
+    OverlayScreen top = overlayStack.pop();
+    top.onDestroy();
+    stageRoot.removeView(top.root());
+  }
+
+  private void clearOverlays(boolean animate) {
+    dismissAllSheets();
+    while (!overlayStack.isEmpty()) {
+      OverlayScreen s = overlayStack.pop();
+      s.onDestroy();
+      View v = s.root();
+      if (animate)
+        UiTheme.animatePushExit(v, () -> stageRoot.removeView(v));
+      else
+        stageRoot.removeView(v);
+    }
+  }
+
+  UiTheme.BottomSheetOverlay openSheet(String title) {
+    final UiTheme.BottomSheetOverlay[] holder = new UiTheme.BottomSheetOverlay[1];
+    UiTheme.BottomSheetOverlay sheet = new UiTheme.BottomSheetOverlay(
+        this, title, () -> activeSheets.remove(holder[0]));
+    holder[0] = sheet;
+    activeSheets.push(sheet);
+    stageRoot.addView(sheet, new FrameLayout.LayoutParams(-1, -1));
+    return sheet;
+  }
+
+  private void dismissAllSheets() {
+    while (!activeSheets.isEmpty()) {
+      UiTheme.BottomSheetOverlay sheet = activeSheets.pop();
+      sheet.forceDetach();
+    }
+  }
+
+  void toast(String message) {
+    Toast.makeText(this, message, Toast.LENGTH_LONG).show();
+  }
+
+  @Override
   public void onBackPressed() {
-    if (detail != null) {
-      if (detail.fullscreen) {
-        detail.setFullscreen(false);
+    if (!activeSheets.isEmpty()) {
+      UiTheme.BottomSheetOverlay topSheet = activeSheets.peek();
+      topSheet.dismiss();
+      return;
+    }
+    if (!overlayStack.isEmpty()) {
+      if (overlayStack.peek().onBackPressed())
         return;
-      }
-      if (detail.playerPage) {
-        present(detail.card, false, false);
-        return;
-      }
-      leaveDetail(false);
+      popOverlay(false);
       return;
     }
     if (parent > 0) {
@@ -554,7 +994,7 @@ public final class ViewerActivity extends Activity {
         entityTrail.pop().restore();
         return;
       }
-      navigate(returnTab);
+      navigate(returnTab.isEmpty() ? "home" : returnTab);
       return;
     }
     if (!tab.equals("home") && client != null) {
@@ -563,114 +1003,309 @@ public final class ViewerActivity extends Activity {
     }
     super.onBackPressed();
   }
+
+  @Override
   protected void onPause() {
     resumed = false;
     super.onPause();
-    if (detail != null)
-      detail.pause();
+    if (!overlayStack.isEmpty())
+      overlayStack.peek().onPause();
   }
+
+  @Override
   protected void onResume() {
     super.onResume();
     resumed = true;
-    if (detail != null)
-      detail.resume();
+    if (!overlayStack.isEmpty())
+      overlayStack.peek().onResume();
   }
-  public void onConfigurationChanged(android.content.res.Configuration config) {
+
+  @Override
+  public void onConfigurationChanged(Configuration config) {
     super.onConfigurationChanged(config);
-    if (detail != null)
-      detail.layoutPlayer();
+    if (!overlayStack.isEmpty())
+      overlayStack.peek().onConfigurationChanged(config);
   }
+
+  @Override
   protected void onDestroy() {
     epoch++;
-    if (detail != null)
-      detail.close();
+    clearOverlays(false);
     network.shutdown();
     writes.shutdown();
     transfers.shutdown();
-    art.shutdownNow();
-    cache.evictAll();
+    if (images != null)
+      images.shutdown();
     super.onDestroy();
   }
-  static String clock(double seconds) {
-    int count = (int) seconds;
-    return String.format(Locale.US, "%d:%02d", count / 60, count % 60);
-  }
-  void thumbnail(ImageView view, JSONObject card) {
-    String path = client.asset(card, true);
-    view.setTag(path);
-    view.setImageDrawable(null);
-    Bitmap found = cache.get(path);
-    if (found != null) {
-      view.setImageBitmap(found);
-      return;
+
+  private final class Cards extends BaseAdapter {
+    private static final int TYPE_MEDIA = 0;
+    private static final int TYPE_INFO = 1;
+
+    @Override
+    public int getViewTypeCount() {
+      return 2;
     }
-    final LanClient api = client;
-    art.execute(() -> {
-      HttpsURLConnection conn = null;
-      try {
-        conn = api.open(path);
-        api.check(conn);
-        byte[] data = LanClient.bytes(conn.getInputStream(), 3 << 20);
-        Bitmap bitmap = BitmapFactory.decodeByteArray(data, 0, data.length);
-        if (bitmap != null) {
-          cache.put(path, bitmap);
-          runOnUiThread(() -> {
-            if (path.equals(view.getTag()))
-              view.setImageBitmap(bitmap);
-          });
-        }
-      } catch (Exception ignored) {
-      } finally {
-        if (conn != null)
-          conn.disconnect();
-      }
-    });
-  }
-  final class Cards extends BaseAdapter {
+
+    @Override
+    public int getItemViewType(int position) {
+      String kind = items.get(position).optString("kind");
+      return (kind.equals("video") || kind.equals("image")) ? TYPE_MEDIA : TYPE_INFO;
+    }
+
+    @Override
     public int getCount() {
       return items.size();
     }
+
+    @Override
     public Object getItem(int position) {
       return items.get(position);
     }
+
+    @Override
     public long getItemId(int position) {
       return position;
     }
-    public View getView(int position, View old, android.view.ViewGroup parent) {
-      LinearLayout cell = (LinearLayout) old;
-      if (cell == null) {
-        cell = box(true);
-        cell.setPadding(dp(8), dp(6), dp(8), dp(8));
-        cell.setBackground(surface(PANEL, 10));
-        ImageView image = new ImageView(ViewerActivity.this);
-        image.setScaleType(ImageView.ScaleType.CENTER_CROP);
-        cell.addView(image, -1, dp(91));
-        TextView title = text("", 16, FG);
-        title.setMaxLines(2);
-        title.setEllipsize(android.text.TextUtils.TruncateAt.END);
-        cell.addView(title);
-        TextView caption = text("", 12, MUTED);
-        caption.setSingleLine(true);
-        cell.addView(caption);
-      }
+
+    @Override
+    public View getView(int position, View convertView, ViewGroup parentGroup) {
       JSONObject card = items.get(position);
-      String kind = card.optString("kind");
-      boolean media = kind.equals("video") || kind.equals("image");
-      ImageView image = (ImageView) cell.getChildAt(0);
-      image.setVisibility(media ? View.VISIBLE : View.GONE);
-      if (media)
-        thumbnail(image, card);
-      else
-        image.setTag(null);
-      ((TextView) cell.getChildAt(1)).setText(card.optString("title"));
-      String desc = card.optString("detail");
-      ((TextView) cell.getChildAt(2))
-          .setText(card.optBoolean("favorite") ? "★ 已收藏"
-                  : kind.equals("video")       ? "▶ 视频  " + clock(card.optDouble("duration", 0))
-                  : kind.equals("image")       ? "图片"
-                  : desc.isEmpty()             ? "查看详情 ›"
-                                               : desc);
+      int type = getItemViewType(position);
+      if (type == TYPE_MEDIA)
+        return bindMediaCard(card, convertView);
+      return bindInfoCard(card, convertView);
+    }
+
+    private View bindMediaCard(JSONObject card, View convertView) {
+      LinearLayout cell;
+      ImageView thumb;
+      ImageView favStar;
+      TextView badge;
+      View progressFill;
+      View progressTrack;
+      TextView title;
+      TextView sub;
+      FrameLayout thumbBox;
+
+      if (convertView == null) {
+        cell = UiTheme.box(ViewerActivity.this, true);
+        cell.setBackground(UiTheme.interactiveBg(ViewerActivity.this, UiTheme.SURFACE,
+            UiTheme.STROKE, 14, UiTheme.RIPPLE_LIGHT));
+        cell.setPadding(UiTheme.dp(ViewerActivity.this, 7), UiTheme.dp(ViewerActivity.this, 7),
+            UiTheme.dp(ViewerActivity.this, 7), UiTheme.dp(ViewerActivity.this, 10));
+        UiTheme.attachPressSpring(cell);
+
+        thumbBox = new FrameLayout(ViewerActivity.this);
+        thumbBox.setBackground(UiTheme.cardBg(ViewerActivity.this, UiTheme.SURFACE_ELEVATED, 10, 0));
+        thumbBox.setClipToOutline(true);
+        thumbBox.setOutlineProvider(ViewOutlineProvider.BACKGROUND);
+
+        thumb = new ImageView(ViewerActivity.this);
+        thumb.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        thumbBox.addView(thumb, new FrameLayout.LayoutParams(-1, -1));
+
+        favStar = UiTheme.icon(ViewerActivity.this, R.drawable.ic_star_filled, 14, UiTheme.AMBER);
+        favStar.setBackground(UiTheme.pillBg(ViewerActivity.this, 0xB005070A, 0));
+        int sp = UiTheme.dp(ViewerActivity.this, 4);
+        favStar.setPadding(sp, sp, sp, sp);
+        FrameLayout.LayoutParams fsLp = new FrameLayout.LayoutParams(
+            UiTheme.dp(ViewerActivity.this, 22), UiTheme.dp(ViewerActivity.this, 22),
+            Gravity.TOP | Gravity.END);
+        fsLp.topMargin = UiTheme.dp(ViewerActivity.this, 6);
+        fsLp.rightMargin = UiTheme.dp(ViewerActivity.this, 6);
+        thumbBox.addView(favStar, fsLp);
+
+        badge = UiTheme.text(ViewerActivity.this, "", 10.5f, UiTheme.TEXT_PRIMARY, true);
+        badge.setBackground(UiTheme.pillBg(ViewerActivity.this, 0xBA05070A, 0));
+        badge.setPadding(UiTheme.dp(ViewerActivity.this, 7), UiTheme.dp(ViewerActivity.this, 2),
+            UiTheme.dp(ViewerActivity.this, 7), UiTheme.dp(ViewerActivity.this, 2));
+        FrameLayout.LayoutParams bLp =
+            new FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM | Gravity.END);
+        bLp.bottomMargin = UiTheme.dp(ViewerActivity.this, 6);
+        bLp.rightMargin = UiTheme.dp(ViewerActivity.this, 6);
+        thumbBox.addView(badge, bLp);
+
+        progressTrack = new View(ViewerActivity.this);
+        progressTrack.setBackgroundColor(0x55FFFFFF);
+        thumbBox.addView(progressTrack,
+            new FrameLayout.LayoutParams(-1, UiTheme.dp(ViewerActivity.this, 3), Gravity.BOTTOM));
+
+        progressFill = new View(ViewerActivity.this);
+        progressFill.setBackgroundColor(UiTheme.ACCENT);
+        thumbBox.addView(progressFill,
+            new FrameLayout.LayoutParams(0, UiTheme.dp(ViewerActivity.this, 3), Gravity.BOTTOM));
+
+        cell.addView(thumbBox, new LinearLayout.LayoutParams(-1, UiTheme.dp(ViewerActivity.this, 108)));
+
+        title = UiTheme.text(ViewerActivity.this, "", 13.5f, UiTheme.TEXT_PRIMARY, true);
+        title.setMaxLines(2);
+        title.setEllipsize(TextUtils.TruncateAt.END);
+        title.setPadding(
+            UiTheme.dp(ViewerActivity.this, 3), UiTheme.dp(ViewerActivity.this, 7),
+            UiTheme.dp(ViewerActivity.this, 3), 0);
+        cell.addView(title);
+
+        sub = UiTheme.text(ViewerActivity.this, "", 11.5f, UiTheme.TEXT_MUTED, false);
+        sub.setSingleLine(true);
+        sub.setEllipsize(TextUtils.TruncateAt.END);
+        sub.setPadding(
+            UiTheme.dp(ViewerActivity.this, 3), UiTheme.dp(ViewerActivity.this, 3),
+            UiTheme.dp(ViewerActivity.this, 3), 0);
+        cell.addView(sub);
+
+        cell.setTag(new View[] {
+            thumbBox, thumb, favStar, badge, progressTrack, progressFill, title, sub});
+      } else {
+        cell = (LinearLayout) convertView;
+        cell.animate().cancel();
+        cell.setScaleX(1f);
+        cell.setScaleY(1f);
+        View[] refs = (View[]) cell.getTag();
+        thumbBox = (FrameLayout) refs[0];
+        thumb = (ImageView) refs[1];
+        favStar = (ImageView) refs[2];
+        badge = (TextView) refs[3];
+        progressTrack = refs[4];
+        progressFill = refs[5];
+        title = (TextView) refs[6];
+        sub = (TextView) refs[7];
+      }
+
+      boolean compactPhoto = tab.equals("images") || (tab.equals("explore") && columns == 3);
+      int thumbH = compactPhoto ? UiTheme.dp(ViewerActivity.this, 96)
+          : (tab.equals("explore") && columns == 1) ? UiTheme.dp(ViewerActivity.this, 188)
+                                                    : UiTheme.dp(ViewerActivity.this, 108);
+      if (thumbBox.getLayoutParams().height != thumbH)
+        thumbBox.setLayoutParams(new LinearLayout.LayoutParams(-1, thumbH));
+
+      if (client != null)
+        images.bindThumb(thumb, client.asset(card, true), 10);
+
+      boolean isVideo = card.optString("kind").equals("video");
+      favStar.setVisibility(card.optBoolean("favorite") ? View.VISIBLE : View.GONE);
+
+      double dur = card.optDouble("duration", 0);
+      double pos = card.optDouble("position", 0);
+      if (isVideo && dur > 0) {
+        badge.setVisibility(View.VISIBLE);
+        badge.setText(UiTheme.clock(dur));
+      } else if (!isVideo && !compactPhoto) {
+        badge.setVisibility(View.VISIBLE);
+        badge.setText("图片");
+      } else {
+        badge.setVisibility(View.GONE);
+      }
+
+      if (isVideo && pos > 1 && dur > 0) {
+        progressTrack.setVisibility(View.VISIBLE);
+        progressFill.setVisibility(View.VISIBLE);
+        final double ratio = Math.max(0.02, Math.min(1.0, pos / dur));
+        int curW = thumbBox.getWidth();
+        if (curW > 0) {
+          progressFill.setLayoutParams(new FrameLayout.LayoutParams(
+              (int) Math.round(curW * ratio), UiTheme.dp(ViewerActivity.this, 3), Gravity.BOTTOM));
+        } else {
+          thumbBox.post(() -> {
+            int w = thumbBox.getWidth();
+            if (w > 0) {
+              progressFill.setLayoutParams(new FrameLayout.LayoutParams(
+                  (int) Math.round(w * ratio), UiTheme.dp(ViewerActivity.this, 3), Gravity.BOTTOM));
+            }
+          });
+        }
+      } else {
+        progressTrack.setVisibility(View.GONE);
+        progressFill.setVisibility(View.GONE);
+      }
+
+      title.setText(card.optString("title"));
+      title.setMaxLines(compactPhoto ? 1 : 2);
+
+      String detail = card.optString("detail");
+      if (compactPhoto) {
+        sub.setVisibility(View.GONE);
+      } else {
+        sub.setVisibility(View.VISIBLE);
+        if (pos > 1 && dur > 0)
+          sub.setText("继续 · " + UiTheme.clock(pos));
+        else if (!detail.isEmpty())
+          sub.setText(detail);
+        else
+          sub.setText(isVideo ? "点击查看详情" : "点击看大图");
+      }
       return cell;
+    }
+
+    private View bindInfoCard(JSONObject card, View convertView) {
+      LinearLayout row;
+      ImageView icon;
+      TextView title;
+      TextView desc;
+      ImageView chevron;
+
+      if (convertView == null) {
+        row = UiTheme.box(ViewerActivity.this, false);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setBackground(UiTheme.interactiveBg(ViewerActivity.this, UiTheme.SURFACE,
+            UiTheme.STROKE, 14, UiTheme.RIPPLE_LIGHT));
+        row.setPadding(UiTheme.dp(ViewerActivity.this, 14), UiTheme.dp(ViewerActivity.this, 14),
+            UiTheme.dp(ViewerActivity.this, 14), UiTheme.dp(ViewerActivity.this, 14));
+        UiTheme.attachPressSpring(row);
+
+        FrameLayout badgeBox = new FrameLayout(ViewerActivity.this);
+        badgeBox.setBackground(UiTheme.pillBg(ViewerActivity.this, UiTheme.ACCENT_SOFT, 0));
+        icon = UiTheme.icon(ViewerActivity.this, R.drawable.ic_library, 18, UiTheme.ACCENT);
+        badgeBox.addView(icon, new FrameLayout.LayoutParams(
+            UiTheme.dp(ViewerActivity.this, 18), UiTheme.dp(ViewerActivity.this, 18),
+            Gravity.CENTER));
+        LinearLayout.LayoutParams bLp = new LinearLayout.LayoutParams(
+            UiTheme.dp(ViewerActivity.this, 40), UiTheme.dp(ViewerActivity.this, 40));
+        bLp.rightMargin = UiTheme.dp(ViewerActivity.this, 12);
+        row.addView(badgeBox, bLp);
+
+        LinearLayout textCol = UiTheme.box(ViewerActivity.this, true);
+        title = UiTheme.text(ViewerActivity.this, "", 15.5f, UiTheme.TEXT_PRIMARY, true);
+        title.setMaxLines(2);
+        title.setEllipsize(TextUtils.TruncateAt.END);
+        textCol.addView(title);
+
+        desc = UiTheme.text(ViewerActivity.this, "", 13f, UiTheme.TEXT_SECONDARY, false);
+        desc.setMaxLines(2);
+        desc.setEllipsize(TextUtils.TruncateAt.END);
+        desc.setPadding(0, UiTheme.dp(ViewerActivity.this, 3), 0, 0);
+        textCol.addView(desc);
+
+        row.addView(textCol, new LinearLayout.LayoutParams(0, -2, 1f));
+
+        chevron = UiTheme.icon(
+            ViewerActivity.this, R.drawable.ic_chevron_right, 20, UiTheme.TEXT_MUTED);
+        row.addView(chevron);
+        row.setTag(new View[] {icon, title, desc, chevron});
+      } else {
+        row = (LinearLayout) convertView;
+        row.animate().cancel();
+        row.setScaleX(1f);
+        row.setScaleY(1f);
+        View[] refs = (View[]) row.getTag();
+        icon = (ImageView) refs[0];
+        title = (TextView) refs[1];
+        desc = (TextView) refs[2];
+        chevron = (ImageView) refs[3];
+      }
+
+      String kind = card.optString("kind");
+      boolean drillable = kind.equals("person") || kind.equals("collection");
+      icon.setImageResource(kind.equals("person") ? R.drawable.ic_discover
+              : kind.equals("collection")       ? R.drawable.ic_library
+                                                : R.drawable.ic_lists);
+      chevron.setVisibility(drillable ? View.VISIBLE : View.GONE);
+      title.setText(card.optString("title"));
+      String d = card.optString("detail");
+      desc.setText(d.isEmpty() ? (drillable ? "点击查看关联作品" : "") : d);
+      desc.setVisibility(desc.getText().length() == 0 ? View.GONE : View.VISIBLE);
+      return row;
     }
   }
 }

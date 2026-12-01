@@ -10,10 +10,11 @@ import java.io.*;
 import java.util.concurrent.atomic.AtomicLong;
 
 final class PlaybackCache {
-  private static final int BLOCK = 4 << 20;
-  private static final long AHEAD = 128L << 20;
+  static final int BLOCK = 4 << 20;
+  static final long AHEAD = 128L << 20;
   private static SimpleCache store;
   private static long capacity;
+
   static synchronized SimpleCache get(Context context) throws IOException {
     if (store == null) {
       File root = context.getCacheDir();
@@ -34,10 +35,12 @@ final class PlaybackCache {
     }
     return store;
   }
+
   static synchronized void clear(Context context) throws IOException {
     SimpleCache cache = get(context);
     for (String key : cache.getKeys()) cache.removeResource(key);
   }
+
   static String prefix(LanClient client, long id) {
     String identity = client.pair.optString("cert_sha256") + ":" + client.pair.optString("key");
     try {
@@ -50,6 +53,7 @@ final class PlaybackCache {
       throw new IllegalStateException(impossible);
     }
   }
+
   static void forget(Context context, LanClient client, long id) throws IOException {
     SimpleCache cache = get(context);
     String prefix = prefix(client, id);
@@ -57,6 +61,7 @@ final class PlaybackCache {
       if (key.startsWith(prefix))
         cache.removeResource(key);
   }
+
   final SimpleCache cache;
   final CacheDataSource.Factory reader, warmer;
   final String key;
@@ -64,9 +69,11 @@ final class PlaybackCache {
   final long length;
   final AtomicLong hits = new AtomicLong();
   private long cursor = -1;
+  private volatile long lastReadByte = 0;
   private boolean enabled, closed;
   private Thread worker;
   private CacheWriter activeWrite;
+
   PlaybackCache(SimpleCache cache, String key, Uri uri, long length, DataSource.Factory upstream) {
     this.cache = cache;
     this.key = key;
@@ -88,6 +95,7 @@ final class PlaybackCache {
                  .setUpstreamDataSourceFactory(upstream)
                  .setFlags(CacheDataSource.FLAG_BLOCK_ON_CACHE);
   }
+
   synchronized void foreground(boolean enable) {
     enabled = enable;
     if (!enable && activeWrite != null)
@@ -98,25 +106,76 @@ final class PlaybackCache {
     }
     notifyAll();
   }
+
+  synchronized void warmStart(long startByteOffset) {
+    if (closed || length <= 0)
+      return;
+    long clamped = Math.max(0, Math.min(length - 1, startByteOffset));
+    long blockStart = (clamped / BLOCK) * BLOCK;
+    if (cursor < 0)
+      cursor = blockStart;
+    lastReadByte = clamped;
+    foreground(true);
+  }
+
   synchronized void close() {
     closed = true;
     foreground(false);
     if (worker != null)
       worker.interrupt();
   }
+
   private synchronized void demand(long absolute) {
+    lastReadByte = Math.max(0, Math.min(length, absolute));
     long next = Math.min(length, (absolute / BLOCK + 1) * BLOCK);
     if (next != cursor) {
       cursor = next;
       notifyAll();
     }
   }
+
+  synchronized long currentReadOffset() {
+    return lastReadByte;
+  }
+
+  synchronized long cachedSpanAheadBytes(long fromByteOffset) {
+    if (length <= 0)
+      return 0;
+    long pos = Math.max(0, Math.min(length, fromByteOffset));
+    long end = Math.min(length, pos + AHEAD);
+    long total = 0;
+    while (pos < end) {
+      long span = cache.getCachedLength(key, pos, end - pos);
+      if (span <= 0)
+        break;
+      total += span;
+      pos += span;
+    }
+    return total;
+  }
+
+  synchronized int reservoirProgress(long targetBytes) {
+    long anchor = cursor >= 0 ? cursor : 0;
+    long effectiveTarget =
+        Math.min(Math.min(Math.min(targetBytes, AHEAD), Math.max(BLOCK, capacity / 4)),
+            Math.max(0, length - anchor));
+    if (effectiveTarget <= 0)
+      return 100;
+    long ahead = cachedSpanAheadBytes(anchor);
+    return Math.min(100, (int) Math.round(ahead * 100.0 / effectiveTarget));
+  }
+
+  synchronized boolean isFullyCached() {
+    return length > 0 && cache.isCached(key, 0, length);
+  }
+
   synchronized boolean hasReservoir(long target) {
     if (cursor < 0)
       return false;
     long bytes = Math.min(Math.min(Math.min(target, AHEAD), capacity / 4), length - cursor);
     return bytes == 0 || cache.isCached(key, cursor, bytes);
   }
+
   private DataSpec spec(long start, long size) {
     return new DataSpec.Builder()
         .setUri(uri)
@@ -125,6 +184,7 @@ final class PlaybackCache {
         .setLength(size)
         .build();
   }
+
   static final class Download {
     volatile boolean stopped;
     volatile CacheWriter writer;
@@ -135,9 +195,11 @@ final class PlaybackCache {
         active.cancel();
     }
   }
+
   interface Progress {
     void update(int percent);
   }
+
   void fill(Download run, Progress progress) throws IOException {
     if (length > capacity - BLOCK)
       throw new IOException("原片超过此手机的缓存上限，仍可边播边缓冲");
@@ -167,6 +229,7 @@ final class PlaybackCache {
     if (!run.stopped && !cache.isCached(key, 0, length))
       throw new IOException("部分缓存被系统清理，请继续缓存");
   }
+
   private void readAhead() {
     byte[] buffer = new byte[128 << 10];
     try {
@@ -175,7 +238,8 @@ final class PlaybackCache {
         synchronized (this) {
           if (closed)
             return;
-          long end = Math.min(length, cursor + AHEAD), start = cursor;
+          long aheadLimit = Math.min(AHEAD, Math.max(BLOCK, capacity / 4));
+          long end = Math.min(length, cursor + aheadLimit), start = cursor;
           if (enabled && start >= 0)
             while (start < end) {
               long span = cache.getCachedLength(key, start, end - start);
@@ -207,6 +271,7 @@ final class PlaybackCache {
       Thread.currentThread().interrupt();
     }
   }
+
   DataSource blocks() {
     return new DataSource() {
       DataSource part;
@@ -241,6 +306,7 @@ final class PlaybackCache {
         position += count;
         remaining -= count;
         inPart -= count;
+        lastReadByte = position;
         if (inPart == 0)
           close();
         return count;

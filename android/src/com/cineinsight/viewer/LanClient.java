@@ -6,18 +6,20 @@ import android.net.LinkProperties;
 import android.net.Network;
 import android.net.NetworkCapabilities;
 import android.net.RouteInfo;
+import android.os.SystemClock;
 import android.util.Base64;
 import java.io.*;
 import java.net.*;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.cert.*;
-import java.util.*;
 import javax.net.ssl.*;
 import org.json.JSONObject;
 
 final class LanClient {
   static final String API = "/short-api/android/v1/";
+  private static final long NETWORK_CACHE_TTL_MS = 10_000L;
+
   final String host;
   final JSONObject pair;
   private final String key;
@@ -25,6 +27,8 @@ final class LanClient {
   private final ConnectivityManager connectivity;
   private final InetAddress peer;
   private volatile String cookie = "";
+  private volatile Network cachedLan;
+  private volatile long cachedLanAt;
 
   LanClient(JSONObject config, Context context) throws Exception {
     host = config.getString("host");
@@ -69,33 +73,60 @@ final class LanClient {
     sockets = tls.getSocketFactory();
   }
 
+  void invalidateNetworkCache() {
+    cachedLan = null;
+    cachedLanAt = 0;
+  }
+
+  private Network resolveLanNetwork() {
+    if (peer.isLoopbackAddress() || connectivity == null)
+      return null;
+    long now = SystemClock.elapsedRealtime();
+    Network cached = cachedLan;
+    if (cached != null && now - cachedLanAt < NETWORK_CACHE_TTL_MS)
+      return cached;
+    NetworkCapabilities active =
+        connectivity.getNetworkCapabilities(connectivity.getActiveNetwork());
+    if (active == null || active.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) {
+      cachedLan = null;
+      cachedLanAt = 0;
+      return null;
+    }
+    Network resolved = null;
+    for (Network network : connectivity.getAllNetworks()) {
+      NetworkCapabilities caps = connectivity.getNetworkCapabilities(network);
+      LinkProperties links = connectivity.getLinkProperties(network);
+      if (caps == null || links == null || !caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
+          || !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN))
+        continue;
+      for (RouteInfo route : links.getRoutes()) {
+        InetAddress gw = route.getGateway();
+        if ((gw == null || gw.isAnyLocalAddress()) && route.matches(peer)) {
+          resolved = network;
+          break;
+        }
+      }
+      if (resolved != null)
+        break;
+    }
+    cachedLan = resolved;
+    cachedLanAt = now;
+    return resolved;
+  }
+
   HttpsURLConnection open(String path) throws IOException {
     if (!(path.startsWith(API) || path.equals("/short-api/auth")))
       throw new IOException("无效端点");
     URL url = new URL("https", host, BuildConfig.VIEWER_PORT, path);
-    Network lan = null;
-    NetworkCapabilities active =
-        connectivity.getNetworkCapabilities(connectivity.getActiveNetwork());
-    if (!peer.isLoopbackAddress() && active != null
-        && !active.hasTransport(NetworkCapabilities.TRANSPORT_VPN))
-      for (Network network : connectivity.getAllNetworks()) {
-        NetworkCapabilities caps = connectivity.getNetworkCapabilities(network);
-        LinkProperties links = connectivity.getLinkProperties(network);
-        if (caps == null || links == null || !caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
-            || !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN))
-          continue;
-        for (RouteInfo route : links.getRoutes()) {
-          if (!route.hasGateway() && route.matches(peer)) {
-            lan = network;
-            break;
-          }
-        }
-        if (lan != null)
-          break;
-      }
-    HttpsURLConnection conn =
-        (HttpsURLConnection) (lan != null ? lan.openConnection(url, Proxy.NO_PROXY)
-                                          : url.openConnection(Proxy.NO_PROXY));
+    Network lan = resolveLanNetwork();
+    HttpsURLConnection conn;
+    try {
+      conn = (HttpsURLConnection) (lan != null ? lan.openConnection(url, Proxy.NO_PROXY)
+                                               : url.openConnection(Proxy.NO_PROXY));
+    } catch (IOException error) {
+      invalidateNetworkCache();
+      throw error;
+    }
     conn.setSSLSocketFactory(sockets);
     conn.setHostnameVerifier((name, session) -> name.equals(host));
     conn.setInstanceFollowRedirects(false);
@@ -120,6 +151,7 @@ final class LanClient {
       return out.toByteArray();
     }
   }
+
   static final class Failure extends IOException {
     final int status;
     Failure(int status, String message) {
@@ -127,19 +159,24 @@ final class LanClient {
       this.status = status;
     }
   }
+
   void check(HttpsURLConnection conn) throws IOException {
     int status = conn.getResponseCode();
     if (status >= 200 && status < 300)
       return;
     String message = "桌面端返回 " + status;
     try {
-      message =
-          new JSONObject(new String(bytes(conn.getErrorStream(), 16384), StandardCharsets.UTF_8))
-              .optString("message", message);
+      InputStream errStream = conn.getErrorStream();
+      if (errStream != null) {
+        message =
+            new JSONObject(new String(bytes(errStream, 16384), StandardCharsets.UTF_8))
+                .optString("message", message);
+      }
     } catch (Exception ignored) {
     }
     throw new Failure(status, message);
   }
+
   JSONObject json(String path, JSONObject body) throws Exception {
     HttpsURLConnection conn = open(path);
     try {
@@ -155,15 +192,21 @@ final class LanClient {
       String header = conn.getHeaderField("Set-Cookie");
       if (header != null && path.equals("/short-api/auth"))
         cookie = header.split(";", 2)[0];
+      int maxBytes = path.startsWith(API + "subtitle/") ? (12 << 20) : (2 << 20);
       return new JSONObject(
-          new String(bytes(conn.getInputStream(), 2 << 20), StandardCharsets.UTF_8));
+          new String(bytes(conn.getInputStream(), maxBytes), StandardCharsets.UTF_8));
+    } catch (IOException error) {
+      invalidateNetworkCache();
+      throw error;
     } finally {
       conn.disconnect();
     }
   }
+
   static String esc(String input) throws Exception {
     return URLEncoder.encode(input, "UTF-8");
   }
+
   String asset(JSONObject card, boolean thumb) {
     return API + (thumb ? "thumb/" : "media/") + card.optString("kind") + "/" + card.optLong("id");
   }
