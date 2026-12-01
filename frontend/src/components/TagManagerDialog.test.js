@@ -610,4 +610,92 @@ describe('TagManagerDialog 工作台快筛与批量保存交互', () => {
     expect(wrapper.emitted('tags-changed')).toHaveLength(2);
     wrapper.unmount();
   });
+
+  it('支持多选与全选当前非自动标签批量转为人物，并要求同名人物显式确认归属', async () => {
+    api.PreviewTagPersonConversion.mockImplementation(async id => {
+      if (id === 1) return { tag_id: 1, tag_name: '旅行', video_count: 2, image_count: 1, people: [] };
+      if (id === 3) return { tag_id: 3, tag_name: '张三', video_count: 4, image_count: 0, people: [{ id: 88, display_name: '张三', original_name: 'Zhang' }] };
+      return { tag_id: id, tag_name: `标签${id}`, video_count: 1, image_count: 0, people: [] };
+    });
+    api.ConvertTagToPerson.mockImplementation(async req => ({
+      conversion_id: req.tag_id + 100,
+      person: { id: req.target_person_id || req.tag_id + 200, display_name: req.tag_name },
+      video_count: req.tag_id === 1 ? 2 : 4,
+      image_count: req.tag_id === 1 ? 1 : 0
+    }));
+
+    const wrapper = mount(TagManagerDialog, { props: { visible: true, tags: categorizedTags } });
+    // 自动标签（id=5）不提供复选框，全选当前只选中 4 个非自动标签
+    expect(wrapper.find('[data-test="tag-select-5"]').exists()).toBe(false);
+    await wrapper.get('[data-test="tag-select-all-visible"]').trigger('click');
+    expect(wrapper.get('[data-test="tag-batch-convert-bar"]').text()).toContain('已选 4 个标签');
+
+    await wrapper.get('[data-test="tag-batch-clear"]').trigger('click');
+    expect(wrapper.find('[data-test="tag-batch-convert-bar"]').exists()).toBe(false);
+
+    // 多选 id=1 和 id=3
+    await wrapper.get('[data-test="tag-select-1"]').setValue(true);
+    await wrapper.get('[data-test="tag-select-3"]').setValue(true);
+    expect(wrapper.get('[data-test="tag-batch-convert-btn"]').text()).toContain('批量转为人物 (2)');
+
+    // 有未保存修改时拒绝进入批量转换
+    await wrapper.findAll('.tag-edit-row')[0].get('input[type="text"]').setValue('未保存改名');
+    await wrapper.get('[data-test="tag-batch-convert-btn"]').trigger('click');
+    expect(feedback.notifyError).toHaveBeenCalledWith(expect.stringContaining('先保存'));
+    expect(wrapper.find('[data-test="tag-batch-conversion"]').exists()).toBe(false);
+    await wrapper.findAll('.tag-edit-row')[0].get('input[type="text"]').setValue('旅行');
+
+    // 进入批量转换面板
+    await wrapper.get('[data-test="tag-batch-convert-btn"]').trigger('click');
+    await flushPromises();
+    expect(wrapper.find('[data-test="tag-batch-conversion"]').exists()).toBe(true);
+    // id=3 存在同名人物，在未选择目标前提交按钮禁用
+    const submitBtn = wrapper.get('[data-test="tag-batch-conversion-submit"]');
+    expect(submitBtn.attributes('disabled')).toBeDefined();
+
+    // 为 id=3 选择已有同名人物 #88
+    await wrapper.get('[data-test="batch-conversion-item-3"] input[value="88"]').setValue(true);
+    expect(submitBtn.attributes('disabled')).toBeUndefined();
+
+    await submitBtn.trigger('click');
+    await flushPromises();
+
+    expect(api.ConvertTagToPerson).toHaveBeenCalledTimes(2);
+    expect(api.ConvertTagToPerson).toHaveBeenNthCalledWith(1, { tag_id: 1, tag_name: '旅行', target_person_id: 0, create_new: true });
+    expect(api.ConvertTagToPerson).toHaveBeenNthCalledWith(2, { tag_id: 3, tag_name: '张三', target_person_id: 88, create_new: false });
+    expect(wrapper.find('[data-test="tag-batch-conversion"]').exists()).toBe(false);
+    expect(wrapper.findAll('.tag-edit-row')).toHaveLength(3);
+    expect(wrapper.emitted('tags-changed')).toHaveLength(1);
+    expect(wrapper.emitted('person-converted')).toHaveLength(1);
+    expect(feedback.notify).toHaveBeenCalledWith(expect.stringContaining('已将 2 个标签转为人物'));
+    wrapper.unmount();
+  });
+
+  it('批量转换部分失败时保留失败项并立即移除已成功转换的标签', async () => {
+    api.PreviewTagPersonConversion.mockImplementation(async id => ({
+      tag_id: id, tag_name: id === 1 ? '旅行' : '旅游', video_count: 1, image_count: 0, people: []
+    }));
+    api.ConvertTagToPerson
+      .mockResolvedValueOnce({ conversion_id: 101, person: { id: 201, display_name: '旅行' }, video_count: 1, image_count: 0 })
+      .mockRejectedValueOnce(new Error('写入冲突'));
+
+    const wrapper = mount(TagManagerDialog, { props: { visible: true, tags: categorizedTags } });
+    await wrapper.get('[data-test="tag-select-1"]').setValue(true);
+    await wrapper.get('[data-test="tag-select-2"]').setValue(true);
+    await wrapper.get('[data-test="tag-batch-convert-btn"]').trigger('click');
+    await flushPromises();
+
+    await wrapper.get('[data-test="tag-batch-conversion-submit"]').trigger('click');
+    await flushPromises();
+
+    // 停留在批量面板，只剩失败的 id=2，并显示错误原因
+    expect(wrapper.find('[data-test="tag-batch-conversion"]').exists()).toBe(true);
+    expect(wrapper.find('[data-test="batch-conversion-item-1"]').exists()).toBe(false);
+    expect(wrapper.get('[data-test="batch-conversion-item-2"]').text()).toContain('写入冲突');
+    // 已成功的 id=1 已被移除
+    expect(wrapper.vm.localTags.some(t => t.id === 1)).toBe(false);
+    expect(wrapper.vm.localTags.some(t => t.id === 2)).toBe(true);
+    expect(wrapper.emitted('tags-changed')).toHaveLength(1);
+    wrapper.unmount();
+  });
 });

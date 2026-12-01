@@ -1,15 +1,23 @@
 <template>
   <DialogShell
     v-if="visible"
-    :title="conversionTagID ? '转为人物' : '标签管理'"
+    :title="batchConversionTagIDs.length ? '批量转为人物' : (conversionTagID ? '转为人物' : '标签管理')"
     size="xl"
     stop-modal-clicks
     class="tag-manager"
     data-test="tag-manager"
     @close="handleClose"
   >
+    <TagBatchPersonConversionPanel
+      v-if="batchConversionTagIDs.length"
+      :key="batchConversionTagIDs.join(',')"
+      :tag-ids="batchConversionTagIDs"
+      @back="handleClose"
+      @busy="conversionBusy = $event"
+      @batch-converted="handleBatchPersonConverted"
+    />
     <TagPersonConversionPanel
-      v-if="conversionTagID"
+      v-else-if="conversionTagID"
       :key="conversionTagID"
       :tag-id="conversionTagID"
       @back="handleClose"
@@ -46,7 +54,17 @@
               <span v-if="tagKeyword || tagCategoryFilter" class="tag-list-count">显示 {{ filteredTags.length }} / {{ localTags.length }}</span>
               <span v-else class="tag-list-count">共 {{ localTags.length }} 个</span>
             </div>
-            <span class="tag-list-hint">非自动标签可供 AI 打标选择 · 回车保存单行</span>
+            <div class="tag-list-heading__tools">
+              <span class="tag-list-hint">非自动标签可多选批量转人物 · 回车保存单行</span>
+              <button
+                v-if="visibleConvertibleTagIDs.length > 0"
+                type="button"
+                class="btn btn--secondary btn--sm"
+                data-test="tag-select-all-visible"
+                :disabled="batchSaving"
+                @click="toggleSelectAllVisibleForConvert"
+              >{{ allVisibleConvertibleSelected ? '取消全选' : '全选当前' }}</button>
+            </div>
           </div>
 
           <div class="tag-filter-search">
@@ -129,6 +147,30 @@
           </div>
         </div>
 
+        <!-- 批量转为人物操作条 -->
+        <div v-if="selectedConvertTagIDs.length > 0" class="tag-batch-bar" data-test="tag-batch-convert-bar">
+          <div class="tag-batch-bar__info">
+            <AppIcon name="person" :size="16" />
+            <span>已选 {{ selectedConvertTagIDs.length }} 个标签</span>
+          </div>
+          <div class="tag-batch-bar__actions">
+            <button
+              type="button"
+              class="btn btn--secondary btn--sm"
+              data-test="tag-batch-clear"
+              :disabled="batchSaving"
+              @click="selectedConvertTagIDs = []"
+            >清空选择</button>
+            <button
+              type="button"
+              class="btn btn--primary btn--sm"
+              data-test="tag-batch-convert-btn"
+              :disabled="batchSaving"
+              @click="openBatchPersonConversion"
+            >批量转为人物 ({{ selectedConvertTagIDs.length }})</button>
+          </div>
+        </div>
+
         <!-- 大视野标签编辑列表 -->
         <div class="tag-list-container">
           <div
@@ -137,9 +179,21 @@
             class="tag-edit-row"
             :class="{
               'tag-edit-row--dirty': isDirtyTag(tag),
+              'tag-edit-row--selected': isTagSelectedForConvert(tag.id),
               'tag-edit-row--auto': Boolean(tag.automatic_kind)
             }"
           >
+            <input
+              v-if="canConvertToPerson(tag)"
+              type="checkbox"
+              class="tag-select-checkbox"
+              :checked="isTagSelectedForConvert(tag.id)"
+              :disabled="batchSaving"
+              :aria-label="`选择标签 ${tag.name}`"
+              :data-test="`tag-select-${tag.id}`"
+              @change="toggleConvertTagSelection(tag.id)"
+            />
+            <span v-else class="tag-select-spacer" aria-hidden="true"></span>
             <input
               v-model="tag.color"
               type="color"
@@ -343,7 +397,7 @@
       </aside>
     </div>
 
-    <template v-if="!conversionTagID" #footer>
+    <template v-if="!conversionTagID && !batchConversionTagIDs.length" #footer>
       <div class="tag-manager-footer__summary">
         <span>共 {{ localTags.length }} 个标签 · {{ categorySuggestions.length }} 个分类</span>
         <template v-if="dirtyTagIDs.length > 0">
@@ -365,6 +419,7 @@
 import { CreateTagWithCategory, MergeTags, PreviewTagMergePreferences, MergeTagsFromPreferencePreview, UpdateTagWithCategory, TriggerAITagging, CreateTagCategory, RenameTagCategory, DeleteTagCategory, GetTagUsageCounts, ListTagPersonConversions, UndoTagPersonConversion } from '../../wailsjs/go/main/App';
 import AppIcon from './ui/AppIcon.vue';
 import DialogShell from './ui/DialogShell.vue';
+import TagBatchPersonConversionPanel from './TagBatchPersonConversionPanel.vue';
 import TagPersonConversionPanel from './TagPersonConversionPanel.vue';
 import { confirmAction, notify, notifyError, notifyUndoable } from '../utils/feedback.js';
 
@@ -396,7 +451,7 @@ function usageSummary(counts, ids) {
 
 export default {
   name: 'TagManagerDialog',
-  components: { AppIcon, DialogShell, TagPersonConversionPanel },
+  components: { AppIcon, DialogShell, TagBatchPersonConversionPanel, TagPersonConversionPanel },
   props: {
     visible: { type: Boolean, default: false },
     tags: { type: Array, default: () => [] }
@@ -406,6 +461,8 @@ export default {
   data() {
     return {
       conversionTagID: 0,
+      batchConversionTagIDs: [],
+      selectedConvertTagIDs: [],
       conversionBusy: false,
       newCategoryName: '',
       newCategoryTagIDs: [],
@@ -475,6 +532,14 @@ export default {
     // D-PC37：改了但还没点「保存」的行（名称、颜色、分类任一与已保存值不同）。
     dirtyTagIDs() {
       return this.localTags.filter(tag => this.isDirtyTag(tag)).map(tag => Number(tag.id));
+    },
+    visibleConvertibleTagIDs() {
+      return this.filteredTags.filter(tag => this.canConvertToPerson(tag)).map(tag => Number(tag.id));
+    },
+    allVisibleConvertibleSelected() {
+      if (!this.visibleConvertibleTagIDs.length) return false;
+      const selected = new Set(this.selectedConvertTagIDs.map(Number));
+      return this.visibleConvertibleTagIDs.every(id => selected.has(id));
     }
   },
   watch: {
@@ -495,6 +560,8 @@ export default {
           acc[t.id] = String(t.namespace || '').trim();
           return acc;
         }, {});
+        const validConvertible = new Set(val.filter(t => !t.automatic_kind).map(t => Number(t.id)));
+        this.selectedConvertTagIDs = this.selectedConvertTagIDs.filter(id => validConvertible.has(Number(id)));
       },
       immediate: true,
       deep: true
@@ -502,6 +569,8 @@ export default {
     visible(val) {
       if (val) {
         this.conversionTagID = 0;
+        this.batchConversionTagIDs = [];
+        this.selectedConvertTagIDs = [];
         this.conversionBusy = false;
         this.tagCreateError = '';
         this.mergeError = '';
@@ -534,6 +603,7 @@ export default {
   methods: {
     async handleClose() {
       if (this.conversionBusy || this.batchSaving) return;
+      if (this.batchConversionTagIDs.length) { this.batchConversionTagIDs = []; return; }
       if (this.conversionTagID) { this.conversionTagID = 0; return; }
       const dirty = this.dirtyTagIDs.length;
       if (dirty && !await confirmAction({ title: '放弃未保存的修改', message: `放弃 ${dirty} 项未保存修改？这些标签会保持上次保存时的名称、颜色和分类。`, confirmText: '放弃修改', danger: true })) return;
@@ -618,6 +688,65 @@ export default {
     canConvertToPerson(tag) {
       return Boolean(tag && !tag.automatic_kind);
     },
+    isTagSelectedForConvert(tagID) {
+      return this.selectedConvertTagIDs.includes(Number(tagID));
+    },
+    toggleConvertTagSelection(tagID) {
+      const id = Number(tagID);
+      if (this.selectedConvertTagIDs.includes(id)) {
+        this.selectedConvertTagIDs = this.selectedConvertTagIDs.filter(item => item !== id);
+      } else {
+        this.selectedConvertTagIDs = [...this.selectedConvertTagIDs, id];
+      }
+    },
+    toggleSelectAllVisibleForConvert() {
+      const visible = this.visibleConvertibleTagIDs;
+      if (!visible.length) return;
+      if (this.allVisibleConvertibleSelected) {
+        const drop = new Set(visible);
+        this.selectedConvertTagIDs = this.selectedConvertTagIDs.filter(id => !drop.has(Number(id)));
+      } else {
+        this.selectedConvertTagIDs = [...new Set([...this.selectedConvertTagIDs, ...visible])];
+      }
+    },
+    openBatchPersonConversion() {
+      const selectedIDs = new Set(this.selectedConvertTagIDs.map(Number));
+      const targets = this.localTags.filter(tag => selectedIDs.has(Number(tag.id)) && this.canConvertToPerson(tag));
+      if (!targets.length) return;
+      const hasDirty = targets.some(tag => {
+        const saved = this.tags.find(item => Number(item.id) === Number(tag.id));
+        return !saved || saved.name !== tag.name || saved.namespace !== tag.namespace || saved.color !== tag.color;
+      });
+      if (hasDirty) {
+        notifyError('已选标签中有未保存修改，请先保存后再批量转为人物。');
+        return;
+      }
+      this.batchConversionTagIDs = targets.map(tag => Number(tag.id));
+    },
+    handleBatchPersonConverted({ converted = [], failed = [] } = {}) {
+      this.conversionBusy = false;
+      if (!converted.length) return;
+      const removed = new Set(converted.map(item => Number(item.tag_id)));
+      const keep = tag => !removed.has(Number(tag.id));
+      this.localTags = this.localTags.filter(keep);
+      this.categoryTags = this.categoryTags.filter(keep);
+      this.mergeSourceIds = this.mergeSourceIds.filter(id => !removed.has(Number(id)));
+      this.newCategoryTagIDs = this.newCategoryTagIDs.filter(id => !removed.has(Number(id)));
+      this.selectedConvertTagIDs = this.selectedConvertTagIDs.filter(id => !removed.has(Number(id)));
+      if (removed.has(Number(this.mergeTargetId))) this.mergeTargetId = 0;
+
+      const totalVideos = converted.reduce((sum, item) => sum + Number(item.video_count || 0), 0);
+      const totalImages = converted.reduce((sum, item) => sum + Number(item.image_count || 0), 0);
+      if (!failed.length) {
+        this.batchConversionTagIDs = [];
+        notify(`已将 ${converted.length} 个标签转为人物，共关联 ${totalVideos} 部视频、${totalImages} 张图片；可在「最近转换」中逐条撤销。`);
+      } else {
+        notify(`已成功转换 ${converted.length} 个标签，另有 ${failed.length} 个失败，请在当前列表查看原因。`);
+      }
+      this.$emit('tags-changed');
+      this.$emit('person-converted', converted[converted.length - 1]);
+      this.loadConversions();
+    },
     openPersonConversion(tag) {
       if (!this.canConvertToPerson(tag)) return;
       const saved = this.tags.find(item => Number(item.id) === Number(tag.id));
@@ -635,6 +764,7 @@ export default {
       this.categoryTags = this.categoryTags.filter(keep);
       this.mergeSourceIds = this.mergeSourceIds.filter(id => Number(id) !== Number(result.tag_id));
       this.newCategoryTagIDs = this.newCategoryTagIDs.filter(id => Number(id) !== Number(result.tag_id));
+      this.selectedConvertTagIDs = this.selectedConvertTagIDs.filter(id => Number(id) !== Number(result.tag_id));
       if (Number(this.mergeTargetId) === Number(result.tag_id)) this.mergeTargetId = 0;
       // 可撤销（D-P3-06）：提示带「撤销」，同时记进任务中心「最近操作」；「最近转换」列表里照样能撤销。
       const tagName = result.tag_name || '';
@@ -895,7 +1025,7 @@ export default {
 <style scoped>
 .tag-workbench {
   display: grid;
-  grid-template-columns: minmax(0, 1.65fr) minmax(280px, 0.95fr);
+  grid-template-columns: minmax(0, 1.7fr) minmax(280px, 0.9fr);
   gap: var(--space-4);
   align-items: start;
 }
@@ -912,9 +1042,10 @@ export default {
   flex-direction: column;
   gap: var(--space-3);
   min-width: 0;
-  max-height: calc(54vh + 172px);
+  max-height: calc(54vh + 190px);
   overflow-y: auto;
   padding-right: var(--space-1);
+  padding-bottom: var(--space-2);
 }
 
 .tag-workbench__side::-webkit-scrollbar,
@@ -972,7 +1103,7 @@ export default {
 .tag-list-heading {
   display: flex;
   flex-wrap: wrap;
-  align-items: baseline;
+  align-items: center;
   justify-content: space-between;
   gap: var(--space-2);
 }
@@ -980,6 +1111,13 @@ export default {
 .tag-list-heading__title {
   display: inline-flex;
   align-items: baseline;
+  gap: var(--space-2);
+}
+
+.tag-list-heading__tools {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
   gap: var(--space-2);
 }
 
@@ -1094,6 +1232,34 @@ export default {
   gap: 6px;
 }
 
+/* 批量转为人物操作条 */
+.tag-batch-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--accent-border);
+  border-radius: var(--radius);
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  font-size: var(--fs-secondary);
+  font-weight: var(--fw-medium);
+}
+
+.tag-batch-bar__info {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.tag-batch-bar__actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
 /* 大视野标签编辑列表 */
 .tag-list-container {
   min-height: 360px;
@@ -1114,7 +1280,7 @@ export default {
 .tag-edit-row {
   display: flex;
   align-items: center;
-  gap: var(--space-2);
+  gap: 6px;
   padding: var(--space-2) var(--space-3);
   border-bottom: 1px solid var(--hairline-faint);
   border-left: 3px solid transparent;
@@ -1128,6 +1294,15 @@ export default {
 
 .tag-edit-row:hover {
   background: var(--row-hover-bg);
+}
+
+.tag-edit-row--selected {
+  border-left-color: var(--accent-color);
+  background: var(--accent-soft);
+}
+
+.tag-edit-row--selected:hover {
+  background: var(--accent-soft);
 }
 
 .tag-edit-row--dirty {
@@ -1147,9 +1322,24 @@ export default {
   background: var(--panel-muted-bg);
 }
 
+.tag-select-checkbox {
+  flex: none;
+  width: 15px;
+  height: 15px;
+  margin: 0;
+  accent-color: var(--accent-color);
+  cursor: pointer;
+}
+
+.tag-select-spacer {
+  flex: none;
+  width: 15px;
+  height: 15px;
+}
+
 .tag-edit-row > .tag-name-input {
   flex: 1;
-  min-width: 0;
+  min-width: 84px;
   height: var(--h-compact);
   padding: 0 var(--space-2);
   border-color: transparent;
@@ -1174,7 +1364,7 @@ export default {
 }
 
 .tag-edit-row > .tag-category-edit {
-  flex: 0 0 104px;
+  flex: 0 0 96px;
   min-width: 0;
   height: var(--h-compact);
   font-size: var(--fs-caption);
@@ -1243,8 +1433,9 @@ export default {
   white-space: nowrap;
 }
 
-/* 右栏卡片 */
+/* 右栏卡片（flex: 0 0 auto 防止在独立滚动侧栏中被 flexbox 压缩重叠） */
 .tool-card {
+  flex: 0 0 auto;
   display: flex;
   flex-direction: column;
   gap: var(--space-2);
@@ -1273,7 +1464,7 @@ export default {
 }
 
 .tag-manager-panel {
-  min-height: 0;
+  flex: 0 0 auto;
 }
 
 /* 合并同义标签 */
@@ -1426,6 +1617,7 @@ export default {
 
 /* 分类管理 */
 .category-create {
+  flex: 0 0 auto;
   display: flex;
   align-items: center;
   gap: var(--space-2);
@@ -1440,10 +1632,13 @@ export default {
 }
 
 .category-tag-picker {
+  flex: 0 0 auto;
   display: flex;
   flex-wrap: wrap;
+  align-content: flex-start;
   gap: 6px;
-  max-height: 132px;
+  min-height: 44px;
+  max-height: 152px;
   overflow-y: auto;
   padding: var(--space-2);
   border: 1px solid var(--border-color);
@@ -1540,7 +1735,7 @@ export default {
 
 /* 最近转换时间线 */
 .tag-conversion-history {
-  min-height: 0;
+  flex: 0 0 auto;
 }
 
 .conversion-timeline {
