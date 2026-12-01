@@ -55,25 +55,53 @@ describe('video buffering', () => {
     ranges = [[0, 6], [8, 15]];
     await current.trigger('progress');
     expect(width()).toBe('30%');
+    await tick(249);
+    expect(next.attributes('preload')).toBe('metadata');
+    await tick(1);
     expect(next.attributes('preload')).toBe('auto');
 
     await current.trigger('waiting');
     expect(next.attributes('preload')).toBe('metadata');
     await current.trigger('canplay');
     expect(w.find(indicator).exists()).toBe(false);
+    expect(next.attributes('preload')).toBe('metadata');
+    await tick(250);
     expect(next.attributes('preload')).toBe('auto');
 
     await current.trigger('waiting');
+    await current.trigger('canplay');
+    await current.trigger('waiting');
+    await tick(250);
+    expect(next.attributes('preload')).toBe('metadata');
     await w.vm.nextVideo();
     await flushPromises();
     expect(w.vm.currentVideo.id).toBe(2);
     expect(width()).toBe('0%');
     expect(w.find(indicator).exists()).toBe(false);
   });
+
+  it('cancels an old video’s delayed prefetch when quickly advancing', async () => {
+    queue = [item('video', 1), item('video', 2), item('video', 3)];
+    const w = await app();
+    await ready(w, 'video', 1);
+    await tick(100);
+    expect(w.get('video[src="/short-media/video/2"]').attributes('preload')).toBe('metadata');
+    await w.vm.nextVideo();
+    await flushPromises();
+    expect(w.vm.currentVideo.id).toBe(2);
+    const next = w.get('video[src="/short-media/video/3"]');
+    await tick(150);
+    expect(next.attributes('preload')).toBe('metadata');
+    await ready(w, 'video', 2);
+    await tick(250);
+    expect(next.attributes('preload')).toBe('auto');
+  });
 });
 describe('automatic mobile browsing', () => {
   it('counts five seconds only after the current image is decoded and reuses the next player', async () => {
-    const w = await app(); await tick(6000); expect(w.vm.currentVideo.id).toBe(1);
+    const w = await app();
+    expect(w.get('video').attributes('preload')).toBe('auto');
+    await tick(6000); expect(w.vm.currentVideo.id).toBe(1);
     await w.get('[data-test=feed-auto-toggle]').trigger('click');
     await ready(w, 'video', 2); await tick(6000); expect(w.vm.currentVideo.id).toBe(1);
     await ready(w, 'image', 1); await tick(4900); expect(w.vm.currentVideo.id).toBe(1);
@@ -85,7 +113,7 @@ describe('automatic mobile browsing', () => {
     const w = await app(); await ready(w, 'image', 1); await w.get('[data-test=feed-auto-toggle]').trigger('click'); await tick(5100);
     expect(w.vm.currentVideo.id).toBe(1); expect(w.text()).toContain('正在准备下一项');
     await ready(w, 'video', 2); await tick(100); expect(w.vm.currentVideo.id).toBe(2);
-    await w.get('video').trigger('canplaythrough'); await ready(w, 'image', 3); await w.get('video').trigger('ended'); await flushPromises(); expect(w.vm.currentVideo.id).toBe(3);
+    await w.get('video').trigger('canplaythrough'); await tick(250); await ready(w, 'image', 3); await w.get('video').trigger('ended'); await flushPromises(); expect(w.vm.currentVideo.id).toBe(3);
   });
   it('pauses for a sheet and explicit pause', async () => {
     const w = await app(); await ready(w, 'image', 1); await ready(w, 'video', 2);

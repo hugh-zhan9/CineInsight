@@ -144,7 +144,14 @@ export default {
 .playback-controls { width: 100%; box-sizing: border-box; padding: var(--space-4) var(--space-3) var(--space-2); background: linear-gradient(transparent, var(--overlay-strong)); color: var(--media-badge-fg); line-height: normal; }
 .playback-controls__timeline, .playback-controls__row { display: flex; width: 100%; align-items: center; }
 .playback-controls__clip-seek { width: 100%; min-width: 0; accent-color: var(--accent-color); }
-.playback-controls__seek { width: 100%; min-width: 0; --media-range-padding: 8px 0; }
+.playback-controls__seek {
+  width: 100%;
+  min-width: 0;
+  --media-range-padding: 8px 0;
+  --media-range-track-background: var(--panel-muted-bg);
+  --media-time-range-buffered-color: var(--text-muted);
+  --media-range-bar-color: var(--accent-color);
+}
 .playback-controls__play { flex: none; }
 .playback-controls__time { font-size: var(--fs-caption); font-variant-numeric: tabular-nums; white-space: nowrap; --media-control-padding: 0 var(--space-2); }
 .playback-controls__actions { display: flex; align-items: center; gap: var(--space-1); margin-left: auto; }

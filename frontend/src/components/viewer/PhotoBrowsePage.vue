@@ -203,6 +203,8 @@
     <PhotoLightbox
       v-if="lightboxImage"
       :image="lightboxImage"
+      progressive
+      :thumbnail-asset-url="thumbnailURL(lightboxImage.id)"
       :neighbors="list.items.slice(Math.max(0, lightboxIndex - 4), lightboxIndex + 5)"
       :has-prev="lightboxIndex > 0"
       :has-next="lightboxIndex < list.items.length - 1 || list.hasMore"

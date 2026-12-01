@@ -480,9 +480,19 @@ describe('PhotoBrowsePage 看图', () => {
     await flushPromises();
     let lightbox = wrapper.findComponent(PhotoLightbox);
     expect(lightbox.props('image').id).toBe(2);
+    const thumbSelector = '.image-viewport img[src="/preview/image-thumbnail/2"]';
+    const thumb = lightbox.get(thumbSelector);
+    const original = lightbox.get('[data-test="photo-lightbox-img"]');
+    await thumb.trigger('load');
+    expect(thumb.element.style.visibility).toBe('visible');
+    expect(original.element.style.visibility).toBe('hidden');
+    await original.trigger('load');
+    expect(original.element.style.visibility).toBe('visible');
+    expect(lightbox.find(thumbSelector).exists()).toBe(false);
     lightbox.vm.$emit('prev');
     await flushPromises();
     expect(wrapper.findComponent(PhotoLightbox).props('image').id).toBe(1);
+    expect(wrapper.findComponent(PhotoLightbox).props('thumbnailAssetUrl')).toBe('/preview/image-thumbnail/1');
     expect(wrapper.findComponent(PhotoLightbox).props('hasPrev')).toBe(false);
 
     await wrapper.findAll('[data-test="photo-browse-tile"]')[59].trigger('click');

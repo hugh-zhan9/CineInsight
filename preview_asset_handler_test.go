@@ -298,7 +298,8 @@ func TestFaceCropRouteServesCropAndRefusesEscapes(t *testing.T) {
 
 	req := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/preview/face-crop/%d", observation.ID), nil)
 	rec := httptest.NewRecorder()
-	newAssetHandler(app).ServeHTTP(rec, req)
+	handler := newAssetHandler(app)
+	handler.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("期望 200，实际 %d body=%s", rec.Code, rec.Body.String())
 	}
@@ -308,6 +309,25 @@ func TestFaceCropRouteServesCropAndRefusesEscapes(t *testing.T) {
 	if rec.Body.String() != "jpeg-face-crop" {
 		t.Fatalf("响应体错误: %q", rec.Body.String())
 	}
+	t.Run("hot cache hit", func(t *testing.T) {
+		asset, err := app.faceAnalysis.ResolveFaceCrop(observation.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if data, ok := app.hotAssetCache.Get(asset.Path, asset.ModTime); !ok || !bytes.Equal(data, rec.Body.Bytes()) {
+			t.Fatalf("裁剪图未写入热缓存: hit=%v body=%q", ok, data)
+		}
+		cached := httptest.NewRecorder()
+		handler.ServeHTTP(cached, req)
+		if cached.Code != rec.Code || !bytes.Equal(cached.Body.Bytes(), rec.Body.Bytes()) {
+			t.Fatalf("热缓存响应不一致: status=%d body=%q", cached.Code, cached.Body.Bytes())
+		}
+		for _, header := range []string{"Content-Type", "Cache-Control", "Last-Modified"} {
+			if got, want := cached.Header().Get(header), rec.Header().Get(header); got != want {
+				t.Errorf("热缓存 %s = %q，期望 %q", header, got, want)
+			}
+		}
+	})
 
 	// 库里的 crop_path 指到目录外：路由必须当作不存在，不能顺着读出去。
 	outside := filepath.Join(root, "outside.jpg")

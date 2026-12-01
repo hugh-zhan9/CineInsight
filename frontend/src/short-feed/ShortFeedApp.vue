@@ -34,7 +34,7 @@
         :auto-browse="autoBrowse" :paused="autoBrowse && autoPaused"
         @active-ready="onActiveReady" @prepared="onAutoPrepared" @ended="mediaBuffering = false; onVideoEnded()"
         :media-buffering="mediaBuffering"
-        @waiting="mediaBuffering = true; prefetchPreload = 'metadata'"
+        @waiting="onVideoWaiting"
         @canplay="onVideoCanPlay"
         @progress="syncVideoBuffer"
         :prefetched="stagePrefetched"
@@ -380,6 +380,7 @@ export default {
       mediaBuffering: false,
       // 预取视频的下载档位：换到新的一条先回到 metadata，当前条缓冲够了再放开。
       prefetchPreload: 'metadata',
+      prefetchDelayTimer: null,
       prefetching: false,
       recentKeys: [],
       favorites: [],
@@ -643,6 +644,8 @@ export default {
       this.activateCurrent();
     },
     activateCurrent() {
+      clearTimeout(this.prefetchDelayTimer);
+      this.prefetchDelayTimer = null;
       this.resetAutoItem();
       this.bufferedValue = 0;
       this.mediaBuffering = false;
@@ -688,7 +691,17 @@ export default {
       if (!this.inFavoriteStream) this.prefetchNextVideo();
     },
     onVideoBuffered() {
-      this.prefetchPreload = 'auto';
+      if (this.isImageItem || this.prefetchPreload === 'auto' || this.prefetchDelayTimer !== null) return;
+      this.prefetchDelayTimer = setTimeout(() => {
+        this.prefetchDelayTimer = null;
+        this.prefetchPreload = 'auto';
+      }, 250);
+    },
+    onVideoWaiting() {
+      clearTimeout(this.prefetchDelayTimer);
+      this.prefetchDelayTimer = null;
+      this.mediaBuffering = true;
+      this.prefetchPreload = 'metadata';
     },
     onVideoCanPlay() {
       this.mediaBuffering = false;
@@ -1167,6 +1180,8 @@ export default {
       // 推荐流此刻不在显示（在收藏里删的）：位置落到末尾之外就收回到最后一条，切回推荐时不是一个空舞台。
       if (this.view !== 'feed') this.index = Math.min(this.index, this.items.length - 1);
       if (!wasCurrent) return;
+      clearTimeout(this.prefetchDelayTimer);
+      this.prefetchDelayTimer = null;
       // 当前这条没了：开着的更多 / 评分 / 标签面板说的是它，马上收起，不等下一条取回来（取的这段时间里画面已经是前一条）。
       if (this.sheet && this.sheet !== 'scope') this.sheet = null;
 
@@ -1283,6 +1298,8 @@ export default {
     },
     // 换了范围或资源类型就重开一条时间线：旧历史属于旧筛选，留着会前后矛盾。
     cancelTimelineRequests() {
+      clearTimeout(this.prefetchDelayTimer);
+      this.prefetchDelayTimer = null;
       this._timelineGeneration = (this._timelineGeneration || 0) + 1;
       this._prefetchAbort?.abort(); this._loadAbort?.abort();
       this._prefetchRequest = null; this.prefetching = false;
@@ -1366,6 +1383,8 @@ export default {
     },
     // 舞台要卸下（去收藏墙）：<video> 直接拿掉不会发 pause，播放态、唤醒锁与定时器在这里收拾。
     leaveStage() {
+      clearTimeout(this.prefetchDelayTimer);
+      this.prefetchDelayTimer = null;
       this.autoPaused = true; this.stopAutoClock(); this._autoGeneration = (this._autoGeneration || 0) + 1;
       this.isPlaying = false;
       this.clearControlsHideTimer();

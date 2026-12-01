@@ -292,7 +292,7 @@ func (a *App) serveWatchlistPoster(w http.ResponseWriter, r *http.Request) {
 
 // 年度电影榜单的海报（需求设计文档 §6.2，D-MC14 取代 D-MC09）。
 //
-// 这条路由**只读本地磁盘，零出网**，实现里连一个 HTTP 客户端都没有——这不是
+// 这条路由**只使用已落盘的本地海报，零出网**，实现里连一个 HTTP 客户端都没有——这不是
 // 性能取舍，是本切片的全部意义。它原先是即时代理：每次渲染都去豆瓣图床取一次，
 // 只靠 Cache-Control: max-age=604800 挡重复请求。那个头**从来没有生效过**：
 // 海报经 Wails 的 AssetServer.Handler（main.go:41）即自定义协议提供，WKWebView
@@ -329,22 +329,15 @@ func (a *App) serveDoubanChartPoster(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "chart poster unavailable", http.StatusInternalServerError)
 		return
 	}
-	file, err := os.Open(asset.Path)
-	if err != nil {
-		// 解析到发送之间文件被删掉了（多半是 LRU 整理刚好插在中间）。
-		http.Error(w, "chart poster not found", http.StatusNotFound)
-		return
-	}
-	defer file.Close()
-	w.Header().Set("Content-Type", asset.MIME)
 	// 类型来自本地嗅探，且只可能是 JPEG / PNG / WebP（ManagedImageService.Resolve
 	// 只认这三种）。nosniff 仍然带着：这些字节来自第三方 CDN，而这条路由的响应与
 	// 应用自己的页面同源，纵深防御比省一个头值钱。
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	// 与人物头像、合集封面、想看海报同口径：文件就在本地，路径又是按豆瓣 ID 给的
-	// （不带内容摘要），缓存住只会在换图之后发旧图。
-	w.Header().Set("Cache-Control", "no-store")
-	http.ServeContent(w, r, asset.DisplayName, asset.ModTime, file)
+	// （不带内容摘要），HTTP 缓存只会在换图之后发旧图。
+	if err := a.hotAssetCache.serveFile(w, r, asset.Path, asset.DisplayName, asset.ModTime, asset.MIME, "no-store"); err != nil {
+		http.Error(w, "chart poster not found", http.StatusNotFound)
+	}
 }
 
 // logDoubanChartPosterFailure 是这条路由唯一的诊断出口，**只在真故障时**记一行。
@@ -518,7 +511,7 @@ func (a *App) serveFrameAt(w http.ResponseWriter, r *http.Request) {
 //
 // 两道边界：路径里只接受纯数字的观测 id（assetVideoIDFromPath 会把 `..` 挡在
 // ParseUint 上），而库里的 crop_path 由服务侧再校验一次必须落在 faces 目录内。
-// 裁剪图不进任何缓存头之外的地方，也不带 Content-Disposition。
+// 裁剪图使用进程内热缓存，不带 Content-Disposition。
 func (a *App) serveFaceCrop(w http.ResponseWriter, r *http.Request) {
 	observationID, err := assetVideoIDFromPath(r.URL.Path, "/preview/face-crop/")
 	if err != nil {
@@ -534,15 +527,9 @@ func (a *App) serveFaceCrop(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "face crop unavailable", http.StatusInternalServerError)
 		return
 	}
-	file, err := os.Open(asset.Path)
-	if err != nil {
+	if err := a.hotAssetCache.serveFile(w, r, asset.Path, filepath.Base(asset.Path), asset.ModTime, asset.MIME, "private, max-age=300"); err != nil {
 		http.Error(w, "face crop not found", http.StatusNotFound)
-		return
 	}
-	defer file.Close()
-	w.Header().Set("Content-Type", asset.MIME)
-	w.Header().Set("Cache-Control", "private, max-age=300")
-	http.ServeContent(w, r, filepath.Base(asset.Path), asset.ModTime, file)
 }
 
 var (
@@ -683,7 +670,11 @@ func (a *App) servePreviewMedia(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", media.MIME)
 	}
 
-	http.ServeContent(w, r, media.DisplayName, media.ModTime, file)
+	var content io.ReadSeeker = file
+	if r.Method == http.MethodGet {
+		content = services.NewBufferedReadSeeker(file)
+	}
+	http.ServeContent(w, r, media.DisplayName, media.ModTime, content)
 }
 
 func previewVideoIDFromPath(path string) (uint, error) {

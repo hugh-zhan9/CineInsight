@@ -148,6 +148,11 @@ func (s *ShortFeedHTTPServer) androidAsset(w http.ResponseWriter, r *http.Reques
 		}
 	}
 	if err != nil {
+		if errors.Is(err, context.DeadlineExceeded) {
+			w.Header().Set("Retry-After", "1")
+			http.Error(w, "thumbnail busy", http.StatusServiceUnavailable)
+			return
+		}
 		http.NotFound(w, r)
 		return
 	}

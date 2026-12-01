@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"strings"
 	"sync/atomic"
@@ -167,5 +168,9 @@ func (a *App) serveQueueMedia(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", mime)
-	http.ServeContent(w, r, "queue-media", mtime, reader)
+	var content io.ReadSeeker = reader
+	if r.Method == http.MethodGet {
+		content = services.NewBufferedReadSeeker(reader)
+	}
+	http.ServeContent(w, r, "queue-media", mtime, content)
 }

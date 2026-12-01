@@ -15,7 +15,7 @@
       </button>
     </div>
     <button v-if="cursor" type="button" class="btn btn--secondary" :disabled="loading" @click="load(false)">加载更多</button>
-    <PhotoLightbox v-if="pageActive && opened >= 0 && items[opened]" :image="items[opened]" :neighbors="items.slice(Math.max(0, opened-4), opened+5)" :has-prev="opened > 0" :has-next="opened + 1 < items.length || Boolean(cursor)" :loading-next="loading" @close="opened = -1" @prev="opened--" @next="next" @select-neighbor="opened = items.findIndex(item => Number(item.id) === $event)" @patch="patch" @open-in-manage="$emit('open-in-manage', $event)" @open-cleanup="$emit('open-cleanup')" @open-person="$emit('open-person', $event)" />
+    <PhotoLightbox v-if="pageActive && opened >= 0 && items[opened]" :image="items[opened]" progressive :thumbnail-asset-url="`/preview/image-thumbnail/${items[opened].id}`" :neighbors="items.slice(Math.max(0, opened-4), opened+5)" :has-prev="opened > 0" :has-next="opened + 1 < items.length || Boolean(cursor)" :loading-next="loading" @close="opened = -1" @prev="opened--" @next="next" @select-neighbor="opened = items.findIndex(item => Number(item.id) === $event)" @patch="patch" @open-in-manage="$emit('open-in-manage', $event)" @open-cleanup="$emit('open-cleanup')" @open-person="$emit('open-person', $event)" />
   </section>
 </template>
 <script setup>
