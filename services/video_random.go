@@ -85,6 +85,7 @@ type videoScoreRow struct {
 	workScore       *float64
 	feedbackFactor  float64
 	workWatched     bool
+	workPlayed      bool
 }
 
 func (s *VideoService) getRandomPlayConfigFrom(db *gorm.DB) (float64, int, error) {
@@ -173,19 +174,28 @@ func (s *VideoService) collectRandomWorks(db *gorm.DB, request RandomPlayRequest
 	if err := query.Find(&eligible).Error; err != nil {
 		return nil, err
 	}
-	historyQuery, err := applyScanScope(db.Model(&models.Video{}).Select("videos.id, videos.is_watched, videos.play_count, videos.random_play_count, videos.last_played_at"), true)
+	historyQuery, err := applyScanScope(db.Model(&models.Video{}).Select("videos.id, videos.is_watched, videos.play_count, videos.random_play_count, videos.last_played_at, videos.watch_position_seconds"), true)
 	if err != nil {
 		return nil, err
 	}
 	var history []struct {
-		ID              uint
-		IsWatched       bool
-		PlayCount       int
-		RandomPlayCount int
-		LastPlayedAt    *time.Time
+		ID                   uint
+		IsWatched            bool
+		PlayCount            int
+		RandomPlayCount      int
+		LastPlayedAt         *time.Time
+		WatchPositionSeconds float64
 	}
 	if err := historyQuery.Find(&history).Error; err != nil {
 		return nil, err
+	}
+	var playedEventIDs []uint
+	if err := db.Model(&models.PlayEvent{}).Where("video_id IN (?)", historyQuery.Select("videos.id")).Distinct("video_id").Pluck("video_id", &playedEventIDs).Error; err != nil {
+		return nil, err
+	}
+	hasPlayEvent := make(map[uint]bool, len(playedEventIDs))
+	for _, id := range playedEventIDs {
+		hasPlayEvent[id] = true
 	}
 	var members []models.VideoVersionMember
 	memberQuery := db.Select("video_id, group_id, position").Where("video_id IN (?)", historyQuery.Select("videos.id"))
@@ -210,10 +220,12 @@ func (s *VideoService) collectRandomWorks(db *gorm.DB, request RandomPlayRequest
 		return workKey{false, id}
 	}
 	watched := map[workKey]bool{}
+	played := map[workKey]bool{}
 	scores := map[workKey]float64{}
 	for _, video := range history {
 		k := key(video.ID)
 		watched[k] = watched[k] || video.IsWatched
+		played[k] = played[k] || video.PlayCount > 0 || video.RandomPlayCount > 0 || video.LastPlayedAt != nil || video.WatchPositionSeconds > 0 || hasPlayEvent[video.ID]
 		score := decayedPlayScore(videoScoreRow{ID: video.ID, PlayCount: video.PlayCount, RandomPlayCount: video.RandomPlayCount, LastPlayedAt: video.LastPlayedAt}, playWeight, halfLifeDays, now)
 		if score > scores[k] {
 			scores[k] = score
@@ -306,7 +318,7 @@ func (s *VideoService) collectRandomWorks(db *gorm.DB, request RandomPlayRequest
 			boosted++
 		}
 		score := scores[k]
-		rows = append(rows, videoScoreRow{ID: video.ID, PlayCount: video.PlayCount, RandomPlayCount: video.RandomPlayCount, LastPlayedAt: video.LastPlayedAt, workScore: &score, feedbackFactor: factor, workWatched: watched[k]})
+		rows = append(rows, videoScoreRow{ID: video.ID, PlayCount: video.PlayCount, RandomPlayCount: video.RandomPlayCount, LastPlayedAt: video.LastPlayedAt, workScore: &score, feedbackFactor: factor, workWatched: watched[k], workPlayed: played[k]})
 	}
 	summary := ""
 	if len(suppressed) > 0 || downweighted > 0 {

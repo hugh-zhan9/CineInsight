@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -131,10 +132,97 @@ func TestTonightDrawsWithoutRepeatsAndKeepsUnknownDurationHonest(t *testing.T) {
 	}
 }
 
-// 「今晚看什么」与随机播放共用均衡加权：播放越少越容易被抽到，而不是固定排序或等概率。
+func TestTonightPrefersUnplayedAndUnwatchedUntilRoundExhausted(t *testing.T) {
+	setupVideoServiceTestDB(t)
+	now := time.Now()
+	rows := []models.Video{
+		{Name: "fresh-1"}, {Name: "fresh-2"}, {Name: "fresh-3"},
+		{Name: "watched", IsWatched: true},
+		{Name: "played", PlayCount: 1},
+		{Name: "random-played", RandomPlayCount: 1},
+		{Name: "last-played", LastPlayedAt: &now},
+		{Name: "progress", WatchPositionSeconds: 12},
+		{Name: "event-only"},
+	}
+	for i := range rows {
+		rows[i].Directory = "/fixture"
+		rows[i].Path = filepath.Join(rows[i].Directory, rows[i].Name+".mp4")
+	}
+	if err := database.DB.Create(&rows).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := database.DB.Create(&models.PlayEvent{VideoID: rows[8].ID, PlayedAt: now, Source: "inline_view"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	freshIDs := []uint{rows[0].ID, rows[1].ID, rows[2].ID}
+	ctx := context.Background()
+	svc := &VideoService{}
+	for _, tc := range []struct {
+		name        string
+		request     RandomPlayRequest
+		fresh, runs int
+	}{
+		{name: "fresh only", request: RandomPlayRequest{}, fresh: 3, runs: 30},
+		{name: "fresh before fallback", request: RandomPlayRequest{ExcludeIDs: freshIDs[:2]}, fresh: 1, runs: 1},
+		{name: "fallback only", request: RandomPlayRequest{ExcludeIDs: freshIDs}, runs: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for range tc.runs {
+				got, err := svc.SuggestTonight(ctx, tc.request, 3)
+				if err != nil || len(got) != 3 {
+					t.Fatalf("expected three suggestions, got %+v, %v", got, err)
+				}
+				seen := map[uint]bool{}
+				for i, item := range got {
+					id := item.Video.ID
+					if seen[id] || slices.Contains(tc.request.ExcludeIDs, id) || slices.Contains(freshIDs, id) != (i < tc.fresh) {
+						t.Fatalf("unexpected suggestion at position %d: %s (%d)", i, item.Video.Name, id)
+					}
+					seen[id] = true
+				}
+			}
+		})
+	}
+}
+
+func TestTonightExcludesPlayedVersionGroupFromFreshTier(t *testing.T) {
+	setupVideoServiceTestDB(t)
+	rows := []models.Video{
+		{Name: "primary", Path: "/fixture/primary", Directory: "/fixture"},
+		{Name: "alternate", Path: "/fixture/alternate", Directory: "/fixture"},
+		{Name: "untouched", Path: "/fixture/untouched", Directory: "/fixture"},
+	}
+	if err := database.DB.Create(&rows).Error; err != nil {
+		t.Fatal(err)
+	}
+	group := models.VideoVersionGroup{Title: "work", Revision: 1}
+	if err := database.DB.Create(&group).Error; err != nil {
+		t.Fatal(err)
+	}
+	members := []models.VideoVersionMember{
+		{VideoID: rows[0].ID, GroupID: group.ID, Position: 1},
+		{VideoID: rows[1].ID, GroupID: group.ID, Position: 2},
+	}
+	if err := database.DB.Create(&members).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := database.DB.Create(&models.PlayEvent{VideoID: rows[1].ID, PlayedAt: time.Now(), Source: "inline_view"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	svc := &VideoService{}
+	for range 30 {
+		got, err := svc.SuggestTonight(ctx, RandomPlayRequest{}, 1)
+		if err != nil || len(got) != 1 || got[0].Video.ID != rows[2].ID {
+			t.Fatalf("expected only the untouched standalone video, got %+v, %v", got, err)
+		}
+	}
+}
+
+// 同属回退候选时仍用均衡加权：播放越少越容易被抽到。
 func TestTonightFavorsLessPlayedVideos(t *testing.T) {
 	setupVideoServiceTestDB(t)
-	fresh := models.Video{Name: "fresh", Path: "/fixture/fresh", Directory: "/fixture", Duration: 10}
+	fresh := models.Video{Name: "fresh", Path: "/fixture/fresh", Directory: "/fixture", Duration: 10, PlayCount: 1}
 	worn := models.Video{Name: "worn", Path: "/fixture/worn", Directory: "/fixture", Duration: 10, PlayCount: 50, IsFavorite: true}
 	for _, video := range []*models.Video{&fresh, &worn} {
 		if err := database.DB.Create(video).Error; err != nil {
@@ -151,7 +239,7 @@ func TestTonightFavorsLessPlayedVideos(t *testing.T) {
 			freshFirst++
 		}
 	}
-	// 权重约 101:1，期望约 198 次；等概率或「收藏优先」排序都会远低于下限。
+	// 权重约 34:1，期望约 194 次；等概率或「收藏优先」排序都会远低于下限。
 	if freshFirst < 170 {
 		t.Fatalf("less-played video drawn only %d/200 times", freshFirst)
 	}
