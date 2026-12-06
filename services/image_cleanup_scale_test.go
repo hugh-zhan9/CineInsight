@@ -3,6 +3,7 @@ package services
 import (
 	"context"
 	"fmt"
+	"math/rand"
 	"testing"
 )
 
@@ -33,6 +34,34 @@ func TestImageCleanupLargeRecallAllocationBudget(t *testing.T) {
 	if allocs > float64(len(states)*25) {
 		t.Fatalf("large recall allocated %.0f objects for %d images (budget 25/image)", allocs, len(states))
 	}
+}
+
+func TestImageCleanupRecallAcross50000RandomHashes(t *testing.T) {
+	const fillerCount = 50000
+	const baseHash uint64 = 0x123456789abcdef0
+	rng := rand.New(rand.NewSource(42))
+	states := make([]imageCleanupFileState, 0, fillerCount+3)
+	states = append(states, imageCleanupHashState(1, "original.jpg", fmt.Sprintf("%016x", baseHash)))
+	for i := range fillerCount {
+		states = append(states, imageCleanupHashState(uint(i+2), "filler.jpg", fmt.Sprintf("%016x", rng.Uint64())))
+	}
+	// 第一对差 7 位；第二对每字节恰好差 1 位，旧的 8 段桶没有任何一段能命中。
+	for _, mask := range []uint64{0x0101010101010100, 0x0101010101010101} {
+		states = append(states, imageCleanupHashState(uint(len(states)+1), "near.jpg", fmt.Sprintf("%016x", baseHash^mask)))
+	}
+
+	groups, _ := newImageCleanupTestService().buildNearDuplicateGroups(context.Background(), states, nil)
+	for _, group := range groups {
+		if group.Original.ID != 1 {
+			continue
+		}
+		if len(group.Candidates) != 2 || group.Candidates[0].ID != fillerCount+2 ||
+			group.Candidates[1].ID != fillerCount+3 || group.MaxHammingDistance != 8 {
+			t.Fatalf("两对近似重复都应召回，实际组成员 %v，最大距离 %d", imageCleanupGroupIDs(group), group.MaxHammingDistance)
+		}
+		return
+	}
+	t.Fatal("50,000 个随机哈希隔开的两对近似重复均未召回")
 }
 
 func BenchmarkImageCleanup100K(b *testing.B) {

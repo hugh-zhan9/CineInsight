@@ -234,6 +234,44 @@ func TestImageCleanupExactDuplicateGroupAndOriginalSelection(t *testing.T) {
 	}
 }
 
+func TestImageCleanupExactDuplicatesDeduplicateSymlinkDirectoryAliases(t *testing.T) {
+	setupImageServiceTestDB(t)
+	dir := t.TempDir()
+	content := []byte("same file through a directory alias")
+	original := imageCleanupCreateImage(t, filepath.Join(dir, "real", "image.jpg"), content, "", 100, 100)
+	aliasDir := filepath.Join(dir, "alias")
+	if err := os.Symlink(filepath.Dir(original.Path), aliasDir); err != nil {
+		t.Fatal(err)
+	}
+	alias := imageCleanupCreateImage(t, filepath.Join(aliasDir, original.Name), content, "", 200, 200)
+
+	svc := newImageCleanupTestService()
+	analysis, err := svc.AnalyzeImageCleanupCandidates()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(analysis.DuplicateGroups) != 0 {
+		t.Fatalf("同一规范路径不应构成精确重复组: %+v", analysis.DuplicateGroups)
+	}
+
+	hardLinkPath := filepath.Join(dir, "hard-link.jpg")
+	if err := os.Link(original.Path, hardLinkPath); err != nil {
+		t.Fatal(err)
+	}
+	hardLink := imageCleanupCreateImage(t, hardLinkPath, content, "", 100, 100)
+	analysis, err = svc.AnalyzeImageCleanupCandidates()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(analysis.DuplicateGroups) != 1 {
+		t.Fatalf("硬链接应保留为独立的精确重复候选，实际 %d 组", len(analysis.DuplicateGroups))
+	}
+	group := analysis.DuplicateGroups[0]
+	if group.Original.ID != alias.ID || len(group.Candidates) != 1 || group.Candidates[0].ID != hardLink.ID {
+		t.Fatalf("应保留更优的别名记录 %d，候选只有硬链接 %d，实际 %v", alias.ID, hardLink.ID, imageCleanupGroupIDs(group))
+	}
+}
+
 func TestImageCleanupMissingFileSkipped(t *testing.T) {
 	setupImageServiceTestDB(t)
 	dir := t.TempDir()
@@ -285,9 +323,7 @@ func TestImageCleanupNearDuplicateGroupsByHammingDistance(t *testing.T) {
 		t.Fatalf("近似重复 Reason 不符: %q", group.Reason)
 	}
 	ids := imageCleanupGroupIDs(group)
-	// closeOtherBand 与 big 的距离只有 2，本来就该是近似重复。单段前缀分桶时它因为
-	// 高 16 位不同而永远进不了比对——那正是 D-CD03 要修的漏检。改成 8 段之后
-	// 它们共享低 6 段，能比上了。
+	// closeOtherBand 与 big 的距离只有 2，高 16 位不同也应召回。
 	if !imageCleanupContainsID(ids, smallVariant.ID) || !imageCleanupContainsID(ids, closeOtherBand.ID) {
 		t.Fatalf("距离 ≤8 的两张都应进组（含跨段命中的 close-other-band）: %v", ids)
 	}
@@ -525,17 +561,11 @@ func TestImageCleanupDismissalExcludesGroupAndIsIdempotent(t *testing.T) {
 	}
 }
 
-// 巨型桶的邻居上限仍然生效，但多段分桶让它不再吞掉本该命中的对（D-CD03）。
-//
-// A 先入桶，随后 65 个 filler 把 A 挤出"高两段"那几个桶的邻居窗口。单段分桶时
-// 这就意味着与 A 哈希完全相同的 Z 永远看不到 A——一条纯粹由实现上限造成的漏检。
-// 改成 8 段之后 A 与 Z 还共享 filler 不在的那几段，桶里只有它们俩，从不溢出，
-// 于是照样成组。这正是多段冗余要买的东西。
-func TestImageCleanupGiantBandBucketKeepsPairsFoundByOtherBands(t *testing.T) {
+func TestImageCleanupEqualHashesStaySeparateFromDistantHashes(t *testing.T) {
 	setupImageServiceTestDB(t)
 	dir := t.TempDir()
 	first := imageCleanupCreateImage(t, filepath.Join(dir, "victim-a.jpg"), bytes.Repeat([]byte("a"), 1000), "abcd000000000000", 100, 100)
-	fillerCount := imageCleanupMaxBandNeighbors + 1
+	fillerCount := imageCleanupMaxGroupMembers
 	for i := 0; i < fillerCount; i++ {
 		imageCleanupCreateImage(t, filepath.Join(dir, fmt.Sprintf("filler-%02d.jpg", i)),
 			bytes.Repeat([]byte("f"), 1100+i), "abcd0000ffffffff", 100, 100)
@@ -568,7 +598,7 @@ func TestImageCleanupGiantBandBucketKeepsPairsFoundByOtherBands(t *testing.T) {
 	}
 	victimIDs := imageCleanupGroupIDs(*victimGroup)
 	if len(victimIDs) != 2 || !imageCleanupContainsID(victimIDs, last.ID) {
-		t.Fatalf("A/Z 应当各自成对（距离 0，靠 filler 不占的那几段命中）: %v", victimIDs)
+		t.Fatalf("距离为 0 的 A/Z 应当单独成对: %v", victimIDs)
 	}
 	// 距离 32 的 filler 不许混进 A/Z 那一组：放宽分桶不等于放宽判定。
 	if len(fillerGroup.Candidates)+1+len(victimIDs) != fillerCount+2 {
@@ -696,52 +726,20 @@ func imageCleanupHashState(id uint, name string, hash string) imageCleanupFileSt
 	}
 }
 
-// imageCleanupBandFiller 造一张"只在第 band 段与全零哈希相同、其余段全是 ff"的图：
-// 会跟全零哈希落进同一个桶，但汉明距离 56，永远不成边。
-func imageCleanupBandFiller(band int) string {
-	pairs := make([]string, imageCleanupBandCount)
-	for i := range pairs {
-		pairs[i] = "ff"
+func TestImageCleanupRecallCapsOnlyMembersOfSameHash(t *testing.T) {
+	const sameHashCount = imageCleanupMaxCandidates + 65
+	recall := newImageCleanupRecall(sameHashCount + 2)
+	recall.next(0, 1, 0)
+	for i := 1; i <= sameHashCount; i++ {
+		recall.next(i, 0, 0)
 	}
-	pairs[band] = "00"
-	return strings.Join(pairs, "")
-}
-
-// 候选上限（256）仍然生效：前几段把名额占满之后，后面几段根本不扫，真正的近似
-// 重复因此被漏掉。这是上限换来的代价，也是 TC-05 要钉住的东西——分桶从 1 段放宽到
-// 8 段之后，一张图最多能攒 8×64 个候选，上限第一次真的够得着了。
-func TestImageCleanupCandidateCapStopsScanningLaterBands(t *testing.T) {
-	// 前 4 段各塞满一桶（64 张），刚好把 256 个候选名额占光。
-	states := make([]imageCleanupFileState, 0, imageCleanupMaxCandidates+2)
-	var id uint = 1
-	for band := 0; band < imageCleanupMaxCandidates/imageCleanupMaxBandNeighbors; band++ {
-		for i := 0; i < imageCleanupMaxBandNeighbors; i++ {
-			states = append(states, imageCleanupHashState(id, fmt.Sprintf("filler-%d-%02d.jpg", band, i), imageCleanupBandFiller(band)))
-			id++
+	candidates := recall.next(sameHashCount+1, 0, 0)
+	if len(candidates) != imageCleanupMaxCandidates+1 || candidates[0] != 0 {
+		t.Fatalf("同哈希上限不得挤掉其他哈希组的候选，实际 %v", candidates)
+	}
+	for i, candidate := range candidates[1:] {
+		if want := sameHashCount - imageCleanupMaxCandidates + 1 + i; candidate != want {
+			t.Fatalf("应按序召回最近的同哈希成员，下标 %d 应为 %d，实际 %d", i, want, candidate)
 		}
-	}
-	// 只在最后一段与受害者相同、距离 7（阈值内）的真近似重复。
-	const nearHash = "0101010101010100"
-	near := imageCleanupHashState(id, "near.jpg", nearHash)
-	id++
-	victim := imageCleanupHashState(id, "victim.jpg", "0000000000000000")
-	states = append(states, near, victim)
-
-	svc := newImageCleanupTestService()
-	groups, stale := svc.buildNearDuplicateGroups(context.Background(), states, nil)
-	if stale != 0 {
-		t.Fatalf("全部条目都有可用指纹，stale 应为 0，实际 %d", stale)
-	}
-	for _, group := range groups {
-		if imageCleanupContainsID(imageCleanupGroupIDs(group), victim.image.ID) {
-			t.Fatalf("候选上限没生效：受害者本不该扫到第 8 段的邻居，却成了组 %v", imageCleanupGroupIDs(group))
-		}
-	}
-
-	// 对照组：把占名额的 filler 去掉，同一对必须能成组——证明上面漏掉那一对确实是
-	// 上限造成的，而不是哈希或阈值构造错了。
-	controlGroups, _ := svc.buildNearDuplicateGroups(context.Background(), []imageCleanupFileState{near, victim}, nil)
-	if len(controlGroups) != 1 || len(imageCleanupGroupIDs(controlGroups[0])) != 2 {
-		t.Fatalf("对照组应当成一对（距离 7，在阈值 %d 内），实际 %+v", imageCleanupHammingThreshold, controlGroups)
 	}
 }

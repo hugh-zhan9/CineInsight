@@ -6,6 +6,7 @@ import (
 	"errors"
 	"math"
 	"os"
+	"path/filepath"
 	"time"
 	"video-master/database"
 	"video-master/models"
@@ -15,7 +16,7 @@ import (
 
 // 下载完自动查重（设计 docs/loopx/design/2026-10-12-color-wall-and-download-dedupe，D-DD-01..05）：
 // 浏览器插件下载完成并入库之后，异步和片库比一次。判据沿用清理中心，不另立标准——
-// 相同文件：大小一致且三段采样哈希一致（getPartialHash）；其他版本：视频指纹按清理中心同一阈值
+// 相同文件：大小和三段采样哈希粗筛后校验完整 SHA-256；其他版本：视频指纹按清理中心同一阈值
 // 相近、时长可比，且这一对没有被判过「不是同一部」（仍有效的近似重复忽略）。
 // 查重只读片库，新片的视频指纹在这里顺带算出并写入（与补全任务写同一张表）。
 const (
@@ -122,7 +123,7 @@ func (c *DownloadDuplicateChecker) Check(ctx context.Context, outputPath string,
 		return result, nil
 	}
 	result.SourceSize, result.SourceModTimeNS = info.Size(), info.ModTime().UnixNano()
-	exact, err := downloadExactDuplicates(ctx, outputPath, info.Size(), videoID)
+	exact, err := downloadExactDuplicates(ctx, outputPath, info, videoID)
 	if err != nil {
 		return result, &downloadDuplicateStageError{Stage: "比对相同文件", Err: err}
 	}
@@ -150,16 +151,16 @@ func (c *DownloadDuplicateChecker) Check(ctx context.Context, outputPath string,
 	return result, nil
 }
 
-// downloadExactDuplicates 在可见视频里找同大小的候选，再比三段采样哈希（清理中心精确重复的判据）。
+// downloadExactDuplicates 用大小和三段采样哈希初筛，再比完整 SHA-256。
 // 候选文件读不到（盘没接）的跳过，不算失败。
-func downloadExactDuplicates(ctx context.Context, path string, size int64, selfID uint) ([]DownloadDuplicateMatch, error) {
+func downloadExactDuplicates(ctx context.Context, path string, info os.FileInfo, selfID uint) ([]DownloadDuplicateMatch, error) {
 	query, err := visibleVideoQuery(database.DB.WithContext(ctx).Model(&models.Video{}))
 	if err != nil {
 		return nil, err
 	}
 	var candidates []models.Video
 	if err := query.Select("videos.id", "videos.path").
-		Where("videos.size = ? AND videos.id <> ? AND videos.path <> ?", size, selfID, path).
+		Where("videos.size = ? AND videos.id <> ? AND videos.path <> ?", info.Size(), selfID, path).
 		Find(&candidates).Error; err != nil {
 		return nil, err
 	}
@@ -170,16 +171,47 @@ func downloadExactDuplicates(ctx context.Context, path string, size int64, selfI
 	if err != nil {
 		return nil, err
 	}
+	canonicalPath, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return nil, err
+	}
+	seenPaths := map[string]struct{}{canonicalPath: {}}
+	var fullHash string
 	matches := []DownloadDuplicateMatch{}
 	for _, candidate := range candidates {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
+		before, err := os.Stat(candidate.Path)
+		if err != nil || !before.Mode().IsRegular() || before.Size() != info.Size() {
+			continue
+		}
 		other, err := getPartialHash(candidate.Path)
 		if err != nil || other != hash {
 			continue
 		}
+		canonical, err := filepath.EvalSymlinks(candidate.Path)
+		if err != nil {
+			continue
+		}
+		if _, alias := seenPaths[canonical]; alias {
+			continue
+		}
+		if fullHash == "" {
+			fullHash, err = videoFullHash(ctx, path, info)
+			if err != nil {
+				return nil, err
+			}
+		}
+		otherFullHash, err := videoFullHash(ctx, candidate.Path, before)
+		if err != nil || otherFullHash != fullHash {
+			continue
+		}
+		seenPaths[canonical] = struct{}{}
 		matches = append(matches, DownloadDuplicateMatch{VideoID: candidate.ID, Kind: DownloadDuplicateExact, Relation: DownloadRelationSame})
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 	return matches, nil
 }

@@ -3,12 +3,14 @@ package services
 import (
 	"context"
 	"crypto/md5"
+	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
 	"log"
 	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
@@ -65,11 +67,11 @@ type CleanupAnalysis struct {
 	StaleFrameHashCount int64 `json:"stale_frame_hash_count"`
 	// SkippedClipVerification 是因超时、读取失败或源变化而未完成复核的配对数。
 	SkippedClipVerification int `json:"skipped_clip_verification"`
-	// SkippedUnavailable 是本轮 os.Stat 失败或指向目录的视频数。外置盘没挂载时
+	// SkippedUnavailable 是本轮无法访问或未通过文件完整校验的视频数。外置盘没挂载时
 	// 这个数会很大，而在有这个字段之前界面与插着盘跑出来的结果长得一模一样。
 	SkippedUnavailable int `json:"skipped_unavailable"`
 	// SkippedMetadata 是文件在、但时长或分辨率取不到的视频数。它们仍然参与精确
-	// 重复（那只需要大小与采样哈希），只是不进低清与短视频两类。
+	// 重复（不依赖视频元数据），只是不进低清与短视频两类。
 	SkippedMetadata int `json:"skipped_metadata"`
 	// Coverage 是各类别前置条件的覆盖率（D-PC50）：done==0 时界面显示「尚未计算」，
 	// done<total 时显示「已算 X / Y」，让"没有重复"与"还没算"分得开。
@@ -163,6 +165,7 @@ type CleanupService struct {
 	clipFrame            clipFrameReader
 	clipTimeout          time.Duration // 为零时使用默认的配对复核期限。
 	mu                   sync.Mutex
+	fullHashCache        map[videoFullHashCacheKey]string
 	status               CleanupStatus
 	invalidatedDuringRun bool
 	// runID 每次启动分析自增。后台 goroutine 写完状态到发出 done 事件之间没有持锁，
@@ -186,6 +189,12 @@ type CleanupService struct {
 	consolidationDone      chan struct{}
 	consolidationOnChange  func(CleanupConsolidationSummary)
 	consolidationHooks     *consolidationExecutionHooks
+}
+
+type videoFullHashCacheKey struct {
+	path      string
+	size      int64
+	modTimeNS int64
 }
 
 // ErrCleanupAnalysisNotRunning 是取消时没有正在进行的分析。
@@ -492,8 +501,8 @@ func (s *CleanupService) analyzeCleanupCandidates(ctx context.Context, criteria 
 			result.SkippedUnavailable++
 			continue
 		}
-		if info.IsDir() {
-			log.Printf("[Cleanup] skip directory video id=%d path=%s", video.ID, video.Path)
+		if !info.Mode().IsRegular() {
+			log.Printf("[Cleanup] skip non-regular video id=%d path=%s", video.ID, video.Path)
 			result.SkippedUnavailable++
 			continue
 		}
@@ -526,7 +535,7 @@ func (s *CleanupService) analyzeCleanupCandidates(ctx context.Context, criteria 
 					continue
 				}
 				// 库里有过元数据、只是此刻探测不到（文件损坏、外置盘抖动）：
-				// 这是真视频，继续参与精确重复——那一类只看大小与采样哈希。
+				// 这是真视频，继续参与精确重复。
 			}
 		}
 
@@ -536,7 +545,7 @@ func (s *CleanupService) analyzeCleanupCandidates(ctx context.Context, criteria 
 		if hasMetadata && criteria.MinWidth > 0 && criteria.MinHeight > 0 && (workingVideo.Width < criteria.MinWidth || workingVideo.Height < criteria.MinHeight) {
 			result.LowResolution = append(result.LowResolution, workingVideo)
 		}
-		// 元数据取不到的视频照样入桶：精确重复只看文件大小与采样哈希。
+		// 元数据取不到的视频照样入桶：精确重复只比文件内容。
 		sizeBuckets[workingVideo.Size] = append(sizeBuckets[workingVideo.Size], workingVideo)
 
 		if shouldEmitCleanupProgress(idx+1, len(videos), 400) {
@@ -574,7 +583,59 @@ func (s *CleanupService) analyzeCleanupCandidates(ctx context.Context, criteria 
 		}
 	}
 
+	var fullHashCandidates []models.Video
 	for _, bucket := range duplicateBuckets {
+		if len(bucket) >= 2 {
+			fullHashCandidates = append(fullHashCandidates, bucket...)
+		}
+	}
+	verified := make(map[string][]models.Video)
+	if len(fullHashCandidates) > 0 {
+		s.emitProgress("hash", 0, len(fullHashCandidates), "", "正在校验疑似重复文件的完整 SHA-256…")
+	}
+	for idx, video := range fullHashCandidates {
+		if err := ctx.Err(); err != nil {
+			return nil, 0, err
+		}
+		if idx > 0 && shouldEmitCleanupProgress(idx, len(fullHashCandidates), 50) {
+			s.emitProgress("hash", idx, len(fullHashCandidates), video.Path, "正在校验疑似重复文件的完整 SHA-256…")
+		}
+		snapshot := files[video.ID]
+		key := videoFullHashCacheKey{video.Path, snapshot.size, snapshot.modTimeNS}
+		before, err := os.Stat(video.Path)
+		if err != nil || !before.Mode().IsRegular() || before.Size() != key.size || before.ModTime().UnixNano() != key.modTimeNS {
+			result.SkippedUnavailable++
+			continue
+		}
+		s.mu.Lock()
+		hash, cached := s.fullHashCache[key]
+		s.mu.Unlock()
+		if !cached {
+			hash, err = videoFullHash(ctx, video.Path, before)
+			if err != nil {
+				if ctx.Err() != nil {
+					return nil, 0, ctx.Err()
+				}
+				result.SkippedUnavailable++
+				continue
+			}
+			s.mu.Lock()
+			if s.fullHashCache == nil {
+				s.fullHashCache = make(map[videoFullHashCacheKey]string)
+			} else if len(s.fullHashCache) >= 8192 {
+				clear(s.fullHashCache)
+			}
+			s.fullHashCache[key] = hash
+			s.mu.Unlock()
+		}
+		verified[hash] = append(verified[hash], video)
+	}
+	if len(fullHashCandidates) > 0 {
+		s.emitProgress("hash", len(fullHashCandidates), len(fullHashCandidates), "", "疑似重复文件的完整 SHA-256 校验结束。")
+	}
+
+	symlinkAliasPairs := make(map[[2]uint]struct{})
+	for _, bucket := range verified {
 		if len(bucket) < 2 {
 			continue
 		}
@@ -582,10 +643,31 @@ func (s *CleanupService) analyzeCleanupCandidates(ctx context.Context, criteria 
 		sort.Slice(bucket, func(i, j int) bool {
 			return isPreferredCleanupVideo(bucket[i], bucket[j], nil)
 		})
+		paths := make(map[string][]uint, len(bucket))
+		unique := bucket[:0]
+		for _, video := range bucket {
+			path, err := filepath.EvalSymlinks(video.Path)
+			if err != nil {
+				result.SkippedUnavailable++
+				continue
+			}
+			if seenIDs := paths[path]; len(seenIDs) > 0 {
+				for _, seenID := range seenIDs {
+					symlinkAliasPairs[cleanupVideoPairKey(seenID, video.ID)] = struct{}{}
+				}
+				paths[path] = append(seenIDs, video.ID)
+				continue
+			}
+			paths[path] = []uint{video.ID}
+			unique = append(unique, video)
+		}
+		if len(unique) < 2 {
+			continue
+		}
 		result.DuplicateGroups = append(result.DuplicateGroups, CleanupDuplicateGroup{
-			Original:   bucket[0],
-			Candidates: append([]models.Video(nil), bucket[1:]...),
-			Reason:     "文件大小和采样哈希一致",
+			Original:   unique[0],
+			Candidates: append([]models.Video(nil), unique[1:]...),
+			Reason:     "文件大小和完整 SHA-256 一致",
 		})
 	}
 
@@ -606,8 +688,11 @@ func (s *CleanupService) analyzeCleanupCandidates(ctx context.Context, criteria 
 	if err != nil {
 		return nil, 0, err
 	}
-	excludedPairs := make(map[[2]uint]struct{}, len(exactPairs)+len(dismissed))
+	excludedPairs := make(map[[2]uint]struct{}, len(exactPairs)+len(symlinkAliasPairs)+len(dismissed))
 	for pair := range exactPairs {
+		excludedPairs[pair] = struct{}{}
+	}
+	for pair := range symlinkAliasPairs {
 		excludedPairs[pair] = struct{}{}
 	}
 	for pair := range dismissed {
@@ -622,6 +707,24 @@ func (s *CleanupService) analyzeCleanupCandidates(ctx context.Context, criteria 
 	for pair := range nearPairs {
 		excludedPairs[pair] = struct{}{}
 	}
+
+	// 帧哈希序列只读取一次，先补齐轻剪辑近似重复（时长比 > 0.9），再做截取片段匹配（时长比 <= 0.9）。
+	sequences, staleFrameHashCount, err := loadUsableClipSequences(ctx, presentVideoIDs, files)
+	if err != nil {
+		return nil, 0, err
+	}
+	result.StaleFrameHashCount = staleFrameHashCount
+	if len(sequences) >= 2 {
+		frameNearGroups, frameNearPairs, _, err := s.findFrameAlignedNearDuplicateGroups(ctx, sequences, excludedPairs)
+		if err != nil {
+			return nil, 0, err
+		}
+		result.NearDuplicateGroups = append(result.NearDuplicateGroups, frameNearGroups...)
+		for pair := range frameNearPairs {
+			excludedPairs[pair] = struct{}{}
+		}
+	}
+
 	sameSourceGroups, err := loadCleanupSameSourceGroups(ctx, excludedPairs)
 	if err != nil {
 		return nil, 0, err
@@ -630,15 +733,17 @@ func (s *CleanupService) analyzeCleanupCandidates(ctx context.Context, criteria 
 
 	// 已否认同片/同源的对也不能换成截取候选再问；尚未否认的近似/同源候选不排除。
 	clipExcluded := cleanupExactDuplicatePairs(result.DuplicateGroups)
+	for pair := range symlinkAliasPairs {
+		clipExcluded[pair] = struct{}{}
+	}
 	for pair := range dismissed {
 		clipExcluded[pair] = struct{}{}
 	}
-	clipGroups, staleFrameHashCount, skippedClipVerification, err := s.loadCleanupClipGroups(ctx, clipExcluded, presentVideoIDs, files)
+	clipGroups, skippedClipVerification, err := s.matchLoadedClipSequences(ctx, sequences, staleFrameHashCount, clipExcluded)
 	if err != nil {
 		return nil, 0, err
 	}
 	result.ClipGroups = clipGroups
-	result.StaleFrameHashCount = staleFrameHashCount
 	result.SkippedClipVerification = skippedClipVerification
 
 	// 覆盖率放在截取匹配之后：它只读指纹表的窄列，不影响前面几类的输入。
@@ -1093,5 +1198,54 @@ func getPartialHash(path string) (string, error) {
 		}
 	}
 
+	return hex.EncodeToString(hash.Sum(nil)), nil
+}
+
+// videoFullHash compares the open file and the final path against the caller's pre-read stat.
+func videoFullHash(ctx context.Context, path string, before os.FileInfo) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	opened, err := f.Stat()
+	if err != nil {
+		return "", err
+	}
+	if !opened.Mode().IsRegular() || !os.SameFile(before, opened) ||
+		opened.Size() != before.Size() || opened.ModTime().UnixNano() != before.ModTime().UnixNano() {
+		return "", errors.New("视频文件已变化")
+	}
+	hash := sha256.New()
+	buffer := make([]byte, 256*1024)
+	for {
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+		n, err := f.Read(buffer)
+		if n > 0 {
+			_, _ = hash.Write(buffer[:n])
+		}
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return "", err
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	after, err := os.Stat(path)
+	if err != nil {
+		return "", err
+	}
+	if !after.Mode().IsRegular() || !os.SameFile(before, after) ||
+		after.Size() != before.Size() || after.ModTime().UnixNano() != before.ModTime().UnixNano() {
+		return "", errors.New("视频文件已变化")
+	}
 	return hex.EncodeToString(hash.Sum(nil)), nil
 }

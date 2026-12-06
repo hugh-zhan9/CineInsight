@@ -2,6 +2,8 @@ package services
 
 import (
 	"context"
+	"fmt"
+	"math/rand/v2"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -119,6 +121,30 @@ func TestPerceptualHashRealTranscodeFixture(t *testing.T) {
 	}
 	if perceptualRowsMatch(sourceHash, unrelatedHash) {
 		t.Fatalf("unrelated fixture matched: source=%+v unrelated=%+v", sourceHash, unrelatedHash)
+	}
+}
+
+func TestPerceptualHashFrameRetriesAtOriginalTimestamp(t *testing.T) {
+	bin := t.TempDir()
+	script := `#!/bin/sh
+case "$5 $6 $7 $8 $9 ${10}" in
+    "-ss 15.500 -i sample.mp4 -ss 5.000"|"-i sample.mp4 -ss 0.850 -frames:v 1")
+        head -c 72 /dev/zero
+        ;;
+esac
+`
+	if err := os.WriteFile(filepath.Join(bin, "ffmpeg"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	runner := ffmpegPerceptualFrameRunner{}
+	for _, second := range []float64{20.5, 0.85} {
+		if frame, err := runner.Frame(context.Background(), "sample.mp4", second); err != nil || len(frame) != 72 {
+			t.Fatalf("seek to %.3fs: got %d bytes, %v", second, len(frame), err)
+		}
+	}
+	if _, err := runner.Frame(context.Background(), "sample.mp4", 99); err == nil {
+		t.Fatal("expected an error when both attempts returned no frame")
 	}
 }
 
@@ -342,5 +368,57 @@ func TestCleanupNearDuplicateGroupsDoNotApplyTransitiveMatches(t *testing.T) {
 	}
 	if !seenFirstMiddle {
 		t.Fatalf("expected a directly matching pair, got %#v", result.NearDuplicateGroups)
+	}
+}
+
+func TestNearDuplicateMIHFindsPairAcross25000Distractors(t *testing.T) {
+	setupCleanupServiceTestDB(t)
+	root := t.TempDir()
+	const count = 25002
+	videos := make([]models.Video, count)
+	for i := range videos {
+		name := fmt.Sprintf("%05d.mp4", i)
+		videos[i] = models.Video{Name: name, Path: filepath.Join(root, name), Directory: root, Size: 10, Duration: 120}
+	}
+	if err := database.DB.CreateInBatches(&videos, 200).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	rows := make([]models.VideoPerceptualHash, count)
+	files := make(cleanupFileSnapshots, count)
+	present := make(map[uint]struct{}, count)
+	rng := rand.New(rand.NewPCG(1, 2))
+	// All three frames share the last byte, enough to evict the first video from
+	// the legacy buckets. The target pair differs by seven bits per frame.
+	distractor := func() string { return fmt.Sprintf("%016x", rng.Uint64()&^0xff) }
+	for i, video := range videos {
+		rows[i] = models.VideoPerceptualHash{VideoID: video.ID, SourceSize: 10, SourceModTimeNS: 1, ComputedAt: time.Now()}
+		var early, middle, late string
+		switch i {
+		case 0:
+			early, middle, late = "0000000000000000", "0000000000000000", "0000000000000000"
+		case count - 1:
+			early, middle, late = "0101010101010100", "0101010101010100", "0101010101010100"
+		default:
+			early, middle, late = distractor(), distractor(), distractor()
+		}
+		rows[i].HashEarly, rows[i].HashMiddle, rows[i].HashLate = early, middle, late
+		files[video.ID] = cleanupFileSnapshot{path: video.Path, statOK: true, regular: true, size: 10, modTimeNS: 1}
+		present[video.ID] = struct{}{}
+	}
+	if err := database.DB.CreateInBatches(&rows, 200).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	groups, pairs, stale, err := loadCleanupNearDuplicateGroups(context.Background(), nil, present, files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, last := videos[0].ID, videos[count-1].ID
+	if _, found := pairs[cleanupVideoPairKey(first, last)]; !found || len(pairs) != 1 || stale != 0 {
+		t.Fatalf("expected only pair %d/%d after 25,000 distractors: found=%v pairs=%d stale=%d", first, last, found, len(pairs), stale)
+	}
+	if len(groups) != 1 || groups[0].Original.ID != first || len(groups[0].Candidates) != 1 || groups[0].Candidates[0].ID != last {
+		t.Fatalf("unexpected grouping: %d groups for pair %d/%d", len(groups), first, last)
 	}
 }

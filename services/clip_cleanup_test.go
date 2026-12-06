@@ -355,7 +355,7 @@ func TestCleanupAnalysisLegacyCategoriesSnapshot(t *testing.T) {
 	if !sameUintSet(duplicateIDs, []uint{duplicateA.ID, duplicateB.ID}) {
 		t.Fatalf("精确重复组成员不对: %v", duplicateIDs)
 	}
-	if result.DuplicateGroups[0].Reason != "文件大小和采样哈希一致" {
+	if result.DuplicateGroups[0].Reason != "文件大小和完整 SHA-256 一致" {
 		t.Fatalf("精确重复的说明文案变了: %q", result.DuplicateGroups[0].Reason)
 	}
 

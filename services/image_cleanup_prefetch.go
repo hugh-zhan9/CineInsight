@@ -87,13 +87,13 @@ func startImageCleanupVisualPrefetch(ctx context.Context, read imageCleanupVisua
 // plan 按与复核相同的召回与廉价排除预测读取顺序：每个召回候选（其所在组的代表）先读，
 // 再读当前这张；同一张只预取一次。预测落空只是白读或少读，不影响判定。
 func (p *imageCleanupVisualPrefetch) plan(valid []imageCleanupHashEntry, excluded map[[2]uint]struct{}) {
-	recall := newImageCleanupRecall()
+	recall := newImageCleanupRecall(len(valid))
 	planned := make([]bool, len(valid))
 	for index, entry := range valid {
 		if p.ctx.Err() != nil {
 			return
 		}
-		for _, other := range recall.next(index, entry.hash) {
+		for _, other := range recall.next(index, entry.hash, entry.state.exactGroup) {
 			left := valid[other]
 			if !imageCleanupPairCheaplyCompatible(left, entry, excluded) ||
 				imageCleanupFirstFrameOnly(left.state) || imageCleanupFirstFrameOnly(entry.state) {

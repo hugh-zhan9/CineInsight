@@ -66,11 +66,15 @@ func (ffmpegPerceptualFrameRunner) Frame(ctx context.Context, path string, secon
 	if err != nil {
 		return nil, err
 	}
-	if len(frame) == 0 && second > 1 {
-		// 输入侧 seek（-ss 在 -i 之前）依赖 mp4 关键帧索引；索引不完整或文件尾部
-		// 码流损坏（部分下载）时，目标时间点之后可能解不出任何帧。回退到更早的
-		// 时间点再试一次——对感知哈希而言，近似位置的帧足够用于近重复判断。
-		frame, stderrText, err = extractPerceptualFrame(ctx, ffmpegBin, []string{"-ss", strconv.FormatFloat(second*0.5, 'f', 3, 64), "-i", path})
+	if len(frame) == 0 {
+		// 快速 seek 取不到帧时，从目标之前开始解码，但仍在原目标时点取帧。
+		pre := max(0.0, second-5.0)
+		seekArgs := []string{"-i", path, "-ss", ss}
+		if pre > 0 {
+			delta := second - pre
+			seekArgs = []string{"-ss", strconv.FormatFloat(pre, 'f', 3, 64), "-i", path, "-ss", strconv.FormatFloat(delta, 'f', 3, 64)}
+		}
+		frame, stderrText, err = extractPerceptualFrame(ctx, ffmpegBin, seekArgs)
 		if err != nil {
 			return nil, err
 		}
@@ -356,27 +360,45 @@ func perceptualDifferenceHash(grayscale []byte) (string, error) {
 	return hex.EncodeToString(encoded), nil
 }
 
+func parsePerceptualHashUint64(raw string) (uint64, bool) {
+	if len(raw) != 16 {
+		return 0, false
+	}
+	hash, err := strconv.ParseUint(raw, 16, 64)
+	return hash, err == nil
+}
+
 func perceptualHashDistance(left, right string) (int, error) {
-	leftBytes, err := hex.DecodeString(left)
-	if err != nil || len(leftBytes) != 8 {
+	a, ok := parsePerceptualHashUint64(left)
+	if !ok {
 		return 0, errors.New("invalid perceptual hash")
 	}
-	rightBytes, err := hex.DecodeString(right)
-	if err != nil || len(rightBytes) != 8 {
+	b, ok := parsePerceptualHashUint64(right)
+	if !ok {
 		return 0, errors.New("invalid perceptual hash")
 	}
-	distance := 0
-	for index := range leftBytes {
-		distance += bits.OnesCount8(leftBytes[index] ^ rightBytes[index])
-	}
-	return distance, nil
+	return bits.OnesCount64(a ^ b), nil
 }
 
 func perceptualRowsMatch(left, right models.VideoPerceptualHash) bool {
+	var hashes [2][3]uint64
+	for index, row := range [...]models.VideoPerceptualHash{left, right} {
+		for frame, raw := range [...]string{row.HashEarly, row.HashMiddle, row.HashLate} {
+			hash, ok := parsePerceptualHashUint64(raw)
+			if !ok {
+				return false
+			}
+			hashes[index][frame] = hash
+		}
+	}
+	return perceptualRowsMatchUint64(hashes[0], hashes[1])
+}
+
+func perceptualRowsMatchUint64(a, b [3]uint64) bool {
 	total := 0
-	for _, pair := range [][2]string{{left.HashEarly, right.HashEarly}, {left.HashMiddle, right.HashMiddle}, {left.HashLate, right.HashLate}} {
-		distance, err := perceptualHashDistance(pair[0], pair[1])
-		if err != nil || distance > perceptualHashDistanceThreshold*2 {
+	for frame := range a {
+		distance := bits.OnesCount64(a[frame] ^ b[frame])
+		if distance > perceptualHashDistanceThreshold*2 {
 			return false
 		}
 		total += distance

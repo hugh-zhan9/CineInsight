@@ -13,11 +13,6 @@ import (
 	"gorm.io/gorm/clause"
 )
 
-const (
-	perceptualHashMaxBandNeighbors = 64
-	perceptualHashMaxCandidates    = 256
-)
-
 // presentVideoIDs 是调用方本轮已确认在扫描范围内、文件也读得到的视频集合。
 // 它只用来数出"连感知哈希行都没有"的视频——那部分早先完全不进任何计数。
 // ctx 被取消时在下一行 / 下一个比较之前停下。
@@ -37,6 +32,7 @@ func loadCleanupNearDuplicateGroups(ctx context.Context, excluded map[[2]uint]st
 	var staleCount int64
 	hashedVideoIDs := make(map[uint]struct{}, len(rows))
 	valid := rows[:0]
+	parsed := make([][3]uint64, 0, len(rows))
 	for _, row := range rows {
 		if err := ctx.Err(); err != nil {
 			return nil, nil, 0, err
@@ -50,15 +46,19 @@ func loadCleanupNearDuplicateGroups(ctx context.Context, excluded map[[2]uint]st
 			// 文件读不到是另一回事，由 SkippedUnavailable 负责报，不算指纹问题。
 			continue
 		}
-		if !perceptualHashRowComplete(row) {
-			staleCount++
-			continue
-		}
 		if size != row.SourceSize || modTimeNS != row.SourceModTimeNS {
 			staleCount++
 			continue
 		}
+		early, earlyOK := parsePerceptualHashUint64(row.HashEarly)
+		middle, middleOK := parsePerceptualHashUint64(row.HashMiddle)
+		late, lateOK := parsePerceptualHashUint64(row.HashLate)
+		if !earlyOK || !middleOK || !lateOK {
+			staleCount++
+			continue
+		}
 		valid = append(valid, row)
+		parsed = append(parsed, [3]uint64{early, middle, late})
 	}
 	// 从没回填过的视频在这张表里根本没有行，早先因此一个都不进计数：一个没跑过
 	// 补全的库会显示"感知哈希待重算 0"，提示与「重算感知哈希」按钮永不出现，而
@@ -73,46 +73,50 @@ func loadCleanupNearDuplicateGroups(ctx context.Context, excluded map[[2]uint]st
 		return []CleanupDuplicateGroup{}, map[[2]uint]struct{}{}, staleCount, nil
 	}
 
-	bands := make(map[string][]int)
+	indexes := [3]*mihIndex{newMIHIndex(len(valid)), newMIHIndex(len(valid)), newMIHIndex(len(valid))}
+	var scratch mihQueryScratch
+	seen := make([]int, len(valid))
 	adjacency := make(map[int]map[int]struct{})
 	matchedPairs := make(map[[2]uint]struct{})
 	for index, row := range valid {
 		if err := ctx.Err(); err != nil {
 			return nil, nil, 0, err
 		}
-		candidates := make(map[int]struct{})
-		for _, key := range perceptualBandKeys(row) {
-			if len(candidates) < perceptualHashMaxCandidates {
-				for _, other := range bands[key] {
-					if perceptualDurationsComparable(valid[other].Video.Duration, row.Video.Duration) {
-						candidates[other] = struct{}{}
+		// 三帧总距离不超过 21，则至少有一帧距离不超过 7。
+		for frame, hash := range parsed[index] {
+			mih := indexes[frame]
+			mih.Query(&scratch, hash, perceptualHashDistanceThreshold, func(_ int, _ uint64, _ int, ids []int) {
+				for _, other := range ids {
+					if ctx.Err() != nil {
+						return
 					}
-					if len(candidates) >= perceptualHashMaxCandidates {
-						break
+					if seen[other] == index+1 {
+						continue
 					}
+					seen[other] = index + 1
+					left := valid[other]
+					if !perceptualDurationsComparable(left.Video.Duration, row.Video.Duration) {
+						continue
+					}
+					videoPair := cleanupVideoPairKey(left.VideoID, row.VideoID)
+					if _, skip := excluded[videoPair]; skip || !perceptualRowsMatchUint64(parsed[other], parsed[index]) {
+						continue
+					}
+					matchedPairs[videoPair] = struct{}{}
+					if adjacency[other] == nil {
+						adjacency[other] = make(map[int]struct{})
+					}
+					if adjacency[index] == nil {
+						adjacency[index] = make(map[int]struct{})
+					}
+					adjacency[other][index] = struct{}{}
+					adjacency[index][other] = struct{}{}
 				}
+			})
+			if err := ctx.Err(); err != nil {
+				return nil, nil, 0, err
 			}
-			bucket := append(bands[key], index)
-			if len(bucket) > perceptualHashMaxBandNeighbors {
-				bucket = bucket[len(bucket)-perceptualHashMaxBandNeighbors:]
-			}
-			bands[key] = bucket
-		}
-		for other := range candidates {
-			left := valid[other]
-			videoPair := cleanupVideoPairKey(left.VideoID, row.VideoID)
-			if _, skip := excluded[videoPair]; skip || !perceptualRowsMatch(left, row) {
-				continue
-			}
-			matchedPairs[videoPair] = struct{}{}
-			if adjacency[other] == nil {
-				adjacency[other] = make(map[int]struct{})
-			}
-			if adjacency[index] == nil {
-				adjacency[index] = make(map[int]struct{})
-			}
-			adjacency[other][index] = struct{}{}
-			adjacency[index][other] = struct{}{}
+			mih.Add(hash, index)
 		}
 	}
 
@@ -396,6 +400,12 @@ func containsUintID(ids []uint, target uint) bool {
 	}
 	return false
 }
+
+// These are used only by the legacy-equivalence test.
+const (
+	perceptualHashMaxBandNeighbors = 64
+	perceptualHashMaxCandidates    = 256
+)
 
 func perceptualBandKeys(row models.VideoPerceptualHash) []string {
 	hashes := []string{row.HashEarly, row.HashMiddle, row.HashLate}

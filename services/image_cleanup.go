@@ -7,6 +7,7 @@ import (
 	"log"
 	"math/bits"
 	"os"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"sync"
@@ -20,13 +21,9 @@ import (
 const (
 	// imageCleanupHammingThreshold 64 位 dHash 召回近似候选的最大距离，仍须复核画面。
 	imageCleanupHammingThreshold = 8
-	// imageCleanupBandCount 近似重复分桶的段数：64 位 dHash 切成 8 段、每段 8 位，
-	// 任一段完全相同即进入逐对比对（镜像视频侧 perceptualBandKeys 的分段方式）。
+	// imageCleanupBandCount 是 64 位 dHash 的字节数，指纹回填用它校验十六进制长度。
 	imageCleanupBandCount = 8
-	// imageCleanupMaxBandNeighbors 每个段桶保留的邻居上限，巨型桶（连拍）截断保护，
-	// 镜像 perceptualHashMaxBandNeighbors 的常量思路。
-	imageCleanupMaxBandNeighbors = 64
-	// imageCleanupMaxCandidates 单张图片参与逐对比对的候选上限，镜像 perceptualHashMaxCandidates。
+	// imageCleanupMaxCandidates 是每个唯一 dHash 组最多送入复核的成员数。
 	imageCleanupMaxCandidates = 256
 	// imageCleanupEnrichChunkSize 回填标签/描述时单条 IN 语句的 id 上限，
 	// 远低于 Postgres/SQLite 的绑定参数上限。
@@ -462,6 +459,7 @@ func (s *ImageCleanupService) analyzeImageCleanupCandidates(ctx context.Context)
 	}
 
 	result := &ImageCleanupAnalysis{SkippedUnavailable: skippedUnavailable}
+	symlinkAliasPairs := make(map[[2]uint]struct{})
 	fullHashTotal, fullHashDone := 0, 0
 	for _, bucket := range duplicateBuckets {
 		if len(bucket) >= 2 {
@@ -502,9 +500,25 @@ func (s *ImageCleanupService) analyzeImageCleanupCandidates(ctx context.Context)
 			sort.Slice(bucket, func(i, j int) bool {
 				return isPreferredCleanupImage(bucket[i].image, bucket[j].image, nil)
 			})
+			// 同一规范路径只保留排序最优的记录，硬链接路径仍各自独立；
+			// 同规范路径别名对也排除出近似重复，避免换个类别把同一物理文件配成一组。
+			seenPaths := make(map[string][]uint, len(bucket))
 			members := make([]ImageCleanupMember, 0, len(bucket))
 			for _, state := range bucket {
+				if path, err := filepath.EvalSymlinks(state.image.Path); err == nil {
+					if seenIDs := seenPaths[path]; len(seenIDs) > 0 {
+						for _, seenID := range seenIDs {
+							symlinkAliasPairs[imageCleanupPairKey(seenID, state.image.ID)] = struct{}{}
+						}
+						seenPaths[path] = append(seenIDs, state.image.ID)
+						continue
+					}
+					seenPaths[path] = []uint{state.image.ID}
+				}
 				members = append(members, newImageCleanupMember(state))
+			}
+			if len(members) < 2 {
+				continue
 			}
 			result.DuplicateGroups = append(result.DuplicateGroups, ImageCleanupDuplicateGroup{
 				Original:   members[0],
@@ -535,6 +549,9 @@ func (s *ImageCleanupService) analyzeImageCleanupCandidates(ctx context.Context)
 	dismissed, err := loadActiveImageNearDuplicateDismissals(current)
 	if err != nil {
 		return nil, 0, err
+	}
+	for pair := range symlinkAliasPairs {
+		dismissed[pair] = struct{}{}
 	}
 	visuals := newImageCleanupVisualCache(s.readVisual)
 	// 复核读取画面证据（缩略图生成 + 采样）按卷有界并行预取；判定与跳过计数不受影响。
@@ -630,66 +647,50 @@ func forEachImageCleanupMember(result *ImageCleanupAnalysis, visit func(*ImageCl
 	}
 }
 
-// imageCleanupBandKeys 把 64 位 dHash 切成 8 段、每段 8 位，任一段相同即
-// 成为候选对。与视频侧的 perceptualBandKeys 同一套分段，只是图片没有帧维度。
-//
-// 早先这里只用哈希的前 4 个 hex 当唯一一段，等于要求两张图的高 16 位完全一致才肯
-// 比。实测库内距离 2~8 的图片对里只有 60% 能进入比对，另外四成连比都没比；理论上
-// 一对距离恰好为 8 的图只有约 8.5% 的命中率。改成 8 段后同一批数据的覆盖是 100%。
-// 顺带一提，前 4 个 hex 对应的是 8×8 网格最下面两行——裁剪或改比例时最不稳定的
-// 那块，作为唯一的一段尤其不合适。
-func imageCleanupBandKeys(hash uint64) [imageCleanupBandCount]uint16 {
-	var keys [imageCleanupBandCount]uint16
-	for band := 0; band < imageCleanupBandCount; band++ {
-		// 高位编码段号、低 8 位为该段内容，顺序仍从哈希最高字节开始。
-		keys[band] = uint16(band)<<8 | uint16((hash>>((imageCleanupBandCount-1-band)*8))&0xff)
-	}
-	return keys
+type imageHashExactMeta struct {
+	allSame    bool
+	exactGroup uint
 }
 
-// imageCleanupRecall 维护 dHash 段桶，逐张给出召回候选（升序）。复核与复核预取的
+// imageCleanupRecall 通过五段 MIH 召回阈值内的唯一 dHash 组，逐张给出候选（升序）。复核与复核预取的
 // 计划共用它，两边的候选集合、预算与顺序因此不可能各自漂移。
 type imageCleanupRecall struct {
-	bands map[uint16][]int
-	// 每张图的召回预算相同，复用临时表和排序缓冲区；十万张时逐张新建会
-	// 累计分配数 GB。每轮清空，候选顺序、预算和组内逐对复核规则保持不变。
-	candidates map[int]struct{}
+	index      *mihIndex
+	scratch    mihQueryScratch
+	groupExact []imageHashExactMeta
 	ordered    []int
 }
 
-func newImageCleanupRecall() *imageCleanupRecall {
+func newImageCleanupRecall(count int) *imageCleanupRecall {
 	return &imageCleanupRecall{
-		bands:      make(map[uint16][]int),
-		candidates: make(map[int]struct{}, imageCleanupMaxCandidates),
+		index:      newMIHIndex(count),
+		groupExact: make([]imageHashExactMeta, 0, count),
 		ordered:    make([]int, 0, imageCleanupMaxCandidates),
 	}
 }
 
-// next 返回第 index 张（指纹 hash）的召回候选并把它登记进段桶。返回的切片在下一次
+// next 返回第 index 张（指纹 hash）的召回候选并把它登记进索引。返回的切片在下一次
 // 调用时被复用。index 必须从 0 起逐张递增。
-func (r *imageCleanupRecall) next(index int, hash uint64) []int {
-	clear(r.candidates)
-	for _, key := range imageCleanupBandKeys(hash) {
-		if len(r.candidates) < imageCleanupMaxCandidates {
-			for _, other := range r.bands[key] {
-				r.candidates[other] = struct{}{}
-				if len(r.candidates) >= imageCleanupMaxCandidates {
-					break
-				}
-			}
-		}
-		bucket := append(r.bands[key], index)
-		if len(bucket) > imageCleanupMaxBandNeighbors {
-			bucket = bucket[len(bucket)-imageCleanupMaxBandNeighbors:]
-		}
-		r.bands[key] = bucket
-	}
-	// map 遍历不能决定成组，否则同样的输入每轮会分到不同组。
+func (r *imageCleanupRecall) next(index int, hash uint64, exactGroup uint) []int {
 	r.ordered = r.ordered[:0]
-	for other := range r.candidates {
-		r.ordered = append(r.ordered, other)
-	}
+	r.index.Query(&r.scratch, hash, imageCleanupHammingThreshold, func(gid int, _ uint64, _ int, ids []int) {
+		meta := r.groupExact[gid]
+		if exactGroup != 0 && meta.allSame && meta.exactGroup == exactGroup {
+			return
+		}
+		// 同哈希的连拍取最近成员，避免只看到已经满员的近似组。
+		if len(ids) > imageCleanupMaxCandidates {
+			ids = ids[len(ids)-imageCleanupMaxCandidates:]
+		}
+		r.ordered = append(r.ordered, ids...)
+	})
 	sort.Ints(r.ordered)
+	gid, added := r.index.Add(hash, index)
+	if added {
+		r.groupExact = append(r.groupExact, imageHashExactMeta{allSame: exactGroup != 0, exactGroup: exactGroup})
+	} else if exactGroup == 0 || exactGroup != r.groupExact[gid].exactGroup {
+		r.groupExact[gid].allSame = false
+	}
 	return r.ordered
 }
 
@@ -739,7 +740,7 @@ func (s *ImageCleanupService) buildVerifiedNearDuplicateGroups(ctx context.Conte
 
 	s.emitProgress("near", 0, len(valid), "", fmt.Sprintf("正在比对 %d 张图片的感知哈希…", len(valid)))
 
-	recall := newImageCleanupRecall()
+	recall := newImageCleanupRecall(len(valid))
 	memberGroup := make([]int, len(valid))
 	clusters := make([][]int, 0)
 	checked := make(map[int]bool, imageCleanupMaxCandidates)
@@ -755,7 +756,7 @@ func (s *ImageCleanupService) buildVerifiedNearDuplicateGroups(ctx context.Conte
 			return nil, staleCount
 		}
 		visuals.prefetch.advance(index)
-		ordered := recall.next(index, entry.hash)
+		ordered := recall.next(index, entry.hash, entry.state.exactGroup)
 		clear(checked)
 		joined := false
 		for _, other := range ordered {

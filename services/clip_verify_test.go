@@ -3,9 +3,11 @@ package services
 import (
 	"context"
 	"errors"
+	"math"
 	"os"
 	"strings"
 	"testing"
+	"video-master/models"
 )
 
 func clipTestRGB(red, green, blue byte) []byte {
@@ -219,6 +221,76 @@ func TestVerifyClipPairSamplingAndFailures(t *testing.T) {
 		}
 		if ok, err := svc.verifyClipPair(context.Background(), full, clip, CleanupClipGroup{OffsetSeconds: 20}); err == nil || ok {
 			t.Fatalf("changed source: %v %v", ok, err)
+		}
+	})
+}
+
+func TestVerifyClipPairSubGridPhaseTolerance(t *testing.T) {
+	root := t.TempDir()
+	makeSequence := func(id uint, name string, hashes []uint64) clipSequence {
+		path := root + "/" + name
+		if err := os.WriteFile(path, []byte(name), 0600); err != nil {
+			t.Fatal(err)
+		}
+		info, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return clipSequence{
+			video:      models.Video{ID: id, Name: name, Path: path, Size: info.Size()},
+			hashes:     hashes,
+			intervalMS: clipFrameIntervalMS,
+			sourceSize: info.Size(),
+			sourceMod:  info.ModTime().UnixNano(),
+		}
+	}
+
+	hashes := randomFrameHashes(809, 50)
+	full := makeSequence(1, "full.mp4", hashes)
+	clip := makeSequence(2, "clip.mp4", hashes[10:30])
+	same := clipTestRGB(120, 80, 40)
+	different := clipDifferentStructure(same)
+
+	for _, shift := range []float64{-1.0, 1.0, -0.5, 0.5} {
+		t.Run("aligned_with_shift", func(t *testing.T) {
+			svc := &CleanupService{clipFrame: func(_ context.Context, path string, second float64) ([]byte, error) {
+				if path == clip.video.Path {
+					return same, nil
+				}
+				// full 仅在真实剪辑偏移 20.0 + shift 处与 clip 同帧结构，0s 网格对齐处不同。
+				if math.Abs((second-shift)-math.Round((second-shift)/2.0)*2.0) < 1e-6 && second >= 20+shift-1e-6 {
+					return same, nil
+				}
+				return different, nil
+			}}
+			ok, alignedOffset, err := svc.verifyClipPairWithOffset(context.Background(), full, clip, CleanupClipGroup{OffsetSeconds: 20})
+			if err != nil || !ok {
+				t.Fatalf("shift %.1f should verify: ok=%v err=%v", shift, ok, err)
+			}
+			if math.Abs(alignedOffset-(20+shift)) > 1e-6 {
+				t.Fatalf("aligned offset got %.2f, want %.2f", alignedOffset, 20+shift)
+			}
+			// 通过 matchClipSequences 同样能修正 OffsetSeconds。
+			groups, _, skipped, err := svc.matchClipSequences(context.Background(), []clipSequence{full, clip}, nil, nil)
+			if err != nil || skipped != 0 || len(groups) != 1 {
+				t.Fatalf("matchClipSequences shift %.1f failed: groups=%+v skipped=%d err=%v", shift, groups, skipped, err)
+			}
+			if math.Abs(groups[0].OffsetSeconds-(20+shift)) > 1e-6 {
+				t.Fatalf("matchClipSequences offset got %.2f, want %.2f", groups[0].OffsetSeconds, 20+shift)
+			}
+		})
+	}
+
+	t.Run("unrelated_structure_rejected_across_all_shifts", func(t *testing.T) {
+		svc := &CleanupService{clipFrame: func(_ context.Context, path string, _ float64) ([]byte, error) {
+			if path == clip.video.Path {
+				return same, nil
+			}
+			return different, nil
+		}}
+		ok, alignedOffset, err := svc.verifyClipPairWithOffset(context.Background(), full, clip, CleanupClipGroup{OffsetSeconds: 20})
+		if err != nil || ok || alignedOffset != 20 {
+			t.Fatalf("unrelated structure must be rejected: ok=%v offset=%.1f err=%v", ok, alignedOffset, err)
 		}
 	})
 }

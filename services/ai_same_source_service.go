@@ -9,8 +9,10 @@ import (
 	"image"
 	_ "image/jpeg"
 	_ "image/png"
+	"os"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 	"video-master/database"
 	"video-master/models"
@@ -41,6 +43,15 @@ func (e *AITaggingFatalError) Unwrap() error { return e.Err }
 type AISameSourceService struct {
 	extractor *AITaggingExtractor
 	now       func() time.Time
+
+	fingerprintMu           sync.Mutex
+	contentFingerprintCache map[contentFingerprintCacheKey]string
+}
+
+type contentFingerprintCacheKey struct {
+	path      string
+	size      int64
+	modTimeNS int64
 }
 
 func NewAISameSourceService(extractor *AITaggingExtractor) *AISameSourceService {
@@ -197,9 +208,27 @@ func nonAutomaticTagNames(tags []models.Tag) []string {
 }
 
 func (s *AISameSourceService) ensureFingerprint(ctx context.Context, video models.Video, includeFrames bool) (models.VideoVisualFingerprint, []AITaggingFrame, error) {
-	contentFingerprint, err := sampledFileContentFingerprint(video.Path)
+	info, err := os.Stat(video.Path)
 	if err != nil {
-		return models.VideoVisualFingerprint{}, nil, err
+		return models.VideoVisualFingerprint{}, nil, fmt.Errorf("stat video for content fingerprint: %w", err)
+	}
+	key := contentFingerprintCacheKey{video.Path, info.Size(), info.ModTime().UnixNano()}
+	s.fingerprintMu.Lock()
+	contentFingerprint, hit := s.contentFingerprintCache[key]
+	s.fingerprintMu.Unlock()
+	if !hit {
+		contentFingerprint, err = sampledFileContentFingerprint(video.Path)
+		if err != nil {
+			return models.VideoVisualFingerprint{}, nil, err
+		}
+		s.fingerprintMu.Lock()
+		if s.contentFingerprintCache == nil {
+			s.contentFingerprintCache = make(map[contentFingerprintCacheKey]string)
+		} else if len(s.contentFingerprintCache) >= 4096 {
+			clear(s.contentFingerprintCache)
+		}
+		s.contentFingerprintCache[key] = contentFingerprint
+		s.fingerprintMu.Unlock()
 	}
 	var cached models.VideoVisualFingerprint
 	cacheErr := database.DB.Where("video_id = ?", video.ID).First(&cached).Error

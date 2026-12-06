@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"math/bits"
 	"runtime"
 	"sort"
 	"sync"
@@ -45,24 +46,13 @@ type clipSequence struct {
 	probe *clipProbe
 }
 
-// loadCleanupClipGroups 用有效的帧哈希序列找出截取片段候选（D-027、D-028）。
-//
-// 返回值第二项是"还没有可用序列的视频数"（没回填过的 + 源文件变过失效的），
-// 清理面板据此提示可以补全帧哈希。第三项是复核出错而跳过的配对数。
-//
-// excluded 里是已经被别的类别认领的视频对（精确重复）与用户忽略过的对，
-// 它们不再作为截取候选出现。
-//
-// ctx 是这一轮分析的上下文：用户取消（D-PC51）或应用退出时在逐对比较之间停下。
-//
-// files 是首轮 stat 快照（可为 nil，此时逐个现场 stat），见 cleanupFileSnapshots.regularFile。
-func (s *CleanupService) loadCleanupClipGroups(ctx context.Context, excluded map[[2]uint]struct{}, presentVideoIDs map[uint]struct{}, files cleanupFileSnapshots) ([]CleanupClipGroup, int64, int, error) {
-	startedAt := time.Now()
+// loadUsableClipSequences 加载本轮磁盘文件完整且帧哈希行有效的序列，并返回待补全帧哈希的视频数。
+func loadUsableClipSequences(ctx context.Context, presentVideoIDs map[uint]struct{}, files cleanupFileSnapshots) ([]clipSequence, int64, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	if err := ctx.Err(); err != nil {
-		return nil, 0, 0, err
+		return nil, 0, err
 	}
 	// 只取用得上的列，且不预载标签：一行序列的 blob 就有 ~30 KB，整库读一遍已经
 	// 是这一步的内存峰值，没必要再把标签关联和其余列拖进来。截取候选的保留项由
@@ -76,17 +66,17 @@ func (s *CleanupService) loadCleanupClipGroups(ctx context.Context, excluded map
 		Order("video_id ASC").
 		Find(&rows).Error
 	if err != nil {
-		return nil, 0, 0, err
+		return nil, 0, err
 	}
 	scope, err := loadCleanupPathScope()
 	if err != nil {
-		return nil, 0, 0, err
+		return nil, 0, err
 	}
 	sequences := make([]clipSequence, 0, len(rows))
 	usable := make(map[uint]clipSequence, len(rows))
 	for _, row := range rows {
 		if err := ctx.Err(); err != nil {
-			return nil, 0, 0, err
+			return nil, 0, err
 		}
 		if row.Video.ID == 0 || !scope.contains(row.Video.Path) {
 			continue
@@ -123,26 +113,68 @@ func (s *CleanupService) loadCleanupClipGroups(ctx context.Context, excluded map
 	rows = nil
 
 	staleCount := countVideosWithoutUsableFrameHash(presentVideoIDs, usable)
-	if len(sequences) < 2 {
-		return []CleanupClipGroup{}, staleCount, 0, nil
-	}
+	return sequences, staleCount, nil
+}
 
-	dismissed, err := loadClipDismissals()
+// loadCleanupClipGroups 用有效的帧哈希序列找出截取片段候选（D-027、D-028）。
+//
+// 返回值第二项是"还没有可用序列的视频数"（没回填过的 + 源文件变过失效的），
+// 清理面板据此提示可以补全帧哈希。第三项是复核出错而跳过的配对数。
+//
+// excluded 里是已经被别的类别认领的视频对（精确重复）与用户忽略过的对，
+// 它们不再作为截取候选出现。
+//
+// ctx 是这一轮分析的 ctx：用户取消（D-PC51）或应用退出时在逐对比较之间停下。
+//
+// files 是首轮 stat 快照（可为 nil，此时逐个现场 stat），见 cleanupFileSnapshots.regularFile。
+func (s *CleanupService) loadCleanupClipGroups(ctx context.Context, excluded map[[2]uint]struct{}, presentVideoIDs map[uint]struct{}, files cleanupFileSnapshots) ([]CleanupClipGroup, int64, int, error) {
+	sequences, staleCount, err := loadUsableClipSequences(ctx, presentVideoIDs, files)
 	if err != nil {
 		return nil, 0, 0, err
+	}
+	groups, skippedVerification, err := s.matchLoadedClipSequences(ctx, sequences, staleCount, excluded)
+	if err != nil {
+		return nil, 0, 0, err
+	}
+	return groups, staleCount, skippedVerification, nil
+}
+
+// matchLoadedClipSequences 在已加载的有效帧序列上执行截取片段匹配与画面复核，
+// 供清理分析与轻剪辑近似重复共用同一份序列读取结果。
+func (s *CleanupService) matchLoadedClipSequences(ctx context.Context, sequences []clipSequence, staleCount int64, excluded map[[2]uint]struct{}) ([]CleanupClipGroup, int, error) {
+	startedAt := time.Now()
+	if len(sequences) < 2 {
+		return []CleanupClipGroup{}, 0, nil
+	}
+	dismissed, err := loadClipDismissals()
+	if err != nil {
+		return nil, 0, err
 	}
 	groups, comparedPairs, skippedVerification, err := s.matchClipSequences(ctx, sequences, excluded, dismissed)
 	if err != nil {
-		return nil, 0, 0, err
+		return nil, 0, err
 	}
 	log.Printf("[Cleanup] clip matching sequences=%d pairs_compared=%d groups=%d skipped_verification=%d pending_frame_hash=%d elapsed=%s",
 		len(sequences), comparedPairs, len(groups), skippedVerification, staleCount, time.Since(startedAt).Round(time.Millisecond))
-	return groups, staleCount, skippedVerification, nil
+	return groups, skippedVerification, nil
+}
+
+type clipProbeEntry struct {
+	clipIdx  int
+	probePos int
+}
+
+type clipProbeIndex struct {
+	mih     *mihIndex
+	entries []clipProbeEntry
 }
 
 // matchClipSequences 对有效序列两两匹配、择优并复核，返回按（完整片, 片段）ID 排序的
 // 候选、比较过的配对数与复核跳过数。sequences 会被就地排序并挂上探针。
 func (s *CleanupService) matchClipSequences(ctx context.Context, sequences []clipSequence, excluded map[[2]uint]struct{}, dismissed map[[2]uint]models.ClipDismissal) ([]CleanupClipGroup, int, int, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	// 按帧数从多到少排序：候选对只可能是"前面的当完整片、后面的当截取片段"，
 	// 万级视频下这一步把 O(N²) 的比较压到实际需要比的那部分（见下面的二分）。
 	sort.Slice(sequences, func(i, j int) bool {
@@ -156,15 +188,37 @@ func (s *CleanupService) matchClipSequences(ctx context.Context, sequences []cli
 	// 多个版本），全都报出来会让"可释放空间"把同一个文件算好几遍。留命中率最高的
 	// 那一条，命中率相同留更长的完整片（ID 小者优先，结果稳定）。
 	//
-	// 逐帧匹配是纯计算，按完整片分给有界工作池并行算；择优与画面复核（读盘、有期限）
-	// 仍严格按原先的（完整片, 片段）顺序在这里逐对回放，候选、顺序与跳过计数都与
-	// 串行时一致。
+	// 用 5 段 MIH 倒排索引只索引每条片段前 k = allowMiss - lowInfo + 1（至多 5 个）
+	// 信息探针帧：鸽巢原理保证零漏检，同时把万级视频的全对全偏移扫描降到亚线性。
+	// 择优与画面复核（读盘、有期限）仍严格按原先的（完整片, 片段）顺序在这里逐对回放。
+	mihByInterval := make(map[int]*clipProbeIndex)
 	for index := range sequences {
 		probe := newClipProbe(sequences[index].hashes)
 		sequences[index].probe = &probe
+		intervalMS := sequences[index].intervalMS
+		if intervalMS <= 0 || len(sequences[index].hashes) < clipMinFrames(intervalMS) {
+			continue
+		}
+		if probe.lowInfo > probe.allowMiss || probe.informative <= 0 {
+			continue
+		}
+		idx := mihByInterval[intervalMS]
+		if idx == nil {
+			idx = &clipProbeIndex{mih: newMIHIndex(len(sequences))}
+			mihByInterval[intervalMS] = idx
+		}
+		k := min(probe.allowMiss-probe.lowInfo+1, probe.informative)
+		for p := 0; p < k; p++ {
+			entryID := len(idx.entries)
+			idx.entries = append(idx.entries, clipProbeEntry{
+				clipIdx:  index,
+				probePos: probe.positions[p],
+			})
+			idx.mih.Add(probe.hashes[p], entryID)
+		}
 	}
 	matchCtx, stopMatching := context.WithCancel(ctx)
-	matches := startClipMatching(matchCtx, sequences, excluded, dismissed)
+	matches := startClipMatching(matchCtx, sequences, mihByInterval, excluded, dismissed)
 	defer matches.stop(stopMatching)
 
 	best := make(map[uint]CleanupClipGroup)
@@ -186,7 +240,7 @@ func (s *CleanupService) matchClipSequences(ctx context.Context, sequences []cli
 			clip, candidate := hit.clip, hit.candidate
 			existing, exists := best[sequences[clip].video.ID]
 			if !exists || candidate.MatchRate > existing.MatchRate {
-				verified, err := s.verifyClipPair(ctx, sequences[full], sequences[clip], candidate)
+				verified, alignedOffset, err := s.verifyClipPairWithOffset(ctx, sequences[full], sequences[clip], candidate)
 				if err != nil {
 					// 配对自己的期限/读盘失败不终止整轮；应用关闭仍要及时退出。
 					if ctx.Err() != nil {
@@ -198,6 +252,9 @@ func (s *CleanupService) matchClipSequences(ctx context.Context, sequences []cli
 				}
 				if !verified {
 					continue
+				}
+				if alignedOffset >= 0 {
+					candidate.OffsetSeconds = alignedOffset
 				}
 				best[sequences[clip].video.ID] = candidate
 			}
@@ -241,15 +298,40 @@ func clipCandidateStart(sequences []clipSequence, full int) int {
 	return start
 }
 
-// clipMatchPool 按完整片并行计算 evaluateClipPair；第 i 个完整片的命中按片段下标
-// 升序写进 results[i]，写完关闭 done[i]。工作者只读序列、排除集与忽略表，不碰数据库与磁盘。
+// clipMatchPool 按完整片并行计算候选片段命中；第 i 个完整片的命中按片段下标
+// 升序写进 results[i]，写完关闭 done[i]。工作者只读序列、MIH 索引、排除集与忽略表，不碰数据库与磁盘。
 type clipMatchPool struct {
 	results [][]clipPairHit
 	done    []chan struct{}
 	wg      sync.WaitGroup
 }
 
-func startClipMatching(ctx context.Context, sequences []clipSequence, excluded map[[2]uint]struct{}, dismissed map[[2]uint]models.ClipDismissal) *clipMatchPool {
+type clipMatchScratch struct {
+	mih           mihQueryScratch
+	clipStamp     []uint32
+	stamp         uint32
+	hitClips      []int
+	offsetsByClip [][]int
+}
+
+func newClipMatchScratch(sequenceCount int) *clipMatchScratch {
+	return &clipMatchScratch{
+		clipStamp:     make([]uint32, sequenceCount),
+		offsetsByClip: make([][]int, sequenceCount),
+	}
+}
+
+func (s *clipMatchScratch) nextClipStamp() uint32 {
+	s.stamp++
+	if s.stamp == 0 {
+		clear(s.clipStamp)
+		s.stamp = 1
+	}
+	s.hitClips = s.hitClips[:0]
+	return s.stamp
+}
+
+func startClipMatching(ctx context.Context, sequences []clipSequence, mihByInterval map[int]*clipProbeIndex, excluded map[[2]uint]struct{}, dismissed map[[2]uint]models.ClipDismissal) *clipMatchPool {
 	pool := &clipMatchPool{results: make([][]clipPairHit, len(sequences)), done: make([]chan struct{}, len(sequences))}
 	for index := range pool.done {
 		pool.done[index] = make(chan struct{})
@@ -259,12 +341,13 @@ func startClipMatching(ctx context.Context, sequences []clipSequence, excluded m
 		pool.wg.Add(1)
 		go func() {
 			defer pool.wg.Done()
+			scratch := newClipMatchScratch(len(sequences))
 			for {
 				full := int(next.Add(1) - 1)
 				if full >= len(sequences) || ctx.Err() != nil {
 					return
 				}
-				hits, ok := matchClipsForFull(ctx, sequences, full, excluded, dismissed)
+				hits, ok := matchClipsForFull(ctx, sequences, full, mihByInterval, excluded, dismissed, scratch)
 				if !ok {
 					return
 				}
@@ -276,18 +359,124 @@ func startClipMatching(ctx context.Context, sequences []clipSequence, excluded m
 	return pool
 }
 
-// matchClipsForFull 依次比较一个完整片与它之后的全部候选片段；取消时返回 false。
-func matchClipsForFull(ctx context.Context, sequences []clipSequence, full int, excluded map[[2]uint]struct{}, dismissed map[[2]uint]models.ClipDismissal) ([]clipPairHit, bool) {
-	var hits []clipPairHit
-	for clip := clipCandidateStart(sequences, full); clip < len(sequences); clip++ {
-		if clip%256 == 0 && ctx.Err() != nil {
+// matchClipsForFull 用 MIH 倒排索引找出一个完整片的全部候选片段命中；取消时返回 false。
+func matchClipsForFull(ctx context.Context, sequences []clipSequence, full int, mihByInterval map[int]*clipProbeIndex, excluded map[[2]uint]struct{}, dismissed map[[2]uint]models.ClipDismissal, scratch *clipMatchScratch) ([]clipPairHit, bool) {
+	fullSeq := sequences[full]
+	start := clipCandidateStart(sequences, full)
+	if start >= len(sequences) || fullSeq.intervalMS <= 0 {
+		return nil, true
+	}
+	idx := mihByInterval[fullSeq.intervalMS]
+	if idx == nil {
+		return nil, true
+	}
+
+	stamp := scratch.nextClipStamp()
+	fullLen := len(fullSeq.hashes)
+	for t, hash := range fullSeq.hashes {
+		if t%32 == 0 && ctx.Err() != nil {
 			return nil, false
 		}
-		if candidate, ok := evaluateClipPair(sequences[full], sequences[clip], excluded, dismissed); ok {
-			hits = append(hits, clipPairHit{clip: clip, candidate: candidate})
+		if !clipHashInformative(hash) {
+			continue
 		}
+		idx.mih.Query(&scratch.mih, hash, clipHammingThreshold, func(_ int, _ uint64, _ int, ids []int) {
+			for _, entryID := range ids {
+				entry := idx.entries[entryID]
+				clipIdx := entry.clipIdx
+				if clipIdx < start {
+					continue
+				}
+				offset := t - entry.probePos
+				if offset < 0 || offset > fullLen-len(sequences[clipIdx].hashes) {
+					continue
+				}
+				if scratch.clipStamp[clipIdx] != stamp {
+					scratch.clipStamp[clipIdx] = stamp
+					scratch.offsetsByClip[clipIdx] = scratch.offsetsByClip[clipIdx][:0]
+					scratch.hitClips = append(scratch.hitClips, clipIdx)
+				}
+				scratch.offsetsByClip[clipIdx] = append(scratch.offsetsByClip[clipIdx], offset)
+			}
+		})
+	}
+	if len(scratch.hitClips) == 0 {
+		return nil, true
+	}
+
+	sort.Ints(scratch.hitClips)
+	hits := make([]clipPairHit, 0, len(scratch.hitClips))
+	for _, clipIdx := range scratch.hitClips {
+		if ctx.Err() != nil {
+			return nil, false
+		}
+		clipSeq := sequences[clipIdx]
+		if fullSeq.video.ID == clipSeq.video.ID {
+			continue
+		}
+		if _, skip := excluded[cleanupVideoPairKey(fullSeq.video.ID, clipSeq.video.ID)]; skip {
+			continue
+		}
+		if clipDismissalStillApplies(dismissed, fullSeq, clipSeq) {
+			continue
+		}
+		if !clipLengthsComparable(fullLen, len(clipSeq.hashes), fullSeq.intervalMS) {
+			continue
+		}
+		offsets := scratch.offsetsByClip[clipIdx]
+		sort.Ints(offsets)
+		bestOffset, bestRate := 0, 0.0
+		prevOffset := -1
+		for _, offset := range offsets {
+			if offset == prevOffset {
+				continue
+			}
+			prevOffset = offset
+			if !clipCoarseOffsetMatches(fullSeq.hashes, clipSeq.probe, offset) {
+				continue
+			}
+			rate := clipMatchRateAt(fullSeq.hashes, clipSeq.hashes, offset)
+			if rate > bestRate {
+				bestOffset, bestRate = offset, rate
+			}
+		}
+		if bestRate < clipMatchRateThreshold {
+			continue
+		}
+		hits = append(hits, clipPairHit{
+			clip: clipIdx,
+			candidate: CleanupClipGroup{
+				Full:             fullSeq.video,
+				Clip:             clipSeq.video,
+				OffsetSeconds:    float64(bestOffset) * clipFrameIntervalSeconds(fullSeq.intervalMS),
+				MatchRate:        bestRate,
+				EstimatedSavings: clipSeq.video.Size,
+				fullFingerprint:  mediaProbeFingerprint{size: fullSeq.sourceSize, modTimeNS: fullSeq.sourceMod},
+				clipFingerprint:  mediaProbeFingerprint{size: clipSeq.sourceSize, modTimeNS: clipSeq.sourceMod},
+			},
+		})
 	}
 	return hits, true
+}
+
+func clipCoarseOffsetMatches(full []uint64, probe *clipProbe, offset int) bool {
+	if probe == nil || probe.lowInfo > probe.allowMiss {
+		return false
+	}
+	window := full[offset:]
+	misses := probe.lowInfo
+	positions := probe.positions[:probe.informative]
+	hashes := probe.hashes[:probe.informative]
+	for index, position := range positions {
+		candidate := window[position]
+		if bits.OnesCount64(candidate^hashes[index]) > clipHammingThreshold || !clipHashInformative(candidate) {
+			misses++
+			if misses > probe.allowMiss {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // await 等第 full 个完整片算完；本轮被取消时返回 ctx.Err()。

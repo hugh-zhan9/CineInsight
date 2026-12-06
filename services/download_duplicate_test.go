@@ -54,8 +54,8 @@ var (
 	downloadHashB = [3]string{"ffffffffffffffff", "0000000000000000", "aaaaaaaaaaaaaaaa"}
 )
 
-// 相同文件：大小一致且三段采样哈希一致；大小相同但内容不同的不算；对方文件读不到的跳过。
-func TestDownloadDuplicateExactUsesSizeAndSampledHash(t *testing.T) {
+// 相同文件：大小和完整 SHA-256 一致；对方文件读不到的跳过。
+func TestDownloadDuplicateExactUsesSizeAndFullHash(t *testing.T) {
 	setupVideoServiceTestDB(t)
 	library, downloads := t.TempDir(), t.TempDir()
 	same := []byte("the very same movie bytes")
@@ -86,6 +86,38 @@ func TestDownloadDuplicateExactUsesSizeAndSampledHash(t *testing.T) {
 	result, err = (&DownloadDuplicateChecker{}).Check(context.Background(), filepath.Join(downloads, "gone.mp4"), 0)
 	if err != nil || result.Status != DownloadDuplicateSkipped {
 		t.Fatalf("产物不在应为 skipped: %+v %v", result, err)
+	}
+}
+
+func TestDownloadDuplicateExactRejectsSampledHashCollisionAndAlias(t *testing.T) {
+	setupVideoServiceTestDB(t)
+	root := t.TempDir()
+	library := filepath.Join(root, "library")
+	if err := os.Mkdir(library, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	content := make([]byte, 4*partialHashChunkSize)
+	kept := downloadTestVideo(t, library, "kept.avi", content, 1920, 1080, 600)
+	content[partialHashChunkSize+1] = 1
+	newPath := filepath.Join(root, "new.avi")
+	mustWriteSizedFile(t, newPath, content)
+	// This alias points at the download itself, not at another copy.
+	aliasDir := filepath.Join(library, "alias")
+	if err := os.Symlink(root, aliasDir); err != nil {
+		t.Fatal(err)
+	}
+	alias := models.Video{Name: "new.avi", Path: filepath.Join(aliasDir, "new.avi"), Directory: aliasDir, Size: int64(len(content))}
+	if err := database.DB.Create(&alias).Error; err != nil {
+		t.Fatal(err)
+	}
+	leftHash, leftErr := getPartialHash(kept.Path)
+	rightHash, rightErr := getPartialHash(newPath)
+	if leftErr != nil || rightErr != nil || leftHash != rightHash {
+		t.Fatalf("fixture must collide: %s/%v vs %s/%v", leftHash, leftErr, rightHash, rightErr)
+	}
+	result, err := (&DownloadDuplicateChecker{}).Check(context.Background(), newPath, 0)
+	if err != nil || result.Status != DownloadDuplicateNone || len(result.Matches) != 0 {
+		t.Fatalf("sample collision and symlink alias are not exact duplicates: %+v, %v", result, err)
 	}
 }
 

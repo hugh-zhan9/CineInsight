@@ -251,11 +251,111 @@ func TestAnalyzeCleanupCandidatesFindsPhysicalDuplicates(t *testing.T) {
 		t.Fatalf("期望 1 个重复组，实际 %d", len(result.DuplicateGroups))
 	}
 	group := result.DuplicateGroups[0]
+	if group.Reason != "文件大小和完整 SHA-256 一致" {
+		t.Fatalf("精确重复原因: %q", group.Reason)
+	}
 	if group.Original.ID != v1.ID {
 		t.Fatalf("期望更高分辨率视频为原件: got=%d want=%d", group.Original.ID, v1.ID)
 	}
 	if len(group.Candidates) != 1 || group.Candidates[0].ID != v2.ID {
 		t.Fatalf("重复候选错误: %+v", group.Candidates)
+	}
+}
+
+func TestAnalyzeCleanupCandidatesRejectsSampledHashCollision(t *testing.T) {
+	setupCleanupServiceTestDB(t)
+	root := t.TempDir()
+	content := make([]byte, 4*partialHashChunkSize)
+	left := filepath.Join(root, "left.avi")
+	right := filepath.Join(root, "right.avi")
+	mustWriteSizedFile(t, left, content)
+	content[partialHashChunkSize+1] = 1 // Outside the head, middle and tail samples.
+	mustWriteSizedFile(t, right, content)
+	leftHash, leftErr := getPartialHash(left)
+	rightHash, rightErr := getPartialHash(right)
+	if leftErr != nil || rightErr != nil || leftHash != rightHash {
+		t.Fatalf("fixture must collide: %s/%v vs %s/%v", leftHash, leftErr, rightHash, rightErr)
+	}
+	for _, path := range []string{left, right} {
+		video := models.Video{Name: filepath.Base(path), Path: path, Directory: root, Size: int64(len(content)),
+			Duration: 15, Width: 1920, Height: 1080, Resolution: "1920x1080"}
+		if err := database.DB.Create(&video).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	result, err := (&CleanupService{}).AnalyzeCleanupCandidates(CleanupCriteria{})
+	if err != nil || len(result.DuplicateGroups) != 0 || result.SkippedUnavailable != 0 {
+		t.Fatalf("readable sample collision is not an exact duplicate: %+v, %v", result, err)
+	}
+}
+
+func TestAnalyzeCleanupCandidatesSkipsDirectorySymlinkAlias(t *testing.T) {
+	setupCleanupServiceTestDB(t)
+	root := t.TempDir()
+	realPath := filepath.Join(root, "real", "movie.avi")
+	mustWriteSizedFile(t, realPath, []byte("movie"))
+	aliasDir := filepath.Join(root, "alias")
+	if err := os.Symlink(filepath.Dir(realPath), aliasDir); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{realPath, filepath.Join(aliasDir, "movie.avi")} {
+		video := models.Video{Name: "movie.avi", Path: path, Directory: filepath.Dir(path), Size: 5,
+			Duration: 15, Width: 1920, Height: 1080, Resolution: "1920x1080"}
+		if err := database.DB.Create(&video).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	result, err := (&CleanupService{}).AnalyzeCleanupCandidates(CleanupCriteria{})
+	if err != nil || len(result.DuplicateGroups) != 0 || result.SkippedUnavailable != 0 {
+		t.Fatalf("directory alias is not an exact duplicate: %+v, %v", result, err)
+	}
+}
+
+func TestAnalyzeCleanupCandidatesReusesAndInvalidatesFullHashCache(t *testing.T) {
+	setupCleanupServiceTestDB(t)
+	root := t.TempDir()
+	content := make([]byte, 4*partialHashChunkSize)
+	left := filepath.Join(root, "left.avi")
+	right := filepath.Join(root, "right.avi")
+	for _, path := range []string{left, right} {
+		mustWriteSizedFile(t, path, content)
+		video := models.Video{Name: filepath.Base(path), Path: path, Directory: root, Size: int64(len(content)),
+			Duration: 15, Width: 1920, Height: 1080, Resolution: "1920x1080"}
+		if err := database.DB.Create(&video).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	svc := &CleanupService{}
+	for run := range 2 {
+		result, err := svc.AnalyzeCleanupCandidates(CleanupCriteria{})
+		if err != nil || len(result.DuplicateGroups) != 1 {
+			t.Fatalf("run %d should find exact duplicate: %+v, %v", run, result, err)
+		}
+		if run == 0 {
+			if len(svc.fullHashCache) != 2 {
+				t.Fatalf("full hash cache has %d entries, want 2", len(svc.fullHashCache))
+			}
+			// At capacity, a cache miss would clear the entries.
+			for i := range 8190 {
+				svc.fullHashCache[videoFullHashCacheKey{size: int64(i)}] = "unused"
+			}
+		} else if len(svc.fullHashCache) != 8192 {
+			t.Fatalf("unchanged files missed the cache: %d entries", len(svc.fullHashCache))
+		}
+	}
+	info, err := os.Stat(right)
+	if err != nil {
+		t.Fatal(err)
+	}
+	content[partialHashChunkSize+1] = 1
+	mustWriteSizedFile(t, right, content)
+	mustSetFileModTime(t, right, info.ModTime().Add(time.Second))
+	result, err := svc.AnalyzeCleanupCandidates(CleanupCriteria{})
+	if err != nil || len(result.DuplicateGroups) != 0 || result.SkippedUnavailable != 0 {
+		t.Fatalf("same-size change must invalidate cache: %+v, %v", result, err)
+	}
+	if len(svc.fullHashCache) > 2 {
+		t.Fatalf("cache was not cleared at capacity: %d entries", len(svc.fullHashCache))
 	}
 }
 
