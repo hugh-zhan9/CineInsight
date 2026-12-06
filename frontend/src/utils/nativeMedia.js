@@ -13,13 +13,13 @@ const abort=()=>new DOMException('播放已取消','AbortError');
 const tracks=()=>{const target=new EventTarget();return Object.assign([],{addEventListener:target.addEventListener.bind(target),removeEventListener:target.removeEventListener.bind(target),getTrackById:()=>null});};
 const range=(start,end,enabled)=>({length:enabled?1:0,start(index){if(index!==0||!enabled)throw new DOMException('时间范围无效','IndexSizeError');return start;},end(index){if(index!==0||!enabled)throw new DOMException('时间范围无效','IndexSizeError');return end;}});
 export class NativeMediaElement extends HTMLElement {
- constructor(){super();this.nativePlayback=true;this._state={seq:-1,state:'opening',position_ms:0,duration_ms:0,paused:true,muted:true,volume:1,rate:1};this._generation=0;this._commands=Promise.resolve();this._playVersion=0;this._waiters=[];this._tracks=tracks();this._seq=0;this._revision=0;this._subtitleRevision=0;this._closed=true;}
+ constructor(){super();this.nativePlayback=true;this._state={seq:-1,state:'opening',position_ms:0,duration_ms:0,paused:true,muted:true,volume:1,rate:1};this._generation=0;this._commands=Promise.resolve();this._pendingSeek=null;this._seekPumping=false;this._playVersion=0;this._waiters=[];this._tracks=tracks();this._seq=0;this._revision=0;this._subtitleRevision=0;this._closed=true;}
  get playbackSource(){return this._source;}set playbackSource(value){const key=JSON.stringify(value?{video_id:value.video_id,source_version:value.source_version,queue_token:value.queue_token}:null);if(key===this._sourceKey){this._source=value;return;}this._sourceKey=key;this._source=value;if(this.isConnected){if(value)this._start();else this.close('replaced').catch(()=>{});}}
- connectedCallback(){if(!this.hasAttribute('tabindex'))this.tabIndex=0;this.style.display='block';this.style.aspectRatio='16 / 9';this._geometry=()=>this.scheduleViewport();window.addEventListener('resize',this._geometry);window.addEventListener('scroll',this._geometry,true);document.addEventListener('visibilitychange',this._geometry);this._resize=new ResizeObserver(this._geometry);this._resize.observe(this);this._mutations=new MutationObserver(this._geometry);this._mutations.observe(document.body,{subtree:true,attributes:true,childList:true,attributeFilter:['style','class','open','hidden']});if(this._source)this._start();}
+ connectedCallback(){if(!this.hasAttribute('tabindex'))this.tabIndex=0;this.style.display='block';this.style.aspectRatio='16 / 9';this._geometry=()=>this.scheduleViewport();window.addEventListener('resize',this._geometry);window.addEventListener('scroll',this._geometry,true);document.addEventListener('visibilitychange',this._geometry);this._resize=new ResizeObserver(this._geometry);this._resize.observe(this);this._mutations=new MutationObserver(this._geometry);this._mutations.observe(document.body,{subtree:true,attributes:true,childList:true,attributeFilter:['open','hidden']});if(this._source)this._start();}
  disconnectedCallback(){this._resize?.disconnect();this._mutations?.disconnect();window.removeEventListener('resize',this._geometry);window.removeEventListener('scroll',this._geometry,true);document.removeEventListener('visibilitychange',this._geometry);cancelAnimationFrame(this._raf);clearTimeout(this._viewportTimer);this.close('navigate').catch(()=>{});}
  async _start(){
  const audio=readPlaybackAudio();this._initialMuted=audio.muted;this._initialVolume=audio.volume;
- const previous=this.close('replaced');const generation=++this._generation;this._closed=false;this._retiring=false;this._error=null;this._state={seq:-1,state:'opening',position_ms:0,duration_ms:0,paused:true,muted:true,volume:1,rate:1};this._seq=0;this._revision=0;this._subtitleRevision=0;this._commands=Promise.resolve();this._lastViewport='';
+ const previous=this.close('replaced');const generation=++this._generation;this._closed=false;this._retiring=false;this._error=null;this._state={seq:-1,state:'opening',position_ms:0,duration_ms:0,paused:true,muted:true,volume:1,rate:1};this._seq=0;this._revision=0;this._subtitleRevision=0;this._commands=Promise.resolve();this._pendingSeek=null;this._seekPumping=false;this._lastViewport='';
  this._opened=(async()=>{
   await previous;if(!this._current(generation))throw abort();
   let capability=await api.capability();
@@ -48,10 +48,20 @@ export class NativeMediaElement extends HTMLElement {
  const old=this._state,wasReady=this.readyState;this._state=state;
  if(state.state==='error'||(state.state==='closed'&&!this._retiring)){this._fail(new Error(state.error_message||'播放会话已结束'),state.error_code);return;}
  if(state.video_width&&state.video_height)this.style.aspectRatio=`${state.video_width} / ${state.video_height}`;
- if(!wasReady&&this.readyState){this._event('loadedmetadata');this._event('durationchange');this._event('canplay');}
- if(old.state!=='seeking'&&this.seeking)this._event('seeking');if(old.state==='seeking'&&!this.seeking)this._event('seeked');
+ if(!wasReady&&this.readyState){this._event('loadedmetadata');this._event('durationchange');if(this.readyState>=3)this._event('canplay');}
+ else if(wasReady&&this.readyState){
+  if(old.duration_ms!==state.duration_ms&&state.duration_ms>0)this._event('durationchange');
+  if(old.seekable!==state.seekable||old.duration_ms!==state.duration_ms)this._event('seekablechange');
+ }
+ if(old.state!=='seeking'&&this.seeking){
+  this._event('seeking');if(!old.buffering&&!state.buffering)this._event('waiting');
+ }
+ if(old.state==='seeking'&&!this.seeking){
+  this._event('seeked');if(this.readyState>=3)this._event('canplay');
+ }
  if(old.buffered_end_ms!==state.buffered_end_ms||old.buffered_start_ms!==state.buffered_start_ms)this._event('progress');
  if(!old.buffering&&state.buffering)this._event('waiting');
+ if(old.buffering&&!state.buffering&&old.state!=='seeking'&&this.readyState>=3)this._event('canplay');
  if(old.paused!==state.paused){this._event(state.paused?'pause':'play');if(state.paused)releaseActivePlayer(this.activePlayerOwner||this);}
  if(!state.buffering&&((state.state==='playing'&&old.state!=='playing')||(old.buffering&&!state.paused)))this._event('playing');
  if(old.volume!==state.volume||old.muted!==state.muted)this._event('volumechange');if(old.rate!==state.rate)this._event('ratechange');
@@ -77,7 +87,7 @@ export class NativeMediaElement extends HTMLElement {
  load(){if(!this._source)return this.close('replaced');return this._start();}
  async retire(){const generation=this._generation;await this.pause();if(!this._current(generation))throw abort();this._retiring=true;if(this._session)await api.close({...this._ref(),reason:'navigate'});if(!this._current(generation))throw abort();return this.close('navigate');}
  close(reason='user'){
- if(this._closed)return this._release||Promise.resolve();this._cancelPlay();this._closed=true;++this._generation;this._cancelReady?.();this._off?.();this._off=null;this._settle();
+ if(this._closed)return this._release||Promise.resolve();this._cancelPlay();this._closed=true;++this._generation;this._pendingSeek=null;this._seekPumping=false;this._cancelReady?.();this._off?.();this._off=null;this._settle();
  const owner=this._owner;this._owner=null;this._session=null;
  this._release=owner?retireActivePlayer(this.activePlayerOwner||this,()=>api.release(owner)):Promise.resolve();return this._release;
  }
@@ -93,10 +103,29 @@ export class NativeMediaElement extends HTMLElement {
  const box=visible?{x:rect.x,y:rect.y,width:rect.width,height:rect.height,visible,occluded}:{x:0,y:0,width:0,height:0,visible:false,occluded:false};const key=JSON.stringify(box);if(key===this._lastViewport)return;this._lastViewport=key;const generation=this._generation;
  api.viewport({...this._ref(),revision:++this._revision,...box}).catch(error=>{if(this._current(generation))this._fail(error);});
  }
- get currentTime(){return this._state.position_ms/1000;}set currentTime(value){if(!Number.isFinite(value)||value<0)throw new TypeError('播放位置无效');const generation=this._generation;this._command('seek',Math.round(value*1000)).catch(error=>this._reportError(error,'native_seek_failed',generation));}
+ get currentTime(){return this._state.position_ms/1000;}
+ set currentTime(value){
+  if (!Number.isFinite(value) || value < 0) throw new TypeError('播放位置无效');
+  this._pendingSeek={targetMs:Math.round(value*1000),generation:this._generation};
+  if(!this._seekPumping)this._pumpSeek();
+ }
+ _pumpSeek(){
+  this._seekPumping=true;
+  const next=this._pendingSeek;this._pendingSeek=null;
+  if(!next||!this._current(next.generation)){this._seekPumping=false;return;}
+  this._command('seek',next.targetMs).catch(error=>this._reportError(error,'native_seek_failed',next.generation)).finally(()=>{
+   if(next.generation!==this._generation)return;
+   if(this._pendingSeek&&this._current(this._pendingSeek.generation))this._pumpSeek();
+   else this._seekPumping=false;
+  });
+ }
  get duration(){return this._state.duration_ms>0?this._state.duration_ms/1000:NaN;}
  get paused(){return this._state.paused;}get ended(){return this._state.state==='ended';}get seeking(){return this._state.state==='seeking';}
- get readyState(){return this._state.video_width>0&&!['opening','error','closed'].includes(this._state.state)?4:0;}
+ get readyState(){
+  if(!this._state.video_width||['opening','error','closed'].includes(this._state.state))return 0;
+  if(this._state.state==='seeking'||this._state.buffering)return 1;
+  return 4;
+ }
  get videoWidth(){return this._state.video_width||0;}get videoHeight(){return this._state.video_height||0;}
  get volume(){return this._state.volume;}set volume(value){if(!this._opened||this._closed){this._initialVolume=value;return;}const generation=this._generation;this._command('set_volume',value).catch(error=>this._reportError(error,'native_decode_failed',generation));}
  get muted(){return this._state.muted;}set muted(value){if(!this._opened||this._closed){this._initialMuted=Boolean(value);return;}const generation=this._generation;this._command('set_muted',Boolean(value)).catch(error=>this._reportError(error,'native_decode_failed',generation));}

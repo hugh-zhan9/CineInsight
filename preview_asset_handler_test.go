@@ -752,6 +752,103 @@ func TestIndexPageMarksOnlyMacInsetTitlebar(t *testing.T) {
 	}
 }
 
+func TestClampMediaRangeRequest(t *testing.T) {
+	for _, tc := range []struct {
+		name, method, rangeHeader, want string
+		maxChunk                        int64
+	}{
+		{"open-ended", http.MethodGet, " bytes= 5 - ", "bytes=5-8", 4},
+		{"oversized", http.MethodGet, "bytes=5-9", "bytes=5-8", 4},
+		{"exact limit", http.MethodGet, "bytes=5-8", "bytes=5-8", 4},
+		{"short", http.MethodGet, "bytes=0-1", "bytes=0-1", 4},
+		{"suffix", http.MethodGet, "bytes=-16", "bytes=-16", 4},
+		{"multiple", http.MethodGet, "bytes=0-,6-7", "bytes=0-,6-7", 4},
+		{"invalid unit", http.MethodGet, "items=0-", "items=0-", 4},
+		{"malformed", http.MethodGet, "bytes=0-1-2", "bytes=0-1-2", 4},
+		{"invalid start", http.MethodGet, "bytes=x-", "bytes=x-", 4},
+		{"invalid end", http.MethodGet, "bytes=0-x", "bytes=0-x", 4},
+		{"reversed", http.MethodGet, "bytes=5-4", "bytes=5-4", 4},
+		{"no range", http.MethodGet, "", "", 4},
+		{"head", http.MethodHead, "bytes=0-", "bytes=0-", 4},
+		{"disabled", http.MethodGet, "bytes=0-", "bytes=0-", 0},
+		{"length overflow", http.MethodGet, "bytes=0-9223372036854775807", "bytes=0-3", 4},
+		{"end overflow", http.MethodGet, "bytes=9223372036854775807-", "bytes=9223372036854775807-", 4},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(tc.method, "/", nil)
+			if tc.rangeHeader != "" {
+				req.Header.Set("Range", tc.rangeHeader)
+			}
+			clamped := clampMediaRangeRequest(req, tc.maxChunk)
+			if got := clamped.Header.Get("Range"); got != tc.want {
+				t.Errorf("Range = %q, want %q", got, tc.want)
+			}
+			if got := req.Header.Get("Range"); got != tc.rangeHeader {
+				t.Errorf("original Range = %q, want %q", got, tc.rangeHeader)
+			}
+			if (clamped != req) != (tc.want != tc.rangeHeader) {
+				t.Error("request should be cloned only when the range changes")
+			}
+		})
+	}
+}
+
+func TestServePreviewMediaRange(t *testing.T) {
+	setupAppTestDB(t)
+	root := t.TempDir()
+	path := filepath.Join(root, "clip.mp4")
+	data := bytes.Repeat([]byte("preview"), 1<<20)
+	if err := os.WriteFile(path, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	video := models.Video{Name: "clip.mp4", Path: path, Directory: root, Size: int64(len(data))}
+	if err := database.DB.Create(&video).Error; err != nil {
+		t.Fatal(err)
+	}
+	app := NewApp()
+	url := fmt.Sprintf("/preview/media/%d", video.ID)
+	total := strconv.Itoa(len(data))
+	const chunk = 4 << 20
+	for _, tc := range []struct {
+		name, method, rangeHeader string
+		status                    int
+		contentRange              string
+		body                      []byte
+	}{
+		{"open-ended", http.MethodGet, "bytes=0-", http.StatusPartialContent, "bytes 0-4194303/" + total, data[:chunk]},
+		{"oversized", http.MethodGet, "bytes=0-6000000", http.StatusPartialContent, "bytes 0-4194303/" + total, data[:chunk]},
+		{"short", http.MethodGet, "bytes=0-1", http.StatusPartialContent, "bytes 0-1/" + total, data[:2]},
+		{"suffix", http.MethodGet, "bytes=-16", http.StatusPartialContent, fmt.Sprintf("bytes %d-%d/%s", len(data)-16, len(data)-1, total), data[len(data)-16:]},
+		{"full GET", http.MethodGet, "", http.StatusOK, "", data},
+		{"HEAD", http.MethodHead, "", http.StatusOK, "", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(tc.method, url, nil)
+			if tc.rangeHeader != "" {
+				req.Header.Set("Range", tc.rangeHeader)
+			}
+			rec := httptest.NewRecorder()
+			app.servePreviewMedia(rec, req)
+			if rec.Code != tc.status {
+				t.Fatalf("status = %d, want %d", rec.Code, tc.status)
+			}
+			if got := rec.Header().Get("Content-Range"); got != tc.contentRange {
+				t.Errorf("Content-Range = %q, want %q", got, tc.contentRange)
+			}
+			length := strconv.Itoa(len(tc.body))
+			if tc.method == http.MethodHead {
+				length = total
+			}
+			if got := rec.Header().Get("Content-Length"); got != length {
+				t.Errorf("Content-Length = %q, want %q", got, length)
+			}
+			if !bytes.Equal(rec.Body.Bytes(), tc.body) {
+				t.Errorf("body mismatch: got %d bytes, want %d", rec.Body.Len(), len(tc.body))
+			}
+		})
+	}
+}
+
 func TestVerifiedPreviewRejectsChangedSourceRangeRequest(t *testing.T) {
 	setupAppTestDB(t)
 	root := t.TempDir()

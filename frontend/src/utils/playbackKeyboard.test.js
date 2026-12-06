@@ -13,11 +13,21 @@ describe('playback keyboard', () => {
     press(' '); expect(video.play).toHaveBeenCalledOnce();
     video.paused = false; press(' '); expect(video.pause).toHaveBeenCalledOnce();
   });
-  it('leaves library button/volume keys alone and retains player shortcuts on the timeline', () => {
-    const video = { currentTime: 10, duration: 30 };
-    for (const [tag,key] of [['media-play-button', ' '], ['media-volume-range','ArrowRight']]) {
+  it('handles Space on the play button and leaves Enter and volume keys alone', () => {
+    const video = { currentTime: 10, duration: 30, paused: true, play: vi.fn(), pause: vi.fn() };
+    const space = { key: ' ', target: document.createElement('media-play-button'), preventDefault: vi.fn(), stopPropagation: vi.fn() };
+    handlePlaybackKey(space, video);
+    expect(video.play).toHaveBeenCalledOnce();
+    video.paused = false;
+    handlePlaybackKey(space, video);
+    expect(video.pause).toHaveBeenCalledOnce();
+    expect(space.preventDefault).toHaveBeenCalledTimes(2);
+    expect(space.stopPropagation).toHaveBeenCalledTimes(2);
+    for (const [tag, key] of [['media-play-button', 'Enter'], ['media-volume-range', 'ArrowRight']]) {
       const event = { key, target: document.createElement(tag), preventDefault: vi.fn(), stopPropagation: vi.fn() };
-      handlePlaybackKey(event, video); expect(event.preventDefault).not.toHaveBeenCalled();
+      handlePlaybackKey(event, video);
+      expect(event.preventDefault).not.toHaveBeenCalled();
+      expect(event.stopPropagation).not.toHaveBeenCalled();
     }
     handlePlaybackKey({ key: 'ArrowRight', target: document.createElement('media-time-range'), preventDefault: vi.fn(), stopPropagation: vi.fn() }, video);
     expect(video.currentTime).toBe(15);

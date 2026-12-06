@@ -261,7 +261,7 @@ export default {
       handler(range) {
         this.bookmarkRangeActive = range?.endMS != null;
         this.previewRangeEnded = false;
-        this.appliedSeekKey = '';
+        this.appliedSeekKey = 'jump';
         if (range && this.viewSession) this.viewSession.origin = 'jump';
         this.$nextTick(() => this.configureVideoElement());
       }
@@ -284,7 +284,7 @@ export default {
     startTimeMs(value) {
       // 播放中又指定了一次起播时刻（字幕命中等）：这一场从此按 jump 上报，只允许往前写断点（D-PC42）。
       if (value !== null && value !== undefined && this.viewSession) this.viewSession.origin = 'jump';
-      this.appliedSeekKey = ''; this.$nextTick(() => this.configureVideoElement());
+      this.appliedSeekKey = 'jump'; this.$nextTick(() => this.configureVideoElement());
     },
     videoId() { this.resetForVideo(); }
   },
@@ -521,6 +521,11 @@ installPlaybackBarrier(this.$refs.videoElement,this._activeHandle);
       if (Number.isFinite(video.duration) && video.duration > 0) seekSeconds = Math.min(seekSeconds, Math.max(video.duration - 0.001, 0));
       const seekKey = `${this.activeSession?.video_id || ''}:${seekSeconds}:${bookmark?.requestID || ''}`;
       if (seekKey === this.appliedSeekKey) return;
+      // Only a fresh media element opened at this position. Explicit jumps mark the key as 'jump'.
+      if (video.nativePlayback && !this.appliedSeekKey && Math.round(seekSeconds * 1000) === Number(this.nativePlaybackSource?.start_ms || 0)) {
+        this.appliedSeekKey = seekKey;
+        return;
+      }
       video.currentTime = seekSeconds; this.appliedSeekKey = seekKey;
     },
     // autoplay：每个会话在读到元数据、定好位置之后自动开始一次；被拦下或被换源打断时停在可手动播放的状态。

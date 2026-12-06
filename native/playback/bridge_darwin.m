@@ -158,9 +158,9 @@ int cine_native_create(const char *library,CineNativePlayer **out,char *error,in
  if (loadLibrary(library,error,size)<0) return -1;
  CineNativePlayer *player=calloc(1,sizeof(*player)); player->core=p_mpv_create();
  if(!player->core){free(player);snprintf(error,size,"mpv_create failed");return -1;}
- const char *options[][2]={{"vo","libmpv"},{"config","no"},{"load-scripts","no"},{"input-default-bindings","no"},{"osc","no"},{"ytdl","no"},{"sub-auto","no"},{"sid","no"},{"audio-file-auto","no"},{"idle","yes"},{"keep-open","yes"},{"pause","yes"},{"mute","yes"},{"hwdec","auto-safe"},{"hr-seek-framedrop","no"},{"demuxer","lavf"},{"vd-lavc-threads","2"},{"ad-lavc-threads","2"},{"access-references","no"},
-  {"cache","yes"},{"cache-secs","30"},{"demuxer-max-bytes","134217728"},{"demuxer-max-back-bytes","33554432"},
-  {"demuxer-readahead-secs","30"},{"cache-pause","yes"},{"cache-pause-wait","1"},{"cache-pause-initial","no"}};
+ const char *options[][2]={{"vo","libmpv"},{"config","no"},{"load-scripts","no"},{"input-default-bindings","no"},{"osc","no"},{"ytdl","no"},{"sub-auto","no"},{"sid","no"},{"audio-file-auto","no"},{"idle","yes"},{"keep-open","yes"},{"pause","yes"},{"mute","yes"},{"hwdec","auto-safe"},{"hr-seek-framedrop","yes"},{"demuxer","lavf"},{"vd-lavc-threads","2"},{"ad-lavc-threads","2"},{"access-references","no"},
+  {"cache","yes"},{"cache-secs","120"},{"demuxer-max-bytes","268435456"},{"demuxer-max-back-bytes","67108864"},
+  {"demuxer-readahead-secs","120"},{"cache-pause","yes"},{"cache-pause-wait","1"},{"cache-pause-initial","no"}};
  for (int i=0;i<sizeof(options)/sizeof(options[0]);i++) { int code=p_mpv_set_option_string(player->core,options[i][0],options[i][1]); if(code<0){snprintf(error,size,"Native option %s: %s",options[i][0],p_mpv_error_string(code));cine_native_destroy(player);return code;} }
  char *keys[]={"protocol_whitelist","format_whitelist"};
  mpv_node values[2]={{.format=MPV_FORMAT_STRING,.u.string="file"},{.format=MPV_FORMAT_STRING,.u.string="avi,rm,matroska,webm,mov,mpeg,mpegts,asf,flv,ogg,nut"}};
@@ -192,6 +192,7 @@ int cine_native_create(const char *library,CineNativePlayer **out,char *error,in
  player->clock=dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER,0,0,player->clockQueue);
  dispatch_source_set_timer(player->clock,dispatch_time(DISPATCH_TIME_NOW,0),NSEC_PER_SEC/30,NSEC_PER_MSEC*2);
  dispatch_source_set_event_handler(player->clock,^{ @autoreleasepool {
+  if (!player->cues.count) return;
   double position=0;int seeking=0;p_mpv_get_property(player->core,"seeking",MPV_FORMAT_FLAG,&seeking);if(seeking||p_mpv_get_property(player->core,"time-pos",MPV_FORMAT_DOUBLE,&position)<0){[player->caption queueText:@""];return;}
   int64_t time=(int64_t)llround(position*1000)-player->offset;
   NSArray *cues=player->cues;NSUInteger low=0,high=cues.count;

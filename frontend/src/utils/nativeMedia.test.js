@@ -33,6 +33,38 @@ it('dispatches buffer updates and resumes playback only after leaving buffering 
  apply(snapshot({seq:5,state:'playing',paused:false,buffering:true}));
  apply(snapshot({seq:6}));expect(element.buffered.length).toBe(0);expect(playing).toHaveBeenCalledOnce();
 });
+it('reports metadata readiness while buffering or seeking and canplay when a seek finishes',async()=>{
+ const element=await media(),apply=listeners.get('native-playback-state');
+ const events=[];
+ for(const name of ['seeking','waiting','seeked','canplay'])element.addEventListener(name,()=>events.push(name));
+ expect(element.readyState).toBe(4);
+ apply(snapshot({seq:2,buffering:true}));expect(element.readyState).toBe(1);
+ apply(snapshot({seq:3}));expect(element.readyState).toBe(4);
+ events.length=0;
+ apply(snapshot({seq:4,state:'seeking'}));expect(element.readyState).toBe(1);
+ apply(snapshot({seq:5}));expect(element.readyState).toBe(4);
+ expect(events).toEqual(['seeking','waiting','seeked','canplay']);
+});
+it('notifies controls when duration or seekability becomes available after metadata',async()=>{
+ state=snapshot({duration_ms:0,seekable:false});
+ const element=await media(),apply=listeners.get('native-playback-state');
+ const duration=vi.fn(),seekable=vi.fn();
+ element.addEventListener('durationchange',duration);element.addEventListener('seekablechange',seekable);
+ apply(snapshot({seq:2,seekable:false}));
+ expect(element.duration).toBe(10);expect(duration).toHaveBeenCalledOnce();expect(seekable).toHaveBeenCalledOnce();
+ apply(snapshot({seq:3}));
+ expect(element.seekable.end(0)).toBe(10);expect(duration).toHaveBeenCalledOnce();expect(seekable).toHaveBeenCalledTimes(2);
+});
+it('sends the first seek immediately and keeps only the latest pending target',async()=>{
+ const element=await media();let finish;
+ api.CommandNativePlayback.mockImplementationOnce(()=>new Promise(resolve=>{finish=resolve;}));
+ element.currentTime=2;await flushPromises();
+ expect(api.CommandNativePlayback).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({kind:'seek',value:2000}));
+ element.currentTime=3;element.currentTime=4;
+ await flushPromises();expect(api.CommandNativePlayback).toHaveBeenCalledOnce();
+ finish({accepted_seq:1});await flushPromises();
+ expect(api.CommandNativePlayback.mock.calls.map(([request])=>request.value)).toEqual([2000,4000]);
+});
 it('discards stale and foreign events while reflecting actual playback facts',async()=>{
  const element=await media();const apply=listeners.get('native-playback-state');const ended=vi.fn();element.addEventListener('ended',ended);
  apply(snapshot({session_id:'other',seq:99,position_ms:9000}));apply(snapshot({seq:1,position_ms:8000}));expect(element.currentTime).toBe(0);
@@ -67,6 +99,20 @@ it('does not write host progress or view facts after source invalidation',async(
  const wrapper=mount(InlineVideoPlayer,{attachTo:document.body,props:{videoId:1,session:{video_id:1,mode:'native',source_version:'source',native_source:{video_id:1,source_version:'source'}},durationSeconds:10}});await flushPromises();
  const apply=listeners.get('native-playback-state');apply(snapshot({seq:2,state:'playing',paused:false,position_ms:1000}));await flushPromises();const before=wrapper.emitted('watch-progress')?.length||0;
  apply(snapshot({seq:3,state:'closed',paused:true,position_ms:9900,error_code:'source_changed',error_message:'原片已变化'}));await flushPromises();expect(wrapper.emitted('watch-progress')?.length||0).toBe(before);expect(api.RecordViewEvent).not.toHaveBeenCalled();wrapper.unmount();
+});
+
+it('opens at the native resume position without seeking again but honors explicit jumps',async()=>{
+ state=snapshot({position_ms:5000});
+ const wrapper=mount(InlineVideoPlayer,{attachTo:document.body,props:{videoId:1,session:{video_id:1,mode:'native',source_version:'source',native_source:{video_id:1,source_version:'source'}},durationSeconds:10,resumePositionSeconds:5}});
+ try {
+  await flushPromises();
+  expect(api.OpenNativePlayback).toHaveBeenCalledWith(expect.objectContaining({start_ms:5000}));
+  const seeks=()=>api.CommandNativePlayback.mock.calls.filter(([request])=>request.kind==='seek').map(([request])=>request.value);
+  expect(seeks()).toEqual([]);
+  await wrapper.setProps({startTimeMs:6000});await flushPromises();
+  await wrapper.setProps({bookmarkRange:{startMS:7000,endMS:8000,sourceToken:'source'}});await flushPromises();
+  expect(seeks()).toEqual([6000,7000]);
+ } finally {wrapper.unmount();}
 });
 
 it('does not retire a replacement session when an old Close reply arrives',async()=>{

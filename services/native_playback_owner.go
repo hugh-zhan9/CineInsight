@@ -104,6 +104,8 @@ type nativeSession struct {
 	closing          bool
 	lastEmit         time.Time
 	perfStart        time.Time
+
+	lastDecodedFrames int64
 }
 
 var (

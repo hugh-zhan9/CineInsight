@@ -147,7 +147,8 @@ if(this.$refs.video?.nativePlayback)this.$refs.video.close('navigate').catch(()=
       const requested = Number(this.identity.start_seconds || 0);
       if (this.isClip && (!this.clipRange || !Number.isFinite(video.duration) || this.clipRange.endMS / 1000 > video.duration)) { this.desync('预览区间无效或超出当前片长，请重新核对。'); this.report('error'); return; }
       const start = this.isClip ? this.clipRange.startMS / 1000 : (isWatchCompleted(requested, video.duration) ? 0 : requested);
-      video.currentTime = this.isClip ? start : (Number.isFinite(video.duration) ? Math.min(start, Math.max(0, video.duration - 0.01)) : start);
+      const target = this.isClip ? start : (Number.isFinite(video.duration) ? Math.min(start, Math.max(0, video.duration - 0.01)) : start);
+      if (!(video.nativePlayback && !this.isClip && Math.abs(target - requested) < 0.001)) video.currentTime = target;
       this.initialized = true; this.report('loaded');
       if (!this.session.desired_paused) this.play();
     },

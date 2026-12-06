@@ -3,8 +3,6 @@ export function isPlaybackKeyboardControl(event) { return Boolean(event.target?.
 // Handle shortcuts in the focused player only; subtitle form controls keep their keys.
 export function handlePlaybackKey(event, video, range = null) {
   if (!video || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || isPlaybackKeyboardControl(event)) return;
-  // The library play button owns Space; its focused arrow keys still control the video.
-  if (event.key === ' ' && event.target?.closest?.('media-play-button')) return;
   if (!['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', ' '].includes(event.key)) return;
   event.preventDefault();
   event.stopPropagation();

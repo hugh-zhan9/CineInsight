@@ -172,5 +172,5 @@ func (a *App) serveQueueMedia(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodGet {
 		content = services.NewBufferedReadSeeker(reader)
 	}
-	http.ServeContent(w, r, "queue-media", mtime, content)
+	http.ServeContent(w, clampMediaRangeRequest(r, maxInlineMediaRangeChunk), "queue-media", mtime, content)
 }

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"math"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -641,6 +642,39 @@ func (h *previewAssetHandler) serveImageView(w http.ResponseWriter, r *http.Requ
 	}
 }
 
+const maxInlineMediaRangeChunk int64 = 4 << 20
+
+func clampMediaRangeRequest(r *http.Request, maxChunk int64) *http.Request {
+	if r.Method != http.MethodGet || maxChunk <= 0 {
+		return r
+	}
+	rangeHeader := strings.TrimSpace(r.Header.Get("Range"))
+	if !strings.HasPrefix(rangeHeader, "bytes=") || strings.Contains(rangeHeader, ",") {
+		return r
+	}
+	parts := strings.Split(strings.TrimPrefix(rangeHeader, "bytes="), "-")
+	if len(parts) != 2 || parts[0] == "" {
+		return r
+	}
+	start, err := strconv.ParseInt(strings.TrimSpace(parts[0]), 10, 64)
+	if err != nil || start < 0 {
+		return r
+	}
+	if endStr := strings.TrimSpace(parts[1]); endStr != "" {
+		end, err := strconv.ParseInt(endStr, 10, 64)
+		if err != nil || end < start || end-start < maxChunk {
+			return r
+		}
+	}
+	if start > math.MaxInt64-(maxChunk-1) {
+		return r
+	}
+	clampedEnd := start + (maxChunk - 1)
+	clone := r.Clone(r.Context())
+	clone.Header.Set("Range", fmt.Sprintf("bytes=%d-%d", start, clampedEnd))
+	return clone
+}
+
 func (a *App) servePreviewMedia(w http.ResponseWriter, r *http.Request) {
 	videoID, err := previewVideoIDFromPath(r.URL.Path)
 	if err != nil {
@@ -674,7 +708,7 @@ func (a *App) servePreviewMedia(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodGet {
 		content = services.NewBufferedReadSeeker(file)
 	}
-	http.ServeContent(w, r, media.DisplayName, media.ModTime, content)
+	http.ServeContent(w, clampMediaRangeRequest(r, maxInlineMediaRangeChunk), media.DisplayName, media.ModTime, content)
 }
 
 func previewVideoIDFromPath(path string) (uint, error) {

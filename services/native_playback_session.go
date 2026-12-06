@@ -42,7 +42,7 @@ func (s *NativePlaybackService) runSession(ctx context.Context, n *nativeSession
 		case <-ticker.C:
 		}
 		n.mu.Lock()
-		capturedCommand, capturedViewport := n.commandSeq, n.viewport.Revision
+		capturedCommand := n.commandSeq
 		raw, err := n.player.Snapshot()
 		var observed time.Time
 		if !n.perfStart.IsZero() && (!sampledDecoded && raw.DecodedFrames > 0 || !sampledVisible && raw.Frames > 0) {
@@ -89,7 +89,7 @@ func (s *NativePlaybackService) runSession(ctx context.Context, n *nativeSession
 			n.mu.Unlock()
 			return
 		}
-		if capturedCommand != n.commandSeq || capturedViewport != n.viewport.Revision {
+		if capturedCommand != n.commandSeq {
 			n.mu.Unlock()
 			continue
 		}
@@ -109,7 +109,26 @@ func (s *NativePlaybackService) runSession(ctx context.Context, n *nativeSession
 			return
 		}
 
-		n.state.PositionMS = int64(math.Round(math.Max(0, raw.Position) * 1000))
+		n.lastDecodedFrames = raw.DecodedFrames
+		posMS := int64(math.Round(math.Max(0, raw.Position) * 1000))
+		if n.seekTarget != nil {
+			delta := math.Abs(raw.Position - *n.seekTarget)
+			elapsed := time.Since(n.seekAt)
+			if !raw.Seeking && ((raw.DecodedFrames > n.seekFrames && delta < .5) || (elapsed >= 250*time.Millisecond && delta < 1.0)) {
+				n.seekTarget = nil
+				n.lastLanding = raw.Position
+				n.advanced = false
+			} else if elapsed > 10*time.Second {
+				n.mu.Unlock()
+				s.failNative(n, "native_seek_failed", "无法定位到所选位置，文件索引可能已损坏")
+				return
+			}
+		}
+		if n.seekTarget != nil {
+			n.state.PositionMS = int64(math.Round(math.Max(0, *n.seekTarget) * 1000))
+		} else {
+			n.state.PositionMS = posMS
+		}
 		n.state.DurationMS = int64(math.Round(math.Max(0, raw.Duration) * 1000))
 		n.state.BufferedStartMS, n.state.BufferedEndMS = 0, 0
 		if finiteNative(raw.BufferedEnd) && raw.BufferedEnd > 0 {
@@ -117,6 +136,9 @@ func (s *NativePlaybackService) runSession(ctx context.Context, n *nativeSession
 			if finiteNative(raw.BufferedDuration) && raw.BufferedDuration > 0 {
 				n.state.BufferedStartMS = min(n.state.PositionMS, max(0, n.state.BufferedEndMS-int64(math.Round(raw.BufferedDuration*1000))))
 			}
+		}
+		if n.state.BufferedEndMS > 0 && n.state.BufferedEndMS < n.state.PositionMS && n.seekTarget == nil {
+			n.state.BufferedEndMS = n.state.PositionMS
 		}
 		n.state.Buffering = raw.Buffering
 		n.state.BufferingPercent = min(100, max(0, raw.BufferingPercent))
@@ -127,17 +149,6 @@ func (s *NativePlaybackService) runSession(ctx context.Context, n *nativeSession
 		n.state.Rate = raw.Rate
 		n.state.Paused = raw.Paused
 		n.state.Seekable = n.initialized && raw.Duration > 0
-		if n.seekTarget != nil {
-			if !raw.Seeking && raw.DecodedFrames > n.seekFrames && math.Abs(raw.Position-*n.seekTarget) < .5 {
-				n.seekTarget = nil
-				n.lastLanding = raw.Position
-				n.advanced = false
-			} else if time.Since(n.seekAt) > 10*time.Second {
-				n.mu.Unlock()
-				s.failNative(n, "native_seek_failed", "无法定位到所选位置，文件索引可能已损坏")
-				return
-			}
-		}
 		if !raw.Paused && !raw.Seeking && n.seekTarget == nil && raw.Position > n.lastLanding+.02 {
 			n.advanced = true
 		}
@@ -172,7 +183,7 @@ func (s *NativePlaybackService) runSession(ctx context.Context, n *nativeSession
 		compare.BufferedEndMS = previous.BufferedEndMS
 		compare.Seq = previous.Seq
 		bufferedDelta := n.state.BufferedEndMS - lastBufferedEndMS
-		emit := compare != previous || bufferedDelta > 500 || bufferedDelta < -500 || time.Since(n.lastEmit) >= 250*time.Millisecond
+		emit := compare != previous || bufferedDelta > 500 || bufferedDelta < -500 || time.Since(n.lastEmit) >= 150*time.Millisecond
 		if emit {
 			n.state.Seq++
 			n.lastEmit = time.Now()
@@ -232,7 +243,6 @@ func (s *NativePlaybackService) activate(ctx context.Context, target *nativeSess
 	s.mu.Unlock()
 	for _, other := range others {
 		other.mu.Lock()
-		terminal := other.closing || other.state.State == "error"
 		if !other.closing && other.state.State != "error" {
 			other.desiredPaused = true
 			if err := other.player.Command("pause", 0); err != nil {
@@ -244,29 +254,52 @@ func (s *NativePlaybackService) activate(ctx context.Context, target *nativeSess
 				other.mu.Unlock()
 				return errors.New("native_pause_pending: 之前的播放尚未暂停")
 			}
+			other.state.Paused = true
+			if other.state.State == "playing" {
+				other.state.State = "paused"
+			}
+			other.state.Seq++
+			other.lastEmit = time.Now()
+			otherFact := other.state
+			other.mu.Unlock()
+			s.emit(otherFact)
+			continue
 		}
 		other.mu.Unlock()
-		if terminal {
-			if err := waitNative(ctx, other.done); err != nil {
-				return err
-			}
+		if err := waitNative(ctx, other.done); err != nil {
+			return err
 		}
 	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 	target.mu.Lock()
-	defer target.mu.Unlock()
 	if target.closing || target.state.State == "error" {
+		target.mu.Unlock()
 		return ErrNativeSessionClosed
 	}
 	if !target.viewport.Visible || target.viewport.Width <= 0 || target.viewport.Height <= 0 {
+		target.mu.Unlock()
 		return errors.New("native_invalid_state: 播放区域当前不可见")
 	}
 	if target.desiredPaused || target.seekTarget != nil || !target.initialized {
+		target.mu.Unlock()
 		return nil
 	}
-	return target.player.Command("play", 0)
+	if err := target.player.Command("play", 0); err != nil {
+		target.mu.Unlock()
+		return err
+	}
+	target.state.Paused = false
+	if target.initialized && target.seekTarget == nil && target.state.State != "ended" {
+		target.state.State = "playing"
+	}
+	target.state.Seq++
+	target.lastEmit = time.Now()
+	playFact := target.state
+	target.mu.Unlock()
+	s.emit(playFact)
+	return nil
 }
 func (s *NativePlaybackService) Command(ctx context.Context, r NativePlaybackCommand) (NativePlaybackCommandResult, error) {
 	if r.Seq == 0 || r.Seq > 9007199254740991 {
@@ -332,42 +365,63 @@ func (s *NativePlaybackService) Command(ctx context.Context, r NativePlaybackCom
 	case "pause":
 		n.desiredPaused = true
 		err = n.player.Command("pause", 0)
+		if err == nil {
+			n.state.Paused = true
+			if n.state.State == "playing" {
+				n.state.State = "paused"
+			}
+		}
 	case "seek":
 		if !n.state.Seekable || value > float64(n.state.DurationMS) {
 			n.mu.Unlock()
 			return NativePlaybackCommandResult{}, errors.New("native_invalid_state: 当前不能定位到所选时间")
 		}
-		raw, e := n.player.Snapshot()
-		if e != nil {
-			err = e
-			break
+		seekFrames := n.lastDecodedFrames
+		if seekFrames == 0 {
+			raw, e := n.player.Snapshot()
+			if e != nil {
+				err = e
+				break
+			}
+			seekFrames = raw.DecodedFrames
 		}
 		target := value / 1000
 		err = n.player.Command("seek", target)
 		if err == nil {
 			n.seekTarget = &target
-			n.seekFrames = raw.DecodedFrames
+			n.seekFrames = seekFrames
 			n.seekAt = time.Now()
 			n.advanced = false
+			n.state.PositionMS = int64(math.Round(value))
+			n.state.State = "seeking"
 		}
 	case "set_volume":
 		err = n.player.Command("volume", value)
+		if err == nil {
+			n.state.Volume = value
+		}
 	case "set_muted":
 		err = n.player.Command("muted", value)
+		if err == nil {
+			n.state.Muted = value != 0
+		}
 	case "set_rate":
 		err = n.player.Command("rate", value)
+		if err == nil {
+			n.state.Rate = value
+		}
 	}
 	var fact *NativePlaybackState
-	if err == nil && kind == "seek" {
-		n.state.State = "seeking"
-		n.state.Seq++
-		copy := n.state
-		fact = &copy
-	}
 	if err == nil {
 		n.commandSeq = r.Seq
 		n.commandDigest = digest
 		n.commandError = nil
+		if kind != "play" {
+			n.state.Seq++
+			n.lastEmit = time.Now()
+			copy := n.state
+			fact = &copy
+		}
 	}
 	n.mu.Unlock()
 	if err != nil {

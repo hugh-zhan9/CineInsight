@@ -20,6 +20,7 @@ type fakeNativePlayer struct {
 	closed      atomic.Int32
 	documents   int
 	commandHook func(string) error
+	holdFrame   bool
 }
 
 func (p *fakeNativePlayer) LoadFile(*os.File) error { return nil }
@@ -34,8 +35,10 @@ func (p *fakeNativePlayer) Viewport(float64, float64, float64, float64, bool) er
 func (p *fakeNativePlayer) Snapshot() (playback.Snapshot, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.state.Frames++
-	p.state.DecodedFrames++
+	if !p.holdFrame {
+		p.state.Frames++
+		p.state.DecodedFrames++
+	}
 	if !p.state.Paused && !p.state.Ended {
 		p.state.Position += .1
 	}
@@ -55,9 +58,11 @@ func (p *fakeNativePlayer) Command(kind string, value float64) error {
 	case "pause":
 		p.state.Paused = true
 	case "seek":
-		p.state.Position = value
-		p.state.Frames++
-		p.state.DecodedFrames++
+		if !p.holdFrame {
+			p.state.Position = value
+			p.state.Frames++
+			p.state.DecodedFrames++
+		}
 		p.state.Ended = false
 	case "volume":
 		p.state.Volume = value
@@ -139,6 +144,125 @@ func waitNativeTest(t *testing.T, test func() bool) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	t.Fatal("native state did not settle")
+}
+
+func TestNativePlayPausePublishesImmediately(t *testing.T) {
+	// Install a ready session without a worker so only the commands can publish.
+	owner := NativeOwner{OwnerID: "owner", OwnerToken: "token"}
+	n := &nativeSession{
+		id: "session", player: &fakeNativePlayer{state: playback.Snapshot{Paused: true}},
+		initialized: true, desiredPaused: true,
+		viewport: NativePlaybackViewport{Visible: true, Width: 100, Height: 100},
+		state:    NativePlaybackState{SessionID: "session", State: "paused", Paused: true},
+	}
+	s := &NativePlaybackService{
+		ready: true, epoch: func() uint64 { return 1 },
+		owners: map[string]*nativeOwner{owner.OwnerID: {NativeOwner: owner, epoch: 1, current: n}},
+	}
+	var events []NativePlaybackState
+	s.SetEmitter(func(state NativePlaybackState) { events = append(events, state) })
+	ref := NativePlaybackRef{OwnerID: owner.OwnerID, OwnerToken: owner.OwnerToken, SessionID: n.id}
+	for i, kind := range []string{"play", "pause"} {
+		seq := uint64(i + 1)
+		if _, err := s.Command(context.Background(), NativePlaybackCommand{OwnerID: ref.OwnerID, OwnerToken: ref.OwnerToken, SessionID: ref.SessionID, Seq: seq, Kind: kind}); err != nil {
+			t.Fatal(err)
+		}
+		snapshot, err := s.Snapshot(ref)
+		wantState := []string{"playing", "paused"}[i]
+		if err != nil || snapshot.Paused != (kind == "pause") || snapshot.State != wantState || snapshot.Seq != seq {
+			t.Fatalf("%s snapshot: %+v, err: %v", kind, snapshot, err)
+		}
+		if len(events) != i+1 || events[i] != snapshot {
+			t.Fatalf("%s did not immediately emit the snapshot: %+v", kind, events)
+		}
+	}
+}
+
+func TestNativePausedSeekHoldsTargetAndLandsWithoutNewFrame(t *testing.T) {
+	s, _, _ := nativeManagerFixture(t)
+	player := &fakeNativePlayer{holdFrame: true, state: playback.Snapshot{Width: 640, Height: 360, Duration: 60, DecodedFrames: 1, Paused: true}}
+	s.factory = func(string) (nativePlayer, error) { return player, nil }
+	seeking := make(chan NativePlaybackState, 32)
+	s.SetEmitter(func(state NativePlaybackState) {
+		if state.State == "seeking" {
+			seeking <- state
+		}
+	})
+	owner, opened := nativeOpenFixture(t, s, "paused-seek")
+	ref := NativePlaybackRef{OwnerID: owner.OwnerID, OwnerToken: owner.OwnerToken, SessionID: opened.SessionID}
+	waitNativeTest(t, func() bool {
+		state, err := s.Snapshot(ref)
+		return err == nil && state.Seekable
+	})
+	started := time.Now()
+	if _, err := s.Command(context.Background(), NativePlaybackCommand{OwnerID: ref.OwnerID, OwnerToken: ref.OwnerToken, SessionID: ref.SessionID, Seq: 1, Kind: "seek", Value: float64(10000)}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case state := <-seeking:
+		if state.PositionMS != 10000 {
+			t.Fatalf("seeking event did not publish target: %+v", state)
+		}
+	default:
+		t.Fatal("seek did not immediately emit")
+	}
+	player.mu.Lock()
+	player.state.Buffering = true
+	player.mu.Unlock()
+	waitNativeTest(t, func() bool {
+		state, err := s.Snapshot(ref)
+		if err != nil || !state.Buffering {
+			return false
+		}
+		if state.State != "seeking" || state.PositionMS != 10000 {
+			t.Fatalf("pre-seek snapshot replaced target: %+v", state)
+		}
+		return true
+	})
+	player.mu.Lock()
+	player.state.Position = 9.25 // Near the target, with no additional decoded frame.
+	player.mu.Unlock()
+	waitNativeTest(t, func() bool {
+		state, err := s.Snapshot(ref)
+		return err == nil && state.State == "paused" && state.Paused && state.PositionMS == 9250
+	})
+	if time.Since(started) < 250*time.Millisecond {
+		t.Fatal("seek landed before the no-new-frame grace period")
+	}
+}
+
+func TestNativeViewportRevisionPreservesInFlightSnapshot(t *testing.T) {
+	s, _, players := nativeManagerFixture(t)
+	verifying, release := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	s.verify = func(ctx context.Context, _ *nativeSource) error {
+		once.Do(func() { close(verifying) })
+		return waitNative(ctx, release)
+	}
+	events := make(chan NativePlaybackState, 32)
+	s.SetEmitter(func(state NativePlaybackState) { events <- state })
+	owner, opened := nativeOpenFixture(t, s, "viewport-snapshot")
+	player := <-players
+	select {
+	case <-verifying:
+	case <-time.After(3 * time.Second):
+		t.Fatal("worker did not capture its first snapshot")
+	}
+	if _, err := s.SetViewport(NativePlaybackViewport{OwnerID: owner.OwnerID, OwnerToken: owner.OwnerToken, SessionID: opened.SessionID, Revision: 2, Width: 101, Height: 100, Visible: true}); err != nil {
+		t.Fatal(err)
+	}
+	player.mu.Lock()
+	player.state.Position = 3 // Distinguish the next snapshot from the in-flight one.
+	player.mu.Unlock()
+	close(release)
+	select {
+	case state := <-events:
+		if state.State != "paused" || state.PositionMS != 0 {
+			t.Fatalf("viewport change discarded the in-flight snapshot: %+v", state)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("worker did not publish a snapshot")
+	}
 }
 
 func TestNativePlaybackBufferingStateAndEvents(t *testing.T) {

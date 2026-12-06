@@ -148,8 +148,8 @@ export default {
   width: 100%;
   min-width: 0;
   --media-range-padding: 8px 0;
-  --media-range-track-background: var(--panel-muted-bg);
-  --media-time-range-buffered-color: var(--text-muted);
+  --media-range-track-background: color-mix(in srgb, var(--media-badge-fg) 22%, transparent);
+  --media-time-range-buffered-color: color-mix(in srgb, var(--media-badge-fg) 50%, transparent);
   --media-range-bar-color: var(--accent-color);
 }
 .playback-controls__play { flex: none; }
