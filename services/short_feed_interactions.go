@@ -255,6 +255,7 @@ func (s *ShortFeedService) SetRating(ref ShortFeedMediaRef, rating *float64) (*S
 	default:
 		return nil, ErrShortFeedUnsupportedMedia
 	}
+	PublishMediaStateChange(string(ref.Kind), MediaStateActionRating, MediaStateSourceMobileFeed, []uint{ref.ID}, nil)
 	return s.reloadItem(ref)
 }
 
@@ -269,6 +270,7 @@ func (s *ShortFeedService) SetWatched(ref ShortFeedMediaRef, watched bool) (*Sho
 	if _, err := s.videoService.SetVideoWatched(ref.ID, watched); err != nil {
 		return nil, err
 	}
+	PublishMediaStateChange(MediaStateKindVideo, MediaStateActionWatched, MediaStateSourceMobileFeed, []uint{ref.ID}, nil)
 	return s.reloadItem(ref)
 }
 
@@ -308,6 +310,7 @@ func (s *ShortFeedService) SetItemTag(ref ShortFeedMediaRef, tagID uint, attache
 		}
 		return nil, err
 	}
+	PublishMediaStateChange(string(ref.Kind), MediaStateActionTag, MediaStateSourceMobileFeed, []uint{ref.ID}, nil)
 	return s.reloadItem(ref)
 }
 
@@ -417,6 +420,7 @@ func (s *ShortFeedService) RestoreDeleted(ref ShortFeedMediaRef) error {
 	}
 	s.forgetMobileDeleted(ref)
 	s.invalidateCandidates()
+	PublishMediaStateChange(string(ref.Kind), MediaStateActionRestore, MediaStateSourceMobileFeed, []uint{ref.ID}, nil)
 	return nil
 }
 

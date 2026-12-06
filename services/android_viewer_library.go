@@ -294,6 +294,9 @@ func (s *ShortFeedHTTPServer) androidDetailAction(w http.ResponseWriter, r *http
 		writeShortFeedError(w, 409, "detail_change_failed", "未保存，请重新核对资料后重试")
 		return
 	}
+	if action != "queue" {
+		PublishMediaStateChange(MediaStateKindVideo, action, MediaStateSourceAndroidViewer, []uint{id}, nil)
+	}
 	writeShortFeedJSON(w, 200, map[string]bool{"updated": true})
 }
 
@@ -365,6 +368,7 @@ func (s *ShortFeedHTTPServer) androidEditField(w http.ResponseWriter, r *http.Re
 		writeShortFeedError(w, 409, "metadata_conflict", "未更新：请重新读取资料后重试")
 		return
 	}
+	PublishMediaStateChange(MediaStateKindVideo, MediaStateActionMetadata, MediaStateSourceAndroidViewer, []uint{id}, nil)
 	writeShortFeedJSON(w, 200, map[string]bool{"updated": true})
 }
 
@@ -405,5 +409,6 @@ func (s *ShortFeedHTTPServer) androidTrash(w http.ResponseWriter, r *http.Reques
 		writeShortFeedError(w, 409, "trash_failed", "未删除，请在桌面回收站检查；不会改为永久删除")
 		return
 	}
+	PublishMediaStateChange(MediaStateKindVideo, MediaStateActionDelete, MediaStateSourceAndroidViewer, nil, []uint{id})
 	writeShortFeedJSON(w, 200, map[string]bool{"removed": true})
 }

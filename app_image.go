@@ -309,6 +309,9 @@ func (a *App) GetImageDetail(imageID uint) (*services.ImageDetail, error) {
 func (a *App) SetImageFavorite(imageID uint, favorite bool) (*models.Image, error) {
 	image, err := a.imageLibraryService.SetImageFavorite(imageID, favorite)
 	log.Printf("API SetImageFavorite image_id=%d favorite=%v err=%v", imageID, favorite, err)
+	if err == nil {
+		services.PublishMediaStateChange(services.MediaStateKindImage, services.MediaStateActionFavorite, services.MediaStateSourceDesktop, []uint{imageID}, nil)
+	}
 	return image, err
 }
 
@@ -316,6 +319,9 @@ func (a *App) SetImageFavorite(imageID uint, favorite bool) (*models.Image, erro
 func (a *App) SetImageRating(imageID uint, rating *float64) (*models.Image, error) {
 	image, err := a.imageLibraryService.SetImageRating(imageID, rating)
 	log.Printf("API SetImageRating image_id=%d rating=%v err=%v", imageID, rating, err)
+	if err == nil {
+		services.PublishMediaStateChange(services.MediaStateKindImage, services.MediaStateActionRating, services.MediaStateSourceDesktop, []uint{imageID}, nil)
+	}
 	return image, err
 }
 
@@ -323,6 +329,9 @@ func (a *App) SetImageRating(imageID uint, rating *float64) (*models.Image, erro
 func (a *App) AddTagToImage(imageID uint, tagID uint) error {
 	err := a.imageLibraryService.AddTagToImage(imageID, tagID)
 	log.Printf("API AddTagToImage imageID=%d tagID=%d err=%v", imageID, tagID, err)
+	if err == nil {
+		services.PublishMediaStateChange(services.MediaStateKindImage, services.MediaStateActionTag, services.MediaStateSourceDesktop, []uint{imageID}, nil)
+	}
 	return err
 }
 
@@ -330,6 +339,9 @@ func (a *App) AddTagToImage(imageID uint, tagID uint) error {
 func (a *App) RemoveTagFromImage(imageID uint, tagID uint) error {
 	err := a.imageLibraryService.RemoveTagFromImage(imageID, tagID)
 	log.Printf("API RemoveTagFromImage imageID=%d tagID=%d err=%v", imageID, tagID, err)
+	if err == nil {
+		services.PublishMediaStateChange(services.MediaStateKindImage, services.MediaStateActionTag, services.MediaStateSourceDesktop, []uint{imageID}, nil)
+	}
 	return err
 }
 

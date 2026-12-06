@@ -371,6 +371,7 @@ export default {
     this.load();
   },
   beforeUnmount() {
+    this._disposed = true;
     this.closePlayer();
     this._loadToken = (this._loadToken || 0) + 1;
   },
@@ -421,6 +422,19 @@ export default {
       if (this.bookmark) this.playBookmark(this.bookmark);
       else if (this.startAtMs !== null && this.startAtMs !== undefined) this.openPlayer({ startTimeMs: this.startAtMs });
       this.emitReady(token);
+    },
+    async refreshExternalState() {
+      const id = Number(this.videoId || 0);
+      if (!id || !this.details || this._disposed) return;
+      const seq = (this._externalRefreshSeq = (this._externalRefreshSeq || 0) + 1);
+      try {
+        const fresh = await GetVideoDetails(id);
+        if (fresh?.video && Number(this.videoId) === id && !this._disposed && seq === this._externalRefreshSeq) {
+          this.details = fresh;
+        }
+      } catch {
+        // A background refresh failure should leave the current viewer untouched.
+      }
     },
     // ready 每次挂载只发一次，等这一轮渲染完（宿主拿到的是已经有内容的页面）；被更新的读取取代时不发。
     emitReady(token) {

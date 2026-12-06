@@ -226,6 +226,9 @@ func (a *App) GetVideosByIDs(ids []uint) ([]models.Video, error) {
 func (a *App) AddTagToVideo(videoID uint, tagID uint) error {
 	err := a.videoService.AddTagToVideo(videoID, tagID)
 	log.Printf("API AddTagToVideo videoID=%d tagID=%d err=%v", videoID, tagID, err)
+	if err == nil {
+		services.PublishMediaStateChange(services.MediaStateKindVideo, services.MediaStateActionTag, services.MediaStateSourceDesktop, []uint{videoID}, nil)
+	}
 	return err
 }
 
@@ -239,6 +242,9 @@ func (a *App) BatchAddTagToVideos(videoIDs []uint, tagID uint) *services.BatchVi
 func (a *App) RemoveTagFromVideo(videoID uint, tagID uint) error {
 	err := a.videoService.RemoveTagFromVideo(videoID, tagID)
 	log.Printf("API RemoveTagFromVideo videoID=%d tagID=%d err=%v", videoID, tagID, err)
+	if err == nil {
+		services.PublishMediaStateChange(services.MediaStateKindVideo, services.MediaStateActionTag, services.MediaStateSourceDesktop, []uint{videoID}, nil)
+	}
 	return err
 }
 
@@ -246,6 +252,9 @@ func (a *App) RemoveTagFromVideo(videoID uint, tagID uint) error {
 func (a *App) SetVideoFavorite(videoID uint, favorite bool) (*models.Video, error) {
 	video, err := a.videoService.SetVideoFavorite(videoID, favorite)
 	log.Printf("API SetVideoFavorite video_id=%d favorite=%v err=%v", videoID, favorite, err)
+	if err == nil {
+		services.PublishMediaStateChange(services.MediaStateKindVideo, services.MediaStateActionFavorite, services.MediaStateSourceDesktop, []uint{videoID}, nil)
+	}
 	return video, err
 }
 
@@ -253,6 +262,9 @@ func (a *App) SetVideoFavorite(videoID uint, favorite bool) (*models.Video, erro
 func (a *App) SetVideoLiked(videoID uint, liked bool) (*models.Video, error) {
 	video, err := a.videoService.SetVideoLiked(videoID, liked)
 	log.Printf("API SetVideoLiked video_id=%d liked=%v err=%v", videoID, liked, err)
+	if err == nil {
+		services.PublishMediaStateChange(services.MediaStateKindVideo, services.MediaStateActionLike, services.MediaStateSourceDesktop, []uint{videoID}, nil)
+	}
 	return video, err
 }
 
@@ -260,6 +272,9 @@ func (a *App) SetVideoLiked(videoID uint, liked bool) (*models.Video, error) {
 func (a *App) SetVideoWatched(videoID uint, watched bool) (*models.Video, error) {
 	video, err := a.videoService.SetVideoWatched(videoID, watched)
 	log.Printf("API SetVideoWatched video_id=%d watched=%v err=%v", videoID, watched, err)
+	if err == nil {
+		services.PublishMediaStateChange(services.MediaStateKindVideo, services.MediaStateActionWatched, services.MediaStateSourceDesktop, []uint{videoID}, nil)
+	}
 	return video, err
 }
 
@@ -268,6 +283,9 @@ func (a *App) SetVideoWatched(videoID uint, watched bool) (*models.Video, error)
 func (a *App) UpdateVideoWatchProgress(videoID uint, positionSeconds float64, durationSeconds float64, completed bool, origin string) (*models.Video, error) {
 	video, err := a.videoService.UpdateVideoWatchProgress(videoID, positionSeconds, durationSeconds, completed, origin)
 	log.Printf("API UpdateVideoWatchProgress video_id=%d completed=%v origin=%s err=%v", videoID, completed, origin, err)
+	if err == nil {
+		services.PublishMediaStateChange(services.MediaStateKindVideo, services.MediaStateActionProgress, services.MediaStateSourceDesktop, []uint{videoID}, nil)
+	}
 	return video, err
 }
 

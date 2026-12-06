@@ -404,7 +404,9 @@ func (s *JellyfinServer) mutateUserData(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 	var video *models.Video
+	action := MediaStateActionWatched
 	if parts[2] == "favoriteitems" {
+		action = MediaStateActionFavorite
 		video, err = s.video.SetVideoFavorite(id, r.Method == "POST")
 	} else {
 		video, err = s.video.SetVideoWatched(id, r.Method == "POST")
@@ -412,6 +414,7 @@ func (s *JellyfinServer) mutateUserData(w http.ResponseWriter, r *http.Request, 
 	if s.libraryError(w, err) {
 		return
 	}
+	PublishMediaStateChange(MediaStateKindVideo, action, MediaStateSourceJellyfin, []uint{id}, nil)
 	jellyfinJSON(w, jellyfinUserData(*video))
 }
 
@@ -465,6 +468,7 @@ func (s *JellyfinServer) playbackProgress(w http.ResponseWriter, r *http.Request
 		if _, err = s.video.UpdateVideoWatchProgress(id, seconds, 0, false, WatchProgressOriginResume); s.libraryError(w, err) {
 			return
 		}
+		PublishMediaStateChange(MediaStateKindVideo, MediaStateActionProgress, MediaStateSourceJellyfin, []uint{id}, nil)
 		if started {
 			s.viewSessions.advance(viewKeys.session, seconds, s.now(), false)
 		} else {

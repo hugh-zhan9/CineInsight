@@ -76,6 +76,10 @@ func (s *ShortFeedHTTPServer) handleAndroidViewer(w http.ResponseWriter, r *http
 		w.WriteHeader(405)
 		return
 	}
+	if route == "events" {
+		s.serveMediaStateSSE(w, r)
+		return
+	}
 	if strings.HasPrefix(route, "media/") || strings.HasPrefix(route, "thumb/") {
 		s.androidAsset(w, r, route)
 		return

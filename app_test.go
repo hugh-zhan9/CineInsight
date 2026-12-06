@@ -1361,6 +1361,8 @@ func TestWireStartupHooksEmitsRelocationAndTaskCenterChangesPLAY12APP03(t *testi
 		services.StopPlaybackRelocation()
 		services.SetVideoRelocatedNotifier(nil)
 		services.SetPlaybackLaunchedHook(nil)
+		services.SetRecapActivityListener(nil)
+		services.SetMediaStateListener(nil)
 		time.Sleep(100 * time.Millisecond)
 	})
 
@@ -1738,6 +1740,61 @@ func TestSyncScanDirectoriesEmitsSummaryWithTriggerLIB08(t *testing.T) {
 		if len(got) != 1 || got[0] != tc.want {
 			t.Fatalf("trigger=%q 应发一次 %q 摘要，实际 %v", tc.in, tc.want, got)
 		}
+	}
+}
+
+func TestMediaStateStartupHooksAndDesktopFavorite(t *testing.T) {
+	setupAppTestDB(t)
+	root := t.TempDir()
+	video := models.Video{Name: "movie.mp4", Path: filepath.Join(root, "movie.mp4"), Directory: root, Size: 1}
+	if err := database.DB.Create(&video).Error; err != nil {
+		t.Fatal(err)
+	}
+	app := NewApp()
+	events := stubRuntimeEvents(t)
+	app.wireStartupHooks(func(name string, data any) { emitRuntimeEvent(context.Background(), name, data) })
+	t.Cleanup(func() {
+		services.SetMediaStateListener(nil)
+		services.SetRecapActivityListener(nil)
+		services.SetVideoRelocatedNotifier(nil)
+		services.SetPlaybackLaunchedHook(nil)
+	})
+
+	sources := []string{services.MediaStateSourceMobileFeed, services.MediaStateSourceAndroidViewer, services.MediaStateSourceJellyfin}
+	ids := []uint{video.ID}
+	for _, source := range sources {
+		services.PublishMediaStateChange(services.MediaStateKindVideo, services.MediaStateActionFavorite, source, ids, nil)
+	}
+	stream, unsubscribe, ok := services.SubscribeMediaStateEvents(1)
+	if !ok {
+		t.Fatal("could not subscribe to media state events")
+	}
+	defer unsubscribe()
+	if _, err := app.SetVideoFavorite(video.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case event := <-stream:
+		if event.Source != services.MediaStateSourceDesktop || event.Kind != services.MediaStateKindVideo || event.Action != services.MediaStateActionFavorite || !slices.Equal(event.IDs, ids) {
+			t.Fatalf("unexpected desktop SSE event: %+v", event)
+		}
+	default:
+		t.Fatal("desktop favorite did not publish an SSE event")
+	}
+
+	var forwarded []string
+	for _, event := range events() {
+		if event.name != "media-state-changed" {
+			continue
+		}
+		payload, ok := event.data[0].(services.MediaStateChange)
+		if !ok || payload.Kind != services.MediaStateKindVideo || payload.Action != services.MediaStateActionFavorite || !slices.Equal(payload.IDs, ids) {
+			t.Fatalf("unexpected runtime event: %+v", event)
+		}
+		forwarded = append(forwarded, payload.Source)
+	}
+	if !slices.Equal(forwarded, sources) {
+		t.Fatalf("runtime event sources = %v, want %v", forwarded, sources)
 	}
 }
 

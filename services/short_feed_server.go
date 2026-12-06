@@ -40,6 +40,8 @@ type ShortFeedHTTPServer struct {
 	mu            sync.RWMutex
 	server        *http.Server
 	listener      net.Listener
+	sseStop       chan struct{}
+	sseStopped    bool
 	status        ShortFeedServerStatus
 }
 
@@ -106,6 +108,8 @@ func (s *ShortFeedHTTPServer) Start(ctx context.Context) {
 
 	s.listener = listener
 	s.server = &http.Server{Handler: s.Handler()}
+	s.sseStop = make(chan struct{})
+	s.sseStopped = false
 	s.status = ShortFeedServerStatus{
 		Running:      true,
 		BindAddress:  s.config.BindAddress,
@@ -144,6 +148,13 @@ func (s *ShortFeedHTTPServer) Stop(ctx context.Context) error {
 	s.listener = nil
 	if s.status.StartupError == "" {
 		s.status.Running = false
+	}
+	if !s.sseStopped {
+		if s.sseStop == nil {
+			s.sseStop = make(chan struct{})
+		}
+		close(s.sseStop)
+		s.sseStopped = true
 	}
 	s.mu.Unlock()
 	if android != nil {
@@ -304,6 +315,7 @@ func (s *ShortFeedHTTPServer) routes() []shortFeedRoute {
 		{"/short-api/auth", http.HandlerFunc(s.handleAuth)},
 		{"/short-api/auth/status", http.HandlerFunc(s.handleAuthStatus)},
 		{"/short-api/status", http.HandlerFunc(s.handleStatus)},
+		{"/short-api/events", http.HandlerFunc(s.serveMediaStateSSE)},
 		{"/short-api/feed/next", http.HandlerFunc(s.handleNext)},
 		{"/short-api/feed/scopes", http.HandlerFunc(s.handleScopes)},
 		{"/short-api/tags", http.HandlerFunc(s.handleTags)},

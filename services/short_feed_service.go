@@ -796,6 +796,7 @@ func (s *ShortFeedService) RecordPlaybackSession(ref ShortFeedMediaRef, sessionI
 	}
 	if playRecorded {
 		notifyRecapActivity(RecapActivityVideo, models.PlayEventSourceMobileFeed, now)
+		PublishMediaStateChange(MediaStateKindVideo, MediaStateActionView, MediaStateSourceMobileFeed, []uint{videoID}, nil)
 	}
 	return s.videoInteractionDTO(&interaction, nil), nil
 }
@@ -818,6 +819,7 @@ func (s *ShortFeedService) SetLiked(ref ShortFeedMediaRef, liked bool) (*ShortFe
 	if err != nil {
 		return nil, err
 	}
+	PublishMediaStateChange(MediaStateKindVideo, MediaStateActionLike, MediaStateSourceMobileFeed, []uint{ref.ID}, nil)
 	if liked && !before.IsLiked {
 		if err := s.bumpTagPreferences(updated.Tags); err != nil {
 			// 点赞已提交；推荐偏好只是弱加权，失败只记录，不把已成功的操作报成失败。
@@ -841,6 +843,7 @@ func (s *ShortFeedService) SetFavorited(ref ShortFeedMediaRef, favorited bool) (
 	if err != nil {
 		return nil, err
 	}
+	PublishMediaStateChange(MediaStateKindVideo, MediaStateActionFavorite, MediaStateSourceMobileFeed, []uint{ref.ID}, nil)
 	return s.videoInteractionDTO(nil, updated), nil
 }
 
@@ -919,6 +922,7 @@ func (s *ShortFeedService) DeleteItem(ref ShortFeedMediaRef) error {
 		if err == nil {
 			s.rememberMobileDeleted(ref)
 			s.invalidateCandidates()
+			PublishMediaStateChange(string(ref.Kind), MediaStateActionDelete, MediaStateSourceMobileFeed, nil, []uint{ref.ID})
 		}
 		return err
 	case ShortFeedMediaImage:
@@ -926,6 +930,7 @@ func (s *ShortFeedService) DeleteItem(ref ShortFeedMediaRef) error {
 		if err == nil {
 			s.rememberMobileDeleted(ref)
 			s.invalidateCandidates()
+			PublishMediaStateChange(string(ref.Kind), MediaStateActionDelete, MediaStateSourceMobileFeed, nil, []uint{ref.ID})
 		}
 		return err
 	default:
@@ -964,6 +969,7 @@ func (s *ShortFeedService) recordImageView(ref ShortFeedMediaRef) (*ShortFeedInt
 	if err != nil {
 		return nil, err
 	}
+	PublishMediaStateChange(MediaStateKindImage, MediaStateActionView, MediaStateSourceMobileFeed, []uint{ref.ID}, nil)
 	if viewRecorded {
 		notifyRecapActivity(RecapActivityImage, models.ImageViewSourceMobileFeed, now)
 	}
@@ -985,6 +991,7 @@ func (s *ShortFeedService) setImageLiked(ref ShortFeedMediaRef, liked bool) (*Sh
 	if err != nil {
 		return nil, err
 	}
+	PublishMediaStateChange(MediaStateKindImage, MediaStateActionLike, MediaStateSourceMobileFeed, []uint{ref.ID}, nil)
 	if liked && !before.IsLiked {
 		// 标签偏好表是图片与视频共用的，因为 tags 表本身就共用。
 		if err := s.bumpTagPreferences(updated.Tags); err != nil {
@@ -1002,6 +1009,7 @@ func (s *ShortFeedService) setImageFavorited(ref ShortFeedMediaRef, favorited bo
 	if err != nil {
 		return nil, err
 	}
+	PublishMediaStateChange(MediaStateKindImage, MediaStateActionFavorite, MediaStateSourceMobileFeed, []uint{ref.ID}, nil)
 	return s.imageInteractionDTO(ref, updated), nil
 }
 

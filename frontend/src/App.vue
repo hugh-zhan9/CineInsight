@@ -142,6 +142,7 @@
       />
       <!-- 整页详情（D-UI-05）：每次打开或返回都是一次新挂载（key），参数来自 detailRoute。 -->
       <VideoDetailPage @chapter-settings="openSettingsSectionFromCommand('ai-tags')" @subtitle-tools="openSubtitleTool($event.videoID,'edit')"
+        ref="videoDetailPage"
         v-if="currentPage === 'video-detail'"
         :key="detailRoute.token"
         :video-id="detailRoute.videoId"
@@ -533,6 +534,7 @@ function scanRootKey(dirs) {
 // 顶栏「管理」与管理导航「待处理」角标的刷新周期（原待处理工作台的做法）：数量来自好几个面板背后的计数查询，
 // 不跟每个进度事件走；待处理页读到新的摘要时另外同步一次。
 const PENDING_WORK_REFRESH_MS = 60000;
+const MEDIA_STATE_DEBOUNCE_MS = 300;
 
 // 浏览器插件的下载里还有在跑或排队的：「立即重启」会打断它们（m5）。
 function hasActiveDownloads(tasks) {
@@ -727,6 +729,7 @@ export default {
     this.registerRuntimeEvent('library-watcher-reconciled', event => this.handleLibraryWatcherReconciled(event));
     this.registerRuntimeEvent('library-media-changed', event => this.handleLibraryMediaChanged(event));
     this.registerRuntimeEvent('iina-progress-synced', () => { this.videoLibraryVersion += 1; });
+    this.registerRuntimeEvent('media-state-changed', event => this.handleMediaStateChanged(event));
     this.registerRuntimeEvent('video-edit-state', event => {
       if (event?.item_status === 'completed' && Number(event.item_id) > 0) this.handleVideosChangedElsewhere();
     });
@@ -762,6 +765,9 @@ export default {
     this.detachForegroundReporting();
     this._stopMediaPerf?.();
     clearInterval(this._pendingWorkTimer);
+    clearTimeout(this._mediaStateTimer);
+    this._mediaStateTimer = null;
+    this._pendingMediaState = null;
     document.body.classList.remove('surface-cinema');
   },
   watch: {
@@ -1513,6 +1519,51 @@ export default {
         this.markViewerImagesChanged();
         this.$refs.photoLibrary?.handleExternalImagesChanged?.();
       }
+    },
+    handleMediaStateChanged(event) {
+      if (!event || event.source === 'desktop' || (event.kind !== 'video' && event.kind !== 'image')) return;
+      const pending = this._pendingMediaState ??= {
+        video: false, image: false, counts: false, videoIDs: new Set(), removedVideoIDs: new Set()
+      };
+      const ids = Array.isArray(event.ids) ? event.ids.filter(id => Number.isFinite(id) && id > 0) : [];
+      const removedIDs = Array.isArray(event.removed_ids) ? event.removed_ids.filter(id => Number.isFinite(id) && id > 0) : [];
+      if (event.kind === 'video') {
+        pending.video = true;
+        for (const id of ids) pending.videoIDs.add(id);
+        for (const id of removedIDs) pending.removedVideoIDs.add(id);
+      } else {
+        pending.image = true;
+      }
+      if (event.action === 'delete' || event.action === 'restore' || removedIDs.length > 0) pending.counts = true;
+      clearTimeout(this._mediaStateTimer);
+      this._mediaStateTimer = setTimeout(() => this.flushMediaStateChanges(), MEDIA_STATE_DEBOUNCE_MS);
+    },
+    flushMediaStateChanges() {
+      const pending = this._pendingMediaState;
+      this._pendingMediaState = null;
+      this._mediaStateTimer = null;
+      if (!pending) return;
+      if (pending.video) {
+        const removed = [...pending.removedVideoIDs];
+        this.videoLibraryVersion += 1;
+        if (removed.length > 0) {
+          this.$refs.homePage?.removeDiscoveryVideos?.(removed);
+          this.$refs.discoverPage?.removeDiscoveryVideos?.(removed);
+          this.$refs.videoBrowsePage?.removeVideosByIDs?.(removed);
+        }
+        this.$refs.videoListPage?.handleVideosChangedElsewhere?.(removed);
+        if (this.currentPage === 'video-detail') {
+          const currentID = Number(this.detailRoute?.videoId || 0);
+          if (currentID > 0 && pending.videoIDs.has(currentID) && !pending.removedVideoIDs.has(currentID)) {
+            this.$refs.videoDetailPage?.refreshExternalState?.();
+          }
+        }
+      }
+      if (pending.image) {
+        this.photoImagesVersion += 1;
+        this.$refs.photoLibrary?.handleExternalImagesChanged?.();
+      }
+      if (pending.counts) this.loadLibraryCounts();
     },
     handleTagPersonConverted(result) {
       this.markViewerImagesChanged();

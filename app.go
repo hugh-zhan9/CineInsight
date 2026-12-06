@@ -485,7 +485,6 @@ func (a *App) startup(ctx context.Context) {
 	a.startDataCare(ctx, emit)
 	a.startBT(ctx, emit)
 	a.playbackQueueEmit = func(sequence uint64) { emit("playback-queue-state", sequence) }
-	services.SetRecapActivityListener(func(activity services.RecapActivity) { emit(recapActivityEvent, activity) })
 	if err := a.startPlaybackQueue(); err != nil {
 		log.Printf("Playback queue startup failed: %v", services.WithoutAbsolutePaths(err))
 	}
@@ -586,6 +585,8 @@ func (a *App) startup(ctx context.Context) {
 		log.Printf("App startup subtitle index sync not scheduled err=%v", err)
 	}
 }
+
+const mediaStateChangedEvent = "media-state-changed"
 
 // wireStartupHooks 接上只能在 startup 里接的回调：发给前端的事件（要 Wails 的运行时上下文）
 // 与 services 的包级钩子。startup 传入 emit，测试传记录函数。
@@ -734,6 +735,13 @@ func (a *App) wireStartupHooks(emit func(event string, data any)) {
 	// 播放失败后的后台重定位找到新位置时通知前端，就地更新那一行（D-PC11）。
 	services.SetVideoRelocatedNotifier(func(event services.VideoRelocatedEvent) {
 		emit("video-relocated", event)
+	})
+	services.SetRecapActivityListener(func(activity services.RecapActivity) { emit(recapActivityEvent, activity) })
+	services.SetMediaStateListener(func(event services.MediaStateChange) {
+		if event.Source == services.MediaStateSourceDesktop {
+			return
+		}
+		emit(mediaStateChangedEvent, event)
 	})
 }
 
@@ -908,6 +916,7 @@ func (a *App) shutdown(ctx context.Context) {
 	a.setLogEnabled(false)
 	_ = perfdiag.Close()
 	services.SetSubtitleChangedListener(nil)
+	services.SetMediaStateListener(nil)
 	if a.videoService != nil {
 		a.videoService.SetControlledPlaybackListener(nil)
 	}

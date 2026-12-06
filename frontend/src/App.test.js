@@ -943,6 +943,86 @@ describe('启动扫描与扫描摘要', () => {
     expect(wrapper.vm.videoLibraryVersion).toBe(1);
     expect(api.GetLibraryCounts).toHaveBeenCalledTimes(1);
   });
+
+  describe('media-state-changed', () => {
+    beforeEach(() => vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] }));
+    afterEach(() => vi.useRealTimers());
+
+    it('合并 300ms 内的手机视频变更，不重取计数，并忽略桌面事件', async () => {
+      const wrapper = await mountApp();
+      const reload = vi.fn();
+      wrapper.findComponent({ name: 'VideoListPage' }).vm.handleVideosChangedElsewhere = reload;
+      const event = { kind: 'video', source: 'mobile_feed', ids: [42] };
+      handlers['media-state-changed']({ ...event, action: 'favorite' });
+      vi.advanceTimersByTime(100);
+      handlers['media-state-changed']({ ...event, action: 'progress' });
+      vi.advanceTimersByTime(100);
+      handlers['media-state-changed']({ ...event, action: 'view' });
+      vi.advanceTimersByTime(299);
+      expect(wrapper.vm.videoLibraryVersion).toBe(0);
+      expect(reload).not.toHaveBeenCalled();
+      vi.advanceTimersByTime(1);
+      expect(wrapper.vm.videoLibraryVersion).toBe(1);
+      expect(reload).toHaveBeenCalledExactlyOnceWith([]);
+      expect(api.GetLibraryCounts).toHaveBeenCalledTimes(1);
+
+      handlers['media-state-changed']({ ...event, source: 'desktop', action: 'delete', removed_ids: [42] });
+      vi.advanceTimersByTime(300);
+      expect(wrapper.vm.videoLibraryVersion).toBe(1);
+      expect(reload).toHaveBeenCalledOnce();
+      expect(api.GetLibraryCounts).toHaveBeenCalledTimes(1);
+    });
+
+    it('外部删除视频时从首页和管理列表移除，并刷新计数', async () => {
+      const wrapper = await mountApp();
+      const remove = vi.fn();
+      const reload = vi.fn();
+      wrapper.findComponent({ name: 'HomePage' }).vm.removeDiscoveryVideos = remove;
+      wrapper.findComponent({ name: 'VideoListPage' }).vm.handleVideosChangedElsewhere = reload;
+
+      handlers['media-state-changed']({ kind: 'video', source: 'jellyfin', action: 'delete', removed_ids: [7] });
+      vi.advanceTimersByTime(300);
+      expect(wrapper.vm.videoLibraryVersion).toBe(1);
+      expect(remove).toHaveBeenCalledExactlyOnceWith([7]);
+      expect(reload).toHaveBeenCalledExactlyOnceWith([7]);
+      expect(api.GetLibraryCounts).toHaveBeenCalledTimes(2);
+    });
+
+    it('图片变更刷新图片版本和图片管理页', async () => {
+      const wrapper = await mountApp();
+      await wrapper.setData({ photosMounted: true });
+      const reload = vi.fn();
+      wrapper.findComponent({ name: 'PhotoLibraryPage' }).vm.handleExternalImagesChanged = reload;
+
+      handlers['media-state-changed']({ kind: 'image', source: 'mobile_feed', action: 'like', ids: [7] });
+      vi.advanceTimersByTime(300);
+      expect(wrapper.vm.photoImagesVersion).toBe(1);
+      expect(wrapper.vm.videoLibraryVersion).toBe(0);
+      expect(reload).toHaveBeenCalledOnce();
+      expect(api.GetLibraryCounts).toHaveBeenCalledTimes(1);
+    });
+
+    it('变更包含当前未移除的视频时刷新详情', async () => {
+      const wrapper = await mountApp();
+      await wrapper.vm.openVideoDetail(42);
+      await flushPromises();
+      const refresh = vi.fn();
+      wrapper.findComponent({ name: 'VideoDetailPage' }).vm.refreshExternalState = refresh;
+      const event = { kind: 'video', source: 'android_viewer', action: 'progress' };
+
+      handlers['media-state-changed']({ ...event, ids: [7] });
+      vi.advanceTimersByTime(300);
+      expect(refresh).not.toHaveBeenCalled();
+
+      handlers['media-state-changed']({ ...event, ids: [42] });
+      vi.advanceTimersByTime(300);
+      expect(refresh).toHaveBeenCalledOnce();
+
+      handlers['media-state-changed']({ ...event, action: 'delete', ids: [42], removed_ids: [42] });
+      vi.advanceTimersByTime(300);
+      expect(refresh).toHaveBeenCalledOnce();
+    });
+  });
 });
 
 describe('任务中心与待处理入口（APP-03、META-08、APP-11）', () => {

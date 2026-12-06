@@ -311,5 +311,11 @@ func (s *ShortFeedHTTPServer) androidMutation(w http.ResponseWriter, r *http.Req
 		writeShortFeedError(w, 503, "update_failed", "更新失败")
 		return
 	}
+	switch parts[3] {
+	case "favorite":
+		PublishMediaStateChange(string(ref.Kind), MediaStateActionFavorite, MediaStateSourceAndroidViewer, []uint{ref.ID}, nil)
+	case "progress":
+		PublishMediaStateChange(MediaStateKindVideo, MediaStateActionProgress, MediaStateSourceAndroidViewer, []uint{ref.ID}, nil)
+	}
 	writeShortFeedJSON(w, 200, map[string]string{"updated": strconv.FormatUint(uint64(ref.ID), 10)})
 }
