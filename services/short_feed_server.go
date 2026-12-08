@@ -3,7 +3,6 @@ package services
 import (
 	"bufio"
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -20,6 +19,7 @@ import (
 	"sync"
 	"time"
 	"unicode/utf8"
+	"video-master/internal/lan"
 
 	"gorm.io/gorm"
 )
@@ -115,7 +115,7 @@ func (s *ShortFeedHTTPServer) Start(ctx context.Context) {
 		BindAddress:  s.config.BindAddress,
 		Port:         selectedPort,
 		URL:          fmt.Sprintf("http://127.0.0.1:%d/short/", selectedPort),
-		LANURLs:      shortFeedLANURLs(selectedPort),
+		LANURLs:      lan.LANURLs(selectedPort, "/short/"),
 		FallbackUsed: selectedPort != s.config.PortStart,
 	}
 	server := s.server
@@ -283,7 +283,7 @@ func (s *ShortFeedHTTPServer) Handler() http.Handler {
 	}
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !shortFeedRemoteAllowed(r.RemoteAddr) {
+		if !lan.RemoteAllowed(r.RemoteAddr) {
 			writeShortFeedError(w, http.StatusForbidden, "forbidden_source", "short feed only accepts loopback or private LAN requests")
 			return
 		}
@@ -440,7 +440,7 @@ func (s *ShortFeedHTTPServer) handleTags(w http.ResponseWriter, r *http.Request)
 		writeShortFeedJSON(w, http.StatusOK, map[string]interface{}{"tags": tags})
 	case http.MethodPost:
 		// 新建标签与其他写操作同一套防线：同源校验 + 严格 JSON 体。
-		if !shortFeedSameOriginMutation(r) {
+		if !lan.SameOriginMutation(r) {
 			writeShortFeedError(w, http.StatusForbidden, "forbidden_origin", "mutation origin must match short feed host")
 			return
 		}
@@ -491,7 +491,7 @@ func (s *ShortFeedHTTPServer) handleItemMutation(w http.ResponseWriter, r *http.
 		w.WriteHeader(http.StatusMethodNotAllowed)
 		return
 	}
-	if !shortFeedSameOriginMutation(r) {
+	if !lan.SameOriginMutation(r) {
 		writeShortFeedError(w, http.StatusForbidden, "forbidden_origin", "mutation origin must match short feed host")
 		return
 	}
@@ -858,141 +858,6 @@ func writeShortFeedError(w http.ResponseWriter, status int, code string, message
 	})
 }
 
-func shortFeedRemoteAllowed(remoteAddr string) bool {
-	host := remoteAddr
-	if h, _, err := net.SplitHostPort(remoteAddr); err == nil {
-		host = h
-	}
-	addr, err := netip.ParseAddr(host)
-	if err != nil {
-		return false
-	}
-	return addr.IsLoopback() || addr.IsPrivate() || addr.IsLinkLocalUnicast()
-}
-
-func shortFeedSameOriginMutation(r *http.Request) bool {
-	host := r.Host
-	if host == "" {
-		return false
-	}
-	for _, header := range []string{"Origin", "Referer"} {
-		raw := strings.TrimSpace(r.Header.Get(header))
-		if raw == "" {
-			continue
-		}
-		parsed, err := url.Parse(raw)
-		if err != nil || !strings.EqualFold(parsed.Host, host) {
-			return false
-		}
-	}
-	return true
-}
-
-// lanInterface 是 net.Interface 的可测试快照。
-type lanInterface struct {
-	Name  string
-	Flags net.Flags
-	Addrs []netip.Addr
-}
-
-// 手机连不上的接口：macOS 的互联网共享/虚拟机网桥（bridge、vmnet）、VPN 隧道
-// （utun）、AirDrop 与热点（awdl、llw、ap、anpi）、容器网络（docker、veth、
-// tap、tun、vboxnet）。这些地址列出来只会让人挨个去试。
-var virtualInterfacePrefixes = []string{
-	"anpi", "ap", "awdl", "bridge", "docker", "llw", "tap", "tun", "utun", "vboxnet", "veth", "vmnet",
-}
-
-func isVirtualInterfaceName(name string) bool {
-	lower := strings.ToLower(strings.TrimSpace(name))
-	for _, prefix := range virtualInterfacePrefixes {
-		if strings.HasPrefix(lower, prefix) {
-			return true
-		}
-	}
-	return false
-}
-
-// primaryOutboundIPv4 借一次 UDP "连接"问内核默认路由从哪块网卡出去。UDP 不握手，
-// 不会真发包，拿不到就返回零值，调用方照常列出其余候选。
-func primaryOutboundIPv4() netip.Addr {
-	conn, err := net.Dial("udp4", "203.0.113.1:9")
-	if err != nil {
-		return netip.Addr{}
-	}
-	defer conn.Close()
-	addr, ok := conn.LocalAddr().(*net.UDPAddr)
-	if !ok {
-		return netip.Addr{}
-	}
-	ip, ok := netip.AddrFromSlice(addr.IP.To4())
-	if !ok {
-		return netip.Addr{}
-	}
-	return ip
-}
-
-func collectLANInterfaces() []lanInterface {
-	interfaces, err := net.Interfaces()
-	if err != nil {
-		return nil
-	}
-	result := make([]lanInterface, 0, len(interfaces))
-	for _, iface := range interfaces {
-		addrs, err := iface.Addrs()
-		if err != nil {
-			continue
-		}
-		parsed := make([]netip.Addr, 0, len(addrs))
-		for _, addr := range addrs {
-			prefix, err := netip.ParsePrefix(addr.String())
-			if err != nil {
-				continue
-			}
-			parsed = append(parsed, prefix.Addr())
-		}
-		result = append(result, lanInterface{Name: iface.Name, Flags: iface.Flags, Addrs: parsed})
-	}
-	return result
-}
-
-// buildShortFeedLANURLs 只留手机真正连得上的地址，并把默认路由所在的那块网卡排在最前。
-func buildShortFeedLANURLs(interfaces []lanInterface, primary netip.Addr, port int) []string {
-	urls := []string{}
-	seen := make(map[string]struct{})
-	var primaryURL string
-	for _, iface := range interfaces {
-		if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 || iface.Flags&net.FlagPointToPoint != 0 {
-			continue
-		}
-		if isVirtualInterfaceName(iface.Name) {
-			continue
-		}
-		for _, ip := range iface.Addrs {
-			if !ip.Is4() || !(ip.IsPrivate() || ip.IsLinkLocalUnicast()) {
-				continue
-			}
-			url := fmt.Sprintf("http://%s:%d/short/", ip.String(), port)
-			if _, exists := seen[url]; exists {
-				continue
-			}
-			seen[url] = struct{}{}
-			if primary.IsValid() && ip == primary {
-				primaryURL = url
-				continue
-			}
-			urls = append(urls, url)
-		}
-	}
-	if primaryURL != "" {
-		urls = append([]string{primaryURL}, urls...)
-	}
-	return urls
-}
-
-func shortFeedLANURLs(port int) []string {
-	return buildShortFeedLANURLs(collectLANInterfaces(), primaryOutboundIPv4(), port)
-}
-
 // shortFeedQRCodeMaxLen 二维码内容上限：访问地址最多几十个字符。
 const shortFeedQRCodeMaxLen = 512
 
@@ -1007,14 +872,7 @@ func ShortFeedQRCodeDataURL(target string) (string, error) {
 	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
 		return "", errors.New("二维码地址无效")
 	}
-	png, err := generateQRCodePNG(target)
-	if err != nil {
-		return "", err
-	}
-	if len(png) == 0 {
-		return "", nil
-	}
-	return "data:image/png;base64," + base64.StdEncoding.EncodeToString(png), nil
+	return lan.QRCodeDataURL(target)
 }
 
 // logShortFeedError 记录手机端请求的内部错误。原始错误只进日志，而且先擦掉绝对路径

@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 	"video-master/database"
+	"video-master/internal/lan"
 	"video-master/models"
 	"video-master/services"
 )
@@ -26,7 +27,7 @@ type iosTestHarness struct {
 	app      *App
 	server   *iosHTTPServer
 	handler  http.Handler
-	identity *services.IOSIdentity
+	identity *lan.IOSIdentity
 	scanDir  string
 	video    models.Video
 	videoRaw []byte
@@ -73,7 +74,7 @@ func newIOSTestHarness(t *testing.T) *iosTestHarness {
 		}
 	}
 
-	identity, err := services.EnsureIOSIdentity(dataDir)
+	identity, err := lan.EnsureIOSIdentity(dataDir)
 	if err != nil {
 		t.Fatalf("EnsureIOSIdentity: %v", err)
 	}
@@ -161,7 +162,7 @@ func decodeTestJSON(t *testing.T, rec *httptest.ResponseRecorder, dst any) {
 
 func TestIOSIdentityLifecycleAndTLSFingerprint(t *testing.T) {
 	dir := t.TempDir()
-	id1, err := services.EnsureIOSIdentity(dir)
+	id1, err := lan.EnsureIOSIdentity(dir)
 	if err != nil {
 		t.Fatalf("EnsureIOSIdentity failed: %v", err)
 	}
@@ -179,7 +180,7 @@ func TestIOSIdentityLifecycleAndTLSFingerprint(t *testing.T) {
 	}
 
 	// Second call must load existing identity unchanged.
-	id2, err := services.EnsureIOSIdentity(dir)
+	id2, err := lan.EnsureIOSIdentity(dir)
 	if err != nil {
 		t.Fatalf("second EnsureIOSIdentity failed: %v", err)
 	}
@@ -187,13 +188,13 @@ func TestIOSIdentityLifecycleAndTLSFingerprint(t *testing.T) {
 		t.Fatalf("EnsureIOSIdentity regenerated existing credentials")
 	}
 
-	uri := services.BuildIOSPairingURI("192.168.1.10", services.IOSViewerPort, id1.Key, id1.FingerprintSHA256, "My Mac")
+	uri := lan.BuildIOSPairingURI("192.168.1.10", lan.IOSViewerPort, id1.Key, id1.FingerprintSHA256, "My Mac")
 	if !strings.HasPrefix(uri, "cineinsight-ios://pair?") || !strings.Contains(uri, "port=18445") || !strings.Contains(uri, "fp="+id1.FingerprintSHA256) {
 		t.Fatalf("unexpected pairing URI: %s", uri)
 	}
 
 	// Reset must rotate both key and cert fingerprint.
-	id3, err := services.ResetIOSIdentity(dir)
+	id3, err := lan.ResetIOSIdentity(dir)
 	if err != nil {
 		t.Fatalf("ResetIOSIdentity failed: %v", err)
 	}

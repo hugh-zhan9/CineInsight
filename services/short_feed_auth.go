@@ -7,9 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"net"
 	"net/http"
-	"net/netip"
 	"net/url"
 	"path"
 	"strings"
@@ -18,6 +16,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 	"video-master/database"
+	"video-master/internal/lan"
 	"video-master/models"
 
 	"golang.org/x/crypto/bcrypt"
@@ -389,27 +388,9 @@ func shortFeedRetryAfter(until time.Time, now time.Time) int {
 	return seconds
 }
 
-// shortFeedClientKey 把 TCP 对端地址归一成限次键。只信任 TCP 对端：服务前面没有反向代理，
-// X-Forwarded-For 之类的头是客户端自己写的。端口不参与（同 IP 不同端口共享额度）；
-// IPv4-mapped IPv6 还原成 IPv4；其余 IPv6 按 /64 前缀归并（一台主机能轮换整段 /64）。
+// shortFeedClientKey delegates to lan.ClientKey.
 func shortFeedClientKey(remoteAddr string) string {
-	host := remoteAddr
-	if h, _, err := net.SplitHostPort(remoteAddr); err == nil {
-		host = h
-	}
-	addr, err := netip.ParseAddr(host)
-	if err != nil {
-		return host
-	}
-	addr = addr.WithZone("").Unmap()
-	if addr.Is4() {
-		return addr.String()
-	}
-	prefix, err := addr.Prefix(64)
-	if err != nil {
-		return addr.String()
-	}
-	return prefix.String()
+	return lan.ClientKey(remoteAddr)
 }
 
 func validateShortFeedPIN(pin string) error {
@@ -632,7 +613,7 @@ func (s *ShortFeedHTTPServer) handleAuth(w http.ResponseWriter, r *http.Request)
 		w.WriteHeader(http.StatusMethodNotAllowed)
 		return
 	}
-	if !shortFeedSameOriginMutation(r) {
+	if !lan.SameOriginMutation(r) {
 		writeShortFeedError(w, http.StatusForbidden, "forbidden_origin", "mutation origin must match short feed host")
 		return
 	}

@@ -1,6 +1,6 @@
 //go:build darwin && cgo
 
-package services
+package lan
 
 // 手机端访问二维码（D-PC47，详细设计 §8.8）：用系统自带的 CoreImage CIQRCodeGenerator 生成，
 // 不引入第三方库。cgo 只在这里，构建约束与 qrcode_other.go 互斥：无 cgo 的 darwin 构建与其他平台
@@ -99,8 +99,8 @@ import (
 	"unsafe"
 )
 
-// generateQRCodePNG 返回文本对应的二维码 PNG 字节。
-func generateQRCodePNG(text string) ([]byte, error) {
+// GenerateQRCodePNG 返回文本对应的二维码 PNG 字节。
+func GenerateQRCodePNG(text string) ([]byte, error) {
 	if text == "" {
 		return nil, errors.New("二维码内容为空")
 	}
@@ -113,4 +113,9 @@ func generateQRCodePNG(text string) ([]byte, error) {
 	}
 	defer C.free(unsafe.Pointer(raw))
 	return C.GoBytes(unsafe.Pointer(raw), C.int(length)), nil
+}
+
+// QRCodeSupported reports whether this build includes native QR code generation.
+func QRCodeSupported() bool {
+	return true
 }

@@ -3,11 +3,11 @@ package services
 import (
 	"context"
 	"io"
-	"net"
 	"net/http"
 	"os"
 	"sync/atomic"
 	"time"
+	"video-master/internal/lan"
 	"video-master/models"
 
 	"golang.org/x/crypto/bcrypt"
@@ -20,6 +20,13 @@ const (
 	IOSInlineImageMaxBytes = shortFeedInlineImageMaxBytes
 )
 
+// IOSIdentity and IOSPairingInfo alias internal/lan types to preserve existing
+// Wails bindings and package signatures.
+type (
+	IOSIdentity    = lan.IOSIdentity
+	IOSPairingInfo = lan.IOSPairingInfo
+)
+
 // MediaStateEvent aliases MediaStateChange for additive SSE subscribers.
 type MediaStateEvent = MediaStateChange
 
@@ -28,44 +35,12 @@ var iosMediaSubscriberSeq atomic.Uint64
 // LANIPv4Hosts returns non-loopback private/link-local IPv4 addresses on
 // physical interfaces, with the default-route outbound address first.
 func LANIPv4Hosts() []string {
-	interfaces := collectLANInterfaces()
-	primary := primaryOutboundIPv4()
-	hosts := make([]string, 0, len(interfaces))
-	seen := make(map[string]struct{})
-	var primaryHost string
-
-	for _, iface := range interfaces {
-		if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 || iface.Flags&net.FlagPointToPoint != 0 {
-			continue
-		}
-		if isVirtualInterfaceName(iface.Name) {
-			continue
-		}
-		for _, ip := range iface.Addrs {
-			if !ip.Is4() || !(ip.IsPrivate() || ip.IsLinkLocalUnicast()) {
-				continue
-			}
-			host := ip.String()
-			if _, exists := seen[host]; exists {
-				continue
-			}
-			seen[host] = struct{}{}
-			if primary.IsValid() && ip == primary {
-				primaryHost = host
-				continue
-			}
-			hosts = append(hosts, host)
-		}
-	}
-	if primaryHost != "" {
-		hosts = append([]string{primaryHost}, hosts...)
-	}
-	return hosts
+	return lan.LANIPv4Hosts()
 }
 
 // IsLANRemoteAddr checks whether addr is a loopback, private LAN, or link-local address.
 func IsLANRemoteAddr(addr string) bool {
-	return shortFeedRemoteAllowed(addr)
+	return lan.RemoteAllowed(addr)
 }
 
 // HasPIN reports whether a mobile access PIN hash is configured.
@@ -115,7 +90,7 @@ func (s *ShortFeedService) AuthenticateIOSPIN(remoteAddr, pin string) (token str
 	}
 
 	auth := s.authState()
-	ip := shortFeedClientKey(remoteAddr)
+	ip := lan.ClientKey(remoteAddr)
 	now := s.clock()
 	if retryAfter, allowed := auth.beginAttempt(ip, now); !allowed {
 		if retryAfter == shortFeedDailyLockedRetry {

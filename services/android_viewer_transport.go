@@ -18,6 +18,7 @@ import (
 
 	"gorm.io/gorm"
 	"video-master/database"
+	"video-master/internal/lan"
 	"video-master/services/subtitleparser"
 )
 
@@ -47,7 +48,7 @@ func (s *ShortFeedHTTPServer) startAndroidTLSOnPortLocked(viewerPort string) {
 	}
 	server := &http.Server{ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 16 << 10, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		host, port, err := net.SplitHostPort(r.Host)
-		if err != nil || port != viewerPort || !shortFeedRemoteAllowed(r.RemoteAddr) || !shortFeedRemoteAllowed(net.JoinHostPort(host, port)) {
+		if err != nil || port != viewerPort || !lan.RemoteAllowed(r.RemoteAddr) || !lan.RemoteAllowed(net.JoinHostPort(host, port)) {
 			http.Error(w, "LAN only", 403)
 			return
 		}
@@ -236,7 +237,7 @@ func (s *ShortFeedHTTPServer) androidSubtitle(w http.ResponseWriter, r *http.Req
 
 func (s *ShortFeedHTTPServer) androidMutation(w http.ResponseWriter, r *http.Request, route string) {
 	parts := strings.Split(route, "/")
-	if len(parts) != 4 || !shortFeedSameOriginMutation(r) {
+	if len(parts) != 4 || !lan.SameOriginMutation(r) {
 		http.NotFound(w, r)
 		return
 	}

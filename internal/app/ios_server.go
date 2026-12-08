@@ -17,6 +17,7 @@ import (
 	"sync"
 	"time"
 	"video-master/database"
+	"video-master/internal/lan"
 	"video-master/models"
 	"video-master/services"
 )
@@ -29,7 +30,7 @@ const (
 
 type iosHTTPServer struct {
 	app      *App
-	identity *services.IOSIdentity
+	identity *lan.IOSIdentity
 	port     int
 
 	mu       sync.RWMutex
@@ -41,9 +42,9 @@ type iosHTTPServer struct {
 	sseOnce  sync.Once
 }
 
-func newIOSHTTPServer(app *App, identity *services.IOSIdentity, port int) *iosHTTPServer {
+func newIOSHTTPServer(app *App, identity *lan.IOSIdentity, port int) *iosHTTPServer {
 	if port < 0 {
-		port = services.IOSViewerPort
+		port = lan.IOSViewerPort
 	}
 	return &iosHTTPServer{
 		app:      app,
@@ -160,7 +161,7 @@ func (s *iosHTTPServer) Stop(ctx context.Context) error {
 
 func (s *iosHTTPServer) Handler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !services.IsLANRemoteAddr(r.RemoteAddr) {
+		if !lan.RemoteAllowed(r.RemoteAddr) {
 			writeIOSError(w, http.StatusForbidden, "lan_only", "仅允许局域网访问")
 			return
 		}
@@ -410,13 +411,13 @@ func (s *iosHTTPServer) handlePing(w http.ResponseWriter, r *http.Request) {
 			pinAuthenticated = auth
 		}
 	}
-	lanHosts := services.LANIPv4Hosts()
+	lanHosts := lan.LANIPv4Hosts()
 	if lanHosts == nil {
 		lanHosts = []string{}
 	}
 	port := s.Port()
 	if port == 0 {
-		port = services.IOSViewerPort
+		port = lan.IOSViewerPort
 	}
 	writeIOSJSON(w, http.StatusOK, map[string]any{
 		"ok":                true,

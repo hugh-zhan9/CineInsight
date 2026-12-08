@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 	"video-master/internal/appdata"
+	"video-master/internal/lan"
 	"video-master/services"
 )
 
@@ -39,7 +40,7 @@ func (a *App) startIOSServerLocked(ctx context.Context) {
 		log.Printf("iOS server not started: %s", a.iosStartupError)
 		return
 	}
-	identity, err := services.EnsureIOSIdentity(dataDir)
+	identity, err := lan.EnsureIOSIdentity(dataDir)
 	if err != nil {
 		a.iosStartupError = fmt.Sprintf("iOS 配对身份初始化失败: %v", err)
 		log.Printf("iOS server not started: %s", a.iosStartupError)
@@ -48,7 +49,7 @@ func (a *App) startIOSServerLocked(ctx context.Context) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	srv := newIOSHTTPServer(a, identity, services.IOSViewerPort)
+	srv := newIOSHTTPServer(a, identity, lan.IOSViewerPort)
 	if err := srv.Start(ctx); err != nil {
 		a.iosStartupError = err.Error()
 		log.Printf("iOS server startup failed: %s", a.iosStartupError)
@@ -75,8 +76,8 @@ func (a *App) stopIOSServerLocked() {
 	}
 }
 
-func (a *App) buildIOSPairingInfoLocked(enabled bool, identity *services.IOSIdentity) services.IOSPairingInfo {
-	lanHosts := services.LANIPv4Hosts()
+func (a *App) buildIOSPairingInfoLocked(enabled bool, identity *lan.IOSIdentity) services.IOSPairingInfo {
+	lanHosts := lan.LANIPv4Hosts()
 	if lanHosts == nil {
 		lanHosts = []string{}
 	}
@@ -84,7 +85,7 @@ func (a *App) buildIOSPairingInfoLocked(enabled bool, identity *services.IOSIden
 	if len(lanHosts) > 0 {
 		host = lanHosts[0]
 	}
-	port := services.IOSViewerPort
+	port := lan.IOSViewerPort
 	running := false
 	errText := a.iosStartupError
 	if a.iosServer != nil {
@@ -113,9 +114,9 @@ func (a *App) buildIOSPairingInfoLocked(enabled bool, identity *services.IOSIden
 	}
 	info.Fingerprint = identity.FingerprintSHA256
 	if host != "" {
-		uri := services.BuildIOSPairingURI(host, port, identity.Key, identity.FingerprintSHA256, serverName)
+		uri := lan.BuildIOSPairingURI(host, port, identity.Key, identity.FingerprintSHA256, serverName)
 		info.PairingURI = uri
-		if qr, err := services.IOSPairingQRCodeDataURL(uri); err == nil {
+		if qr, err := lan.IOSPairingQRCodeDataURL(uri); err == nil {
 			info.QRCode = qr
 		}
 	}
@@ -136,7 +137,7 @@ func (a *App) GetIOSPairingInfo() (services.IOSPairingInfo, error) {
 		if err != nil {
 			return err
 		}
-		identity, err := services.EnsureIOSIdentity(dataDir)
+		identity, err := lan.EnsureIOSIdentity(dataDir)
 		if err != nil {
 			return err
 		}
@@ -161,7 +162,7 @@ func (a *App) ResetIOSPairing() (services.IOSPairingInfo, error) {
 		if err != nil {
 			return err
 		}
-		identity, err := services.ResetIOSIdentity(dataDir)
+		identity, err := lan.ResetIOSIdentity(dataDir)
 		if err != nil {
 			return err
 		}

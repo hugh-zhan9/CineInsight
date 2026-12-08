@@ -1,5 +1,5 @@
 //go:build darwin && cgo
 
-package services
+package lan
 
 const cgoEnabledForTest = true

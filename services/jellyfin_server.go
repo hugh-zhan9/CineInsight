@@ -25,6 +25,7 @@ import (
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
 	"video-master/database"
+	"video-master/internal/lan"
 	"video-master/models"
 )
 
@@ -220,9 +221,7 @@ func (s *JellyfinServer) startLocked(config models.Settings) {
 	server := &http.Server{Handler: s.Handler(), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 32 << 10}
 	s.server = server
 	s.status.Running = true
-	for _, url := range shortFeedLANURLs(config.JellyfinPort) {
-		s.status.LANURLs = append(s.status.LANURLs, strings.TrimSuffix(url, "short/"))
-	}
+	s.status.LANURLs = lan.LANURLs(config.JellyfinPort, "/")
 	go func() {
 		if err := server.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			s.mu.Lock()
@@ -293,7 +292,7 @@ func (s *JellyfinServer) Handler() http.Handler {
 		}
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Cache-Control", "no-store")
-		if !shortFeedRemoteAllowed(r.RemoteAddr) || !shortFeedSameOriginMutation(r) {
+		if !lan.RemoteAllowed(r.RemoteAddr) || !lan.SameOriginMutation(r) {
 			jellyfinError(w, 403, "访问来源不允许")
 			return
 		}

@@ -1,4 +1,4 @@
-package services
+package lan
 
 import (
 	"crypto/ecdsa"
@@ -8,7 +8,6 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
-	"encoding/base64"
 	"encoding/hex"
 	"encoding/pem"
 	"errors"
@@ -243,14 +242,7 @@ func IOSPairingQRCodeDataURL(uri string) (string, error) {
 	if uri == "" {
 		return "", errors.New("配对地址为空")
 	}
-	png, err := generateQRCodePNG(uri)
-	if err != nil {
-		return "", err
-	}
-	if len(png) == 0 {
-		return "", nil
-	}
-	return "data:image/png;base64," + base64.StdEncoding.EncodeToString(png), nil
+	return QRCodeDataURL(uri)
 }
 
 // BuildIOSPairingURI formats the pairing deep link scanned by the iOS client.

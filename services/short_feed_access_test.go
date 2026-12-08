@@ -19,6 +19,7 @@ import (
 	"testing/fstest"
 	"time"
 	"video-master/database"
+	"video-master/internal/lan"
 	"video-master/models"
 
 	"golang.org/x/crypto/bcrypt"
@@ -785,7 +786,7 @@ func TestShortFeedQRCodeAndPortMessagePLAY14(t *testing.T) {
 	if err != nil {
 		t.Fatalf("生成二维码失败: %v", err)
 	}
-	if runtime.GOOS == "darwin" && dataURL == "" && cgoEnabledForTest {
+	if runtime.GOOS == "darwin" && dataURL == "" && lan.QRCodeSupported() {
 		t.Fatal("darwin + cgo 应能生成二维码")
 	}
 	if dataURL != "" {
