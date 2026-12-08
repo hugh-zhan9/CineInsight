@@ -21,13 +21,13 @@ function backendAdapterCapabilities() {
   const keyOf = Object.fromEntries(
     [...registry.matchAll(/(BackgroundTask\w+)\s+BackgroundTaskKey\s*=\s*"([^"]+)"/g)].map(match => [match[1], match[2]])
   );
-  const tasks = readFileSync(resolve(process.cwd(), '../app_tasks.go'), 'utf8');
+  const appDir = resolve(process.cwd(), '../internal/app');
+  const tasks = readFileSync(resolve(appDir, 'app_tasks.go'), 'utf8');
   const table = /var taskCenterAdapters = map\[services\.BackgroundTaskKey\]taskCenterAdapter\{([\s\S]*?)\n\}/.exec(tasks);
   if (!table) throw new Error('app_tasks.go 里找不到 taskCenterAdapters');
-  const root = resolve(process.cwd(), '..');
-  const appSources = readdirSync(root)
+  const appSources = readdirSync(appDir)
     .filter(name => /^app.*\.go$/.test(name) && !name.endsWith('_test.go'))
-    .map(name => readFileSync(resolve(root, name), 'utf8'));
+    .map(name => readFileSync(resolve(appDir, name), 'utf8'));
   return [...table[1].matchAll(/services\.(BackgroundTask\w+):\s*\(\*App\)\.(\w+),/g)].map(([, constName, fn]) => {
     // 适配函数多数在 app_tasks.go，数据维护四项的在各自的 app_*.go 里：在所有 App 层源码里找。
     const source = appSources.find(text => text.includes(`func (a *App) ${fn}(`));

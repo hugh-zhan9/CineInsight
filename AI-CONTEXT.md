@@ -14,7 +14,7 @@
 - **前端 (Vue 3 + Vite):**
   - **UI 框架:** 原生 CSS + Vue 3 组合式 API (Composition API)。
   - **通信:** 通过 `wailsjs/go` 自动生成的绑定调用后端方法，使用 `wailsjs/runtime` 进行事件监听。
-  - **绑定守卫（2026-09-30，P-040）:** `frontend/scripts/bindings-usage.test.mjs`（`npm test` 最后一环）双向检查：前端从 `wailsjs/go/main/App` 导入的每个名字都在 `App.d.ts` 里，`App.d.ts` 的每个导出都至少被前端非测试代码引用一次。新增 App 方法必须同时接上前端调用方；只给 Go 测试用的能力放在服务层，不要做成 App 方法。绑定用 `GOTOOLCHAIN=go1.24.9 wails generate module` 生成，不手改 `frontend/wailsjs/**` 的声明。生成后运行 `python3 scripts/normalize_generated_bindings.py`，只规范新增空白行并恢复运行时源文件权限，不改绑定语义。
+  - **绑定守卫（2026-09-30，P-040）:** `frontend/scripts/bindings-usage.test.mjs`（`npm test` 最后一环）双向检查：前端从 `wailsjs/go/app/App` 导入的每个名字都在 `App.d.ts` 里，`App.d.ts` 的每个导出都至少被前端非测试代码引用一次。新增 App 方法必须同时接上前端调用方；只给 Go 测试用的能力放在服务层，不要做成 App 方法。绑定用 `GOTOOLCHAIN=go1.24.9 wails generate module` 生成，不手改 `frontend/wailsjs/**` 的声明。生成后运行 `python3 scripts/normalize_generated_bindings.py`，只规范新增空白行并恢复运行时源文件权限，不改绑定语义。
 - **外部依赖 (Sidecars):**
   - **FFmpeg:** 用于提取视频音频流（16kHz, mono, WAV）。
   - **Apple 系统字幕（2026-10-12；2026-10-13 支持 macOS 15）:** Swift 辅助程序调用 Speech/Translation/NaturalLanguage，macOS 15+ 可用（macOS 26+ 用新接口，macOS 15 用 SFSpeechRecognizer 本机识别与隐藏窗口 translationTask）；资源由苹果系统管理，不安装字幕 Python/第三方模型。
@@ -35,7 +35,7 @@
 ## 3. 关键目录说明 (Directory Structure)
 
 - `/services`: **核心业务层**（Video, VideoDetail, MediaProbe, TechnicalBackfill, Person, Collection, Subtitle, SubtitleWorkbench, LibraryWatcher, LocalMetadata, AIQuality, Tag, Settings, Directory 服务）。
-- 根目录 `app_*.go` 与 `/services/video_*.go`: **按领域拆分的同包多文件**（行为保持，签名与 Wails 绑定不变）。`app.go` 只留 `App` 结构体、构造、`startup`/`shutdown` 与日志，绑定方法分到 `app_video.go`、`app_library.go`（片库查询、保存视图、扫描同步与洞察）、`app_media_details.go`（视频详情、本地元数据、标签、人物、作品集）、`app_ai.go`（AI 打标、语义索引、同源关系）、`app_subtitle.go`、`app_cleanup.go`、`app_image.go`、`app_settings.go`（设置、备份恢复、后端切换、扫描目录与监听）、`app_tasks.go`（后台长任务的启动/状态/取消，含超分）；`VideoService` 拆为 `video_service.go`（核心 CRUD 与回收站）、`video_pagination.go`、`video_scan.go`、`video_rename_move.go`、`video_random.go`、`video_playback.go`。
+- 根目录只保留 Wails 运行入口 `main.go`、绑定入口 `main_bindings.go` 和嵌入前端资源的 `assets.go`。应用实现和对应测试在 `internal/app`，不要在根包保留副本。`internal/app/app.go` 管 `App` 结构体、构造、`startup`/`shutdown` 与日志，绑定方法按领域拆到 `app_video.go`、`app_library.go`（片库查询、保存视图、扫描同步与洞察）、`app_media_details.go`（视频详情、本地元数据、标签、人物、作品集）、`app_ai.go`（AI 打标、语义索引、同源关系）、`app_subtitle.go`、`app_cleanup.go`、`app_image.go`、`app_settings.go`（设置、备份恢复、后端切换、扫描目录与监听）、`app_tasks.go`（后台长任务的启动/状态/取消，含超分）；`services` 的 `VideoService` 拆为 `video_service.go`（核心 CRUD 与回收站）、`video_pagination.go`、`video_scan.go`、`video_rename_move.go`、`video_random.go`、`video_playback.go`。
 - `/models`: **数据模型层**（GORM 结构体定义）。`schema.go` 的 `AllModels()` 顺序有约束：**被外键引用的表一律排在引用方之前**（双向迁移器按这份清单逐表复制，顺序错会撞外键），由 `models/schema_test.go::TestAllModelsIsTopologicallyOrdered` 用 `schema.Parse` 解析关联守住（曾抓出 `Image` 排在 `ShortFeedImageInteraction` 之后、`FaceCluster` 排在 `FaceObservation` 之后两处缺陷）；`database/migrator` 的往返测试夹具每表至少一行，任一表为空即失败。
 - `/database`: **持久化层**（数据库连接、迁移与初始化）。
 - `/frontend/src/components`: **UI 组件**（Vue 组件）。

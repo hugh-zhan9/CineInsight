@@ -8,7 +8,7 @@ const sharedCss = fs.readFileSync(new URL('../src/styles/components.css', import
 const previewDrawer = fs.readFileSync(new URL('../src/components/PreviewDrawer.vue', import.meta.url), 'utf8');
 // D-UI-11：播放器外壳与 <video> 的样式随内嵌播放器搬进了 InlineVideoPlayer。
 const inlinePlayer = fs.readFileSync(new URL('../src/components/player/InlineVideoPlayer.vue', import.meta.url), 'utf8');
-const handler = fs.readFileSync(new URL('../../preview_asset_handler.go', import.meta.url), 'utf8');
+const handler = fs.readFileSync(new URL('../../internal/app/preview_asset_handler.go', import.meta.url), 'utf8');
 const photoPage = fs.readFileSync(new URL('../src/components/PhotoLibraryPage.vue', import.meta.url), 'utf8');
 const appShell = fs.readFileSync(new URL('../src/App.vue', import.meta.url), 'utf8');
 const imageReview = fs.readFileSync(new URL('../src/components/ImageAITagReviewPanel.vue', import.meta.url), 'utf8');
