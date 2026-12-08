@@ -203,6 +203,10 @@ func externalSubtitleLanguage(path string) string {
 	return "unknown"
 }
 
+func ValidateRatingValue(rating *float64) error {
+	return validateRatingValue(rating)
+}
+
 func validateRatingValue(rating *float64) error {
 	if rating == nil {
 		return nil
@@ -232,6 +236,10 @@ func validateVideoYear(year *int) error {
 		return ErrInvalidVideoYear
 	}
 	return nil
+}
+
+func ValidateVideoDetailInput(input VideoDetailsUpdate) (VideoDetailsUpdate, error) {
+	return validateVideoDetailInput(input)
 }
 
 func validateVideoDetailInput(input VideoDetailsUpdate) (VideoDetailsUpdate, error) {

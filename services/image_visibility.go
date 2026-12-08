@@ -19,6 +19,10 @@ import (
 // 抽出来共用：黑名单是"哪些图片算数"的唯一口径，清理审阅、补全任务与列表查询各自
 // 抄一份的话，迟早出现一边算、一边不算——补全任务的目标集就曾经漏了这一项，白花
 // CPU 解码用户明确排除掉的目录。
+func ImageScanExcludedPaths(db *gorm.DB) ([]string, error) {
+	return imageScanExcludedPaths(db)
+}
+
 func imageScanExcludedPaths(db *gorm.DB) ([]string, error) {
 	var settings models.Settings
 	err := db.Session(&gorm.Session{NewDB: true}).Select("scan_exclude_paths", "image_scan_exclude_paths").First(&settings).Error
@@ -38,6 +42,10 @@ func applyImageExclusions(query *gorm.DB, excluded []string) *gorm.DB {
 		query = query.Where(`NOT (images.path = ? OR images.path LIKE ? ESCAPE '\')`, path, escapeSQLLikePrefix(scanRootChildPrefix(path))+"%")
 	}
 	return query
+}
+
+func ApplyImageVisibility(query, db *gorm.DB) *gorm.DB {
+	return applyImageVisibility(query, db)
 }
 
 // Query-time exclusions hide existing records without modifying their deletion

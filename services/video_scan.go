@@ -1444,12 +1444,20 @@ func scanRootReachableForPath(path string) (bool, string, error) {
 	return false, "", fmt.Errorf("视频 %q 不在任何已配置的扫描目录下，无法确认其所在位置是否可访问", path)
 }
 
+func ScanRootChildPrefix(root string) string {
+	return scanRootChildPrefix(root)
+}
+
 func scanRootChildPrefix(root string) string {
 	separator := string(os.PathSeparator)
 	if strings.HasSuffix(root, separator) {
 		return root
 	}
 	return root + separator
+}
+
+func EscapeSQLLikePrefix(value string) string {
+	return escapeSQLLikePrefix(value)
 }
 
 func escapeSQLLikePrefix(value string) string {

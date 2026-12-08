@@ -3,8 +3,6 @@ package services
 import (
 	"errors"
 	"fmt"
-	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -507,119 +505,6 @@ func TestLIB14LegacyHeuristicUpperBoundFollowsEarliestTrashEntryM4(t *testing.T)
 }
 
 // ---------- M5：PIN 每日锁在最后一次失败后 24 小时自动解除，桌面端可解除 ----------
-
-// reviewDFail 让 auth 在 at 时刻记一次失败；key 每次不同，避开单来源限次。
-func reviewDFail(t *testing.T, auth *shortFeedAuth, key string, at time.Time) (bool, int) {
-	t.Helper()
-	if _, ok := auth.beginAttempt(key, at); !ok {
-		t.Fatalf("%s 的尝试不应被拦下", key)
-	}
-	return auth.failedAttempt(key, at)
-}
-
-func TestShortFeedDailyLockAutoReleases24hAfterLastFailurePLAY01M5(t *testing.T) {
-	auth := newShortFeedAuth()
-	base := time.Date(2026, 9, 1, 8, 0, 0, 0, time.UTC)
-	var last time.Time
-	for i := 0; i <= shortFeedDailyFailureLimit; i++ {
-		last = base.Add(time.Duration(i) * 4 * time.Second)
-		locked, retry := reviewDFail(t, auth, fmt.Sprintf("10.0.%d.%d", i/200, i%200), last)
-		if i < shortFeedDailyFailureLimit && locked && retry == shortFeedDailyLockedRetry {
-			t.Fatalf("第 %d 次失败不应触发每日上限", i+1)
-		}
-		if i == shortFeedDailyFailureLimit && (!locked || retry != shortFeedDailyLockedRetry) {
-			t.Fatalf("第 %d 次失败应触发每日上限", i+1)
-		}
-	}
-	if until := auth.dailyLockedUntilAt(last); !until.Equal(last.Add(24 * time.Hour)) {
-		t.Fatalf("解除时刻应为最后一次失败之后 24 小时: %v", until)
-	}
-	// 锁定期间被拒的请求不算失败，不顺延锁定。
-	for _, offset := range []time.Duration{time.Hour, 10 * time.Hour, 23*time.Hour + 59*time.Minute} {
-		if retry, ok := auth.beginAttempt("10.9.9.9", last.Add(offset)); ok || retry != shortFeedDailyLockedRetry {
-			t.Fatalf("锁定期间（+%v）应拒绝新登录: retry=%d ok=%v", offset, retry, ok)
-		}
-	}
-	if retry, ok := auth.beginAttempt("10.9.9.9", last.Add(24*time.Hour-time.Second)); ok || retry != shortFeedDailyLockedRetry {
-		t.Fatal("差一秒满 24 小时仍应锁定")
-	}
-	release := last.Add(24 * time.Hour)
-	if _, ok := auth.beginAttempt("10.8.8.8", release); !ok {
-		t.Fatal("最后一次失败之后满 24 小时应自动解除")
-	}
-	if locked, _ := auth.loginLockStatus(release); locked {
-		t.Fatal("自动解除后状态应为未锁定")
-	}
-	// 解除后重新计数：再失败 200 次不锁，第 201 次再锁（每 24 小时约 200 次的上界不变）。
-	for i := 0; i <= shortFeedDailyFailureLimit; i++ {
-		at := release.Add(time.Duration(i+1) * 4 * time.Second)
-		locked, retry := reviewDFail(t, auth, fmt.Sprintf("10.1.%d.%d", i/200, i%200), at)
-		if i < shortFeedDailyFailureLimit && locked && retry == shortFeedDailyLockedRetry {
-			t.Fatalf("解除后第 %d 次失败不应触发每日上限", i+1)
-		}
-		if i == shortFeedDailyFailureLimit && (!locked || retry != shortFeedDailyLockedRetry) {
-			t.Fatal("解除后超过 200 次失败应再次锁定")
-		}
-	}
-}
-
-func TestShortFeedLoginKeepsDailyCountAndUnlockKeepsSessionsPLAY01M5(t *testing.T) {
-	svc, handler, _ := newShortFeedAccessFixture(t)
-	if err := svc.SetShortFeedPIN("246800"); err != nil {
-		t.Fatal(err)
-	}
-	auth := svc.authState()
-	// 150 次失败发生在两小时前（避开每分钟预算与单来源限次）。
-	early := time.Now().Add(-2 * time.Hour)
-	for i := 0; i < 150; i++ {
-		if locked, retry := reviewDFail(t, auth, fmt.Sprintf("10.2.0.%d", i), early.Add(time.Duration(i)*4*time.Second)); locked && retry == shortFeedDailyLockedRetry {
-			t.Fatalf("第 %d 次失败不应触发每日上限", i+1)
-		}
-	}
-	// 主人成功登录一次：每日计数不清。
-	session := loginShortFeed(t, handler, "246800", "192.168.1.9:1")
-	later := time.Now().Add(-time.Hour)
-	for i := 0; i < 50; i++ {
-		if locked, retry := reviewDFail(t, auth, fmt.Sprintf("10.3.0.%d", i), later.Add(time.Duration(i)*4*time.Second)); locked && retry == shortFeedDailyLockedRetry {
-			t.Fatalf("成功登录后第 %d 次失败不应触发（合计未超过 200）", 150+i+1)
-		}
-	}
-	lastAt := later.Add(50 * 4 * time.Second)
-	if locked, retry := reviewDFail(t, auth, "10.3.1.1", lastAt); !locked || retry != shortFeedDailyLockedRetry {
-		t.Fatal("成功登录不清每日计数：合计第 201 次失败应触发每日上限")
-	}
-	rec := shortFeedLoginStatus(handler, "246800", "192.168.50.1:1", nil)
-	if rec.Code != http.StatusTooManyRequests {
-		t.Fatalf("每日锁定后登录应 429，实际 %d", rec.Code)
-	}
-	payload := decodeShortFeedBody(t, rec)
-	if payload["code"] != "pin_locked" || payload["daily_locked"] != true || payload["retry_after"] == nil || payload["locked_until"] == nil {
-		t.Fatalf("429 应带 pin_locked、daily_locked、retry_after 与 locked_until: %v", payload)
-	}
-	if rec.Header().Get("Retry-After") == "" {
-		t.Fatal("每日锁定的 429 应带 Retry-After")
-	}
-	status, err := svc.AccessStatus()
-	if err != nil || !status.LoginLocked || status.LockedUntil == nil || !status.LockedUntil.Equal(lastAt.Add(24*time.Hour)) {
-		t.Fatalf("状态应报告锁定与解除时刻: %+v err=%v", status, err)
-	}
-
-	svc.UnlockShortFeedLogin()
-	if status, err = svc.AccessStatus(); err != nil || status.LoginLocked || status.LockedUntil != nil || !status.PINSet {
-		t.Fatalf("解除后状态应为未锁定、PIN 仍在: %+v err=%v", status, err)
-	}
-	// PIN 未变：用原 PIN 能登录；解除前的会话仍有效。
-	if cookie := loginShortFeed(t, handler, "246800", "192.168.50.1:2"); cookie.Value == "" {
-		t.Fatal("解除后应能用原 PIN 登录")
-	}
-	dataReq := shortFeedRequest(http.MethodGet, "/short-api/status", "", "192.168.1.9:1")
-	dataReq.AddCookie(session)
-	dataRec := httptest.NewRecorder()
-	handler.ServeHTTP(dataRec, dataReq)
-	if dataRec.Code != http.StatusOK {
-		t.Fatalf("解除锁定不得撤销已有会话，实际 %d", dataRec.Code)
-	}
-}
 
 // ---------- M6：MarkRootOffline 的「其他根是否在线」判定在拿 scanSyncMu 之前 ----------
 

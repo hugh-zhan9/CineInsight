@@ -23,6 +23,7 @@ const (
 
 	MediaStateSourceMobileFeed    = "mobile_feed"
 	MediaStateSourceAndroidViewer = "android_viewer"
+	MediaStateSourceIOS           = "ios"
 	MediaStateSourceJellyfin      = "jellyfin"
 	MediaStateSourceDesktop       = "desktop"
 )

@@ -1,4 +1,4 @@
-package services
+package mobile
 
 import (
 	"bytes"
@@ -22,6 +22,7 @@ import (
 
 	"video-master/database"
 	"video-master/models"
+	"video-master/services"
 )
 
 func androidFixture(t *testing.T) (*ShortFeedHTTPServer, string, models.Video) {
@@ -66,7 +67,7 @@ func androidFixture(t *testing.T) (*ShortFeedHTTPServer, string, models.Video) {
 			t.Fatal(err)
 		}
 	}
-	server.ConfigureAndroidViewer(dir, NewThumbnailService(server.feed.videoService, dir), NewImageThumbnailService(dir))
+	server.ConfigureAndroidViewer(dir, services.NewThumbnailService(server.feed.videoService, dir), services.NewImageThumbnailService(dir))
 	return server, token, video
 }
 

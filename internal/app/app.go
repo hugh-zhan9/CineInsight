@@ -15,6 +15,7 @@ import (
 	"video-master/internal/appdata"
 	"video-master/internal/browserbridge"
 	"video-master/internal/jellyfin"
+	"video-master/internal/mobile"
 	"video-master/internal/perfdiag"
 	"video-master/models"
 	"video-master/services"
@@ -89,7 +90,7 @@ type App struct {
 	subtitleSearchService *services.SubtitleSearchService
 	aiTaggingService      *services.AITaggingService
 	aiQualityService      *services.AIQualityService
-	shortFeedService      *services.ShortFeedService
+	shortFeedService      *mobile.ShortFeedService
 	personService         *services.PersonService
 	collectionService     *services.CollectionService
 	watchlistService      *services.WatchlistService
@@ -138,7 +139,7 @@ type App struct {
 	// faceReview 是人脸链路上唯一会写 video_people / image_people 的服务，
 	// 且只由用户的审阅动作驱动（D-019）。
 	faceReview            *services.FaceReviewService
-	shortFeedServer       *services.ShortFeedHTTPServer
+	shortFeedServer       *mobile.ShortFeedHTTPServer
 	iosServer             *iosHTTPServer
 	iosStartupError       string
 	jellyfinServer        *jellyfin.JellyfinServer
@@ -200,7 +201,7 @@ func NewApp() *App {
 	collectionService := services.NewCollectionService(dataDir)
 	localMetadata := services.NewLocalMetadataService(dataDir, personService, collectionService)
 	imageThumbnail := services.NewImageThumbnailService(dataDir)
-	shortFeedService := services.NewShortFeedService(videoService)
+	shortFeedService := mobile.NewShortFeedService(videoService)
 	// 手机端要能刷到图片：图片能否在浏览器显示由解码矩阵裁定，复用同一套缓存。
 	shortFeedService.SetImageThumbnailService(imageThumbnail)
 	// 重媒体处理槽（D-007）：容量 1，几条 ffmpeg 重流水线共享同一个实例。
@@ -946,7 +947,7 @@ func (a *App) startShortFeedServer(ctx context.Context) {
 		log.Printf("Short feed server not started: %s", a.shortFeedStartupError)
 		return
 	}
-	a.shortFeedServer = services.NewShortFeedHTTPServer(a.shortFeedService, distFS, services.ShortFeedHTTPServerConfig{})
+	a.shortFeedServer = mobile.NewShortFeedHTTPServer(a.shortFeedService, distFS, mobile.ShortFeedHTTPServerConfig{})
 	if dir, err := appdata.Resolve(); err == nil {
 		a.shortFeedServer.ConfigureAndroidViewer(dir, a.thumbnailService, a.imageThumbnail)
 		a.shortFeedServer.SetAndroidQueueAction(func(ctx context.Context, id uint) error {
@@ -989,14 +990,14 @@ func (a *App) GetStartupError() string {
 
 // GetShortFeedServerStatus 返回手机端服务的监听状态。服务实例与启动错误都在生命周期锁内读：
 // 开关、恢复续跑随时可能把实例换掉。
-func (a *App) GetShortFeedServerStatus() services.ShortFeedServerStatus {
-	var status services.ShortFeedServerStatus
+func (a *App) GetShortFeedServerStatus() mobile.ShortFeedServerStatus {
+	var status mobile.ShortFeedServerStatus
 	_ = a.withShortFeedLifecycle(func() error {
 		if a.shortFeedServer == nil {
 			// 没在监听（开关关着或启动失败）：访问范围文案与运行中的服务同一口径（按是否已设 PIN），
 			// 由一个未启动的服务实例算出，不在这里另写一份。
-			idle := services.NewShortFeedHTTPServer(a.shortFeedService, nil, services.ShortFeedHTTPServerConfig{}).Status()
-			status = services.ShortFeedServerStatus{
+			idle := mobile.NewShortFeedHTTPServer(a.shortFeedService, nil, mobile.ShortFeedHTTPServerConfig{}).Status()
+			status = mobile.ShortFeedServerStatus{
 				Running:       false,
 				StartupError:  a.shortFeedStartupError,
 				AllowedAccess: idle.AllowedAccess,

@@ -1,4 +1,4 @@
-package services
+package mobile
 
 import (
 	"errors"
@@ -10,6 +10,7 @@ import (
 	"unicode/utf8"
 	"video-master/database"
 	"video-master/models"
+	"video-master/services"
 
 	"gorm.io/gorm"
 )
@@ -148,7 +149,7 @@ func (f *shortFeedScopeFacts) matches(scope string, candidate shortFeedCandidate
 	switch scope {
 	case ShortFeedScopeUnwatched:
 		// 图片没有"已看"这个概念，因此不参与未看范围，而不是被当成永远未看。
-		return candidate.video != nil && unwatched(candidate.video)
+		return candidate.video != nil && services.Unwatched(candidate.video)
 	case ShortFeedScopeFavorites:
 		if candidate.video != nil {
 			return f.favoritedVideos[candidate.video.ID]
@@ -240,7 +241,7 @@ func (s *ShortFeedService) SetRating(ref ShortFeedMediaRef, rating *float64) (*S
 	if err := s.ensureItemVisible(ref); err != nil {
 		return nil, err
 	}
-	if err := validateRatingValue(rating); err != nil {
+	if err := services.ValidateRatingValue(rating); err != nil {
 		return nil, fmt.Errorf("%w: %v", errShortFeedInvalidRating, err)
 	}
 	switch ref.Kind {
@@ -249,13 +250,13 @@ func (s *ShortFeedService) SetRating(ref ShortFeedMediaRef, rating *float64) (*S
 			return nil, err
 		}
 	case ShortFeedMediaImage:
-		if _, err := NewImageLibraryService().SetImageRating(ref.ID, rating); err != nil {
+		if _, err := services.NewImageLibraryService().SetImageRating(ref.ID, rating); err != nil {
 			return nil, err
 		}
 	default:
 		return nil, ErrShortFeedUnsupportedMedia
 	}
-	PublishMediaStateChange(string(ref.Kind), MediaStateActionRating, MediaStateSourceMobileFeed, []uint{ref.ID}, nil)
+	services.PublishMediaStateChange(string(ref.Kind), services.MediaStateActionRating, services.MediaStateSourceMobileFeed, []uint{ref.ID}, nil)
 	return s.reloadItem(ref)
 }
 
@@ -270,7 +271,7 @@ func (s *ShortFeedService) SetWatched(ref ShortFeedMediaRef, watched bool) (*Sho
 	if _, err := s.videoService.SetVideoWatched(ref.ID, watched); err != nil {
 		return nil, err
 	}
-	PublishMediaStateChange(MediaStateKindVideo, MediaStateActionWatched, MediaStateSourceMobileFeed, []uint{ref.ID}, nil)
+	services.PublishMediaStateChange(services.MediaStateKindVideo, services.MediaStateActionWatched, services.MediaStateSourceMobileFeed, []uint{ref.ID}, nil)
 	return s.reloadItem(ref)
 }
 
@@ -291,7 +292,7 @@ func (s *ShortFeedService) SetItemTag(ref ShortFeedMediaRef, tagID uint, attache
 			err = s.videoService.RemoveTagFromVideo(ref.ID, tagID)
 		}
 	case ShortFeedMediaImage:
-		library := NewImageLibraryService()
+		library := services.NewImageLibraryService()
 		if attached {
 			err = library.AddTagToImage(ref.ID, tagID)
 		} else {
@@ -310,7 +311,7 @@ func (s *ShortFeedService) SetItemTag(ref ShortFeedMediaRef, tagID uint, attache
 		}
 		return nil, err
 	}
-	PublishMediaStateChange(string(ref.Kind), MediaStateActionTag, MediaStateSourceMobileFeed, []uint{ref.ID}, nil)
+	services.PublishMediaStateChange(string(ref.Kind), services.MediaStateActionTag, services.MediaStateSourceMobileFeed, []uint{ref.ID}, nil)
 	return s.reloadItem(ref)
 }
 
@@ -321,7 +322,7 @@ func (s *ShortFeedService) SetItemTag(ref ShortFeedMediaRef, tagID uint, attache
 func (s *ShortFeedService) ListFeedTags(keyword string) ([]ShortFeedTagDTO, error) {
 	query := database.DB.Order("name ASC")
 	if keyword = strings.TrimSpace(keyword); keyword != "" {
-		query = query.Where(`LOWER(name) LIKE ? ESCAPE '\'`, "%"+strings.ToLower(escapeSQLLike(keyword))+"%")
+		query = query.Where(`LOWER(name) LIKE ? ESCAPE '\'`, "%"+strings.ToLower(services.EscapeSQLLike(keyword))+"%")
 	}
 	var tags []models.Tag
 	if err := query.Find(&tags).Error; err != nil {
@@ -350,8 +351,8 @@ func (s *ShortFeedService) CreateFeedTag(name string) (ShortFeedTagDTO, error) {
 			return ShortFeedTagDTO{}, ErrShortFeedTagNameInvalid
 		}
 	}
-	tag, err := (&TagService{}).CreateTag(name, "")
-	if err != nil && !errors.Is(err, ErrTagExists) {
+	tag, err := (&services.TagService{}).CreateTag(name, "")
+	if err != nil && !errors.Is(err, services.ErrTagExists) {
 		return ShortFeedTagDTO{}, err
 	}
 	if tag.ID == 0 {
@@ -387,11 +388,11 @@ func (s *ShortFeedService) RestoreDeleted(ref ShortFeedMediaRef) error {
 			}
 			return err
 		}
-		scope, err := loadCleanupPathScope()
+		inScope, err := services.IsPathInCleanupScope(entry.OriginalPath)
 		if err != nil {
 			return err
 		}
-		if !scope.contains(entry.OriginalPath) {
+		if !inScope {
 			return gorm.ErrRecordNotFound
 		}
 		if _, err := s.videoService.RestoreTrashEntry(entry.ID); err != nil {
@@ -405,14 +406,14 @@ func (s *ShortFeedService) RestoreDeleted(ref ShortFeedMediaRef) error {
 			}
 			return err
 		}
-		excluded, err := imageScanExcludedPaths(database.DB)
+		excluded, err := services.ImageScanExcludedPaths(database.DB)
 		if err != nil {
 			return err
 		}
-		if isScanPathExcluded(entry.OriginalPath, excluded) {
+		if services.IsScanPathExcluded(entry.OriginalPath, excluded) {
 			return gorm.ErrRecordNotFound
 		}
-		if _, err := NewImageService().RestoreImageTrashEntry(entry.ID); err != nil {
+		if _, err := services.NewImageService().RestoreImageTrashEntry(entry.ID); err != nil {
 			return err
 		}
 	default:
@@ -420,7 +421,7 @@ func (s *ShortFeedService) RestoreDeleted(ref ShortFeedMediaRef) error {
 	}
 	s.forgetMobileDeleted(ref)
 	s.invalidateCandidates()
-	PublishMediaStateChange(string(ref.Kind), MediaStateActionRestore, MediaStateSourceMobileFeed, []uint{ref.ID}, nil)
+	services.PublishMediaStateChange(string(ref.Kind), services.MediaStateActionRestore, services.MediaStateSourceMobileFeed, []uint{ref.ID}, nil)
 	return nil
 }
 

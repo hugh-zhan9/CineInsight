@@ -32,6 +32,11 @@ func SetRecapActivityListener(fn func(RecapActivity)) {
 	recapActivityListener.mu.Unlock()
 }
 
+// NotifyRecapActivity 只在事务提交成功之后调用；没有监听者时什么也不做。
+func NotifyRecapActivity(kind, source string, at time.Time) {
+	notifyRecapActivity(kind, source, at)
+}
+
 // notifyRecapActivity 只在事务提交成功之后调用；没有监听者时什么也不做。
 func notifyRecapActivity(kind, source string, at time.Time) {
 	recapActivityListener.mu.RLock()

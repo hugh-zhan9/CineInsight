@@ -8,6 +8,7 @@ import (
 	"strings"
 	"unicode/utf8"
 	"video-master/database"
+	"video-master/internal/mobile"
 	"video-master/models"
 	"video-master/services"
 	"video-master/services/subtitleparser"
@@ -305,7 +306,7 @@ func (s *iosHTTPServer) handleVideoByID(w http.ResponseWriter, r *http.Request, 
 
 func (s *iosHTTPServer) handleGetVideoDetail(w http.ResponseWriter, r *http.Request, videoID uint) {
 	ctx := r.Context()
-	sourcePath, err := services.ResolveVisibleIOSMediaSource(ctx, "video", videoID)
+	sourcePath, err := mobile.ResolveVisibleIOSMediaSource(ctx, "video", videoID)
 	if err != nil {
 		writeIOSError(w, http.StatusNotFound, "video_not_found", "视频不存在或不可访问")
 		return
@@ -427,7 +428,7 @@ func (s *iosHTTPServer) handleGetVideoDetail(w http.ResponseWriter, r *http.Requ
 
 func (s *iosHTTPServer) handlePatchVideo(w http.ResponseWriter, r *http.Request, videoID uint) {
 	ctx := r.Context()
-	if _, err := services.ResolveVisibleIOSMediaSource(ctx, "video", videoID); err != nil {
+	if _, err := mobile.ResolveVisibleIOSMediaSource(ctx, "video", videoID); err != nil {
 		writeIOSError(w, http.StatusNotFound, "video_not_found", "视频不存在或不可访问")
 		return
 	}
@@ -543,7 +544,7 @@ func (s *iosHTTPServer) handlePatchVideo(w http.ResponseWriter, r *http.Request,
 
 func (s *iosHTTPServer) handleVideoProgress(w http.ResponseWriter, r *http.Request, videoID uint) {
 	ctx := r.Context()
-	if _, err := services.ResolveVisibleIOSMediaSource(ctx, "video", videoID); err != nil {
+	if _, err := mobile.ResolveVisibleIOSMediaSource(ctx, "video", videoID); err != nil {
 		writeIOSError(w, http.StatusNotFound, "video_not_found", "视频不存在或不可访问")
 		return
 	}
@@ -572,7 +573,7 @@ func (s *iosHTTPServer) handleVideoProgress(w http.ResponseWriter, r *http.Reque
 
 func (s *iosHTTPServer) handleVideoTags(w http.ResponseWriter, r *http.Request, videoID uint, rest []string) {
 	ctx := r.Context()
-	if _, err := services.ResolveVisibleIOSMediaSource(ctx, "video", videoID); err != nil {
+	if _, err := mobile.ResolveVisibleIOSMediaSource(ctx, "video", videoID); err != nil {
 		writeIOSError(w, http.StatusNotFound, "video_not_found", "视频不存在或不可访问")
 		return
 	}
@@ -626,7 +627,7 @@ func (s *iosHTTPServer) handleVideoTags(w http.ResponseWriter, r *http.Request, 
 
 func (s *iosHTTPServer) handleVideoPeople(w http.ResponseWriter, r *http.Request, videoID uint, rest []string) {
 	ctx := r.Context()
-	if _, err := services.ResolveVisibleIOSMediaSource(ctx, "video", videoID); err != nil {
+	if _, err := mobile.ResolveVisibleIOSMediaSource(ctx, "video", videoID); err != nil {
 		writeIOSError(w, http.StatusNotFound, "video_not_found", "视频不存在或不可访问")
 		return
 	}
@@ -669,7 +670,7 @@ func (s *iosHTTPServer) handleVideoPeople(w http.ResponseWriter, r *http.Request
 
 func (s *iosHTTPServer) handleVideoCollections(w http.ResponseWriter, r *http.Request, videoID uint, rest []string) {
 	ctx := r.Context()
-	if _, err := services.ResolveVisibleIOSMediaSource(ctx, "video", videoID); err != nil {
+	if _, err := mobile.ResolveVisibleIOSMediaSource(ctx, "video", videoID); err != nil {
 		writeIOSError(w, http.StatusNotFound, "video_not_found", "视频不存在或不可访问")
 		return
 	}
@@ -717,7 +718,7 @@ func (s *iosHTTPServer) handleVideoBookmarks(w http.ResponseWriter, r *http.Requ
 		}
 		input.VideoID = videoID
 		if input.ID == 0 && strings.TrimSpace(input.SourceToken) == "" {
-			if sourcePath, err := services.ResolveVisibleIOSMediaSource(r.Context(), "video", videoID); err == nil {
+			if sourcePath, err := mobile.ResolveVisibleIOSMediaSource(r.Context(), "video", videoID); err == nil {
 				if info, statErr := os.Stat(sourcePath); statErr == nil && info.Mode().IsRegular() {
 					input.SourceToken = services.IOSVideoSourceVersion(videoID, info.Size(), info.ModTime().UnixNano())
 				}
@@ -752,7 +753,7 @@ func (s *iosHTTPServer) handleVideoBookmarks(w http.ResponseWriter, r *http.Requ
 
 func (s *iosHTTPServer) handleVideoTrash(w http.ResponseWriter, r *http.Request, videoID uint) {
 	ctx := r.Context()
-	sourcePath, err := services.ResolveVisibleIOSMediaSource(ctx, "video", videoID)
+	sourcePath, err := mobile.ResolveVisibleIOSMediaSource(ctx, "video", videoID)
 	if err != nil {
 		writeIOSError(w, http.StatusNotFound, "video_not_found", "视频不存在或不可访问")
 		return
@@ -793,7 +794,7 @@ func (s *iosHTTPServer) handleVideoTrash(w http.ResponseWriter, r *http.Request,
 
 func (s *iosHTTPServer) handleVideoSimilar(w http.ResponseWriter, r *http.Request, videoID uint) {
 	ctx := r.Context()
-	if _, err := services.ResolveVisibleIOSMediaSource(ctx, "video", videoID); err != nil {
+	if _, err := mobile.ResolveVisibleIOSMediaSource(ctx, "video", videoID); err != nil {
 		writeIOSError(w, http.StatusNotFound, "video_not_found", "视频不存在或不可访问")
 		return
 	}
@@ -824,7 +825,7 @@ func (s *iosHTTPServer) handleVideoSimilar(w http.ResponseWriter, r *http.Reques
 
 func (s *iosHTTPServer) handleVideoSubtitle(w http.ResponseWriter, r *http.Request, videoID uint) {
 	ctx := r.Context()
-	sourcePath, err := services.ResolveVisibleIOSMediaSource(ctx, "video", videoID)
+	sourcePath, err := mobile.ResolveVisibleIOSMediaSource(ctx, "video", videoID)
 	if err != nil {
 		writeIOSError(w, http.StatusNotFound, "video_not_found", "视频不存在或不可访问")
 		return
@@ -1010,7 +1011,7 @@ func (s *iosHTTPServer) handleImageByID(w http.ResponseWriter, r *http.Request, 
 	if len(parts) == 1 {
 		switch r.Method {
 		case http.MethodGet:
-			if _, err := services.ResolveVisibleIOSMediaSource(r.Context(), "image", imageID); err != nil {
+			if _, err := mobile.ResolveVisibleIOSMediaSource(r.Context(), "image", imageID); err != nil {
 				writeIOSError(w, http.StatusNotFound, "image_not_found", "图片不存在或不可访问")
 				return
 			}
@@ -1050,7 +1051,7 @@ func (s *iosHTTPServer) handleImageByID(w http.ResponseWriter, r *http.Request, 
 }
 
 func (s *iosHTTPServer) handlePatchImage(w http.ResponseWriter, r *http.Request, imageID uint) {
-	if _, err := services.ResolveVisibleIOSMediaSource(r.Context(), "image", imageID); err != nil {
+	if _, err := mobile.ResolveVisibleIOSMediaSource(r.Context(), "image", imageID); err != nil {
 		writeIOSError(w, http.StatusNotFound, "image_not_found", "图片不存在或不可访问")
 		return
 	}
@@ -1097,7 +1098,7 @@ func (s *iosHTTPServer) handlePatchImage(w http.ResponseWriter, r *http.Request,
 }
 
 func (s *iosHTTPServer) handleImageTags(w http.ResponseWriter, r *http.Request, imageID uint, rest []string) {
-	if _, err := services.ResolveVisibleIOSMediaSource(r.Context(), "image", imageID); err != nil {
+	if _, err := mobile.ResolveVisibleIOSMediaSource(r.Context(), "image", imageID); err != nil {
 		writeIOSError(w, http.StatusNotFound, "image_not_found", "图片不存在或不可访问")
 		return
 	}
@@ -1148,7 +1149,7 @@ func (s *iosHTTPServer) handleImageTags(w http.ResponseWriter, r *http.Request, 
 }
 
 func (s *iosHTTPServer) handleImageTrash(w http.ResponseWriter, r *http.Request, imageID uint) {
-	if _, err := services.ResolveVisibleIOSMediaSource(r.Context(), "image", imageID); err != nil {
+	if _, err := mobile.ResolveVisibleIOSMediaSource(r.Context(), "image", imageID); err != nil {
 		writeIOSError(w, http.StatusNotFound, "image_not_found", "图片不存在或不可访问")
 		return
 	}

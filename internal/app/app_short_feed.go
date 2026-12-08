@@ -7,7 +7,7 @@ import (
 	"sync"
 	"time"
 
-	"video-master/services"
+	"video-master/internal/mobile"
 )
 
 // 手机端访问控制的 App 层入口（D-PC45 / D-PC47）。PIN、会话与开关的规则都在
@@ -40,7 +40,7 @@ func (a *App) restartShortFeedServerLocked(ctx context.Context) error {
 		ctx = context.Background()
 	}
 	a.startShortFeedServer(ctx)
-	status := services.ShortFeedServerStatus{}
+	status := mobile.ShortFeedServerStatus{}
 	if a.shortFeedServer != nil {
 		status = a.shortFeedServer.Status()
 	}
@@ -126,10 +126,10 @@ func (a *App) UnlockShortFeedLogin() {
 
 // GetShortFeedAccessStatus 返回开关、是否已设 PIN、是否在监听与首选访问地址，以及登录锁定状态
 // （login_locked / locked_until）。PIN 哈希不在其中：前端只靠 pin_set 决定是否显示「建议设置 PIN」。
-func (a *App) GetShortFeedAccessStatus() (services.ShortFeedAccessStatus, error) {
+func (a *App) GetShortFeedAccessStatus() (mobile.ShortFeedAccessStatus, error) {
 	status, err := a.shortFeedService.AccessStatus()
 	if err != nil {
-		return services.ShortFeedAccessStatus{}, err
+		return mobile.ShortFeedAccessStatus{}, err
 	}
 	// 读服务实例要持生命周期锁：启停会替换 a.shortFeedServer（复审 A I-4）。
 	_ = a.withShortFeedLifecycle(func() error {
@@ -164,7 +164,7 @@ func (a *App) GetShortFeedQRCode() (string, error) {
 	if target == "" {
 		return "", nil
 	}
-	dataURL, err := services.ShortFeedQRCodeDataURL(target)
+	dataURL, err := mobile.ShortFeedQRCodeDataURL(target)
 	if err != nil {
 		log.Printf("API GetShortFeedQRCode err=%v", err)
 		return "", fmt.Errorf("生成二维码失败")

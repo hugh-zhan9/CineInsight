@@ -8,7 +8,6 @@ import (
 	"image/png"
 	"io"
 	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -290,24 +289,5 @@ func TestMap304RetainsOriginalCacheRestrictions(t *testing.T) {
 				t.Fatalf("must-revalidate cache reused offline: %v", err)
 			}
 		})
-	}
-}
-
-func TestMapTileRouteIsAbsentFromAuthenticatedLANServers(t *testing.T) {
-	svc, handler, server := newShortFeedAccessFixture(t)
-	if err := svc.SetShortFeedEnabled(true); err != nil {
-		t.Fatal(err)
-	}
-	// All registered phone routes are explicit and none delegates desktop assets.
-	for _, route := range server.routes() {
-		if strings.Contains(route.pattern, "map-tile") {
-			t.Fatal("map route registered on phone server")
-		}
-	}
-	request := shortFeedRequest("GET", "/preview/map-tile/osm/0/0/0.png?generation=x", "", "192.168.1.2:1234")
-	out := httptest.NewRecorder()
-	handler.ServeHTTP(out, request)
-	if out.Header().Get("Content-Type") == "image/png" {
-		t.Fatal("phone exposed desktop tile data")
 	}
 }

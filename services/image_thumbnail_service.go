@@ -76,6 +76,11 @@ func imageDecoderForFormat(format string) imageDecoderKind {
 	return imageDecoderForFormatAndPath(format, "")
 }
 
+// IsSupportedImageFormat reports whether the image format/path is decodable by CineInsight.
+func IsSupportedImageFormat(format, path string) bool {
+	return imageDecoderForFormatAndPath(format, path) != imageDecoderUnsupported
+}
+
 // imageDecoderForFormatAndPath 在 format 为空（早期入库未回填 Format 的历史记录）
 // 时回退用路径扩展名分流，保证存量记录仍可出图。
 func imageDecoderForFormatAndPath(format, path string) imageDecoderKind {

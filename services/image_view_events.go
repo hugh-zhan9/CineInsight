@@ -62,6 +62,11 @@ func (s *ImageService) RecordImageView(ctx context.Context, imageID uint, source
 	return result, nil
 }
 
+// RecordImageViewTx 在调用方的事务里追加一条查看事件，并把 images.view_count / last_viewed_at 同步推进。
+func RecordImageViewTx(tx *gorm.DB, imageID uint, source string, at time.Time) (bool, error) {
+	return recordImageViewTx(tx, imageID, source, at)
+}
+
 // recordImageViewTx 在调用方的事务里追加一条查看事件，并把 images.view_count / last_viewed_at
 // 同步推进；30 分钟窗口内已有同来源事件时什么也不写，返回 false。图片已软删或不存在时返回
 // errImageViewMissing，事务随之回滚。last_viewed_at 只向前推进。

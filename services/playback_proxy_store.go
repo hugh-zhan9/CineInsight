@@ -81,12 +81,18 @@ type PlaybackProxyUsage struct {
 	ForeignFiles int `json:"foreign_files"`
 }
 
+// ResolvedPlaybackProxy aliases resolvedPlaybackProxy for sibling internal packages.
+type ResolvedPlaybackProxy = resolvedPlaybackProxy
+
 // resolvedPlaybackProxy 是一次命中的代理：调用方拿它换源。
 type resolvedPlaybackProxy struct {
 	Path       string
 	Strategy   string
 	OutputSize int64
 }
+
+// PlaybackProxyFingerprint aliases playbackProxyFingerprint for sibling internal packages.
+type PlaybackProxyFingerprint = playbackProxyFingerprint
 
 // playbackProxyFingerprint 是源文件指纹（size + mtime_ns），
 // 与缩略图、pHash、技术快照同一口径。
@@ -95,8 +101,20 @@ type playbackProxyFingerprint struct {
 	modTimeNS int64
 }
 
+func PlaybackProxyFingerprintOf(info os.FileInfo) PlaybackProxyFingerprint {
+	return playbackProxyFingerprintOf(info)
+}
+
+func (f playbackProxyFingerprint) Size() int64 { return f.size }
+
+func (f playbackProxyFingerprint) ModTimeNS() int64 { return f.modTimeNS }
+
 func playbackProxyFingerprintOf(info os.FileInfo) playbackProxyFingerprint {
 	return playbackProxyFingerprint{size: info.Size(), modTimeNS: info.ModTime().UnixNano()}
+}
+
+func (f playbackProxyFingerprint) Matches(other PlaybackProxyFingerprint) bool {
+	return f.matches(other)
 }
 
 func (f playbackProxyFingerprint) matches(other playbackProxyFingerprint) bool {
@@ -200,6 +218,10 @@ func playbackProxyViewOf(row models.VideoPlaybackProxy) PlaybackProxyView {
 // 一起删掉，本次请求按"没有代理"处理。这是设计里唯一的失效发现时机——不做后台巡检。
 //
 // touch 为 true 时顺带刷新 last_used_at（每视频 60 秒节流）。
+func (s *PlaybackProxyService) ResolveValidProxy(videoID uint, source PlaybackProxyFingerprint, touch bool) *ResolvedPlaybackProxy {
+	return s.resolveValidProxy(videoID, source, touch)
+}
+
 func (s *PlaybackProxyService) resolveValidProxy(videoID uint, source playbackProxyFingerprint, touch bool) *resolvedPlaybackProxy {
 	if database.DB == nil {
 		return nil

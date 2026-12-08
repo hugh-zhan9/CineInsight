@@ -304,7 +304,7 @@ func filterPlaybackProxyCandidates(videoIDs []uint) ([]uint, error) {
 	}
 	candidates := make([]uint, 0, len(videos))
 	for _, video := range videos {
-		if _, inline := inlinePreviewMIME(video.Path); inline && !sourceTooHeavyForMobile(video, video.Size, 0) {
+		if _, inline := inlinePreviewMIME(video.Path); inline && !SourceTooHeavyForMobile(video, video.Size, 0) {
 			continue
 		}
 		candidates = append(candidates, video.ID)
@@ -930,4 +930,18 @@ func playbackProxyFailureMessage(err error, stderr string) string {
 		return err.Error()
 	}
 	return fmt.Sprintf("%v: %s", err, stderr)
+}
+
+// SetRunnersForTest overrides ffmpeg and duration-probe runners for tests in sibling packages.
+func (s *PlaybackProxyService) SetRunnersForTest(
+	runFFmpeg func(context.Context, []string) (string, error),
+	probeDuration func(context.Context, string) (float64, error),
+) {
+	s.runFFmpeg = runFFmpeg
+	s.probeDuration = probeDuration
+}
+
+// ProxyPathForRowForTest exposes proxyPathForRow for tests in sibling packages.
+func (s *PlaybackProxyService) ProxyPathForRowForTest(row models.VideoPlaybackProxy) string {
+	return s.proxyPathForRow(row)
 }

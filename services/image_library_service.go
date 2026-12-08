@@ -360,6 +360,11 @@ func validateImageCursor(sortMode string, cursor *ImageCursor) error {
 	}
 }
 
+// ImageTakenSortKey 复现 imageTakenSortKeyExpr 的取值。
+func ImageTakenSortKey(image models.Image) time.Time {
+	return imageTakenSortKey(image)
+}
+
 // imageTakenSortKey 复现 imageTakenSortKeyExpr 的取值，用于构造下一页游标。
 func imageTakenSortKey(image models.Image) time.Time {
 	return imageTakenSortKeyOf(image.TakenAt, image.CreatedAt)

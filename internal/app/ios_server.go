@@ -18,6 +18,7 @@ import (
 	"time"
 	"video-master/database"
 	"video-master/internal/lan"
+	"video-master/internal/mobile"
 	"video-master/models"
 	"video-master/services"
 )
@@ -208,7 +209,7 @@ func iosSessionTokenFromRequest(r *http.Request) string {
 	if token := strings.TrimSpace(r.Header.Get("X-CineInsight-Session")); token != "" {
 		return token
 	}
-	if cookie, err := r.Cookie(services.IOSSessionCookieName); err == nil {
+	if cookie, err := r.Cookie(mobile.IOSSessionCookieName); err == nil {
 		return strings.TrimSpace(cookie.Value)
 	}
 	return ""
@@ -492,10 +493,10 @@ func (s *iosHTTPServer) handleAuth(w http.ResponseWriter, r *http.Request) {
 	}
 	if token != "" {
 		http.SetCookie(w, &http.Cookie{
-			Name:     services.IOSSessionCookieName,
+			Name:     mobile.IOSSessionCookieName,
 			Value:    token,
 			Path:     "/",
-			MaxAge:   int(services.IOSSessionTTL / time.Second),
+			MaxAge:   int(mobile.IOSSessionTTL / time.Second),
 			HttpOnly: true,
 			Secure:   r.TLS != nil,
 			SameSite: http.SameSiteStrictMode,

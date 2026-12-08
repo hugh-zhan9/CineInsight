@@ -24,6 +24,8 @@ const (
 	viewThresholdCapSeconds = 60.0
 	// viewEventDedupCapacity 是会话去重表的容量：超出后淘汰最久未出现的会话。
 	viewEventDedupCapacity = 1024
+	// ViewEventSessionIDMaxLength 限制前端传入的会话标识长度，防止无界字符串进入内存表。
+	ViewEventSessionIDMaxLength = viewEventSessionIDMaxLength
 	// viewEventSessionIDMaxLength 限制前端传入的会话标识长度，防止无界字符串进入内存表。
 	viewEventSessionIDMaxLength = 64
 )

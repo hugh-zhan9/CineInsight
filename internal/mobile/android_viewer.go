@@ -1,4 +1,4 @@
-package services
+package mobile
 
 import (
 	"context"
@@ -16,16 +16,17 @@ import (
 	"gorm.io/gorm"
 	"video-master/database"
 	"video-master/models"
+	"video-master/services"
 )
 
 type AndroidViewer struct {
 	keyFile string
-	posters *ThumbnailService
-	photos  *ImageThumbnailService
+	posters *services.ThumbnailService
+	photos  *services.ImageThumbnailService
 	queue   func(context.Context, uint) error
 }
 
-func (s *ShortFeedHTTPServer) ConfigureAndroidViewer(dataDir string, posters *ThumbnailService, photos *ImageThumbnailService) {
+func (s *ShortFeedHTTPServer) ConfigureAndroidViewer(dataDir string, posters *services.ThumbnailService, photos *services.ImageThumbnailService) {
 	s.viewer = &AndroidViewer{keyFile: filepath.Join(dataDir, "android-viewer.key"), posters: posters, photos: photos}
 }
 func (s *ShortFeedHTTPServer) SetAndroidQueueAction(action func(context.Context, uint) error) {
@@ -129,7 +130,7 @@ func defaultViewerParam(value, fallback string) string {
 }
 
 func viewerVideos(db *gorm.DB) (*gorm.DB, error) {
-	return applyLibraryFilterWithRootPolicy(db.Model(&models.Video{}), LibraryFilter{}, time.Now(), true)
+	return services.ApplyLibraryFilterWithRootPolicy(db.Model(&models.Video{}), services.LibraryFilter{}, time.Now(), true)
 }
 
 func viewerImages(db *gorm.DB) (*gorm.DB, error) {
@@ -137,11 +138,11 @@ func viewerImages(db *gorm.DB) (*gorm.DB, error) {
 	if err := db.Select("path").Find(&dirs).Error; err != nil {
 		return nil, err
 	}
-	query := applyImageVisibility(db.Model(&models.Image{}), db)
+	query := services.ApplyImageVisibility(db.Model(&models.Image{}), db)
 	roots := db.Session(&gorm.Session{NewDB: true}).Where("1=0")
 	for _, dir := range dirs {
 		if filepath.IsAbs(dir.Path) {
-			roots = roots.Or(`images.path LIKE ? ESCAPE '\'`, escapeSQLLikePrefix(scanRootChildPrefix(filepath.Clean(dir.Path)))+"%")
+			roots = roots.Or(`images.path LIKE ? ESCAPE '\'`, services.EscapeSQLLikePrefix(services.ScanRootChildPrefix(filepath.Clean(dir.Path)))+"%")
 		}
 	}
 	return query.Where(roots), nil
@@ -151,7 +152,7 @@ func viewerSearch(query *gorm.DB, column, term string) *gorm.DB {
 	if term == "" {
 		return query
 	}
-	return query.Where(`LOWER(`+column+`) LIKE LOWER(?) ESCAPE '\'`, "%"+escapeSQLLikePrefix(term)+"%")
+	return query.Where(`LOWER(`+column+`) LIKE LOWER(?) ESCAPE '\'`, "%"+services.EscapeSQLLikePrefix(term)+"%")
 }
 
 const viewerVideoTitle = "COALESCE(NULLIF(videos.display_title,''),videos.name)"
@@ -163,7 +164,7 @@ func viewerExploreVideos(db *gorm.DB, limit int) ([]androidCard, error) {
 		return nil, err
 	}
 	var rows []androidCard
-	if err := query.Where(unwatchedSQL).Select(columns).Order("RANDOM()").Limit(limit).Scan(&rows).Error; err != nil {
+	if err := query.Where(services.UnwatchedSQL).Select(columns).Order("RANDOM()").Limit(limit).Scan(&rows).Error; err != nil {
 		return nil, err
 	}
 	if len(rows) < limit {
@@ -172,7 +173,7 @@ func viewerExploreVideos(db *gorm.DB, limit int) ([]androidCard, error) {
 			return nil, err
 		}
 		var more []androidCard
-		if err := fallback.Where("NOT " + unwatchedSQL).Select(columns).Order("RANDOM()").Limit(limit - len(rows)).Scan(&more).Error; err != nil {
+		if err := fallback.Where("NOT " + services.UnwatchedSQL).Select(columns).Order("RANDOM()").Limit(limit - len(rows)).Scan(&more).Error; err != nil {
 			return nil, err
 		}
 		rows = append(rows, more...)
@@ -208,13 +209,13 @@ func viewerMediaPage(db *gorm.DB, kind, filter, term string, parent uint, offset
 		if kind != "video" {
 			return nil, errViewerQuery
 		}
-		query = query.Where(resumableSQL)
+		query = query.Where(services.ResumableSQL)
 		order = "videos.watch_progress_updated_at DESC, videos.id DESC"
 	case "recent":
 		if kind != "video" {
 			return nil, errViewerQuery
 		}
-		query = query.Where("videos.created_at >= ?", time.Now().Add(-recentlyAddedWindow))
+		query = query.Where("videos.created_at >= ?", time.Now().Add(-services.RecentlyAddedWindow))
 		order = "videos.created_at DESC, videos.id DESC"
 	case "person":
 		query = query.Where(table+".id IN (SELECT "+kind+"_id FROM "+kind+"_people WHERE person_id = ?)", parent)
@@ -269,7 +270,7 @@ func (s *ShortFeedHTTPServer) androidBrowse(ctx context.Context, tab, filter, te
 		if filter == "home" {
 			limit = 9
 		}
-		picks, e := s.feed.videoService.SuggestTonight(ctx, RandomPlayRequest{}, limit)
+		picks, e := s.feed.videoService.SuggestTonight(ctx, services.RandomPlayRequest{}, limit)
 		if e != nil {
 			return page, e
 		}
@@ -293,7 +294,7 @@ func (s *ShortFeedHTTPServer) androidBrowse(ctx context.Context, tab, filter, te
 			video := pick.Video
 			if allow[video.ID] {
 				position := 0.0
-				if resumable(&video) {
+				if services.Resumable(&video) {
 					position = video.WatchPositionSeconds
 				}
 				page.Items = append(page.Items, androidCard{ID: video.ID, Kind: "video", Title: defaultViewerParam(video.DisplayTitle, video.Name), Detail: strings.Join(pick.Reasons, " · "), Duration: video.Duration, Position: position, Favorite: video.IsFavorite})
@@ -381,13 +382,13 @@ func (s *ShortFeedHTTPServer) androidBrowse(ctx context.Context, tab, filter, te
 		}
 	case "recap":
 		now := time.Now()
-		req := RecapRequest{Period: RecapPeriodLive}
+		req := services.RecapRequest{Period: services.RecapPeriodLive}
 		if filter != "" && filter != "live" {
 			layout := "2006-01"
-			req.Period = RecapPeriodMonth
+			req.Period = services.RecapPeriodMonth
 			if len(filter) == 4 {
 				layout = "2006"
-				req.Period = RecapPeriodYear
+				req.Period = services.RecapPeriodYear
 			}
 			stamp, e := time.Parse(layout, filter)
 			if e != nil || stamp.Year() > now.Year() || stamp.Year() < 1900 {
@@ -396,7 +397,7 @@ func (s *ShortFeedHTTPServer) androidBrowse(ctx context.Context, tab, filter, te
 			req.Year = stamp.Year()
 			req.Month = int(stamp.Month())
 		}
-		report, e := NewRecapService().GetRecap(ctx, req)
+		report, e := services.NewRecapService().GetRecap(ctx, req)
 		if e != nil {
 			return page, e
 		}

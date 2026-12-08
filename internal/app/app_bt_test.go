@@ -17,6 +17,7 @@ import (
 	"gorm.io/gorm"
 	"video-master/database"
 	"video-master/internal/dbtest"
+	"video-master/internal/mobile"
 	"video-master/models"
 	"video-master/services"
 )
@@ -294,7 +295,7 @@ func TestBTAppMaintenanceResumePublishesFirstAndPendingImportToRules(t *testing.
 				if runtimeReady {
 					a.ctx = context.Background()
 				}
-				a.shortFeedService = services.NewShortFeedService(a.videoService)
+				a.shortFeedService = mobile.NewShortFeedService(a.videoService)
 				a.initAutomationRules(dir)
 				t.Cleanup(func() { a.stopDataCare(); a.stopFunctionalPolish(false); releasePlaybackAfterShutdownTest(a) })
 				if err := a.initializeBTLocal(); err != nil {

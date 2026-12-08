@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"strings"
 	"time"
+	"video-master/internal/mobile"
 	"video-master/services"
 
 	"github.com/google/uuid"
@@ -501,7 +502,7 @@ func (s *iosHTTPServer) handleShortFeedScopes(w http.ResponseWriter, r *http.Req
 	}
 	scopes, err := s.app.shortFeedService.ScopeCountsFiltered(r.URL.Query().Get("media"))
 	if err != nil {
-		if errors.Is(err, services.ErrShortFeedInvalidMediaFilter) {
+		if errors.Is(err, mobile.ErrShortFeedInvalidMediaFilter) {
 			writeIOSError(w, http.StatusBadRequest, "invalid_media", "不支持的资源类型")
 			return
 		}
@@ -517,17 +518,17 @@ func (s *iosHTTPServer) handleShortFeedNext(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	dto, err := s.app.shortFeedService.NextItemFiltered(
-		services.IOSParseExcludeRefs(r.URL.Query().Get("exclude")),
+		mobile.IOSParseExcludeRefs(r.URL.Query().Get("exclude")),
 		r.URL.Query().Get("scope"),
 		r.URL.Query().Get("media"),
 	)
 	if err != nil {
 		switch {
-		case errors.Is(err, services.ErrShortFeedNoEligibleVideos):
+		case errors.Is(err, mobile.ErrShortFeedNoEligibleVideos):
 			writeIOSError(w, http.StatusNotFound, "no_eligible_videos", "没有可播放的内容")
 		case strings.HasPrefix(err.Error(), "不支持的播放范围"):
 			writeIOSError(w, http.StatusBadRequest, "invalid_scope", "不支持的播放范围")
-		case errors.Is(err, services.ErrShortFeedInvalidMediaFilter):
+		case errors.Is(err, mobile.ErrShortFeedInvalidMediaFilter):
 			writeIOSError(w, http.StatusBadRequest, "invalid_media", "不支持的资源类型")
 		default:
 			writeIOSError(w, http.StatusInternalServerError, "next_failed", "获取内容失败")

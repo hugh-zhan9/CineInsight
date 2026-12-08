@@ -43,6 +43,9 @@ const (
 	playbackProxyStderrTailBytes = 2 << 10
 )
 
+// PlaybackProxySnapshot aliases playbackProxySnapshot for sibling internal packages.
+type PlaybackProxySnapshot = playbackProxySnapshot
+
 // playbackProxySnapshot 是策略判定需要的技术快照切片。
 //
 // VideoStreamIndex / AudioStreamIndex 是**容器里的绝对流序号**，不是 `v:0` 这种
@@ -154,6 +157,10 @@ func playbackProxyTargetBitrate(snapshot playbackProxySnapshot) int64 {
 		return playbackProxyMaxVideoBitrate
 	}
 	return source
+}
+
+func LoadPlaybackProxySnapshot(video models.Video) (PlaybackProxySnapshot, bool, error) {
+	return loadPlaybackProxySnapshot(video)
 }
 
 // loadPlaybackProxySnapshot 从最后一次成功的技术快照里读策略判定所需的字段。

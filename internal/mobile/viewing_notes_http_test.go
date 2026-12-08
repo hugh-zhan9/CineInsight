@@ -1,4 +1,4 @@
-package services
+package mobile
 
 import (
 	"fmt"
@@ -7,11 +7,12 @@ import (
 	"strings"
 	"testing"
 	"video-master/models"
+	"video-master/services"
 )
 
 func TestViewingDiaryMobileOptionalSessionHTTP(t *testing.T) {
 	video, _ := notesFixture(t)
-	server := NewShortFeedHTTPServer(NewShortFeedService(&VideoService{}), nil, ShortFeedHTTPServerConfig{})
+	server := NewShortFeedHTTPServer(NewShortFeedService(&services.VideoService{}), nil, ShortFeedHTTPServerConfig{})
 	post := func(body, origin string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(http.MethodPost, fmt.Sprintf("/short-api/items/video/%d/play", video.ID), strings.NewReader(body))
 		req.Header.Set("Content-Type", "application/json")

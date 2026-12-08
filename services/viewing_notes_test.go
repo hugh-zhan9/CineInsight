@@ -354,42 +354,13 @@ func TestViewingDiaryWriterFailureRollsBackAndMobileLegacyRemainsHistory(t *test
 		t.Fatal(err)
 	}
 	mustNoteCount(t, &models.PlayEvent{}, 0)
-	mobile := NewShortFeedService(&VideoService{})
-	if _, err := mobile.RecordPlaybackSession(videoRef(video.ID), "mobile"); !errors.Is(err, fail) {
-		t.Fatal(err)
-	}
-	var current models.Video
-	database.DB.First(&current, video.ID)
-	if current.RandomPlayCount != 0 {
-		t.Fatal("failed diary changed count")
-	}
-	mustNoteCount(t, &models.PlayEvent{}, 0)
 	database.DB.Callback().Create().Remove("test:fail_diary")
 	if recorded, err := dedup.record(video.ID, PlayEventSourceInlineView, "retry", time.Now()); err != nil || !recorded {
 		t.Fatalf("retry %v %v", recorded, err)
 	}
-	for i := 0; i < 3; i++ {
-		if _, err := mobile.RecordPlaybackSession(videoRef(video.ID), "mobile"); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if _, err := mobile.RecordPlaybackSession(videoRef(video.ID), "rewatch"); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := mobile.RecordPlayback(videoRef(video.ID)); err != nil {
-		t.Fatal(err)
-	}
-	database.DB.First(&current, video.ID)
-	if current.RandomPlayCount != 3 {
-		t.Fatalf("duplicate counters %+v", current)
-	}
-	mustNoteCount(t, &models.ViewingDiaryEntry{}, 3)
-	mustNoteCount(t, &models.PlayEvent{}, 4)
-	history, err := (&ViewingDiaryService{}).History(ctx, HistoryQuery{Limit: 1})
-	if err != nil || len(history.Items) != 1 || history.HasMore || history.Items[0].Source != models.PlayEventSourceMobileFeed || history.Items[0].Title != video.Name {
-		t.Fatalf("uncertain history %+v %v", history, err)
-	}
-	for i := 0; i < 3; i++ {
+	mustNoteCount(t, &models.ViewingDiaryEntry{}, 1)
+	mustNoteCount(t, &models.PlayEvent{}, 1)
+	for i := 0; i < 4; i++ {
 		event := models.PlayEvent{VideoID: video.ID, PlayedAt: time.Now(), Source: models.PlayEventSourceDesktopPlay}
 		if err := database.DB.Create(&event).Error; err != nil {
 			t.Fatal(err)

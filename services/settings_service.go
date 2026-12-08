@@ -12,6 +12,10 @@ import (
 	"gorm.io/gorm"
 )
 
+// DefaultShortFeedMaxDurationMinutes is the default max duration (in minutes)
+// for videos included in the mobile short-feed and automatic "短视频" tag.
+const DefaultShortFeedMaxDurationMinutes = 5
+
 type SettingsService struct{}
 
 // GetSettings 获取设置

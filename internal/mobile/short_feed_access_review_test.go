@@ -1,4 +1,4 @@
-package services
+package mobile
 
 import (
 	"bytes"
@@ -18,6 +18,7 @@ import (
 	"time"
 	"video-master/database"
 	"video-master/models"
+	"video-master/services"
 
 	"gorm.io/gorm"
 )
@@ -420,7 +421,7 @@ func TestShortFeedHostPortMustMatchActualListenPortAndListensIPv4OnlyPLAY01(t *t
 	probe.Close()
 
 	setupVideoServiceTestDB(t)
-	server := NewShortFeedHTTPServer(NewShortFeedService(&VideoService{}), fstest.MapFS{
+	server := NewShortFeedHTTPServer(NewShortFeedService(&services.VideoService{}), fstest.MapFS{
 		"short.html": &fstest.MapFile{Data: []byte("x"), ModTime: time.Now()},
 	}, ShortFeedHTTPServerConfig{BindAddress: "0.0.0.0", PortStart: port, PortEnd: port + 3})
 	ctx, cancel := context.WithCancel(context.Background())
@@ -459,7 +460,7 @@ func TestShortFeedHostPortMustMatchActualListenPortAndListensIPv4OnlyPLAY01(t *t
 // I1：按 ID 的写接口必须先过可见边界。黑名单、扫描根之外、失效的条目一律 404，数据库不变。
 func TestShortFeedWriteEndpointsRejectInvisibleItemsPLAY01(t *testing.T) {
 	svc, handler, _ := newShortFeedAccessFixture(t)
-	svc.SetImageThumbnailService(NewImageThumbnailService(t.TempDir()))
+	svc.SetImageThumbnailService(services.NewImageThumbnailService(t.TempDir()))
 	root := t.TempDir()
 	blocked := filepath.Join(root, "blocked")
 	outside := t.TempDir()
@@ -562,7 +563,7 @@ func TestShortFeedRestoreOnlyMobileDeletedVisibleItemsPLAY01(t *testing.T) {
 
 	// 桌面端删掉的条目：手机端不能借「撤销」把它恢复出来。
 	desktopDeleted := createShortFeedVideo(t, root, "desktop.mp4", 30, false)
-	if err := (&VideoService{}).DeleteVideo(desktopDeleted.ID, true); err != nil {
+	if err := (&services.VideoService{}).DeleteVideo(desktopDeleted.ID, true); err != nil {
 		t.Fatalf("桌面端删除失败: %v", err)
 	}
 	if rec := post(desktopDeleted.ID, "restore", ""); rec.Code != http.StatusNotFound {
@@ -632,10 +633,10 @@ func TestShortFeedRatingValidationReturnsFixedMessagePLAY01(t *testing.T) {
 func TestShortFeedImageInteractionStateComesFromImagesTablePLAY02(t *testing.T) {
 	setupVideoServiceTestDB(t)
 	root := t.TempDir()
-	svc := NewShortFeedService(&VideoService{})
-	svc.SetImageThumbnailService(NewImageThumbnailService(t.TempDir()))
+	svc := NewShortFeedService(&services.VideoService{})
+	svc.SetImageThumbnailService(services.NewImageThumbnailService(t.TempDir()))
 	image := createShortFeedImage(t, root, "shared.jpg", "jpg", false)
-	library := NewImageLibraryService()
+	library := services.NewImageLibraryService()
 
 	if _, err := library.SetImageLiked(image.ID, true); err != nil {
 		t.Fatal(err)
@@ -794,7 +795,7 @@ func TestShortFeedErrorResponsesDoNotEchoInternalErrorsPLAY01(t *testing.T) {
 func TestShortFeedMobileMIMECacheInvalidatedByFileReplacementPLAY13(t *testing.T) {
 	setupVideoServiceTestDB(t)
 	root := t.TempDir()
-	svc := NewShortFeedService(&VideoService{})
+	svc := NewShortFeedService(&services.VideoService{})
 	video := createShortFeedVideo(t, root, "swap.mov", 20, false)
 	addShortFeedSnapshot(t, video, "h264", "aac")
 	if _, ok := svc.mobileMIMEForVideo(video); !ok {

@@ -58,6 +58,7 @@ type PreviewMedia struct {
 // playbackProxyMIME 是代理产物的 MIME。代理一律是 mp4，所以是个常量而不是查表——
 // 这一行有意与 inlinePreviewMIMEs 分开：那张白名单说的是"源文件能不能直接内嵌"，
 // 一个字都不许为代理改动（4.1.5 不变行为）。
+const PlaybackProxyMIME = playbackProxyMIME
 const playbackProxyMIME = "video/mp4"
 
 var inlinePreviewMIMEs = map[string]string{
@@ -242,6 +243,10 @@ func (s *VideoService) PreviewExternally(videoID uint) error {
 
 func previewMediaPath(videoID uint) string {
 	return fmt.Sprintf("%s%d", previewMediaRoutePrefix, videoID)
+}
+
+func InlinePreviewMIME(path string) (string, bool) {
+	return inlinePreviewMIME(path)
 }
 
 func inlinePreviewMIME(path string) (string, bool) {

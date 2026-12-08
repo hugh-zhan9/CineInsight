@@ -1,10 +1,12 @@
-package services
+package mobile
 
 import (
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"time"
+
+	"video-master/services"
 )
 
 var mediaStateSSEKeepalive = 25 * time.Second
@@ -31,7 +33,7 @@ func (s *ShortFeedHTTPServer) serveMediaStateSSE(w http.ResponseWriter, r *http.
 		writeShortFeedError(w, http.StatusInternalServerError, "streaming_unsupported", "当前连接不支持实时推送")
 		return
 	}
-	ch, unsubscribe, ok := SubscribeMediaStateEvents(32)
+	ch, unsubscribe, ok := services.SubscribeMediaStateEvents(32)
 	if !ok {
 		writeShortFeedError(w, http.StatusServiceUnavailable, "too_many_streams", "实时连接数已达上限")
 		return

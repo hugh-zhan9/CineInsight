@@ -31,7 +31,7 @@ Media3 ExoPlayer 经固定证书的 HTTPS Range 播放原片。单击显隐控�
 
 ## 复测
 
-隔离测试版只连 TCP `18444`，与正式端 `18443`、正式片库及媒体缓存分开，不用停桌面。保持 USB 配对，执行 `bash android/build.sh --fixture`，用 `adb -d install -r android/out/CineInsight-fixture.apk` 临时换装测试版。设置 `CINEINSIGHT_HANDSET_TEST_IDENTITY="$HOME/.CineInsight"`、`CINEINSIGHT_HANDSET_TEST_DONE` 为尚不存在的标志文件，运行 `go test ./services -run '^TestAndroidViewerHandsetFixture$' -count=1 -timeout=15m -v`；默认生成 24 秒合成片，可用 `CINEINSIGHT_HANDSET_TEST_MP4` 指定 100 秒 4K **合成片**。仅借用配对身份，夹具最长运行 12 分钟，创建标志文件可提前结束。完成后用 `adb -d install -r android/out/CineInsight.apk` 恢复正式版。
+隔离测试版只连 TCP `18444`，与正式端 `18443`、正式片库及媒体缓存分开，不用停桌面。保持 USB 配对，执行 `bash android/build.sh --fixture`，用 `adb -d install -r android/out/CineInsight-fixture.apk` 临时换装测试版。设置 `CINEINSIGHT_HANDSET_TEST_IDENTITY="$HOME/.CineInsight"`、`CINEINSIGHT_HANDSET_TEST_DONE` 为尚不存在的标志文件，运行 `go test ./internal/mobile -run '^TestAndroidViewerHandsetFixture$' -count=1 -timeout=15m -v`；默认生成 24 秒合成片，可用 `CINEINSIGHT_HANDSET_TEST_MP4` 指定 100 秒 4K **合成片**。仅借用配对身份，夹具最长运行 12 分钟，创建标志文件可提前结束。完成后用 `adb -d install -r android/out/CineInsight.apk` 恢复正式版。
 
 - `python3 android/verify_player.py --fixture`：从新的测试片库连续播放 **100 秒、30 fps、4K** 合成片，检查首帧、渲染/丢帧、重缓冲、实际播放时间并保存字幕截图。
 - `python3 android/verify_player.py --fixture --controls`：验证竖屏与横屏、进度跳转、字幕与设置菜单。

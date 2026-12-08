@@ -85,25 +85,6 @@ func TestPlayRandomVideoWritesDesktopRandomEvent(t *testing.T) {
 	}
 }
 
-// 手机端信息流播放写 mobile_feed。
-func TestShortFeedRecordPlaybackWritesMobileFeedEvent(t *testing.T) {
-	setupVideoServiceTestDB(t)
-	root := t.TempDir()
-	video := createShortFeedVideo(t, root, "feed.mp4", 120, false)
-
-	if _, err := NewShortFeedService(&VideoService{}).RecordPlayback(videoRef(video.ID)); err != nil {
-		t.Fatalf("记录手机端播放失败: %v", err)
-	}
-
-	events := playEventRows(t)
-	if len(events) != 1 || events[0].VideoID != video.ID || events[0].Source != models.PlayEventSourceMobileFeed {
-		t.Fatalf("手机端播放事件错误: %+v", events)
-	}
-	if after := previewStatsSnapshot(t, video.ID); after.RandomPlayCount != 1 {
-		t.Fatalf("手机端计数未同步: %+v", after)
-	}
-}
-
 // 内嵌预览播到结尾只更新观看进度，不是一次「播放」，不写账本。
 func TestInlinePreviewCompletionWritesNoPlayEvent(t *testing.T) {
 	setupVideoServiceTestDB(t)

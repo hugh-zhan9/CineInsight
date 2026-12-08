@@ -1,4 +1,4 @@
-package services
+package mobile
 
 import (
 	"context"
@@ -20,6 +20,7 @@ import (
 	"time"
 	"video-master/database"
 	"video-master/models"
+	"video-master/services"
 
 	"gorm.io/gorm"
 )
@@ -149,8 +150,8 @@ func createShortFeedImage(t *testing.T, root string, name string, format string,
 func TestShortFeedImageEligibilityAndMediaRange(t *testing.T) {
 	setupVideoServiceTestDB(t)
 	root := t.TempDir()
-	svc := NewShortFeedService(&VideoService{})
-	svc.SetImageThumbnailService(NewImageThumbnailService(t.TempDir()))
+	svc := NewShortFeedService(&services.VideoService{})
+	svc.SetImageThumbnailService(services.NewImageThumbnailService(t.TempDir()))
 
 	ok := createShortFeedImage(t, root, "ok.jpg", "jpg", false)
 	staleImage := createShortFeedImage(t, root, "stale.jpg", "jpg", true)
@@ -175,7 +176,7 @@ func TestShortFeedImageEligibilityAndMediaRange(t *testing.T) {
 	}
 
 	// 未注入解码服务时图片一律不入选，不能悄悄退化成"当作视频处理"。
-	bare := NewShortFeedService(&VideoService{})
+	bare := NewShortFeedService(&services.VideoService{})
 	if bare.shortFeedImageEligible(ok) {
 		t.Fatal("未注入图片解码服务时不应入选任何图片")
 	}
@@ -235,8 +236,8 @@ func TestShortFeedImageEligibilityAndMediaRange(t *testing.T) {
 func TestShortFeedImageInteractionsProjectIntoImageLibrary(t *testing.T) {
 	setupVideoServiceTestDB(t)
 	root := t.TempDir()
-	svc := NewShortFeedService(&VideoService{})
-	svc.SetImageThumbnailService(NewImageThumbnailService(t.TempDir()))
+	svc := NewShortFeedService(&services.VideoService{})
+	svc.SetImageThumbnailService(services.NewImageThumbnailService(t.TempDir()))
 
 	img := createShortFeedImage(t, root, "photo.jpg", "jpg", false)
 	ref := imageRef(img.ID)
@@ -329,8 +330,8 @@ func TestShortFeedImageInteractionsProjectIntoImageLibrary(t *testing.T) {
 func TestShortFeedImageLikeIgnoresFeedbackSyncSwitchPLAY02(t *testing.T) {
 	setupVideoServiceTestDB(t)
 	root := t.TempDir()
-	svc := NewShortFeedService(&VideoService{})
-	svc.SetImageThumbnailService(NewImageThumbnailService(t.TempDir()))
+	svc := NewShortFeedService(&services.VideoService{})
+	svc.SetImageThumbnailService(services.NewImageThumbnailService(t.TempDir()))
 	img := createShortFeedImage(t, root, "photo.jpg", "jpg", false)
 	ref := imageRef(img.ID)
 
@@ -375,8 +376,8 @@ func videoIsLiked(t *testing.T, videoID uint) bool {
 func TestShortFeedMixedFeedDrawsBothMediaKinds(t *testing.T) {
 	setupVideoServiceTestDB(t)
 	root := t.TempDir()
-	svc := NewShortFeedService(&VideoService{})
-	svc.SetImageThumbnailService(NewImageThumbnailService(t.TempDir()))
+	svc := NewShortFeedService(&services.VideoService{})
+	svc.SetImageThumbnailService(services.NewImageThumbnailService(t.TempDir()))
 
 	video := createShortFeedVideo(t, root, "clip.mp4", 30, false)
 	img := createShortFeedImage(t, root, "photo.jpg", "jpg", false)
@@ -426,7 +427,7 @@ func TestShortFeedMixedFeedDrawsBothMediaKinds(t *testing.T) {
 	}
 
 	// 完全没有候选才报耗尽。
-	empty := NewShortFeedService(&VideoService{})
+	empty := NewShortFeedService(&services.VideoService{})
 	setupVideoServiceTestDB(t)
 	if _, err := empty.NextItem(nil); !errors.Is(err, ErrShortFeedNoEligibleVideos) {
 		t.Fatalf("没有任何候选时应报耗尽，实际 %v", err)
@@ -438,8 +439,8 @@ func TestShortFeedMixedFeedDrawsBothMediaKinds(t *testing.T) {
 func TestShortFeedNextItemStatsOnlyTheSelectedFile(t *testing.T) {
 	setupVideoServiceTestDB(t)
 	root := t.TempDir()
-	svc := NewShortFeedService(&VideoService{})
-	svc.SetImageThumbnailService(NewImageThumbnailService(t.TempDir()))
+	svc := NewShortFeedService(&services.VideoService{})
+	svc.SetImageThumbnailService(services.NewImageThumbnailService(t.TempDir()))
 
 	const n = 40
 	for i := 0; i < n; i++ {
@@ -474,7 +475,7 @@ func TestShortFeedNextItemStatsOnlyTheSelectedFile(t *testing.T) {
 func TestShortFeedNextItemRetriesWhenSelectedFileIsMissing(t *testing.T) {
 	setupVideoServiceTestDB(t)
 	root := t.TempDir()
-	svc := NewShortFeedService(&VideoService{})
+	svc := NewShortFeedService(&services.VideoService{})
 
 	missing := createShortFeedVideo(t, root, "gone.mp4", 30, false)
 	alive := createShortFeedVideo(t, root, "alive.mp4", 30, false)
@@ -504,8 +505,8 @@ func TestShortFeedNextItemRetriesWhenSelectedFileIsMissing(t *testing.T) {
 func TestShortFeedLargeImageIsNotServedAsOriginal(t *testing.T) {
 	setupVideoServiceTestDB(t)
 	root := t.TempDir()
-	svc := NewShortFeedService(&VideoService{})
-	svc.SetImageThumbnailService(NewImageThumbnailService(t.TempDir()))
+	svc := NewShortFeedService(&services.VideoService{})
+	svc.SetImageThumbnailService(services.NewImageThumbnailService(t.TempDir()))
 
 	small := createShortFeedImage(t, root, "small.jpg", "jpg", false)
 	media, err := svc.ResolveMedia(imageRef(small.ID))
@@ -537,8 +538,8 @@ func TestShortFeedLargeImageIsNotServedAsOriginal(t *testing.T) {
 func TestShortFeedNextItemDoesNotPreloadTagsForWholeLibrary(t *testing.T) {
 	setupVideoServiceTestDB(t)
 	root := t.TempDir()
-	svc := NewShortFeedService(&VideoService{})
-	svc.SetImageThumbnailService(NewImageThumbnailService(t.TempDir()))
+	svc := NewShortFeedService(&services.VideoService{})
+	svc.SetImageThumbnailService(services.NewImageThumbnailService(t.TempDir()))
 
 	const n = 30
 	for i := 0; i < n; i++ {
@@ -602,8 +603,8 @@ func TestShortFeedNextItemDoesNotPreloadTagsForWholeLibrary(t *testing.T) {
 func TestShortFeedFavoritesIncludeImages(t *testing.T) {
 	setupVideoServiceTestDB(t)
 	root := t.TempDir()
-	svc := NewShortFeedService(&VideoService{})
-	svc.SetImageThumbnailService(NewImageThumbnailService(t.TempDir()))
+	svc := NewShortFeedService(&services.VideoService{})
+	svc.SetImageThumbnailService(services.NewImageThumbnailService(t.TempDir()))
 
 	video := createShortFeedVideo(t, root, "clip.mp4", 30, false)
 	img := createShortFeedImage(t, root, "photo.jpg", "jpg", false)
@@ -632,8 +633,8 @@ func TestShortFeedFavoritesIncludeImages(t *testing.T) {
 func TestShortFeedImageDTOCarriesTakenAtOrAddedTime(t *testing.T) {
 	setupVideoServiceTestDB(t)
 	root := t.TempDir()
-	svc := NewShortFeedService(&VideoService{})
-	svc.SetImageThumbnailService(NewImageThumbnailService(t.TempDir()))
+	svc := NewShortFeedService(&services.VideoService{})
+	svc.SetImageThumbnailService(services.NewImageThumbnailService(t.TempDir()))
 
 	taken := time.Date(2026, 9, 18, 10, 20, 30, 0, time.Local)
 	added := time.Date(2025, 3, 4, 5, 6, 7, 0, time.Local)
@@ -723,7 +724,7 @@ func TestShortFeedSelectionUsesCappedWeakRecommendation(t *testing.T) {
 		t.Fatalf("同标签权重应封顶为 1.5，实际 %.2f", weight)
 	}
 
-	svc := NewShortFeedService(&VideoService{})
+	svc := NewShortFeedService(&services.VideoService{})
 	svc.randFloat64 = func() float64 { return 0.99 }
 	next, err := svc.NextItem(nil)
 	if err != nil {
@@ -745,7 +746,7 @@ func TestShortFeedUsesConfiguredMaxDuration(t *testing.T) {
 		t.Fatalf("更新短视频时长设置失败: %v", err)
 	}
 
-	svc := NewShortFeedService(&VideoService{})
+	svc := NewShortFeedService(&services.VideoService{})
 	next, err := svc.NextItem(nil)
 	if err != nil {
 		t.Fatalf("获取下一个视频失败: %v", err)
@@ -764,7 +765,7 @@ func TestShortFeedSkipsMissingFilesBeforeReturningNextVideo(t *testing.T) {
 		t.Fatalf("删除测试视频失败: %v", err)
 	}
 
-	svc := NewShortFeedService(&VideoService{})
+	svc := NewShortFeedService(&services.VideoService{})
 	next, err := svc.NextItem(nil)
 	if err != nil {
 		t.Fatalf("获取下一个视频失败: %v", err)
@@ -785,7 +786,7 @@ func TestShortFeedFeedbackSyncIsIdempotent(t *testing.T) {
 	beforeTags := countShortFeedRows(t, "tags")
 	beforeVideoTags := countShortFeedRows(t, "video_tags")
 
-	svc := NewShortFeedService(&VideoService{})
+	svc := NewShortFeedService(&services.VideoService{})
 	if _, err := svc.SetLiked(videoRef(video.ID), true); err != nil {
 		t.Fatalf("设置喜欢失败: %v", err)
 	}
@@ -860,7 +861,7 @@ func TestShortFeedVideoFavoriteIgnoresFeedbackSyncSwitchPLAY02(t *testing.T) {
 	setupVideoServiceTestDB(t)
 	root := t.TempDir()
 	video := createShortFeedVideo(t, root, "disabled.mp4", 80, false)
-	svc := NewShortFeedService(&VideoService{})
+	svc := NewShortFeedService(&services.VideoService{})
 	if _, err := svc.SetFavorited(videoRef(video.ID), true); err != nil {
 		t.Fatal(err)
 	}
@@ -881,7 +882,7 @@ func TestShortFeedPlaybackAndDeleteUseExistingSemantics(t *testing.T) {
 	root := t.TempDir()
 	video := createShortFeedVideo(t, root, "play.mp4", 120, false)
 
-	svc := NewShortFeedService(&VideoService{})
+	svc := NewShortFeedService(&services.VideoService{})
 	if _, err := svc.RecordPlayback(videoRef(video.ID)); err != nil {
 		t.Fatalf("记录播放失败: %v", err)
 	}
@@ -912,7 +913,7 @@ func TestShortFeedHTTPGuardsAndRange(t *testing.T) {
 	setupVideoServiceTestDB(t)
 	root := t.TempDir()
 	video := createShortFeedVideo(t, root, "range.mp4", 90, false)
-	svc := NewShortFeedService(&VideoService{})
+	svc := NewShortFeedService(&services.VideoService{})
 	server := NewShortFeedHTTPServer(svc, fstest.MapFS{
 		"short.html": &fstest.MapFile{Data: []byte("<div>short</div>"), ModTime: time.Now()},
 	}, ShortFeedHTTPServerConfig{BindAddress: "127.0.0.1", PortStart: 18088, PortEnd: 18088})
@@ -980,7 +981,7 @@ func TestShortFeedHTTPServerFallbackAndShutdown(t *testing.T) {
 	defer occupied.Close()
 	port := occupied.Addr().(*net.TCPAddr).Port
 
-	server := NewShortFeedHTTPServer(NewShortFeedService(&VideoService{}), fstest.MapFS{
+	server := NewShortFeedHTTPServer(NewShortFeedService(&services.VideoService{}), fstest.MapFS{
 		"short.html": &fstest.MapFile{Data: []byte("<div>short</div>"), ModTime: time.Now()},
 	}, ShortFeedHTTPServerConfig{BindAddress: "127.0.0.1", PortStart: port, PortEnd: port + 1})
 	ctx, cancel := context.WithCancel(context.Background())
@@ -1018,7 +1019,7 @@ func strconvUint(value uint) string {
 func TestShortFeedScopeNarrowsCandidatesWithoutChangingSelection(t *testing.T) {
 	setupVideoServiceTestDB(t)
 	root := t.TempDir()
-	svc := NewShortFeedService(&VideoService{})
+	svc := NewShortFeedService(&services.VideoService{})
 
 	watched := createShortFeedVideo(t, root, "watched.mp4", 20, false)
 	if err := database.DB.Model(&models.Video{}).Where("id = ?", watched.ID).Update("is_watched", true).Error; err != nil {
@@ -1072,7 +1073,7 @@ func TestShortFeedScopeNarrowsCandidatesWithoutChangingSelection(t *testing.T) {
 func TestShortFeedRatingWatchedAndTagRoundTrip(t *testing.T) {
 	setupVideoServiceTestDB(t)
 	root := t.TempDir()
-	svc := NewShortFeedService(&VideoService{})
+	svc := NewShortFeedService(&services.VideoService{})
 	video := createShortFeedVideo(t, root, "actions.mp4", 15, false)
 	ref := ShortFeedMediaRef{Kind: ShortFeedMediaVideo, ID: video.ID}
 
@@ -1212,7 +1213,7 @@ func TestShortFeedRatingWatchedAndTagRoundTrip(t *testing.T) {
 func TestShortFeedRestoreUndoesTheLastDelete(t *testing.T) {
 	setupVideoServiceTestDB(t)
 	root := t.TempDir()
-	svc := NewShortFeedService(&VideoService{})
+	svc := NewShortFeedService(&services.VideoService{})
 	video := createShortFeedVideo(t, root, "undo.mp4", 12, false)
 	ref := ShortFeedMediaRef{Kind: ShortFeedMediaVideo, ID: video.ID}
 
@@ -1251,7 +1252,7 @@ func TestShortFeedRestoreUndoesTheLastDelete(t *testing.T) {
 func TestShortFeedPlaybackCountSurvivesConcurrentWrites(t *testing.T) {
 	setupVideoServiceTestDB(t)
 	root := t.TempDir()
-	svc := NewShortFeedService(&VideoService{})
+	svc := NewShortFeedService(&services.VideoService{})
 	video := createShortFeedVideo(t, root, "concurrent.mp4", 20, false)
 	ref := ShortFeedMediaRef{Kind: ShortFeedMediaVideo, ID: video.ID}
 
@@ -1290,8 +1291,8 @@ func TestShortFeedPlaybackCountSurvivesConcurrentWrites(t *testing.T) {
 func TestShortFeedMediaFilterNarrowsToVideosOrImages(t *testing.T) {
 	setupVideoServiceTestDB(t)
 	root := t.TempDir()
-	svc := NewShortFeedService(&VideoService{})
-	svc.SetImageThumbnailService(NewImageThumbnailService(t.TempDir()))
+	svc := NewShortFeedService(&services.VideoService{})
+	svc.SetImageThumbnailService(services.NewImageThumbnailService(t.TempDir()))
 	video := createShortFeedVideo(t, root, "clip.mp4", 20, false)
 	image := createShortFeedImage(t, root, "photo.jpg", "jpg", false)
 	svc.invalidateCandidates()
@@ -1337,7 +1338,7 @@ func TestShortFeedMediaFilterNarrowsToVideosOrImages(t *testing.T) {
 // 局域网入口的防线要在 HTTP 层验证：同源校验、严格 JSON、名字限制的状态码，以及 media 参数。
 func TestShortFeedTagAndMediaHandlers(t *testing.T) {
 	setupVideoServiceTestDB(t)
-	svc := NewShortFeedService(&VideoService{})
+	svc := NewShortFeedService(&services.VideoService{})
 	server := NewShortFeedHTTPServer(svc, nil, ShortFeedHTTPServerConfig{})
 
 	post := func(body string, origin string, contentType string) *httptest.ResponseRecorder {
@@ -1414,8 +1415,8 @@ func TestShortFeedTagAndMediaHandlers(t *testing.T) {
 func TestShortFeedAnimatedGIFIsAlwaysServedAsOriginal(t *testing.T) {
 	setupVideoServiceTestDB(t)
 	root := t.TempDir()
-	svc := NewShortFeedService(&VideoService{})
-	svc.SetImageThumbnailService(NewImageThumbnailService(t.TempDir()))
+	svc := NewShortFeedService(&services.VideoService{})
+	svc.SetImageThumbnailService(services.NewImageThumbnailService(t.TempDir()))
 
 	bigPath := filepath.Join(root, "loop.gif")
 	if err := os.WriteFile(bigPath, make([]byte, shortFeedInlineImageMaxBytes+1024), 0644); err != nil {
@@ -1448,8 +1449,8 @@ func TestShortFeedAnimatedGIFIsAlwaysServedAsOriginal(t *testing.T) {
 func TestShortFeedUnwatchedPriorityAndTriStateScope(t *testing.T) {
 	setupVideoServiceTestDB(t)
 	root := t.TempDir()
-	svc := NewShortFeedService(&VideoService{})
-	svc.SetImageThumbnailService(NewImageThumbnailService(t.TempDir()))
+	svc := NewShortFeedService(&services.VideoService{})
+	svc.SetImageThumbnailService(services.NewImageThumbnailService(t.TempDir()))
 
 	unwatchedVideo := createShortFeedVideo(t, root, "unwatched.mp4", 20, false)
 	resumableVideo := createShortFeedVideo(t, root, "resumable.mp4", 20, false)

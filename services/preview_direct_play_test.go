@@ -316,23 +316,17 @@ func TestGetPreviewSessionSnapshotWithoutVideoFallsBack(t *testing.T) {
 	}
 }
 
-// 手机端（与 Jellyfin）不受桌面判定影响：inlinePreviewMIMEs 不动，手机端仍是自己的白名单口径。
-func TestMobileWhitelistUnaffectedByDesktopDirectPlay(t *testing.T) {
+// 桌面判定口径不变（手机端白名单测试在 internal/mobile）。
+func TestDesktopDirectPlayDecisionsForMovAndMpeg4(t *testing.T) {
 	mov := models.Video{Path: "/v/a.mov"}
 	eac3 := previewSnapshot(isoBMFF, "h264", "eac3")
 	if decision := decideDesktopPreview(mov.Path, eac3, true); decision.Route != desktopPreviewDirect {
 		t.Fatalf("桌面应当直放 mov+h264+eac3: %+v", decision)
 	}
-	if mimeType, ok := mobileInlineMIME(mov, &eac3); ok {
-		t.Fatalf("手机端不该因桌面判定而认 eac3: %s", mimeType)
-	}
 	mp4 := models.Video{Path: "/v/b.mp4"}
 	mpeg4 := previewSnapshot(isoBMFF, "mpeg4", "aac")
 	if decision := decideDesktopPreview(mp4.Path, mpeg4, true); decision.Route != desktopPreviewProxy {
 		t.Fatalf("桌面应当给 mp4+mpeg4 走代理: %+v", decision)
-	}
-	if mimeType, ok := mobileInlineMIME(mp4, &mpeg4); !ok || mimeType != "video/mp4" {
-		t.Fatalf("手机端仍按扩展名白名单直连 mp4: %s ok=%t", mimeType, ok)
 	}
 }
 

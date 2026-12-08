@@ -1,4 +1,4 @@
-package services
+package mobile
 
 import (
 	"crypto/rand"

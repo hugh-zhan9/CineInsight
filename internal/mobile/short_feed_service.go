@@ -1,4 +1,4 @@
-package services
+package mobile
 
 import (
 	"context"
@@ -13,6 +13,7 @@ import (
 	"time"
 	"video-master/database"
 	"video-master/models"
+	"video-master/services"
 
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -57,11 +58,11 @@ type ShortFeedMedia struct {
 }
 
 type ShortFeedService struct {
-	videoService *VideoService
+	videoService *services.VideoService
 	// imageThumbnail 复用桌面端的图片解码矩阵与缓存：RAW/HEIC 经 sips 转成 JPEG
 	// 后才可在浏览器显示，因此"能不能显示"这件事由它裁定，而不是另立一张白名单。
 	// 为 nil 时图片一律不入选（测试与降级路径）。
-	imageThumbnail *ImageThumbnailService
+	imageThumbnail *services.ImageThumbnailService
 	// 手机端直连上限的判定缓存与自动代理请求节流（short_feed_mobile_fit.go）。
 	mobileFitMu          sync.Mutex
 	heavyVerdicts        map[uint]shortFeedHeavyVerdict
@@ -109,9 +110,9 @@ type ShortFeedFeedbackSyncResult struct {
 	ImageFavoritesAdded int64 `json:"image_favorites_added"`
 }
 
-func NewShortFeedService(videoService *VideoService) *ShortFeedService {
+func NewShortFeedService(videoService *services.VideoService) *ShortFeedService {
 	if videoService == nil {
-		videoService = &VideoService{}
+		videoService = &services.VideoService{}
 	}
 	return &ShortFeedService{
 		videoService: videoService,
@@ -133,7 +134,7 @@ func (s *ShortFeedService) invalidateCandidates() {
 
 // SetImageThumbnailService 注入图片解码/缓存服务。app 层在构造完
 // ImageThumbnailService 之后调用；未注入时图片不参与 feed。
-func (s *ShortFeedService) SetImageThumbnailService(service *ImageThumbnailService) {
+func (s *ShortFeedService) SetImageThumbnailService(service *services.ImageThumbnailService) {
 	s.imageThumbnail = service
 }
 
@@ -143,7 +144,7 @@ func (s *ShortFeedService) shortFeedImageEligible(img models.Image) bool {
 	if s.imageThumbnail == nil || img.IsStale {
 		return false
 	}
-	return imageDecoderForFormatAndPath(img.Format, img.Path) != imageDecoderUnsupported
+	return services.IsSupportedImageFormat(img.Format, img.Path)
 }
 
 // loadEligibleImages 读取可入选的图片。与视频侧对称：稳定按 id 升序，预载标签。
@@ -155,7 +156,7 @@ func (s *ShortFeedService) loadEligibleImages(excludeIDs []uint) ([]models.Image
 	// 刻意不 Preload("Tags")：GORM 会按加载条数生成 IN 参数，整库预载会撑爆
 	// Postgres extended protocol 的 65535 参数上限（那是线路协议的硬限制）。
 	// 权重需要的标签信息改由 tagBoostMap 精确取，展示需要的标签只为选中项再查。
-	query := applyImageVisibility(database.DB.Model(&models.Image{}), database.DB).
+	query := services.ApplyImageVisibility(database.DB.Model(&models.Image{}), database.DB).
 		Order("id ASC")
 	if len(excludeIDs) > 0 {
 		query = query.Where("id NOT IN ?", excludeIDs)
@@ -179,7 +180,7 @@ func (s *ShortFeedService) resolveImageMedia(imageID uint, view bool) (*ShortFee
 		return nil, ErrShortFeedUnsupportedMedia
 	}
 	var img models.Image
-	if err := applyImageVisibility(database.DB.Model(&models.Image{}), database.DB).
+	if err := services.ApplyImageVisibility(database.DB.Model(&models.Image{}), database.DB).
 		Where("images.id = ?", imageID).First(&img).Error; err != nil {
 		return nil, err
 	}
@@ -187,7 +188,7 @@ func (s *ShortFeedService) resolveImageMedia(imageID uint, view bool) (*ShortFee
 		return nil, ErrShortFeedNoEligibleVideos
 	}
 	ctx := context.Background()
-	var media *ImageMedia
+	var media *services.ImageMedia
 	var err error
 	if view {
 		media, err = s.imageThumbnail.ResolveImageFeedView(ctx, imageID, shortFeedInlineImageMaxBytes)
@@ -555,7 +556,7 @@ func (s *ShortFeedService) imageFileExists(img models.Image) bool {
 func preferUnwatchedVideoCandidates(candidates []shortFeedCandidate) []shortFeedCandidate {
 	hasUnwatchedVideo := false
 	for _, candidate := range candidates {
-		if candidate.video != nil && unwatched(candidate.video) {
+		if candidate.video != nil && services.Unwatched(candidate.video) {
 			hasUnwatchedVideo = true
 			break
 		}
@@ -565,7 +566,7 @@ func preferUnwatchedVideoCandidates(candidates []shortFeedCandidate) []shortFeed
 	}
 	kept := make([]shortFeedCandidate, 0, len(candidates))
 	for _, candidate := range candidates {
-		if candidate.video == nil || unwatched(candidate.video) {
+		if candidate.video == nil || services.Unwatched(candidate.video) {
 			kept = append(kept, candidate)
 		}
 	}
@@ -643,7 +644,7 @@ func (s *ShortFeedService) FavoriteItems() ([]ShortFeedItemDTO, error) {
 	var videos []models.Video
 	maxDurationSeconds := s.maxDurationSeconds()
 	// 与 feed 同一可见边界：扫描根 + 黑名单 + 未失效（PLAY-01）。
-	videoQuery, err := applyScanRootScope(database.DB.Model(&models.Video{}).Preload("Tags"))
+	videoQuery, err := services.ApplyScanRootScope(database.DB.Model(&models.Video{}).Preload("Tags"))
 	if err != nil {
 		return nil, err
 	}
@@ -665,7 +666,7 @@ func (s *ShortFeedService) FavoriteItems() ([]ShortFeedItemDTO, error) {
 
 	if s.imageThumbnail != nil {
 		var images []models.Image
-		imageQuery := applyImageVisibility(database.DB.Model(&models.Image{}).Preload("Tags"), database.DB).
+		imageQuery := services.ApplyImageVisibility(database.DB.Model(&models.Image{}).Preload("Tags"), database.DB).
 			Where("images.is_favorite = ?", true)
 		if err := shortFeedFavoriteOrder(imageQuery, "images").Find(&images).Error; err != nil {
 			return nil, err
@@ -705,7 +706,7 @@ func (s *ShortFeedService) FavoriteItems() ([]ShortFeedItemDTO, error) {
 // 不可见与不存在同样返回 gorm.ErrRecordNotFound，调用方一律映射成 404。
 func (s *ShortFeedService) loadVisibleVideo(videoID uint) (models.Video, error) {
 	var video models.Video
-	query, err := applyScanRootScope(database.DB.Model(&models.Video{}))
+	query, err := services.ApplyScanRootScope(database.DB.Model(&models.Video{}))
 	if err != nil {
 		return video, err
 	}
@@ -732,8 +733,8 @@ func (s *ShortFeedService) RecordPlayback(ref ShortFeedMediaRef) (*ShortFeedInte
 
 // RecordPlaybackSession adds an optional persistent effective-view identity.
 func (s *ShortFeedService) RecordPlaybackSession(ref ShortFeedMediaRef, sessionID string) (*ShortFeedInteractionDTO, error) {
-	if len(sessionID) > viewEventSessionIDMaxLength || sessionID != "" && strings.TrimSpace(sessionID) == "" {
-		return nil, ErrViewingNoteInvalid
+	if len(sessionID) > services.ViewEventSessionIDMaxLength || sessionID != "" && strings.TrimSpace(sessionID) == "" {
+		return nil, services.ErrViewingNoteInvalid
 	}
 	sessionID = strings.TrimSpace(sessionID)
 	if ref.Kind == ShortFeedMediaImage {
@@ -751,7 +752,7 @@ func (s *ShortFeedService) RecordPlaybackSession(ref ShortFeedMediaRef, sessionI
 	}
 	key := ""
 	if sessionID != "" {
-		key = diarySessionKey(models.PlayEventSourceMobileFeed, videoID, sessionID)
+		key = services.DiarySessionKey(models.PlayEventSourceMobileFeed, videoID, sessionID)
 	}
 	var interaction models.ShortFeedInteraction
 	playRecorded := false
@@ -765,7 +766,7 @@ func (s *ShortFeedService) RecordPlaybackSession(ref ShortFeedMediaRef, sessionI
 			return ErrShortFeedNoEligibleVideos
 		}
 		if key != "" {
-			exists, err := diarySessionRecorded(tx, key)
+			exists, err := services.DiarySessionRecorded(tx, key)
 			if err != nil {
 				return err
 			}
@@ -788,7 +789,7 @@ func (s *ShortFeedService) RecordPlaybackSession(ref ShortFeedMediaRef, sessionI
 		}
 		playRecorded = true
 		if key != "" {
-			if err := appendViewingDiaryTx(tx, video, event, key); err != nil {
+			if err := services.AppendViewingDiaryTx(tx, video, event, key); err != nil {
 				return err
 			}
 		}
@@ -799,16 +800,16 @@ func (s *ShortFeedService) RecordPlaybackSession(ref ShortFeedMediaRef, sessionI
 			interaction = *row
 		})
 	})
-	if errors.Is(err, errDiarySessionExists) {
+	if errors.Is(err, services.ErrDiarySessionExists) {
 		// 事务已回滚，刚才写的事件没有提交。
 		playRecorded = false
 		err = database.WithOperationContext(context.Background(), func(db *gorm.DB) error {
-			exists, checkErr := diarySessionRecorded(db, key)
+			exists, checkErr := services.DiarySessionRecorded(db, key)
 			if checkErr != nil {
 				return checkErr
 			}
 			if !exists {
-				return errDiarySessionExists
+				return services.ErrDiarySessionExists
 			}
 			return db.Where("video_id = ?", videoID).First(&interaction).Error
 		})
@@ -817,8 +818,8 @@ func (s *ShortFeedService) RecordPlaybackSession(ref ShortFeedMediaRef, sessionI
 		return nil, err
 	}
 	if playRecorded {
-		notifyRecapActivity(RecapActivityVideo, models.PlayEventSourceMobileFeed, now)
-		PublishMediaStateChange(MediaStateKindVideo, MediaStateActionView, MediaStateSourceMobileFeed, []uint{videoID}, nil)
+		services.NotifyRecapActivity(services.RecapActivityVideo, models.PlayEventSourceMobileFeed, now)
+		services.PublishMediaStateChange(services.MediaStateKindVideo, services.MediaStateActionView, services.MediaStateSourceMobileFeed, []uint{videoID}, nil)
 	}
 	return s.videoInteractionDTO(&interaction, nil), nil
 }
@@ -841,7 +842,7 @@ func (s *ShortFeedService) SetLiked(ref ShortFeedMediaRef, liked bool) (*ShortFe
 	if err != nil {
 		return nil, err
 	}
-	PublishMediaStateChange(MediaStateKindVideo, MediaStateActionLike, MediaStateSourceMobileFeed, []uint{ref.ID}, nil)
+	services.PublishMediaStateChange(services.MediaStateKindVideo, services.MediaStateActionLike, services.MediaStateSourceMobileFeed, []uint{ref.ID}, nil)
 	if liked && !before.IsLiked {
 		if err := s.bumpTagPreferences(updated.Tags); err != nil {
 			// 点赞已提交；推荐偏好只是弱加权，失败只记录，不把已成功的操作报成失败。
@@ -865,7 +866,7 @@ func (s *ShortFeedService) SetFavorited(ref ShortFeedMediaRef, favorited bool) (
 	if err != nil {
 		return nil, err
 	}
-	PublishMediaStateChange(MediaStateKindVideo, MediaStateActionFavorite, MediaStateSourceMobileFeed, []uint{ref.ID}, nil)
+	services.PublishMediaStateChange(services.MediaStateKindVideo, services.MediaStateActionFavorite, services.MediaStateSourceMobileFeed, []uint{ref.ID}, nil)
 	return s.videoInteractionDTO(nil, updated), nil
 }
 
@@ -944,15 +945,15 @@ func (s *ShortFeedService) DeleteItem(ref ShortFeedMediaRef) error {
 		if err == nil {
 			s.rememberMobileDeleted(ref)
 			s.invalidateCandidates()
-			PublishMediaStateChange(string(ref.Kind), MediaStateActionDelete, MediaStateSourceMobileFeed, nil, []uint{ref.ID})
+			services.PublishMediaStateChange(string(ref.Kind), services.MediaStateActionDelete, services.MediaStateSourceMobileFeed, nil, []uint{ref.ID})
 		}
 		return err
 	case ShortFeedMediaImage:
-		err := NewImageService().DeleteImage(ref.ID, true)
+		err := services.NewImageService().DeleteImage(ref.ID, true)
 		if err == nil {
 			s.rememberMobileDeleted(ref)
 			s.invalidateCandidates()
-			PublishMediaStateChange(string(ref.Kind), MediaStateActionDelete, MediaStateSourceMobileFeed, nil, []uint{ref.ID})
+			services.PublishMediaStateChange(string(ref.Kind), services.MediaStateActionDelete, services.MediaStateSourceMobileFeed, nil, []uint{ref.ID})
 		}
 		return err
 	default:
@@ -985,15 +986,15 @@ func (s *ShortFeedService) recordImageView(ref ShortFeedMediaRef) (*ShortFeedInt
 		}
 		// 观看回顾的查看事件（D-RECAP-SOURCES）与互动表计数同事务；30 分钟去重只作用于事件与
 		// images.view_count，互动表的浏览次数保持原口径每次递增。
-		viewRecorded, err = recordImageViewTx(tx, img.ID, models.ImageViewSourceMobileFeed, now)
+		viewRecorded, err = services.RecordImageViewTx(tx, img.ID, models.ImageViewSourceMobileFeed, now)
 		return err
 	})
 	if err != nil {
 		return nil, err
 	}
-	PublishMediaStateChange(MediaStateKindImage, MediaStateActionView, MediaStateSourceMobileFeed, []uint{ref.ID}, nil)
+	services.PublishMediaStateChange(services.MediaStateKindImage, services.MediaStateActionView, services.MediaStateSourceMobileFeed, []uint{ref.ID}, nil)
 	if viewRecorded {
-		notifyRecapActivity(RecapActivityImage, models.ImageViewSourceMobileFeed, now)
+		services.NotifyRecapActivity(services.RecapActivityImage, models.ImageViewSourceMobileFeed, now)
 	}
 	// liked/favorited 取自 images 行（唯一数据），互动表只提供浏览次数。
 	dto := stateInteractionDTO(ref, state)
@@ -1009,11 +1010,11 @@ func (s *ShortFeedService) setImageLiked(ref ShortFeedMediaRef, liked bool) (*Sh
 	if err != nil {
 		return nil, err
 	}
-	updated, err := NewImageLibraryService().SetImageLiked(ref.ID, liked)
+	updated, err := services.NewImageLibraryService().SetImageLiked(ref.ID, liked)
 	if err != nil {
 		return nil, err
 	}
-	PublishMediaStateChange(MediaStateKindImage, MediaStateActionLike, MediaStateSourceMobileFeed, []uint{ref.ID}, nil)
+	services.PublishMediaStateChange(services.MediaStateKindImage, services.MediaStateActionLike, services.MediaStateSourceMobileFeed, []uint{ref.ID}, nil)
 	if liked && !before.IsLiked {
 		// 标签偏好表是图片与视频共用的，因为 tags 表本身就共用。
 		if err := s.bumpTagPreferences(updated.Tags); err != nil {
@@ -1027,11 +1028,11 @@ func (s *ShortFeedService) setImageFavorited(ref ShortFeedMediaRef, favorited bo
 	if _, err := s.loadEligibleImage(database.DB, ref.ID); err != nil {
 		return nil, err
 	}
-	updated, err := NewImageLibraryService().SetImageFavorite(ref.ID, favorited)
+	updated, err := services.NewImageLibraryService().SetImageFavorite(ref.ID, favorited)
 	if err != nil {
 		return nil, err
 	}
-	PublishMediaStateChange(MediaStateKindImage, MediaStateActionFavorite, MediaStateSourceMobileFeed, []uint{ref.ID}, nil)
+	services.PublishMediaStateChange(services.MediaStateKindImage, services.MediaStateActionFavorite, services.MediaStateSourceMobileFeed, []uint{ref.ID}, nil)
 	return s.imageInteractionDTO(ref, updated), nil
 }
 
@@ -1053,7 +1054,7 @@ func (s *ShortFeedService) imageInteractionDTO(ref ShortFeedMediaRef, img *model
 func (s *ShortFeedService) loadEligibleImage(tx *gorm.DB, imageID uint) (*models.Image, error) {
 	var img models.Image
 	// 与 feed 同一图片可见边界（未失效 + 黑名单）：不可见的图片同样按不存在处理。
-	query := applyImageVisibility(tx.Model(&models.Image{}), tx)
+	query := services.ApplyImageVisibility(tx.Model(&models.Image{}), tx)
 	if err := query.Preload("Tags").Where("images.id = ?", imageID).First(&img).Error; err != nil {
 		return nil, err
 	}
@@ -1091,13 +1092,13 @@ func (s *ShortFeedService) ResolveMedia(ref ShortFeedMediaRef) (*ShortFeedMedia,
 	if !ok {
 		// 白名单不命中时才可能有代理：命中就下发代理字节（D-004）。
 		// 路径形态不变，手机端仍然只知道 /short-media/video/{id} 这一个地址。
-		if proxies := s.videoService.playbackProxies(); proxies != nil {
-			if proxy := proxies.resolveValidProxy(video.ID, playbackProxyFingerprintOf(info), true); proxy != nil {
+		if proxies := s.videoService.PlaybackProxies(); proxies != nil {
+			if proxy := proxies.ResolveValidProxy(video.ID, services.PlaybackProxyFingerprintOf(info), true); proxy != nil {
 				if proxyInfo, statErr := s.stat(proxy.Path); statErr == nil {
 					return &ShortFeedMedia{
 						Path:        proxy.Path,
 						DisplayName: video.Name,
-						MIME:        playbackProxyMIME,
+						MIME:        services.PlaybackProxyMIME,
 						ModTime:     proxyInfo.ModTime(),
 					}, nil
 				}
@@ -1115,13 +1116,13 @@ func (s *ShortFeedService) ResolveMedia(ref ShortFeedMediaRef) (*ShortFeedMedia,
 	// 白名单命中但源文件超出手机端直连上限（4K、高码率）：有代理就发代理，
 	// 没有就照发源文件——总比放不了强——同时请求后台生成，下次就能换上。
 	if s.sourceTooHeavyForMobileCached(video, info) {
-		if proxies := s.videoService.playbackProxies(); proxies != nil {
-			if proxy := proxies.resolveValidProxy(video.ID, playbackProxyFingerprintOf(info), true); proxy != nil {
+		if proxies := s.videoService.PlaybackProxies(); proxies != nil {
+			if proxy := proxies.ResolveValidProxy(video.ID, services.PlaybackProxyFingerprintOf(info), true); proxy != nil {
 				if proxyInfo, statErr := s.stat(proxy.Path); statErr == nil {
 					return &ShortFeedMedia{
 						Path:        proxy.Path,
 						DisplayName: video.Name,
-						MIME:        playbackProxyMIME,
+						MIME:        services.PlaybackProxyMIME,
 						ModTime:     proxyInfo.ModTime(),
 					}, nil
 				}
@@ -1143,7 +1144,7 @@ func (s *ShortFeedService) loadEligibleVideos(excludeIDs []uint) ([]models.Video
 	// 同上：抽签阶段不预载标签。
 	// 可见性与桌面默认视图同一口径（PLAY-01）：扫描根 + 黑名单 + 未失效。规则只在
 	// applyScanRootScope 里有一份，这里不复制。
-	query, err := applyScanRootScope(database.DB.Model(&models.Video{}))
+	query, err := services.ApplyScanRootScope(database.DB.Model(&models.Video{}))
 	if err != nil {
 		return nil, err
 	}
@@ -1287,7 +1288,7 @@ func (s *ShortFeedService) videoDTO(video *models.Video, reasonCode string, reas
 	} else if proxy := s.resolveVideoProxy(*video, false); proxy != nil {
 		// 有有效代理：媒体地址不变，MIME 换成代理产物的 mp4（D-004）。
 		mediaURL = shortFeedMediaURL(ShortFeedMediaRef{Kind: ShortFeedMediaVideo, ID: video.ID})
-		mediaMIME = playbackProxyMIME
+		mediaMIME = services.PlaybackProxyMIME
 	} else if reasonCode == "" {
 		reasonCode = "inline_not_supported"
 		reasonMessage = "当前文件格式不适合浏览器内播放。"
@@ -1325,7 +1326,7 @@ func (s *ShortFeedService) imageDTO(img *models.Image) (*ShortFeedItemDTO, error
 	}
 	// 信息行的日期：拍摄时间，没有就用入库时间；两者都是零值（没入库的空壳）就不带。
 	var takenAt *time.Time
-	if date := imageTakenSortKey(*img); !date.IsZero() {
+	if date := services.ImageTakenSortKey(*img); !date.IsZero() {
 		takenAt = &date
 	}
 	return &ShortFeedItemDTO{
@@ -1389,8 +1390,8 @@ func loadProxiedVideoIDs() (map[uint]struct{}, error) {
 
 // resolveVideoProxy 取一条视频当前可用的代理；没有代理服务或没有有效代理时返回 nil。
 // 白名单本身一个字都没改——代理是白名单之外的第二条路，而不是把那张表扩宽。
-func (s *ShortFeedService) resolveVideoProxy(video models.Video, touch bool) *resolvedPlaybackProxy {
-	proxies := s.videoService.playbackProxies()
+func (s *ShortFeedService) resolveVideoProxy(video models.Video, touch bool) *services.ResolvedPlaybackProxy {
+	proxies := s.videoService.PlaybackProxies()
 	if proxies == nil {
 		return nil
 	}
@@ -1398,7 +1399,7 @@ func (s *ShortFeedService) resolveVideoProxy(video models.Video, touch bool) *re
 	if err != nil || info.IsDir() {
 		return nil
 	}
-	return proxies.resolveValidProxy(video.ID, playbackProxyFingerprintOf(info), touch)
+	return proxies.ResolveValidProxy(video.ID, services.PlaybackProxyFingerprintOf(info), touch)
 }
 
 // shortFeedInteractionState 是两种媒体互动的公共形态。两张并行表形状一致，

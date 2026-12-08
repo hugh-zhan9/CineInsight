@@ -72,6 +72,7 @@ const HasAnySubtitleSQL = hasAnySubtitleSQL
 const hasAnySubtitleSQL = `(EXISTS (SELECT 1 FROM subtitle_index_states sis WHERE sis.video_id = videos.id AND (sis.segment_count > 0 OR sis.has_sidecar))
 	OR ` + hasEmbeddedSubtitleSQL + `)`
 
+const RecentlyAddedWindow = recentlyAddedWindow
 const recentlyAddedWindow = 30 * 24 * time.Hour
 
 // LibraryFilter 描述主片库和随机播放共享的筛选边界。
@@ -364,6 +365,18 @@ func loadCleanupPathScopeFrom(db *gorm.DB) (cleanupPathScope, error) {
 
 func (scope cleanupPathScope) contains(path string) bool {
 	return pathWithinScanRoots(path, scope.roots) && !isScanPathExcluded(path, scope.excluded)
+}
+
+func IsPathInCleanupScope(path string) (bool, error) {
+	scope, err := loadCleanupPathScope()
+	if err != nil {
+		return false, err
+	}
+	return scope.contains(path), nil
+}
+
+func ApplyScanRootScope(query *gorm.DB) (*gorm.DB, error) {
+	return applyScanRootScope(query)
 }
 
 func applyScanRootScope(query *gorm.DB) (*gorm.DB, error) {
@@ -754,6 +767,11 @@ const ResumableSQL = resumableSQL
 // resumableSQL 是 resumable 的 SQL 版本，列名全部限定（PG 的 42702），可以嵌进任何以 videos
 // 为外层的查询。watch_position_seconds 与 is_watched 都是 NOT NULL 列，在任何上下文里都是二值结果。
 const resumableSQL = `(NOT videos.is_watched AND videos.watch_position_seconds > 0)`
+
+// Unwatched 是「未看」的唯一判定：未标已看且无正断点（与已看、继续观看严格互斥）。
+func Unwatched(v *models.Video) bool {
+	return unwatched(v)
+}
 
 // unwatched 是「未看」的唯一判定：未标已看且无正断点（与已看、继续观看严格互斥）。
 // unwatchedSQL 是它的 SQL 版本，两者必须同步修改。

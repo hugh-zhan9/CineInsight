@@ -1,4 +1,4 @@
-package services
+package mobile
 
 import (
 	"bytes"
@@ -21,6 +21,7 @@ import (
 	"video-master/database"
 	"video-master/internal/lan"
 	"video-master/models"
+	"video-master/services"
 
 	"golang.org/x/crypto/bcrypt"
 	"gorm.io/gorm"
@@ -33,7 +34,7 @@ import (
 func newShortFeedAccessFixture(t *testing.T) (*ShortFeedService, http.Handler, *ShortFeedHTTPServer) {
 	t.Helper()
 	setupVideoServiceTestDB(t)
-	svc := NewShortFeedService(&VideoService{})
+	svc := NewShortFeedService(&services.VideoService{})
 	server := NewShortFeedHTTPServer(svc, fstest.MapFS{
 		"short.html":       &fstest.MapFile{Data: []byte("<div>short</div>"), ModTime: time.Now()},
 		"assets/app.js":    &fstest.MapFile{Data: []byte("console.log(1)"), ModTime: time.Now()},
@@ -324,7 +325,7 @@ func TestShortFeedAuthRequestDisciplinePLAY01(t *testing.T) {
 
 func TestShortFeedPINValidationAndStatusPLAY01(t *testing.T) {
 	setupVideoServiceTestDB(t)
-	svc := NewShortFeedService(&VideoService{})
+	svc := NewShortFeedService(&services.VideoService{})
 	// 复审 Minor 10：最短 6 位，4、5 位一律拒绝。
 	for _, bad := range []string{"", "123", "1234", "12345", strings.Repeat("a", 33), "1234\x0056", "abc\ndef", "tab\there", strings.Repeat("字", 25)} {
 		if err := svc.SetShortFeedPIN(bad); err == nil {
@@ -470,7 +471,7 @@ func TestShortFeedBlacklistedAndOutOfRootVideosAreHiddenPLAY01(t *testing.T) {
 
 func TestShortFeedBlacklistedImagesAreHiddenFromMediaAndThumbnailPLAY01(t *testing.T) {
 	svc, handler, _ := newShortFeedAccessFixture(t)
-	svc.SetImageThumbnailService(NewImageThumbnailService(t.TempDir()))
+	svc.SetImageThumbnailService(services.NewImageThumbnailService(t.TempDir()))
 	root := t.TempDir()
 	blocked := filepath.Join(root, "blocked")
 	if err := os.MkdirAll(blocked, 0o755); err != nil {
@@ -495,7 +496,7 @@ func TestShortFeedBlacklistedImagesAreHiddenFromMediaAndThumbnailPLAY01(t *testi
 // 删除遇到「该磁盘不支持废纸篓」时手机端返回 409，不提供永久删除。
 func TestShortFeedDeleteUnsupportedTrashReturns409PLAY01(t *testing.T) {
 	svc, handler, _ := newShortFeedAccessFixture(t)
-	svc.deleteVideoFn = func(uint, bool) error { return ErrTrashUnsupportedVolume }
+	svc.deleteVideoFn = func(uint, bool) error { return services.ErrTrashUnsupportedVolume }
 	root := t.TempDir()
 	video := createShortFeedVideo(t, root, "nodelete.mp4", 30, false)
 
@@ -523,8 +524,8 @@ func TestShortFeedDesktopLikeAndFavoriteSurviveMobileActivityPLAY02(t *testing.T
 	root := t.TempDir()
 	video := createShortFeedVideo(t, root, "shared.mp4", 30, false)
 	other := createShortFeedVideo(t, root, "other.mp4", 30, false)
-	svc := NewShortFeedService(&VideoService{})
-	desktop := &VideoService{}
+	svc := NewShortFeedService(&services.VideoService{})
+	desktop := &services.VideoService{}
 
 	if _, err := desktop.SetVideoLiked(video.ID, true); err != nil {
 		t.Fatal(err)
@@ -608,8 +609,8 @@ func vKey(v models.Video) string { return "video:" + strconvUint(v.ID) }
 func TestShortFeedFavoritesOrderByFavoritedAtNullsLastPLAY02(t *testing.T) {
 	setupVideoServiceTestDB(t)
 	root := t.TempDir()
-	svc := NewShortFeedService(&VideoService{})
-	svc.SetImageThumbnailService(NewImageThumbnailService(t.TempDir()))
+	svc := NewShortFeedService(&services.VideoService{})
+	svc.SetImageThumbnailService(services.NewImageThumbnailService(t.TempDir()))
 
 	older := createShortFeedVideo(t, root, "older.mp4", 30, false)
 	newer := createShortFeedVideo(t, root, "newer.mp4", 30, false)
@@ -656,18 +657,18 @@ func TestShortFeedFavoritesOrderByFavoritedAtNullsLastPLAY02(t *testing.T) {
 
 func TestShortFeedMobileInlineMIMEAcceptsQuickTimeWithSnapshotPLAY13(t *testing.T) {
 	video := models.Video{Path: "/x/clip.mov"}
-	h264 := &playbackProxySnapshot{HasVideo: true, VideoCodec: "h264", HasAudio: true, AudioCodec: "aac"}
+	h264 := &services.PlaybackProxySnapshot{HasVideo: true, VideoCodec: "h264", HasAudio: true, AudioCodec: "aac"}
 	cases := []struct {
 		name     string
 		video    models.Video
-		snapshot *playbackProxySnapshot
+		snapshot *services.PlaybackProxySnapshot
 		mime     string
 		ok       bool
 	}{
 		{"mov h264 aac", video, h264, "video/quicktime", true},
-		{"mov hevc 无音频", video, &playbackProxySnapshot{HasVideo: true, VideoCodec: "HEVC"}, "video/quicktime", true},
-		{"mov prores 不行", video, &playbackProxySnapshot{HasVideo: true, VideoCodec: "prores", HasAudio: true, AudioCodec: "aac"}, "", false},
-		{"mov h264 但音频 pcm 不行", video, &playbackProxySnapshot{HasVideo: true, VideoCodec: "h264", HasAudio: true, AudioCodec: "pcm_s16le"}, "", false},
+		{"mov hevc 无音频", video, &services.PlaybackProxySnapshot{HasVideo: true, VideoCodec: "HEVC"}, "video/quicktime", true},
+		{"mov prores 不行", video, &services.PlaybackProxySnapshot{HasVideo: true, VideoCodec: "prores", HasAudio: true, AudioCodec: "aac"}, "", false},
+		{"mov h264 但音频 pcm 不行", video, &services.PlaybackProxySnapshot{HasVideo: true, VideoCodec: "h264", HasAudio: true, AudioCodec: "pcm_s16le"}, "", false},
 		{"mov 没有快照不承诺", video, nil, "", false},
 		{"m4v 走白名单原路径", models.Video{Path: "/x/a.m4v"}, nil, "video/x-m4v", true},
 		{"mkv 不认", models.Video{Path: "/x/a.mkv"}, h264, "", false},
@@ -680,18 +681,18 @@ func TestShortFeedMobileInlineMIMEAcceptsQuickTimeWithSnapshotPLAY13(t *testing.
 		}
 	}
 	// 桌面内嵌白名单一个字都没改：.mov 仍不在其中。
-	if _, ok := inlinePreviewMIME("/x/clip.mov"); ok {
+	if _, ok := services.InlinePreviewMIME("/x/clip.mov"); ok {
 		t.Fatal("inlinePreviewMIMEs 不应收入 .mov")
 	}
 }
 
 func addShortFeedSnapshot(t *testing.T, video models.Video, videoCodec string, audioCodec string) {
 	t.Helper()
-	fingerprint, err := mediaProbeStat(video.Path)
+	fingerprint, err := services.MediaProbeStat(video.Path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	size, mtime, probed := fingerprint.size, fingerprint.modTimeNS, time.Now()
+	size, mtime, probed := fingerprint.Size(), fingerprint.ModTimeNS(), time.Now()
 	if err := database.DB.Create(&models.VideoTechnicalMetadata{
 		VideoID: video.ID, SuccessfulSourceSize: &size, SuccessfulSourceModTimeNS: &mtime, ProbedAt: &probed,
 	}).Error; err != nil {
@@ -709,7 +710,7 @@ func addShortFeedSnapshot(t *testing.T, video models.Video, videoCodec string, a
 func TestShortFeedMovPlayableAndUnplayableCountPLAY13(t *testing.T) {
 	setupVideoServiceTestDB(t)
 	root := t.TempDir()
-	svc := NewShortFeedService(&VideoService{})
+	svc := NewShortFeedService(&services.VideoService{})
 
 	playable := createShortFeedVideo(t, root, "ok.mov", 20, false)
 	addShortFeedSnapshot(t, playable, "h264", "aac")
@@ -815,7 +816,7 @@ func TestShortFeedQRCodeAndPortMessagePLAY14(t *testing.T) {
 	}
 	defer occupied.Close()
 	port := occupied.Addr().(*net.TCPAddr).Port
-	server := NewShortFeedHTTPServer(NewShortFeedService(&VideoService{}), fstest.MapFS{}, ShortFeedHTTPServerConfig{BindAddress: "127.0.0.1", PortStart: port, PortEnd: port})
+	server := NewShortFeedHTTPServer(NewShortFeedService(&services.VideoService{}), fstest.MapFS{}, ShortFeedHTTPServerConfig{BindAddress: "127.0.0.1", PortStart: port, PortEnd: port})
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	server.Start(ctx)
@@ -829,7 +830,7 @@ func TestShortFeedQRCodeAndPortMessagePLAY14(t *testing.T) {
 func TestShortFeedStaleWritesCarryReasonPLAY01(t *testing.T) {
 	setupVideoServiceTestDB(t)
 	root := t.TempDir()
-	svc := NewShortFeedService(&VideoService{})
+	svc := NewShortFeedService(&services.VideoService{})
 	video := createShortFeedVideo(t, root, "gone.mp4", 20, false)
 	if err := os.Remove(video.Path); err != nil {
 		t.Fatal(err)

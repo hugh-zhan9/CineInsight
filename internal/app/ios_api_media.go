@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"video-master/internal/mobile"
 	"video-master/services"
 
 	"gorm.io/gorm"
@@ -25,7 +26,7 @@ func (s *iosHTTPServer) handleMediaVideo(w http.ResponseWriter, r *http.Request,
 		writeIOSError(w, http.StatusBadRequest, "invalid_id", "无效的视频 ID")
 		return
 	}
-	source, err := services.ResolveVisibleIOSMediaSource(r.Context(), "video", videoID)
+	source, err := mobile.ResolveVisibleIOSMediaSource(r.Context(), "video", videoID)
 	if err != nil {
 		writeIOSError(w, http.StatusNotFound, "media_not_found", "视频不存在或不可访问")
 		return
@@ -89,11 +90,11 @@ func (s *iosHTTPServer) handleMediaImage(w http.ResponseWriter, r *http.Request,
 		writeIOSError(w, http.StatusBadRequest, "invalid_id", "无效的图片 ID")
 		return
 	}
-	if _, err := services.ResolveVisibleIOSMediaSource(r.Context(), "image", imageID); err != nil {
+	if _, err := mobile.ResolveVisibleIOSMediaSource(r.Context(), "image", imageID); err != nil {
 		writeIOSError(w, http.StatusNotFound, "media_not_found", "图片不存在或不可访问")
 		return
 	}
-	media, err := s.app.imageThumbnail.ResolveImageFeedView(r.Context(), imageID, services.IOSInlineImageMaxBytes)
+	media, err := s.app.imageThumbnail.ResolveImageFeedView(r.Context(), imageID, mobile.IOSInlineImageMaxBytes)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) || errors.Is(err, services.ErrImageDecodeUnsupported) || errors.Is(err, gorm.ErrRecordNotFound) {
 			writeIOSError(w, http.StatusNotFound, "media_not_found", "图片不可用")
@@ -115,7 +116,7 @@ func (s *iosHTTPServer) handleThumbVideo(w http.ResponseWriter, r *http.Request,
 		writeIOSError(w, http.StatusBadRequest, "invalid_id", "无效的视频 ID")
 		return
 	}
-	if _, err := services.ResolveVisibleIOSMediaSource(r.Context(), "video", videoID); err != nil {
+	if _, err := mobile.ResolveVisibleIOSMediaSource(r.Context(), "video", videoID); err != nil {
 		writeIOSError(w, http.StatusNotFound, "media_not_found", "视频不存在或不可访问")
 		return
 	}
@@ -176,7 +177,7 @@ func (s *iosHTTPServer) handleThumbImage(w http.ResponseWriter, r *http.Request,
 		writeIOSError(w, http.StatusBadRequest, "invalid_id", "无效的图片 ID")
 		return
 	}
-	if _, err := services.ResolveVisibleIOSMediaSource(r.Context(), "image", imageID); err != nil {
+	if _, err := mobile.ResolveVisibleIOSMediaSource(r.Context(), "image", imageID); err != nil {
 		writeIOSError(w, http.StatusNotFound, "media_not_found", "图片不存在或不可访问")
 		return
 	}

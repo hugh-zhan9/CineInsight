@@ -94,6 +94,11 @@ func (s *VideoService) SetPlaybackProxyService(service *PlaybackProxyService) {
 	s.playbackProxyMu.Unlock()
 }
 
+// PlaybackProxies 返回已注入的代理服务；未注入时为 nil，调用方按"没有代理"处理。
+func (s *VideoService) PlaybackProxies() *PlaybackProxyService {
+	return s.playbackProxies()
+}
+
 // playbackProxies 返回已注入的代理服务；未注入时为 nil，调用方按"没有代理"处理。
 func (s *VideoService) playbackProxies() *PlaybackProxyService {
 	if s == nil {
@@ -131,6 +136,10 @@ func BeginLibraryMaintenance() func() {
 // 永久删除、移动文件、文件夹改名 / 迁移 / 重映射……这些写锁入口都不会永久阻塞，写者之间的排队与「写者优先于新读者」不变。
 func lockLibraryPaths() (func(), error) {
 	return acquireLibraryPath(libraryPathMutationMu.TryLock, libraryPathMutationMu.Lock, libraryPathMutationMu.Unlock)
+}
+
+func LockLibraryPathsContext(ctx context.Context) (func(), error) {
+	return lockLibraryPathsContext(ctx)
 }
 
 // lockLibraryPathsContext 是 lockLibraryPaths 的可取消版本（同一个 acquireLibraryPathContext，围栏语义不变）：
@@ -712,6 +721,11 @@ func (s *VideoService) restoreTrashEntryAuthorized(entry *models.VideoTrashEntry
 // 级联放在这一层而不是 DeleteVideo：扫描对账里消失的文件也走 deleteVideo，
 // 那些视频的代理同样该跟着走——软删除与永久删除在这里是同一条路，回收站里的
 // 视频不需要代理，恢复之后要用再重新触发一次。
+// DeleteVideoWithPathLockHeld deletes a video when the caller already holds the library path lock.
+func (s *VideoService) DeleteVideoWithPathLockHeld(id uint, deleteFile bool) error {
+	return s.deleteVideo(id, deleteFile)
+}
+
 func (s *VideoService) deleteVideo(id uint, deleteFile bool) error {
 	var guarded models.Video
 	if e := database.DB.First(&guarded, id).Error; e != nil {

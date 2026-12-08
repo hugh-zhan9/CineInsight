@@ -1,10 +1,11 @@
-package services
+package mobile
 
 import (
 	"path/filepath"
 	"strings"
 	"time"
 	"video-master/models"
+	"video-master/services"
 )
 
 // 手机端内嵌白名单（D-PC46，详细设计 §8.7）。
@@ -32,8 +33,8 @@ type shortFeedMobileMIMEVerdict struct {
 // 先走 inlinePreviewMIME；不命中时，扩展名为 .mov / .m4v，快照首个视频流编码 ∈ {h264, hevc}，
 // 且音频 ∈ {aac, 无} 才认。snapshot 为 nil（没有技术快照或快照与文件对不上）一律不认：
 // 没有证据就不承诺「能播」。
-func mobileInlineMIME(video models.Video, snapshot *playbackProxySnapshot) (string, bool) {
-	if mimeType, ok := inlinePreviewMIME(video.Path); ok {
+func mobileInlineMIME(video models.Video, snapshot *services.PlaybackProxySnapshot) (string, bool) {
+	if mimeType, ok := services.InlinePreviewMIME(video.Path); ok {
 		return mimeType, true
 	}
 	var mimeType string
@@ -62,7 +63,7 @@ func mobileInlineMIME(video models.Video, snapshot *playbackProxySnapshot) (stri
 // mobileMIMEForVideo 是 mobileInlineMIME 的服务层入口：只对需要快照的扩展名才去读快照，
 // 结果按（视频 ID + 源文件大小 + 修改时间）缓存一段时间。
 func (s *ShortFeedService) mobileMIMEForVideo(video models.Video) (string, bool) {
-	if mimeType, ok := inlinePreviewMIME(video.Path); ok {
+	if mimeType, ok := services.InlinePreviewMIME(video.Path); ok {
 		return mimeType, true
 	}
 	switch strings.ToLower(filepath.Ext(video.Path)) {
@@ -71,21 +72,21 @@ func (s *ShortFeedService) mobileMIMEForVideo(video models.Video) (string, bool)
 		return "", false
 	}
 
-	fingerprint, err := mediaProbeStat(video.Path)
+	fingerprint, err := services.MediaProbeStat(video.Path)
 	if err != nil {
 		// 源文件读不到：没有证据，不承诺「能播」，也不缓存这个结论。
 		return "", false
 	}
 	now := s.now()
 	s.mobileMIMEMu.Lock()
-	if verdict, ok := s.mobileMIMECache[video.ID]; ok && verdict.size == fingerprint.size && verdict.modTimeNS == fingerprint.modTimeNS && now.Sub(verdict.at) < shortFeedMobileMIMEVerdictTTL {
+	if verdict, ok := s.mobileMIMECache[video.ID]; ok && verdict.size == fingerprint.Size() && verdict.modTimeNS == fingerprint.ModTimeNS() && now.Sub(verdict.at) < shortFeedMobileMIMEVerdictTTL {
 		s.mobileMIMEMu.Unlock()
 		return verdict.mime, verdict.ok
 	}
 	s.mobileMIMEMu.Unlock()
 
-	var snapshotPtr *playbackProxySnapshot
-	if snapshot, found, err := loadPlaybackProxySnapshot(video); err == nil && found {
+	var snapshotPtr *services.PlaybackProxySnapshot
+	if snapshot, found, err := services.LoadPlaybackProxySnapshot(video); err == nil && found {
 		snapshotPtr = &snapshot
 	}
 	mimeType, ok := mobileInlineMIME(video, snapshotPtr)
@@ -100,7 +101,7 @@ func (s *ShortFeedService) mobileMIMEForVideo(video models.Video) (string, bool)
 	if s.mobileMIMECache == nil {
 		s.mobileMIMECache = make(map[uint]shortFeedMobileMIMEVerdict)
 	}
-	s.mobileMIMECache[video.ID] = shortFeedMobileMIMEVerdict{size: fingerprint.size, modTimeNS: fingerprint.modTimeNS, mime: mimeType, ok: ok, at: cachedAt}
+	s.mobileMIMECache[video.ID] = shortFeedMobileMIMEVerdict{size: fingerprint.Size(), modTimeNS: fingerprint.ModTimeNS(), mime: mimeType, ok: ok, at: cachedAt}
 	s.mobileMIMEMu.Unlock()
 	return mimeType, ok
 }

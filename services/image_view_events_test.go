@@ -117,38 +117,3 @@ func TestRecordImageViewDesktopEntryNotifiesOnlyWhenRecorded(t *testing.T) {
 		t.Fatalf("不存在的图片应报 errImageViewMissing，实际 %v", err)
 	}
 }
-
-// 手机端刷到图片：互动表浏览次数照旧每次 +1，查看事件与 images.view_count 按 30 分钟去重。
-func TestShortFeedImageViewAppendsDedupedViewEvent(t *testing.T) {
-	setupVideoServiceTestDB(t)
-	root := t.TempDir()
-	svc := NewShortFeedService(&VideoService{})
-	svc.SetImageThumbnailService(NewImageThumbnailService(t.TempDir()))
-	img := createShortFeedImage(t, root, "feed.jpg", "jpg", false)
-	clock := time.Date(2026, 10, 11, 20, 0, 0, 0, time.Local)
-	svc.now = func() time.Time { return clock }
-	for _, offset := range []time.Duration{0, 10 * time.Minute, 31 * time.Minute} {
-		clock = time.Date(2026, 10, 11, 20, 0, 0, 0, time.Local).Add(offset)
-		if _, err := svc.RecordPlayback(imageRef(img.ID)); err != nil {
-			t.Fatalf("手机端记录图片浏览失败: %v", err)
-		}
-	}
-	var interaction models.ShortFeedImageInteraction
-	if err := database.DB.Where("image_id = ?", img.ID).First(&interaction).Error; err != nil {
-		t.Fatal(err)
-	}
-	if interaction.ViewCount != 3 {
-		t.Fatalf("互动表浏览次数应保持每次递增，实际 %d", interaction.ViewCount)
-	}
-	var events []models.ImageViewEvent
-	if err := database.DB.Where("image_id = ?", img.ID).Order("viewed_at ASC").Find(&events).Error; err != nil {
-		t.Fatal(err)
-	}
-	if len(events) != 2 || events[0].Source != models.ImageViewSourceMobileFeed {
-		t.Fatalf("应记 2 条 mobile_feed 事件（第二次落在 30 分钟内）: %+v", events)
-	}
-	var reloaded models.Image
-	if err := database.DB.First(&reloaded, img.ID).Error; err != nil || reloaded.ViewCount != 2 {
-		t.Fatalf("images.view_count 应与事件一致: %d %v", reloaded.ViewCount, err)
-	}
-}

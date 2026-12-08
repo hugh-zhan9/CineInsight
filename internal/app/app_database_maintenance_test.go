@@ -11,6 +11,7 @@ import (
 	"video-master/database"
 	"video-master/internal/dbtest"
 	"video-master/internal/jellyfin"
+	"video-master/internal/mobile"
 	"video-master/models"
 	"video-master/services"
 
@@ -28,7 +29,7 @@ func newMaintenanceTestApp(dataDir string) *App {
 		backupService:         services.NewBackupService(dataDir),
 		databaseSwitchService: services.NewDatabaseSwitchService(dataDir),
 		settingsService:       &services.SettingsService{},
-		shortFeedService:      services.NewShortFeedService(services.NewVideoService(services.NewMediaProbeService())),
+		shortFeedService:      mobile.NewShortFeedService(services.NewVideoService(services.NewMediaProbeService())),
 		backgroundTasks:       services.NewBackgroundTaskRegistry(),
 	}
 }

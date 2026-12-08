@@ -1,4 +1,4 @@
-package services
+package mobile
 
 import (
 	"context"
@@ -15,6 +15,7 @@ import (
 
 	"video-master/database"
 	"video-master/models"
+	"video-master/services"
 )
 
 type androidNamed struct {
@@ -32,7 +33,7 @@ func (s *ShortFeedHTTPServer) androidHomeSection(ctx context.Context, filter str
 	ids := []uint{}
 	if filter == "month" {
 		now := time.Now()
-		report, err := NewRecapService().GetRecap(ctx, RecapRequest{Period: RecapPeriodMonth, Year: now.Year(), Month: int(now.Month())})
+		report, err := services.NewRecapService().GetRecap(ctx, services.RecapRequest{Period: services.RecapPeriodMonth, Year: now.Year(), Month: int(now.Month())})
 		if err != nil {
 			return page, err
 		}
@@ -58,7 +59,7 @@ func (s *ShortFeedHTTPServer) androidHomeSection(ctx context.Context, filter str
 	}
 	if filter == "progress" {
 		page.Title = "追到哪了 · 下一部"
-		rows, err := (&CollectionService{}).ListCollectionProgressPage(CollectionProgressRequest{ContinueOnly: true, Offset: offset, Limit: androidPageSize})
+		rows, err := (&services.CollectionService{}).ListCollectionProgressPage(services.CollectionProgressRequest{ContinueOnly: true, Offset: offset, Limit: androidPageSize})
 		if err != nil {
 			return page, err
 		}
@@ -71,7 +72,7 @@ func (s *ShortFeedHTTPServer) androidHomeSection(ctx context.Context, filter str
 		page.NextOffset = offset + len(rows.Items)
 	} else {
 		page.Title = "想看的片片库里已有"
-		rows, err := (&WatchlistService{}).ListInLibraryPage(offset, androidPageSize)
+		rows, err := (&services.WatchlistService{}).ListInLibraryPage(offset, androidPageSize)
 		if err != nil {
 			return page, err
 		}
@@ -152,10 +153,10 @@ func (s *ShortFeedHTTPServer) androidDetails(w http.ResponseWriter, r *http.Requ
 	info, err := os.Lstat(video.Path)
 	version := ""
 	if err == nil && info.Mode().IsRegular() {
-		version = videoSourceVersion(video.ID, info.Size(), info.ModTime().UnixNano())
+		version = services.VideoSourceVersion(video.ID, info.Size(), info.ModTime().UnixNano())
 	}
 	position := 0.0
-	if resumable(&video) {
+	if services.Resumable(&video) {
 		position = video.WatchPositionSeconds
 	}
 	data := map[string]any{"title": defaultViewerParam(video.DisplayTitle, video.Name), "original_title": video.OriginalTitle, "description": video.Description, "duration": video.Duration, "width": video.Width, "height": video.Height, "size": video.Size, "year": video.Year, "people": people, "collections": collections, "tags": tags, "version": version, "position": position, "favorite": video.IsFavorite, "watched": video.IsWatched, "rating": video.PersonalRating, "plays": video.PlayCount, "queue_available": s.viewer.queue != nil}
@@ -181,14 +182,14 @@ func (s *ShortFeedHTTPServer) androidDetails(w http.ResponseWriter, r *http.Requ
 			bookmarks = bookmarks[:250]
 		}
 		for _, row := range bookmarks {
-			marks = append(marks, marker{row.Title, row.StartMS, version != "" && version == videoSourceVersion(video.ID, row.SourceSize, row.SourceModTimeNS)})
+			marks = append(marks, marker{row.Title, row.StartMS, version != "" && version == services.VideoSourceVersion(video.ID, row.SourceSize, row.SourceModTimeNS)})
 		}
 		data["bookmarks"] = marks
 	}
 	if version != "" {
-		if sets, e := NewChapterService(nil).GetVideoChapterSets(r.Context(), video.ID); e == nil {
+		if sets, e := services.NewChapterService(nil).GetVideoChapterSets(r.Context(), video.ID); e == nil {
 			chapters := []marker{}
-			for _, set := range []*ChapterSetView{sets.Manual, sets.Embedded} {
+			for _, set := range []*services.ChapterSetView{sets.Manual, sets.Embedded} {
 				if set != nil {
 					for _, row := range set.Chapters {
 						chapters = append(chapters, marker{row.Title, row.StartMS, set.SourceVersion == version})
@@ -270,11 +271,11 @@ func (s *ShortFeedHTTPServer) androidDetailAction(w http.ResponseWriter, r *http
 			}
 		}
 	case "rating":
-		if (body.Rating == nil) != body.Clear || validateRatingValue(body.Rating) != nil {
+		if (body.Rating == nil) != body.Clear || services.ValidateRatingValue(body.Rating) != nil {
 			w.WriteHeader(400)
 			return
 		}
-		_, err = (&VideoDetailService{}).UpdateVideoRating(id, body.Rating)
+		_, err = (&services.VideoDetailService{}).UpdateVideoRating(id, body.Rating)
 	case "watched":
 		if body.Watched == nil {
 			w.WriteHeader(400)
@@ -292,14 +293,14 @@ func (s *ShortFeedHTTPServer) androidDetailAction(w http.ResponseWriter, r *http
 			w.WriteHeader(400)
 			return
 		}
-		_, err = (&BookmarkService{}).Save(r.Context(), BookmarkInput{VideoID: id, StartMS: *body.Start, Title: body.Title, SourceToken: body.Version})
+		_, err = (&services.BookmarkService{}).Save(r.Context(), services.BookmarkInput{VideoID: id, StartMS: *body.Start, Title: body.Title, SourceToken: body.Version})
 	}
 	if err != nil {
 		writeShortFeedError(w, 409, "detail_change_failed", "未保存，请重新核对资料后重试")
 		return
 	}
 	if action != "queue" {
-		PublishMediaStateChange(MediaStateKindVideo, action, MediaStateSourceAndroidViewer, []uint{id}, nil)
+		services.PublishMediaStateChange(services.MediaStateKindVideo, action, services.MediaStateSourceAndroidViewer, []uint{id}, nil)
 	}
 	writeShortFeedJSON(w, 200, map[string]bool{"updated": true})
 }
@@ -327,7 +328,7 @@ func (s *ShortFeedHTTPServer) androidEditField(w http.ResponseWriter, r *http.Re
 		if err = visible.Clauses(clause.Locking{Strength: "UPDATE"}).Where("videos.id=?", id).First(&video).Error; err != nil {
 			return err
 		}
-		input := VideoDetailsUpdate{VideoID: id}
+		input := services.VideoDetailsUpdate{VideoID: id}
 		old := ""
 		var next any = value
 		switch body.Field {
@@ -359,10 +360,10 @@ func (s *ShortFeedHTTPServer) androidEditField(w http.ResponseWriter, r *http.Re
 		if old != *body.Before {
 			return fmt.Errorf("field changed")
 		}
-		if _, err = validateVideoDetailInput(input); err != nil {
+		if _, err = services.ValidateVideoDetailInput(input); err != nil {
 			return errViewerQuery
 		}
-		return UpdateVideoTitleFields(tx.Model(&video), id, map[string]any{body.Field: next}).Error
+		return services.UpdateVideoTitleFields(tx.Model(&video), id, map[string]any{body.Field: next}).Error
 	})
 	if err == errViewerQuery {
 		w.WriteHeader(400)
@@ -372,7 +373,7 @@ func (s *ShortFeedHTTPServer) androidEditField(w http.ResponseWriter, r *http.Re
 		writeShortFeedError(w, 409, "metadata_conflict", "未更新：请重新读取资料后重试")
 		return
 	}
-	PublishMediaStateChange(MediaStateKindVideo, MediaStateActionMetadata, MediaStateSourceAndroidViewer, []uint{id}, nil)
+	services.PublishMediaStateChange(services.MediaStateKindVideo, services.MediaStateActionMetadata, services.MediaStateSourceAndroidViewer, []uint{id}, nil)
 	writeShortFeedJSON(w, 200, map[string]bool{"updated": true})
 }
 
@@ -388,7 +389,7 @@ func (s *ShortFeedHTTPServer) androidTrash(w http.ResponseWriter, r *http.Reques
 		w.WriteHeader(400)
 		return
 	}
-	unlock, err := lockLibraryPathsContext(r.Context())
+	unlock, err := services.LockLibraryPathsContext(r.Context())
 	if err != nil {
 		w.WriteHeader(503)
 		return
@@ -405,14 +406,14 @@ func (s *ShortFeedHTTPServer) androidTrash(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	info, err := os.Stat(path)
-	if err != nil || !info.Mode().IsRegular() || body.Version != videoSourceVersion(id, info.Size(), info.ModTime().UnixNano()) {
+	if err != nil || !info.Mode().IsRegular() || body.Version != services.VideoSourceVersion(id, info.Size(), info.ModTime().UnixNano()) {
 		w.WriteHeader(412)
 		return
 	}
-	if err = s.feed.videoService.deleteVideo(id, body.Mode == "trash"); err != nil {
+	if err = s.feed.videoService.DeleteVideoWithPathLockHeld(id, body.Mode == "trash"); err != nil {
 		writeShortFeedError(w, 409, "trash_failed", "未删除，请在桌面回收站检查；不会改为永久删除")
 		return
 	}
-	PublishMediaStateChange(MediaStateKindVideo, MediaStateActionDelete, MediaStateSourceAndroidViewer, nil, []uint{id})
+	services.PublishMediaStateChange(services.MediaStateKindVideo, services.MediaStateActionDelete, services.MediaStateSourceAndroidViewer, nil, []uint{id})
 	writeShortFeedJSON(w, 200, map[string]bool{"removed": true})
 }

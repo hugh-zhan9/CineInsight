@@ -1,4 +1,4 @@
-package services
+package mobile
 
 import (
 	"context"
@@ -19,6 +19,7 @@ import (
 	"gorm.io/gorm"
 	"video-master/database"
 	"video-master/internal/lan"
+	"video-master/services"
 	"video-master/services/subtitleparser"
 )
 
@@ -128,7 +129,7 @@ func (s *ShortFeedHTTPServer) androidAsset(w http.ResponseWriter, r *http.Reques
 			http.NotFound(w, r)
 			return
 		}
-		var media *ImageMedia
+		var media *services.ImageMedia
 		if parts[0] == "thumb" {
 			media, err = s.viewer.photos.ResolveImageThumbnail(r.Context(), ref.ID)
 		} else {
@@ -142,7 +143,7 @@ func (s *ShortFeedHTTPServer) androidAsset(w http.ResponseWriter, r *http.Reques
 			http.NotFound(w, r)
 			return
 		}
-		var poster *ThumbnailMedia
+		var poster *services.ThumbnailMedia
 		poster, err = s.viewer.posters.ResolveThumbnail(r.Context(), ref.ID)
 		if err == nil {
 			asset, contentType = poster.Path, "image/jpeg"
@@ -174,7 +175,7 @@ func (s *ShortFeedHTTPServer) androidAsset(w http.ResponseWriter, r *http.Reques
 	w.Header().Set("Content-Type", contentType)
 	videoMedia := parts[0] == "media" && ref.Kind == ShortFeedMediaVideo
 	if videoMedia {
-		w.Header().Set("ETag", strconv.Quote(videoSourceVersion(ref.ID, current.Size(), current.ModTime().UnixNano())))
+		w.Header().Set("ETag", strconv.Quote(services.VideoSourceVersion(ref.ID, current.Size(), current.ModTime().UnixNano())))
 		w.Header().Set("Cache-Control", "private, max-age=60")
 	} else {
 		w.Header().Set("ETag", strconv.Quote(strconv.FormatInt(current.Size(), 16)+"-"+strconv.FormatInt(current.ModTime().UnixNano(), 16)))
@@ -192,7 +193,7 @@ func (s *ShortFeedHTTPServer) androidAsset(w http.ResponseWriter, r *http.Reques
 	}
 	var content io.ReadSeeker = file
 	if videoMedia && r.Method == http.MethodGet {
-		content = newBufferedReadSeeker(file)
+		content = services.NewBufferedReadSeeker(file)
 	}
 	http.ServeContent(w, r, "media", current.ModTime(), content)
 }
@@ -223,8 +224,8 @@ func (s *ShortFeedHTTPServer) androidSubtitle(w http.ResponseWriter, r *http.Req
 		writeShortFeedError(w, 422, "subtitle_unsupported", "字幕不是普通 SRT 文件或超过大小限制")
 		return
 	}
-	result, err := NewSubtitleWorkbenchService(nil).GetPlaybackSubtitle(r.Context(), PlaybackSubtitleRequest{VideoID: uint(id), SourceVersion: version})
-	if errors.Is(err, ErrQueueSourceChanged) {
+	result, err := services.NewSubtitleWorkbenchService(nil).GetPlaybackSubtitle(r.Context(), services.PlaybackSubtitleRequest{VideoID: uint(id), SourceVersion: version})
+	if errors.Is(err, services.ErrQueueSourceChanged) {
 		w.WriteHeader(412)
 		return
 	}
@@ -280,7 +281,7 @@ func (s *ShortFeedHTTPServer) androidMutation(w http.ResponseWriter, r *http.Req
 		if ref.Kind == ShortFeedMediaVideo {
 			_, err = s.feed.videoService.SetVideoFavorite(ref.ID, *body.Favorite)
 		} else {
-			_, err = (&ImageLibraryService{}).SetImageFavorite(ref.ID, *body.Favorite)
+			_, err = (&services.ImageLibraryService{}).SetImageFavorite(ref.ID, *body.Favorite)
 		}
 	case "progress":
 		if ref.Kind != ShortFeedMediaVideo {
@@ -314,9 +315,9 @@ func (s *ShortFeedHTTPServer) androidMutation(w http.ResponseWriter, r *http.Req
 	}
 	switch parts[3] {
 	case "favorite":
-		PublishMediaStateChange(string(ref.Kind), MediaStateActionFavorite, MediaStateSourceAndroidViewer, []uint{ref.ID}, nil)
+		services.PublishMediaStateChange(string(ref.Kind), services.MediaStateActionFavorite, services.MediaStateSourceAndroidViewer, []uint{ref.ID}, nil)
 	case "progress":
-		PublishMediaStateChange(MediaStateKindVideo, MediaStateActionProgress, MediaStateSourceAndroidViewer, []uint{ref.ID}, nil)
+		services.PublishMediaStateChange(services.MediaStateKindVideo, services.MediaStateActionProgress, services.MediaStateSourceAndroidViewer, []uint{ref.ID}, nil)
 	}
 	writeShortFeedJSON(w, 200, map[string]string{"updated": strconv.FormatUint(uint64(ref.ID), 10)})
 }

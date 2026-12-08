@@ -1,10 +1,12 @@
-package services
+package mobile
 
 import (
 	"fmt"
 	"strconv"
 	"strings"
 	"time"
+
+	"video-master/services"
 )
 
 // ShortFeedMediaKind 一条 feed 内容的媒体类型。图片 ID 与视频 ID 各自从 1 开始，
@@ -61,7 +63,7 @@ func ParseShortFeedMediaRef(value string) (ShortFeedMediaRef, bool) {
 }
 
 const (
-	DefaultShortFeedMaxDurationMinutes = 5
+	DefaultShortFeedMaxDurationMinutes = services.DefaultShortFeedMaxDurationMinutes
 	defaultShortFeedMaxDurationSeconds = 300.0
 	ShortFeedPreferenceBoostCap        = 0.5
 	ShortFeedPreferenceStep            = 0.25

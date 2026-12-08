@@ -1,7 +1,6 @@
-package services
+package mobile
 
 import (
-	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
@@ -20,6 +19,7 @@ import (
 	"time"
 	"unicode/utf8"
 	"video-master/internal/lan"
+	"video-master/services"
 
 	"gorm.io/gorm"
 )
@@ -540,15 +540,15 @@ func (s *ShortFeedHTTPServer) handleItemMutation(w http.ResponseWriter, r *http.
 		err := s.feed.DeleteItem(ref)
 		if err != nil {
 			switch {
-			case errors.Is(err, ErrTrashUnsupportedVolume):
+			case errors.Is(err, services.ErrTrashUnsupportedVolume):
 				// 手机端不提供永久删除：这块盘进不了废纸篓，就让用户回桌面端处理。
 				writeShortFeedError(w, http.StatusConflict, "trash_unsupported", "该磁盘不支持废纸篓，请在桌面端处理")
 				return
-			case errors.Is(err, ErrTrashVolumeOffline):
+			case errors.Is(err, services.ErrTrashVolumeOffline):
 				// 盘没插：什么都没动，接上磁盘后再删（复审 Minor 11）。
 				writeShortFeedError(w, http.StatusConflict, "volume_offline", "文件所在磁盘当前未连接，未做任何改动")
 				return
-			case errors.Is(err, ErrTrashPermissionDenied):
+			case errors.Is(err, services.ErrTrashPermissionDenied):
 				writeShortFeedError(w, http.StatusConflict, "permission_denied", "没有权限把文件移到废纸篓，请在桌面端处理")
 				return
 			}
@@ -625,7 +625,7 @@ func (s *ShortFeedHTTPServer) handleMedia(w http.ResponseWriter, r *http.Request
 func (s *ShortFeedHTTPServer) writeMediaError(w http.ResponseWriter, err error) {
 	if errors.Is(err, ErrShortFeedUnsupportedMedia) ||
 		errors.Is(err, ErrShortFeedNoEligibleVideos) ||
-		errors.Is(err, ErrImageDecodeUnsupported) ||
+		errors.Is(err, services.ErrImageDecodeUnsupported) ||
 		errors.Is(err, os.ErrNotExist) ||
 		errors.Is(err, gorm.ErrRecordNotFound) {
 		writeShortFeedError(w, http.StatusNotFound, "media_not_found", "short feed media not found")
@@ -633,35 +633,6 @@ func (s *ShortFeedHTTPServer) writeMediaError(w http.ResponseWriter, err error) 
 	}
 	logShortFeedError("media", err)
 	writeShortFeedError(w, http.StatusInternalServerError, "media_unavailable", "媒体暂时无法读取")
-}
-
-type bufferedReadSeeker struct {
-	source io.ReadSeeker
-	reader *bufio.Reader
-}
-
-// NewBufferedReadSeeker wraps source with a 256 KiB read buffer and preserves seeking.
-func NewBufferedReadSeeker(source io.ReadSeeker) io.ReadSeeker {
-	return newBufferedReadSeeker(source)
-}
-
-func newBufferedReadSeeker(source io.ReadSeeker) *bufferedReadSeeker {
-	return &bufferedReadSeeker{source: source, reader: bufio.NewReaderSize(source, 256<<10)}
-}
-
-func (r *bufferedReadSeeker) Read(p []byte) (int, error) {
-	return r.reader.Read(p)
-}
-
-func (r *bufferedReadSeeker) Seek(offset int64, whence int) (int64, error) {
-	if whence == io.SeekCurrent {
-		offset -= int64(r.reader.Buffered())
-	}
-	pos, err := r.source.Seek(offset, whence)
-	if err == nil {
-		r.reader.Reset(r.source)
-	}
-	return pos, err
 }
 
 // serveMediaFile 统一用 ServeContent 下发，Range/If-Range/Last-Modified 免费获得。
@@ -683,7 +654,7 @@ func (s *ShortFeedHTTPServer) serveMediaFile(w http.ResponseWriter, r *http.Requ
 	w.Header().Set("Cache-Control", "private, max-age=300")
 	var content io.ReadSeeker = file
 	if r.Method == http.MethodGet && strings.HasPrefix(media.MIME, "video/") {
-		content = newBufferedReadSeeker(file)
+		content = services.NewBufferedReadSeeker(file)
 	}
 	http.ServeContent(w, r, media.DisplayName, media.ModTime, content)
 }
@@ -797,7 +768,7 @@ func decodeShortFeedMutationLimit(w http.ResponseWriter, r *http.Request, target
 }
 
 func writeShortFeedMutationResult(w http.ResponseWriter, result *ShortFeedInteractionDTO, err error) {
-	if errors.Is(err, ErrViewingNoteInvalid) {
+	if errors.Is(err, services.ErrViewingNoteInvalid) {
 		writeShortFeedError(w, http.StatusBadRequest, "invalid_view_session", "观看会话标识无效")
 		return
 	}
@@ -881,5 +852,5 @@ func logShortFeedError(op string, err error) {
 	if err == nil {
 		return
 	}
-	log.Printf("[ShortFeed] %s failed: %s", op, scrubPlaybackProxyPaths(err.Error()))
+	log.Printf("[ShortFeed] %s failed: %s", op, services.ScrubPlaybackProxyPaths(err.Error()))
 }
