@@ -3,6 +3,7 @@ package app
 import (
 	"testing"
 	"video-master/database"
+	"video-master/internal/bt"
 	"video-master/services"
 )
 
@@ -10,12 +11,12 @@ func experienceBindingCodes(a *App) []string {
 	preference := a.SetRecommendationTagPreference(services.RecommendationTagPreferenceRequest{TagID: 1, Effect: "boost"})
 	preview := a.PreviewTagMergePreferences([]uint{1}, 2)
 	merge := a.MergeTagsFromPreferencePreview("missing")
-	search := a.PrepareEpisodeResourceSearch(services.EpisodeResourceSearchRequest{})
-	download := a.SubmitEpisodeDownload(services.EpisodeDownloadRequest{})
-	sources := a.ListEpisodeAcquisitions(services.EpisodeAcquisitionRequest{})
-	association := a.PreviewEpisodeAssociation(services.EpisodeAssociationRequest{})
+	search := a.PrepareEpisodeResourceSearch(bt.EpisodeResourceSearchRequest{})
+	download := a.SubmitEpisodeDownload(bt.EpisodeDownloadRequest{})
+	sources := a.ListEpisodeAcquisitions(bt.EpisodeAcquisitionRequest{})
+	association := a.PreviewEpisodeAssociation(bt.EpisodeAssociationRequest{})
 	confirm := a.ConfirmEpisodeAssociation("missing")
-	candidates := a.DescribeEpisodeCandidates(services.EpisodeCandidatesRequest{})
+	candidates := a.DescribeEpisodeCandidates(bt.EpisodeCandidatesRequest{})
 	textStatus := a.GetTextAIStatus()
 	queryDraft := a.ParseLibraryQuery(services.ParseLibraryQueryRequest{})
 	queryResult := a.SearchParsedLibraryQuery(services.SearchParsedLibraryQueryRequest{})

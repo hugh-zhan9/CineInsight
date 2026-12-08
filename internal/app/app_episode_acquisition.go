@@ -3,103 +3,116 @@ package app
 import (
 	"context"
 	"errors"
-	"video-master/services"
+	"video-master/internal/bt"
 )
 
-func (a *App) beginEpisodeOperation(needsBT bool) (context.Context, func(), error) {
+func (a *App) getEpisodeService() *bt.EpisodeService {
+	if a.collectionService == nil {
+		return nil
+	}
+	a.episodeServiceMu.Lock()
+	defer a.episodeServiceMu.Unlock()
+	if a.episodeService == nil {
+		a.episodeService = bt.NewEpisodeService(a.collectionService)
+	}
+	return a.episodeService
+}
+
+func (a *App) beginEpisodeOperation(needsBT bool) (context.Context, func(), *bt.EpisodeService, error) {
 	ctx, done, err := a.beginFunctionalPolish()
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
-	if a.collectionService == nil {
+	episodes := a.getEpisodeService()
+	if episodes == nil {
 		done()
-		return nil, nil, errors.New("作品集服务尚未就绪")
+		return nil, nil, nil, errors.New("作品集服务尚未就绪")
 	}
 	if needsBT {
 		if a.bt == nil || a.bt.service == nil {
 			done()
-			return nil, nil, services.ErrBTConnection
+			return nil, nil, nil, bt.ErrBTConnection
 		}
 		a.bt.mu.Lock()
 		ready := a.bt.ready
 		a.bt.mu.Unlock()
 		if !ready {
 			done()
-			return nil, nil, services.ErrBTRestorePending
+			return nil, nil, nil, bt.ErrBTRestorePending
 		}
 	}
-	return ctx, done, nil
+	return ctx, done, episodes, nil
 }
-func (a *App) PrepareEpisodeResourceSearch(request services.EpisodeResourceSearchRequest) services.EpisodeSearchResult {
-	ctx, done, err := a.beginEpisodeOperation(false)
+func (a *App) PrepareEpisodeResourceSearch(request bt.EpisodeResourceSearchRequest) bt.EpisodeSearchResult {
+	ctx, done, episodes, err := a.beginEpisodeOperation(false)
 	if err != nil {
-		return services.EpisodeSearchResult{Status: "error", Error: a.experienceError(err)}
+		return bt.EpisodeSearchResult{Status: "error", Error: a.experienceError(err)}
 	}
 	defer done()
-	data, err := a.collectionService.PrepareEpisodeResourceSearch(ctx, request)
+	data, err := episodes.PrepareEpisodeResourceSearch(ctx, request)
 	if err != nil {
-		return services.EpisodeSearchResult{Status: "error", Error: a.experienceError(err)}
+		return bt.EpisodeSearchResult{Status: "error", Error: a.experienceError(err)}
 	}
-	return services.EpisodeSearchResult{Status: "ok", Data: data}
+	return bt.EpisodeSearchResult{Status: "ok", Data: data}
 }
-func (a *App) SubmitEpisodeDownload(request services.EpisodeDownloadRequest) services.EpisodeDownloadResult {
-	ctx, done, err := a.beginEpisodeOperation(true)
+func (a *App) SubmitEpisodeDownload(request bt.EpisodeDownloadRequest) bt.EpisodeDownloadResult {
+	ctx, done, episodes, err := a.beginEpisodeOperation(true)
 	if err != nil {
-		return services.EpisodeDownloadResult{Status: "error", Error: a.experienceError(err)}
+		return bt.EpisodeDownloadResult{Status: "error", Error: a.experienceError(err)}
 	}
 	defer done()
-	data, err := a.bt.service.SubmitEpisodeDownload(ctx, a.collectionService, request)
+	data, err := a.bt.service.SubmitEpisodeDownload(ctx, episodes, request)
 	if err != nil {
-		return services.EpisodeDownloadResult{Status: "error", Error: a.experienceError(err)}
+		return bt.EpisodeDownloadResult{Status: "error", Error: a.experienceError(err)}
 	}
-	return services.EpisodeDownloadResult{Status: "ok", Data: &data}
+	return bt.EpisodeDownloadResult{Status: "ok", Data: &data}
 }
-func (a *App) ListEpisodeAcquisitions(request services.EpisodeAcquisitionRequest) services.EpisodeAcquisitionListResult {
-	ctx, done, err := a.beginEpisodeOperation(true)
+func (a *App) ListEpisodeAcquisitions(request bt.EpisodeAcquisitionRequest) bt.EpisodeAcquisitionListResult {
+	ctx, done, episodes, err := a.beginEpisodeOperation(true)
 	if err != nil {
-		return services.EpisodeAcquisitionListResult{Status: "error", Error: a.experienceError(err)}
+		return bt.EpisodeAcquisitionListResult{Status: "error", Error: a.experienceError(err)}
 	}
 	defer done()
-	data, err := a.collectionService.ListEpisodeAcquisitions(ctx, request)
+	data, err := episodes.ListEpisodeAcquisitions(ctx, request)
 	if err != nil {
-		return services.EpisodeAcquisitionListResult{Status: "error", Error: a.experienceError(err)}
+		return bt.EpisodeAcquisitionListResult{Status: "error", Error: a.experienceError(err)}
 	}
-	return services.EpisodeAcquisitionListResult{Status: "ok", Data: data}
+	return bt.EpisodeAcquisitionListResult{Status: "ok", Data: data}
 }
-func (a *App) PreviewEpisodeAssociation(request services.EpisodeAssociationRequest) services.EpisodeAssociationPreviewResult {
-	ctx, done, err := a.beginEpisodeOperation(true)
+func (a *App) PreviewEpisodeAssociation(request bt.EpisodeAssociationRequest) bt.EpisodeAssociationPreviewResult {
+	ctx, done, episodes, err := a.beginEpisodeOperation(true)
 	if err != nil {
-		return services.EpisodeAssociationPreviewResult{Status: "error", Error: a.experienceError(err)}
+		return bt.EpisodeAssociationPreviewResult{Status: "error", Error: a.experienceError(err)}
 	}
 	defer done()
-	data, err := a.collectionService.PreviewEpisodeAssociation(ctx, request)
+	data, err := episodes.PreviewEpisodeAssociation(ctx, request)
 	if err != nil {
-		return services.EpisodeAssociationPreviewResult{Status: "error", Error: a.experienceError(err)}
+		return bt.EpisodeAssociationPreviewResult{Status: "error", Error: a.experienceError(err)}
 	}
-	return services.EpisodeAssociationPreviewResult{Status: "ok", Data: data}
+	return bt.EpisodeAssociationPreviewResult{Status: "ok", Data: data}
 }
-func (a *App) ConfirmEpisodeAssociation(token string) services.EpisodeAssociationConfirmResult {
-	ctx, done, err := a.beginEpisodeOperation(true)
+func (a *App) ConfirmEpisodeAssociation(token string) bt.EpisodeAssociationConfirmResult {
+	ctx, done, episodes, err := a.beginEpisodeOperation(true)
 	if err != nil {
-		return services.EpisodeAssociationConfirmResult{Status: "error", Error: a.experienceError(err)}
+		return bt.EpisodeAssociationConfirmResult{Status: "error", Error: a.experienceError(err)}
 	}
 	defer done()
-	data, err := a.collectionService.ConfirmEpisodeAssociation(ctx, token)
+	data, err := episodes.ConfirmEpisodeAssociation(ctx, token)
 	if err != nil {
-		return services.EpisodeAssociationConfirmResult{Status: "error", Error: a.experienceError(err)}
+		return bt.EpisodeAssociationConfirmResult{Status: "error", Error: a.experienceError(err)}
 	}
-	return services.EpisodeAssociationConfirmResult{Status: "ok", Data: data}
+	return bt.EpisodeAssociationConfirmResult{Status: "ok", Data: data}
 }
 
-func (a *App) DescribeEpisodeCandidates(request services.EpisodeCandidatesRequest) services.EpisodeCandidatesResult {
-	ctx, done, err := a.beginEpisodeOperation(true)
+func (a *App) DescribeEpisodeCandidates(request bt.EpisodeCandidatesRequest) bt.EpisodeCandidatesResult {
+	ctx, done, episodes, err := a.beginEpisodeOperation(true)
 	if err != nil {
-		return services.EpisodeCandidatesResult{Status: "error", Error: a.experienceError(err)}
+		return bt.EpisodeCandidatesResult{Status: "error", Error: a.experienceError(err)}
 	}
 	defer done()
-	data, err := a.bt.service.DescribeEpisodeCandidates(ctx, a.collectionService, request)
+	data, err := a.bt.service.DescribeEpisodeCandidates(ctx, episodes, request)
 	if err != nil {
-		return services.EpisodeCandidatesResult{Status: "error", Error: a.experienceError(err)}
+		return bt.EpisodeCandidatesResult{Status: "error", Error: a.experienceError(err)}
 	}
-	return services.EpisodeCandidatesResult{Status: "ok", Data: data}
+	return bt.EpisodeCandidatesResult{Status: "ok", Data: data}
 }

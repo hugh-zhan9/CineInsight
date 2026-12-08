@@ -16,6 +16,7 @@ import (
 	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
 	"video-master/database"
+	"video-master/internal/bt"
 	"video-master/internal/dbtest"
 	"video-master/internal/mobile"
 	"video-master/models"
@@ -61,7 +62,7 @@ func seedBTAppTask(t *testing.T, stage string) models.BTTask {
 }
 func TestBTAppLocalInitializationBeforeBindingsAndNoWorker(t *testing.T) {
 	a, _ := newBTAppTest(t)
-	if _, err := a.ListBTTasks("", 10); !errors.Is(err, services.ErrBTRestorePending) {
+	if _, err := a.ListBTTasks("", 10); !errors.Is(err, bt.ErrBTRestorePending) {
 		t.Fatal("bindings opened before bootstrap", err)
 	}
 	task := seedBTAppTask(t, "queued_add")
@@ -121,7 +122,7 @@ func TestBTAppFailedFenceConsumptionStaysClosedAndIsolated(t *testing.T) {
 		t.Fatal(err)
 	}
 	a.resumeBTAfterMaintenance()
-	if _, err := a.ListBTTasks("", 10); !errors.Is(err, services.ErrBTRestorePending) {
+	if _, err := a.ListBTTasks("", 10); !errors.Is(err, bt.ErrBTRestorePending) {
 		t.Fatal("corrupt marker opened BT", err)
 	}
 	if a.startupError != "" {
@@ -141,7 +142,7 @@ func TestBTAppBindingsAndTaskCenterRemainExternal(t *testing.T) {
 		}
 	}
 	a := &App{}
-	recent := a.taskCenterRecent(&taskCenterSources{btDownloads: []services.BTTaskSummary{{ID: uuid.NewString(), Title: "Film", Status: "done"}}})
+	recent := a.taskCenterRecent(&taskCenterSources{btDownloads: []bt.BTTaskSummary{{ID: uuid.NewString(), Title: "Film", Status: "done"}}})
 	if len(recent) != 1 || recent[0].Kind != "bt_download" || len(recent[0].Actions) != 1 || recent[0].Actions[0] != "open_bt_downloads" {
 		t.Fatal(recent)
 	}
@@ -235,11 +236,11 @@ func TestBTAppConfigOnlySwitchWritesTargetFenceWithoutChangingTargetTasks(t *tes
 	if err := target.Create(&task).Error; err != nil {
 		t.Fatal(err)
 	}
-	targetScope, err := services.BTCredentialScope(context.Background(), target)
+	targetScope, err := bt.BTCredentialScope(context.Background(), target)
 	if err != nil {
 		t.Fatal(err)
 	}
-	sourceScope, err := services.BTCredentialScope(context.Background(), database.DB)
+	sourceScope, err := bt.BTCredentialScope(context.Background(), database.DB)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -445,7 +446,7 @@ func TestBTAppSQLiteSymlinkReplacementConsumesPlannedScopeBeforeAdmission(t *tes
 	if err = a.initializeBTLocal(); err != nil {
 		t.Fatal(err)
 	}
-	oldScope, err := services.BTCredentialScope(context.Background(), db)
+	oldScope, err := bt.BTCredentialScope(context.Background(), db)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -477,7 +478,7 @@ func TestBTAppSQLiteSymlinkReplacementConsumesPlannedScopeBeforeAdmission(t *tes
 	if err = database.ApplySchema(restored); err != nil {
 		t.Fatal(err)
 	}
-	newScope, err := services.BTCredentialScope(context.Background(), restored)
+	newScope, err := bt.BTCredentialScope(context.Background(), restored)
 	if err != nil || newScope == oldScope {
 		t.Fatal("fixture did not change physical scope", err)
 	}

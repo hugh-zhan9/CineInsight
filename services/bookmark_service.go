@@ -86,6 +86,11 @@ func validBookmarkPosition(start int64, end *int64) bool {
 	return start >= 0 && start <= 9007199254740991 && (end == nil || *end > start && *end <= 9007199254740991)
 }
 
+// BookmarkSourceInScope adds the visible-library boundary for preview flows.
+func BookmarkSourceInScope(db *gorm.DB, id uint) (models.Video, os.FileInfo, error) {
+	return bookmarkSourceInScope(db, id)
+}
+
 // bookmarkSourceInScope adds the visible-library boundary for new preview flows.
 func bookmarkSourceInScope(db *gorm.DB, id uint) (models.Video, os.FileInfo, error) {
 	query, err := visibleVideoQuery(db.Model(&models.Video{}))

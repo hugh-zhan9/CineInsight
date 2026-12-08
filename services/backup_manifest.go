@@ -27,6 +27,11 @@ const (
 	BackupReasonFromNewerVersion = "backup_from_newer_version"
 )
 
+// BackupFilesDirectories 返回文件包收入的数据目录子树副本。
+func BackupFilesDirectories() []string {
+	return append([]string{}, backupFilesDirectories...)
+}
+
 // backupFilesDirectories 是文件包收入的数据目录子树（相对数据目录，D-DH-01）：
 // 人物头像、作品集封面、海报副本、想看封面、壁纸、字幕备份。缓存类目录（缩略图、代理、
 // 人脸裁剪、榜单海报）不在其中；.env 有数据库口令，也不在其中。

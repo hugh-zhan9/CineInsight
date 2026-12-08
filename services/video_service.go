@@ -184,6 +184,10 @@ func libraryMaintenanceStarted() <-chan struct{} {
 func acquireLibraryPath(tryLock func() bool, lock, unlock func()) (func(), error) {
 	return acquireLibraryPathContext(context.Background(), tryLock, lock, unlock)
 }
+func RLockLibraryPathsContext(ctx context.Context) (func(), error) {
+	return rLockLibraryPathsContext(ctx)
+}
+
 func rLockLibraryPathsContext(ctx context.Context) (func(), error) {
 	return acquireLibraryPathContext(ctx, libraryPathMutationMu.TryRLock, libraryPathMutationMu.RLock, libraryPathMutationMu.RUnlock)
 }

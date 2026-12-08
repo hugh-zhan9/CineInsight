@@ -27,7 +27,8 @@ const watchlistPosterMaxBytes = managedImageMaxBytes
 //
 // 与各抓取型适配器同一个理由：Go 默认的 "Go-http-client/1.1" 在这类源站上
 // 基本等于自报家门。图床与详情页往往是同一套防护，UA 也一起给。
-const watchlistPosterUserAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+const WatchlistPosterUserAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+const watchlistPosterUserAgent = WatchlistPosterUserAgent
 
 // ErrWatchlistPosterTooLarge 标记「响应超过下载上限」。与格式不符、网络失败分开，
 // 调用方据此给用户「海报太大」而不是一句笼统的下载失败。

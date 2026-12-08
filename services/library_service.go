@@ -1150,6 +1150,11 @@ func (s *VideoService) ListStaleReasonCounts() (map[string]int, error) {
 	return counts, nil
 }
 
+// VisibleVideoQuery 返回默认视图的可见口径查询：扫描根之内、不在黑名单、非失效（D-PC06）。
+func VisibleVideoQuery(query *gorm.DB) (*gorm.DB, error) {
+	return visibleVideoQuery(query)
+}
+
 // visibleVideoQuery 是「默认视图」的可见口径：扫描根之内、不在黑名单、非失效（D-PC06）。
 // 头部总数与洞察页总数共用它，保证与片库列表结果条对得上。
 // 直接复用 applyLibraryFilter 的默认视图条件（空筛选），不再单独维护一份规则。

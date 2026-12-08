@@ -202,6 +202,10 @@ func (p *BTPathPolicy) Snapshot(ctx context.Context) (*BTPathSnapshot, error) {
 	}
 	return snap, nil
 }
+func BTWithin(path, root string) bool {
+	return btWithin(path, root)
+}
+
 func btWithin(path, root string) bool {
 	if root == "" {
 		return false
@@ -383,6 +387,12 @@ func (s *VideoService) checkBTPath(path string) error {
 	return nil
 }
 
+// BTCanonicalIncludingMissing resolves the nearest existing ancestor so released
+// missing paths can retain normal missing-file reconciliation without admitting a symlink escape.
+func BTCanonicalIncludingMissing(path string) (string, error) {
+	return btCanonicalIncludingMissing(path)
+}
+
 // Resolve the nearest existing ancestor so released missing paths can retain
 // normal missing-file reconciliation without admitting a symlink escape.
 func btCanonicalIncludingMissing(path string) (string, error) {
@@ -456,4 +466,42 @@ func (g *btRestoreGrant) release(tx *gorm.DB, videoID uint) error {
 		return ErrBTPending
 	}
 	return nil
+}
+
+// BTAuthorizedScanPath checks whether both lexical and canonical paths are covered
+// by scan directories and not excluded by scan exclude paths.
+func BTAuthorizedScanPath(db *gorm.DB, path, real string) (models.Settings, bool, error) {
+	return btAuthorizedScanPath(db, path, real)
+}
+
+func btAuthorizedScanPath(db *gorm.DB, path, real string) (models.Settings, bool, error) {
+	var dirs []models.ScanDirectory
+	if err := db.Find(&dirs).Error; err != nil {
+		return models.Settings{}, false, err
+	}
+	var settings models.Settings
+	if err := db.First(&settings).Error; err != nil {
+		return settings, false, err
+	}
+	lexicalCovered := false
+	covered := false
+	for _, dir := range dirs {
+		if btWithin(path, dir.Path) {
+			lexicalCovered = true
+		}
+		if btWithin(path, dir.Path) && btWithin(real, dir.Path) {
+			covered = true
+		}
+		if canonical, err := btCanonicalIncludingMissing(dir.Path); err == nil && btWithin(real, canonical) {
+			covered = true
+		}
+	}
+	excluded := parseScanExcludePaths(settings.ScanExcludePaths)
+	for _, root := range append([]string{}, excluded...) {
+		if canonical, err := btCanonicalIncludingMissing(root); err == nil {
+			excluded = append(excluded, canonical)
+		}
+	}
+
+	return settings, lexicalCovered && covered && !isScanPathExcluded(path, excluded) && !isScanPathExcluded(real, excluded), nil
 }

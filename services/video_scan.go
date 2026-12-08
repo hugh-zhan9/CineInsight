@@ -28,8 +28,9 @@ const (
 	trashStateRollback        = "rollback"
 )
 
-// defaultVideoExtensions 是「视频扩展名」设置为空时使用的默认集合。
-const defaultVideoExtensions = ".mp4,.avi,.mkv,.mov,.wmv,.flv,.webm,.m4v,.ts,.3gp,.mpg,.mpeg,.rm,.rmvb,.vob,.divx,.f4v,.asf,.qt"
+// DefaultVideoExtensions 是「视频扩展名」设置为空时使用的默认集合。
+const DefaultVideoExtensions = ".mp4,.avi,.mkv,.mov,.wmv,.flv,.webm,.m4v,.ts,.3gp,.mpg,.mpeg,.rm,.rmvb,.vob,.divx,.f4v,.asf,.qt"
+const defaultVideoExtensions = DefaultVideoExtensions
 
 var tempVideoStemSuffixes = []string{
 	".temp", "_temp", "-temp",

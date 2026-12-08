@@ -8,15 +8,16 @@ import (
 
 	"gorm.io/gorm"
 	"video-master/database"
+	"video-master/internal/bt"
 	"video-master/services"
 )
 
 // appBTState is assembly and lifecycle state only. Durable task truth stays in BTService.
 type appBTState struct {
 	mu             sync.Mutex
-	service        *services.BTService
-	duplicates     *services.BTDuplicateService
-	fence          *services.BTRestoreFence
+	service        *bt.BTService
+	duplicates     *bt.BTDuplicateService
+	fence          *bt.BTRestoreFence
 	ready          bool
 	initErr        error
 	emit           func(string, interface{})
@@ -24,7 +25,7 @@ type appBTState struct {
 }
 
 func (a *App) wireBT(dataDir string) {
-	state := &appBTState{fence: services.NewBTRestoreFence(dataDir)}
+	state := &appBTState{fence: bt.NewBTRestoreFence(dataDir)}
 	changed := func(id string, revision uint64) {
 		state.mu.Lock()
 		emit := state.emit
@@ -38,11 +39,11 @@ func (a *App) wireBT(dataDir string) {
 		}
 	}
 	checker := &services.DownloadDuplicateChecker{PerceptualHash: a.perceptualHash}
-	state.duplicates = services.NewBTDuplicateService(checker.Check, changed)
+	state.duplicates = bt.NewBTDuplicateService(checker.Check, changed)
 	var importer *services.BTImporter
-	state.service = services.NewBTService(dataDir, services.BTServiceDeps{
+	state.service = bt.NewBTService(dataDir, bt.BTServiceDeps{
 		EnsureNamespace: services.WriteBTNamespaceMarker,
-		ValidateRoot:    services.ValidateBTDownloadRoot,
+		ValidateRoot:    bt.ValidateBTDownloadRoot,
 		Changed:         changed,
 		ImportFile: func(ctx context.Context, taskID, fileID string) error {
 			_, err := importer.Import(ctx, taskID, fileID)
@@ -141,11 +142,11 @@ func (a *App) resumeBTAfterMaintenance() {
 		a.bt.duplicates.Start(ctx)
 	}
 }
-func (a *App) prepareBTRestore(ctx context.Context) (services.BTRestoreTicket, error) {
+func (a *App) prepareBTRestore(ctx context.Context) (bt.BTRestoreTicket, error) {
 	if a.bt == nil {
-		return services.BTRestoreTicket{}, nil
+		return bt.BTRestoreTicket{}, nil
 	}
-	var ticket services.BTRestoreTicket
+	var ticket bt.BTRestoreTicket
 	err := database.WithOperationContext(ctx, func(db *gorm.DB) error {
 		var err error
 		ticket, err = a.bt.fence.PrepareRestore(ctx, db)
@@ -158,14 +159,14 @@ func (a *App) prepareBTRestore(ctx context.Context) (services.BTRestoreTicket, e
 }
 func (a *App) btContext() (context.Context, context.CancelFunc, error) {
 	if a.bt == nil {
-		return nil, nil, services.ErrBTConnection
+		return nil, nil, bt.ErrBTConnection
 	}
 	a.bt.mu.Lock()
 	ready := a.bt.ready
 	ctx := a.bt.runtimeContext
 	a.bt.mu.Unlock()
 	if !ready {
-		return nil, nil, services.ErrBTRestorePending
+		return nil, nil, bt.ErrBTRestorePending
 	}
 	if ctx == nil {
 		ctx = context.Background()
@@ -174,32 +175,32 @@ func (a *App) btContext() (context.Context, context.CancelFunc, error) {
 	return ctx, cancel, nil
 }
 
-func (a *App) GetBTConnection() (services.BTConnectionView, error) {
+func (a *App) GetBTConnection() (bt.BTConnectionView, error) {
 	ctx, cancel, err := a.btContext()
 	if err != nil {
-		return services.BTConnectionView{}, err
+		return bt.BTConnectionView{}, err
 	}
 	defer cancel()
 	return a.bt.service.Connection().Get(ctx)
 }
-func (a *App) ConfigureBTConnection(request services.BTConnectionRequest) (services.BTConnectionView, error) {
+func (a *App) ConfigureBTConnection(request bt.BTConnectionRequest) (bt.BTConnectionView, error) {
 	ctx, cancel, err := a.btContext()
 	if err != nil {
-		return services.BTConnectionView{}, err
+		return bt.BTConnectionView{}, err
 	}
 	defer cancel()
 	// Configuration owns its own pause and must never enter the ordinary command gate.
 	return a.bt.service.Connection().Configure(ctx, request)
 }
-func (a *App) TestBTConnection() (services.BTConnectionTestResult, error) {
+func (a *App) TestBTConnection() (bt.BTConnectionTestResult, error) {
 	ctx, cancel, err := a.btContext()
 	if err != nil {
-		return services.BTConnectionTestResult{}, err
+		return bt.BTConnectionTestResult{}, err
 	}
 	defer cancel()
 	return a.bt.service.TestConnection(ctx)
 }
-func (a *App) ListBTIndexers() ([]services.BTIndexerView, error) {
+func (a *App) ListBTIndexers() ([]bt.BTIndexerView, error) {
 	ctx, cancel, err := a.btContext()
 	if err != nil {
 		return nil, err
@@ -207,7 +208,7 @@ func (a *App) ListBTIndexers() ([]services.BTIndexerView, error) {
 	defer cancel()
 	return a.bt.service.Indexers(ctx)
 }
-func (a *App) SearchBTResources(query string, indexerIDs []int) (*services.BTSearchResult, error) {
+func (a *App) SearchBTResources(query string, indexerIDs []int) (*bt.BTSearchResult, error) {
 	ctx, cancel, err := a.btContext()
 	if err != nil {
 		return nil, err
@@ -215,23 +216,23 @@ func (a *App) SearchBTResources(query string, indexerIDs []int) (*services.BTSea
 	defer cancel()
 	return a.bt.service.Search(ctx, query, indexerIDs)
 }
-func (a *App) PreviewBTResource(token string) (services.BTTaskView, error) {
+func (a *App) PreviewBTResource(token string) (bt.BTTaskView, error) {
 	ctx, cancel, err := a.btContext()
 	if err != nil {
-		return services.BTTaskView{}, err
+		return bt.BTTaskView{}, err
 	}
 	defer cancel()
 	return a.bt.service.Preview(ctx, token)
 }
-func (a *App) SubmitBTDownload(request services.BTSubmitRequest) (services.BTTaskView, error) {
+func (a *App) SubmitBTDownload(request bt.BTSubmitRequest) (bt.BTTaskView, error) {
 	ctx, cancel, err := a.btContext()
 	if err != nil {
-		return services.BTTaskView{}, err
+		return bt.BTTaskView{}, err
 	}
 	defer cancel()
 	return a.bt.service.Submit(ctx, request)
 }
-func (a *App) ListBTTasks(beforeID string, limit int) ([]services.BTTaskView, error) {
+func (a *App) ListBTTasks(beforeID string, limit int) ([]bt.BTTaskView, error) {
 	ctx, cancel, err := a.btContext()
 	if err != nil {
 		return nil, err
@@ -239,24 +240,24 @@ func (a *App) ListBTTasks(beforeID string, limit int) ([]services.BTTaskView, er
 	defer cancel()
 	return a.bt.service.List(ctx, beforeID, limit)
 }
-func (a *App) GetBTTask(id string) (services.BTTaskView, error) {
+func (a *App) GetBTTask(id string) (bt.BTTaskView, error) {
 	ctx, cancel, err := a.btContext()
 	if err != nil {
-		return services.BTTaskView{}, err
+		return bt.BTTaskView{}, err
 	}
 	defer cancel()
 	return a.bt.service.Get(ctx, id)
 }
-func (a *App) ControlBTTask(request services.BTControlRequest) (services.BTTaskView, error) {
+func (a *App) ControlBTTask(request bt.BTControlRequest) (bt.BTTaskView, error) {
 	ctx, cancel, err := a.btContext()
 	if err != nil {
-		return services.BTTaskView{}, err
+		return bt.BTTaskView{}, err
 	}
 	defer cancel()
 	return a.bt.service.Control(ctx, request)
 }
 
-func (a *App) GetBTResourceDetail(token string) (*services.BTResourceDetail, error) {
+func (a *App) GetBTResourceDetail(token string) (*bt.BTResourceDetail, error) {
 	ctx, cancel, err := a.btContext()
 	if err != nil {
 		return nil, err

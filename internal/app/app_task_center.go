@@ -8,6 +8,7 @@ import (
 	"time"
 	"video-master/database"
 	"video-master/internal/browserbridge"
+	"video-master/internal/bt"
 	"video-master/models"
 	"video-master/services"
 )
@@ -158,7 +159,7 @@ type taskCenterSources struct {
 	proxy          services.PlaybackProxyStatus
 	consolidations []services.CleanupConsolidationSummary
 	videoEdits     []services.EditProjectSummary
-	btDownloads    []services.BTTaskSummary
+	btDownloads    []bt.BTTaskSummary
 	chapterJobs    []models.ChapterDraftJob
 }
 

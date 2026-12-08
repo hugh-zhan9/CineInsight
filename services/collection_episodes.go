@@ -66,6 +66,13 @@ type CollectionEpisodeReport struct {
 	MixedSeries     bool                      `json:"mixed_series"`
 }
 
+func (r *CollectionEpisodeReport) SourceSignature() string { return r.sourceSignature }
+func (r *CollectionEpisodeReport) SourceRevision() int64   { return r.sourceRevision }
+func (r *CollectionEpisodeReport) SourceName() string      { return r.sourceName }
+func (r *CollectionEpisodeReport) AllMembers() []CollectionEpisodeMember {
+	return r.allMembers
+}
+
 // SetEpisodeAssignments validates all revisions before changing any member.
 func (s *CollectionService) SetEpisodeAssignments(collectionID uint, edits []CollectionEpisodeEdit) error {
 	return s.SetEpisodeAssignmentsContext(context.Background(), collectionID, edits)
@@ -157,6 +164,10 @@ func (s *CollectionService) SetSeasonExpectationContext(ctx context.Context, col
 
 var collectionMultiEpisodeRe = regexp.MustCompile(`(?i)(?:E\d+[._\s]*(?:-|\+|&|E|~|至)[._\s]*(?:E)?\d+)|(?:第\s*\d+\s*[-~至]\s*\d+\s*[集话話])`)
 
+func ParseCollectionEpisode(video models.Video) ParsedEpisode {
+	return parseCollectionEpisode(video)
+}
+
 func parseCollectionEpisode(video models.Video) ParsedEpisode {
 	stem := strings.TrimSuffix(video.Name, filepath.Ext(video.Name))
 	if collectionMultiEpisodeRe.MatchString(stem) || len(suggestionSeasonEpisodeRe.FindAllStringIndex(stem, -1)) > 1 {
@@ -200,6 +211,10 @@ func (s *CollectionService) GetEpisodeReportContext(ctx context.Context, collect
 		return err
 	}, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
 	return report, err
+}
+
+func CollectionEpisodeReportFrom(ctx context.Context, tx *gorm.DB, collectionID, cursor uint, limit int) (*CollectionEpisodeReport, error) {
+	return collectionEpisodeReportFrom(ctx, tx, collectionID, cursor, limit)
 }
 
 func collectionEpisodeReportFrom(ctx context.Context, tx *gorm.DB, collectionID, cursor uint, limit int) (*CollectionEpisodeReport, error) {

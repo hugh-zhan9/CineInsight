@@ -195,6 +195,10 @@ func (s *ManagedImageService) Import(entityType string, entityID uint, sourcePat
 	return managedImageImport{RelativePath: filepath.ToSlash(relative), Created: true}, nil
 }
 
+func ManagedImageExtension(content []byte) (string, error) {
+	return managedImageExtension(content)
+}
+
 func managedImageExtension(content []byte) (string, error) {
 	switch http.DetectContentType(content) {
 	case "image/jpeg":

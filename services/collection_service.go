@@ -37,11 +37,8 @@ type CollectionDetail struct {
 }
 
 type CollectionService struct {
-	images              *ManagedImageService
-	mu                  sync.Mutex
-	episodeMu           sync.Mutex
-	episodeSearches     map[string]*episodeSearchSnapshot
-	episodeAssociations map[string]*episodeAssociationSnapshot
+	images *ManagedImageService
+	mu     sync.Mutex
 }
 
 func NewCollectionService(dataDir string) *CollectionService {

@@ -351,46 +351,112 @@ export namespace app {
 
 }
 
-export namespace database {
+export namespace browserbridge {
 
-	export class BackendConfigFile {
-	    path: string;
-	    exists: boolean;
+	export class BrowserBridgeStatus {
+	    running: boolean;
+	    enabled: boolean;
+	    port: number;
+	    url: string;
+	    startup_error: string;
+	    allowed_access: string;
 
 	    static createFrom(source: any = {}) {
-	        return new BackendConfigFile(source);
+	        return new BrowserBridgeStatus(source);
 	    }
 
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.path = source["path"];
-	        this.exists = source["exists"];
+	        this.running = source["running"];
+	        this.enabled = source["enabled"];
+	        this.port = source["port"];
+	        this.url = source["url"];
+	        this.startup_error = source["startup_error"];
+	        this.allowed_access = source["allowed_access"];
 	    }
 	}
-	export class StartupBackendGuard {
-	    blocked: boolean;
-	    reason: string;
-	    previous_location: string;
-	    config_files: BackendConfigFile[];
-	    data_dir_config: string;
-	    data_dir_config_status: string;
-	    config_snippet: string;
-	    pg_host_empty_in_launch_env: boolean;
+	export class BrowserDownloadTask {
+	    id: string;
+	    url: string;
+	    kind: string;
+	    title: string;
+	    filename: string;
+	    output_path: string;
+	    directory: string;
+	    page_url: string;
+	    state: string;
+	    video_id: number;
+	    processed_seconds: number;
+	    bytes_written: number;
+	    error: string;
+	    import_error: string;
+	    import_status: string;
+	    retryable: boolean;
+	    duplicate?: services.DownloadDuplicateView;
+	    created_at: number;
+	    updated_at: number;
+	    finished_at: number;
 
 	    static createFrom(source: any = {}) {
-	        return new StartupBackendGuard(source);
+	        return new BrowserDownloadTask(source);
 	    }
 
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.blocked = source["blocked"];
-	        this.reason = source["reason"];
-	        this.previous_location = source["previous_location"];
-	        this.config_files = this.convertValues(source["config_files"], BackendConfigFile);
-	        this.data_dir_config = source["data_dir_config"];
-	        this.data_dir_config_status = source["data_dir_config_status"];
-	        this.config_snippet = source["config_snippet"];
-	        this.pg_host_empty_in_launch_env = source["pg_host_empty_in_launch_env"];
+	        this.id = source["id"];
+	        this.url = source["url"];
+	        this.kind = source["kind"];
+	        this.title = source["title"];
+	        this.filename = source["filename"];
+	        this.output_path = source["output_path"];
+	        this.directory = source["directory"];
+	        this.page_url = source["page_url"];
+	        this.state = source["state"];
+	        this.video_id = source["video_id"];
+	        this.processed_seconds = source["processed_seconds"];
+	        this.bytes_written = source["bytes_written"];
+	        this.error = source["error"];
+	        this.import_error = source["import_error"];
+	        this.import_status = source["import_status"];
+	        this.retryable = source["retryable"];
+	        this.duplicate = this.convertValues(source["duplicate"], services.DownloadDuplicateView);
+	        this.created_at = source["created_at"];
+	        this.updated_at = source["updated_at"];
+	        this.finished_at = source["finished_at"];
+	    }
+
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class BrowserDownloadActionResult {
+	    code: string;
+	    message?: string;
+	    task?: BrowserDownloadTask;
+	
+	    static createFrom(source: any = {}) {
+	        return new BrowserDownloadActionResult(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.code = source["code"];
+	        this.message = source["message"];
+	        this.task = this.convertValues(source["task"], BrowserDownloadTask);
 	    }
 
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
@@ -414,8 +480,1346 @@ export namespace database {
 
 }
 
-export namespace models {
+export namespace bt {
+
+	export class BTSecretChange {
+	    operation: string;
+	    value: string;
 	
+	    static createFrom(source: any = {}) {
+	        return new BTSecretChange(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.operation = source["operation"];
+	        this.value = source["value"];
+	    }
+	}
+	export class BTConnectionRequest {
+	    expected_revision: number;
+	    prowlarr_base: string;
+	    qb_base: string;
+	    qb_username: string;
+	    download_root: string;
+	    enabled: boolean;
+	    prowlarr_key: BTSecretChange;
+	    qb_password: BTSecretChange;
+	
+	    static createFrom(source: any = {}) {
+	        return new BTConnectionRequest(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.expected_revision = source["expected_revision"];
+	        this.prowlarr_base = source["prowlarr_base"];
+	        this.qb_base = source["qb_base"];
+	        this.qb_username = source["qb_username"];
+	        this.download_root = source["download_root"];
+	        this.enabled = source["enabled"];
+	        this.prowlarr_key = this.convertValues(source["prowlarr_key"], BTSecretChange);
+	        this.qb_password = this.convertValues(source["qb_password"], BTSecretChange);
+	    }
+
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class BTConnectionTestResult {
+	    prowlarr_status: string;
+	    qb_status: string;
+	    prowlarr_version: string;
+	    qb_version: string;
+	    qb_api_version: string;
+	    metadata_preview_status: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new BTConnectionTestResult(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.prowlarr_status = source["prowlarr_status"];
+	        this.qb_status = source["qb_status"];
+	        this.prowlarr_version = source["prowlarr_version"];
+	        this.qb_version = source["qb_version"];
+	        this.qb_api_version = source["qb_api_version"];
+	        this.metadata_preview_status = source["metadata_preview_status"];
+	    }
+	}
+	export class BTConnectionView {
+	    instance_id: string;
+	    revision: number;
+	    prowlarr_base: string;
+	    qb_base: string;
+	    qb_username: string;
+	    download_root: string;
+	    enabled: boolean;
+	    prowlarr_key_configured: boolean;
+	    qb_password_configured: boolean;
+	    credential_status: string;
+
+	    static createFrom(source: any = {}) {
+	        return new BTConnectionView(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.instance_id = source["instance_id"];
+	        this.revision = source["revision"];
+	        this.prowlarr_base = source["prowlarr_base"];
+	        this.qb_base = source["qb_base"];
+	        this.qb_username = source["qb_username"];
+	        this.download_root = source["download_root"];
+	        this.enabled = source["enabled"];
+	        this.prowlarr_key_configured = source["prowlarr_key_configured"];
+	        this.qb_password_configured = source["qb_password_configured"];
+	        this.credential_status = source["credential_status"];
+	    }
+	}
+	export class BTControlRequest {
+	    task_id: string;
+	    expected_revision: number;
+	    action: string;
+	    confirmed: boolean;
+
+	    static createFrom(source: any = {}) {
+	        return new BTControlRequest(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.task_id = source["task_id"];
+	        this.expected_revision = source["expected_revision"];
+	        this.action = source["action"];
+	        this.confirmed = source["confirmed"];
+	    }
+	}
+	export class BTDuplicateMatchView {
+	    video_id: number;
+	    title: string;
+	    kind: string;
+	    relation: string;
+	    width: number;
+	    height: number;
+	    size: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new BTDuplicateMatchView(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.video_id = source["video_id"];
+	        this.title = source["title"];
+	        this.kind = source["kind"];
+	        this.relation = source["relation"];
+	        this.width = source["width"];
+	        this.height = source["height"];
+	        this.size = source["size"];
+	    }
+	}
+	export class BTDuplicateView {
+	    status: string;
+	    matches: BTDuplicateMatchView[];
+	    unhashed_videos: number;
+	    error: string;
+	    version_error: string;
+
+	    static createFrom(source: any = {}) {
+	        return new BTDuplicateView(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.status = source["status"];
+	        this.matches = this.convertValues(source["matches"], BTDuplicateMatchView);
+	        this.unhashed_videos = source["unhashed_videos"];
+	        this.error = source["error"];
+	        this.version_error = source["version_error"];
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class BTFileView {
+	    duplicate?: BTDuplicateView;
+	    id: string;
+	    path: string;
+	    size: string;
+	    selected: boolean;
+	    selectable: boolean;
+	    padding: boolean;
+	    kind: string;
+	    progress: number;
+	    import_state: string;
+	    video_id?: number;
+	    error_code: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new BTFileView(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.duplicate = this.convertValues(source["duplicate"], BTDuplicateView);
+	        this.id = source["id"];
+	        this.path = source["path"];
+	        this.size = source["size"];
+	        this.selected = source["selected"];
+	        this.selectable = source["selectable"];
+	        this.padding = source["padding"];
+	        this.kind = source["kind"];
+	        this.progress = source["progress"];
+	        this.import_state = source["import_state"];
+	        this.video_id = source["video_id"];
+	        this.error_code = source["error_code"];
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class BTIndexerSearchStatus {
+	    indexer_id: number;
+	    status: string;
+	    coverage: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new BTIndexerSearchStatus(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.indexer_id = source["indexer_id"];
+	        this.status = source["status"];
+	        this.coverage = source["coverage"];
+	    }
+	}
+	export class BTIndexerView {
+	    id: number;
+	    name: string;
+	    protocol: string;
+	    enabled: boolean;
+	    health: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new BTIndexerView(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.name = source["name"];
+	        this.protocol = source["protocol"];
+	        this.enabled = source["enabled"];
+	        this.health = source["health"];
+	    }
+	}
+	export class BTResource {
+	    result_token: string;
+	    title: string;
+	    indexer_id: number;
+	    indexer: string;
+	    size: string;
+	    seeders?: number;
+	    publish_time?: string;
+	    poster_path: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new BTResource(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.result_token = source["result_token"];
+	        this.title = source["title"];
+	        this.indexer_id = source["indexer_id"];
+	        this.indexer = source["indexer"];
+	        this.size = source["size"];
+	        this.seeders = source["seeders"];
+	        this.publish_time = source["publish_time"];
+	        this.poster_path = source["poster_path"];
+	    }
+	}
+	export class BTResourceDetail {
+	    description: string;
+	    media_info: string;
+	    image_paths: string[];
+	
+	    static createFrom(source: any = {}) {
+	        return new BTResourceDetail(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.description = source["description"];
+	        this.media_info = source["media_info"];
+	        this.image_paths = source["image_paths"];
+	    }
+	}
+	export class BTSearchResult {
+	    resources: BTResource[];
+	    indexers: BTIndexerSearchStatus[];
+	    truncated: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new BTSearchResult(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.resources = this.convertValues(source["resources"], BTResource);
+	        this.indexers = this.convertValues(source["indexers"], BTIndexerSearchStatus);
+	        this.truncated = source["truncated"];
+	    }
+
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+
+	export class BTSubmitRequest {
+	    draft_id: string;
+	    expected_revision: number;
+	    selected_file_ids: string[];
+	
+	    static createFrom(source: any = {}) {
+	        return new BTSubmitRequest(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.draft_id = source["draft_id"];
+	        this.expected_revision = source["expected_revision"];
+	        this.selected_file_ids = source["selected_file_ids"];
+	    }
+	}
+	export class BTTaskView {
+	    id: string;
+	    revision: number;
+	    title: string;
+	    indexer_id: number;
+	    indexer_name: string;
+	    stage: string;
+	    remote_state: string;
+	    save_path: string;
+	    error_code: string;
+	    pending_action: string;
+	    unresolved_write: boolean;
+	    read_only_reason?: string;
+	    files: BTFileView[];
+	    selected_bytes: string;
+	    total_bytes: string;
+	    progress: number;
+	    download_complete: boolean;
+	    selected_video_count: number;
+	    imported_count: number;
+	    failed_count: number;
+	    expires_at?: string;
+	    actions: string[];
+	
+	    static createFrom(source: any = {}) {
+	        return new BTTaskView(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.revision = source["revision"];
+	        this.title = source["title"];
+	        this.indexer_id = source["indexer_id"];
+	        this.indexer_name = source["indexer_name"];
+	        this.stage = source["stage"];
+	        this.remote_state = source["remote_state"];
+	        this.save_path = source["save_path"];
+	        this.error_code = source["error_code"];
+	        this.pending_action = source["pending_action"];
+	        this.unresolved_write = source["unresolved_write"];
+	        this.read_only_reason = source["read_only_reason"];
+	        this.files = this.convertValues(source["files"], BTFileView);
+	        this.selected_bytes = source["selected_bytes"];
+	        this.total_bytes = source["total_bytes"];
+	        this.progress = source["progress"];
+	        this.download_complete = source["download_complete"];
+	        this.selected_video_count = source["selected_video_count"];
+	        this.imported_count = source["imported_count"];
+	        this.failed_count = source["failed_count"];
+	        this.expires_at = source["expires_at"];
+	        this.actions = source["actions"];
+	    }
+
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class EpisodeAcquisitionCursor {
+	    signature: string;
+	    created_at: string;
+	    id: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new EpisodeAcquisitionCursor(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.signature = source["signature"];
+	        this.created_at = source["created_at"];
+	        this.id = source["id"];
+	    }
+	}
+	export class EpisodeAcquisitionItem {
+	    origin_id: string;
+	    revision: number;
+	    task_id: string;
+	    file_id: string;
+	    collection_id: number;
+	    collection_title: string;
+	    title: string;
+	    requested_season: number;
+	    requested_episodes: number[];
+	    season?: number;
+	    episode?: number;
+	    video_id?: number;
+	    state: string;
+	    reason: string;
+	    can_associate: boolean;
+
+	    static createFrom(source: any = {}) {
+	        return new EpisodeAcquisitionItem(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.origin_id = source["origin_id"];
+	        this.revision = source["revision"];
+	        this.task_id = source["task_id"];
+	        this.file_id = source["file_id"];
+	        this.collection_id = source["collection_id"];
+	        this.collection_title = source["collection_title"];
+	        this.title = source["title"];
+	        this.requested_season = source["requested_season"];
+	        this.requested_episodes = source["requested_episodes"];
+	        this.season = source["season"];
+	        this.episode = source["episode"];
+	        this.video_id = source["video_id"];
+	        this.state = source["state"];
+	        this.reason = source["reason"];
+	        this.can_associate = source["can_associate"];
+	    }
+	}
+	export class EpisodeAcquisitionPage {
+	    items: EpisodeAcquisitionItem[];
+	    next_cursor?: EpisodeAcquisitionCursor;
+	
+	    static createFrom(source: any = {}) {
+	        return new EpisodeAcquisitionPage(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.items = this.convertValues(source["items"], EpisodeAcquisitionItem);
+	        this.next_cursor = this.convertValues(source["next_cursor"], EpisodeAcquisitionCursor);
+	    }
+
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class EpisodeAcquisitionListResult {
+	    status: string;
+	    data?: EpisodeAcquisitionPage;
+	    error?: services.ExperienceError;
+	
+	    static createFrom(source: any = {}) {
+	        return new EpisodeAcquisitionListResult(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.status = source["status"];
+	        this.data = this.convertValues(source["data"], EpisodeAcquisitionPage);
+	        this.error = this.convertValues(source["error"], services.ExperienceError);
+	    }
+
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+
+	export class EpisodeAcquisitionRequest {
+	    collection_id: number;
+	    task_id: string;
+	    cursor?: EpisodeAcquisitionCursor;
+	    limit: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new EpisodeAcquisitionRequest(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.collection_id = source["collection_id"];
+	        this.task_id = source["task_id"];
+	        this.cursor = this.convertValues(source["cursor"], EpisodeAcquisitionCursor);
+	        this.limit = source["limit"];
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class EpisodeAssociationChoice {
+	    file_id: string;
+	    origin_id: string;
+	    expected_origin_revision: number;
+	    season: number;
+	    episode: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new EpisodeAssociationChoice(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.file_id = source["file_id"];
+	        this.origin_id = source["origin_id"];
+	        this.expected_origin_revision = source["expected_origin_revision"];
+	        this.season = source["season"];
+	        this.episode = source["episode"];
+	    }
+	}
+	export class EpisodeAssociationResult {
+	    collection_id: number;
+	    linked_count: number;
+	    video_ids: number[];
+	
+	    static createFrom(source: any = {}) {
+	        return new EpisodeAssociationResult(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.collection_id = source["collection_id"];
+	        this.linked_count = source["linked_count"];
+	        this.video_ids = source["video_ids"];
+	    }
+	}
+	export class EpisodeAssociationConfirmResult {
+	    status: string;
+	    data?: EpisodeAssociationResult;
+	    error?: services.ExperienceError;
+	
+	    static createFrom(source: any = {}) {
+	        return new EpisodeAssociationConfirmResult(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.status = source["status"];
+	        this.data = this.convertValues(source["data"], EpisodeAssociationResult);
+	        this.error = this.convertValues(source["error"], services.ExperienceError);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class EpisodeAssociationItem {
+	    origin_id: string;
+	    file_id: string;
+	    video_id: number;
+	    title: string;
+	    season: number;
+	    episode: number;
+	    existing_season?: number;
+	    existing_episode?: number;
+	    different_from_request: boolean;
+	    already_linked: boolean;
+	    conflict: string;
+	    message: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new EpisodeAssociationItem(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.origin_id = source["origin_id"];
+	        this.file_id = source["file_id"];
+	        this.video_id = source["video_id"];
+	        this.title = source["title"];
+	        this.season = source["season"];
+	        this.episode = source["episode"];
+	        this.existing_season = source["existing_season"];
+	        this.existing_episode = source["existing_episode"];
+	        this.different_from_request = source["different_from_request"];
+	        this.already_linked = source["already_linked"];
+	        this.conflict = source["conflict"];
+	        this.message = source["message"];
+	    }
+	}
+	export class EpisodeAssociationPreview {
+	    preview_token: string;
+	    expires_at: string;
+	    collection_id: number;
+	    collection_title: string;
+	    items: EpisodeAssociationItem[];
+	    conflicts: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new EpisodeAssociationPreview(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.preview_token = source["preview_token"];
+	        this.expires_at = source["expires_at"];
+	        this.collection_id = source["collection_id"];
+	        this.collection_title = source["collection_title"];
+	        this.items = this.convertValues(source["items"], EpisodeAssociationItem);
+	        this.conflicts = source["conflicts"];
+	    }
+
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class EpisodeAssociationPreviewResult {
+	    status: string;
+	    data?: EpisodeAssociationPreview;
+	    error?: services.ExperienceError;
+	
+	    static createFrom(source: any = {}) {
+	        return new EpisodeAssociationPreviewResult(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.status = source["status"];
+	        this.data = this.convertValues(source["data"], EpisodeAssociationPreview);
+	        this.error = this.convertValues(source["error"], services.ExperienceError);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class EpisodeAssociationRequest {
+	    task_id: string;
+	    items: EpisodeAssociationChoice[];
+	
+	    static createFrom(source: any = {}) {
+	        return new EpisodeAssociationRequest(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.task_id = source["task_id"];
+	        this.items = this.convertValues(source["items"], EpisodeAssociationChoice);
+	    }
+
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+
+	export class EpisodeCandidateHint {
+	    result_token: string;
+	    hint: string;
+	    library_status: string;
+	    download_status: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new EpisodeCandidateHint(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.result_token = source["result_token"];
+	        this.hint = source["hint"];
+	        this.library_status = source["library_status"];
+	        this.download_status = source["download_status"];
+	    }
+	}
+	export class EpisodeCandidatePage {
+	    items: EpisodeCandidateHint[];
+	
+	    static createFrom(source: any = {}) {
+	        return new EpisodeCandidatePage(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.items = this.convertValues(source["items"], EpisodeCandidateHint);
+	    }
+
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class EpisodeCandidatesRequest {
+	    origin_token: string;
+	    result_tokens: string[];
+	
+	    static createFrom(source: any = {}) {
+	        return new EpisodeCandidatesRequest(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.origin_token = source["origin_token"];
+	        this.result_tokens = source["result_tokens"];
+	    }
+	}
+	export class EpisodeCandidatesResult {
+	    status: string;
+	    data?: EpisodeCandidatePage;
+	    error?: services.ExperienceError;
+	
+	    static createFrom(source: any = {}) {
+	        return new EpisodeCandidatesResult(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.status = source["status"];
+	        this.data = this.convertValues(source["data"], EpisodeCandidatePage);
+	        this.error = this.convertValues(source["error"], services.ExperienceError);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class EpisodeFileChoice {
+	    file_id: string;
+	    season: number;
+	    episode: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new EpisodeFileChoice(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.file_id = source["file_id"];
+	        this.season = source["season"];
+	        this.episode = source["episode"];
+	    }
+	}
+	export class EpisodeDownloadRequest {
+	    draft_id: string;
+	    expected_revision: number;
+	    selected_file_ids: string[];
+	    origin_token: string;
+	    file_episode_choices: EpisodeFileChoice[];
+	
+	    static createFrom(source: any = {}) {
+	        return new EpisodeDownloadRequest(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.draft_id = source["draft_id"];
+	        this.expected_revision = source["expected_revision"];
+	        this.selected_file_ids = source["selected_file_ids"];
+	        this.origin_token = source["origin_token"];
+	        this.file_episode_choices = this.convertValues(source["file_episode_choices"], EpisodeFileChoice);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class EpisodeDownloadResult {
+	    status: string;
+	    data?: BTTaskView;
+	    error?: services.ExperienceError;
+	
+	    static createFrom(source: any = {}) {
+	        return new EpisodeDownloadResult(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.status = source["status"];
+	        this.data = this.convertValues(source["data"], BTTaskView);
+	        this.error = this.convertValues(source["error"], services.ExperienceError);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+
+	export class EpisodeResourceSearch {
+	    origin_token: string;
+	    expires_at: string;
+	    collection_id: number;
+	    collection_title: string;
+	    season: number;
+	    targets: number[];
+	    query: string;
+	    notice: string;
+	    report_signature: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new EpisodeResourceSearch(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.origin_token = source["origin_token"];
+	        this.expires_at = source["expires_at"];
+	        this.collection_id = source["collection_id"];
+	        this.collection_title = source["collection_title"];
+	        this.season = source["season"];
+	        this.targets = source["targets"];
+	        this.query = source["query"];
+	        this.notice = source["notice"];
+	        this.report_signature = source["report_signature"];
+	    }
+	}
+	export class EpisodeResourceSearchRequest {
+	    collection_id: number;
+	    season: number;
+	    episodes: number[];
+	    series_confirmed: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new EpisodeResourceSearchRequest(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.collection_id = source["collection_id"];
+	        this.season = source["season"];
+	        this.episodes = source["episodes"];
+	        this.series_confirmed = source["series_confirmed"];
+	    }
+	}
+	export class EpisodeSearchResult {
+	    status: string;
+	    data?: EpisodeResourceSearch;
+	    error?: services.ExperienceError;
+	
+	    static createFrom(source: any = {}) {
+	        return new EpisodeSearchResult(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.status = source["status"];
+	        this.data = this.convertValues(source["data"], EpisodeResourceSearch);
+	        this.error = this.convertValues(source["error"], services.ExperienceError);
+	    }
+
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+
+}
+
+export namespace database {
+
+	export class BackendConfigFile {
+	    path: string;
+	    exists: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new BackendConfigFile(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.path = source["path"];
+	        this.exists = source["exists"];
+	    }
+	}
+	export class StartupBackendGuard {
+	    blocked: boolean;
+	    reason: string;
+	    previous_location: string;
+	    config_files: BackendConfigFile[];
+	    data_dir_config: string;
+	    data_dir_config_status: string;
+	    config_snippet: string;
+	    pg_host_empty_in_launch_env: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new StartupBackendGuard(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.blocked = source["blocked"];
+	        this.reason = source["reason"];
+	        this.previous_location = source["previous_location"];
+	        this.config_files = this.convertValues(source["config_files"], BackendConfigFile);
+	        this.data_dir_config = source["data_dir_config"];
+	        this.data_dir_config_status = source["data_dir_config_status"];
+	        this.config_snippet = source["config_snippet"];
+	        this.pg_host_empty_in_launch_env = source["pg_host_empty_in_launch_env"];
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+
+}
+
+export namespace jellyfin {
+	
+	export class JellyfinConfigInput {
+	    enabled: boolean;
+	    port: number;
+	    username: string;
+	    password: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new JellyfinConfigInput(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.enabled = source["enabled"];
+	        this.port = source["port"];
+	        this.username = source["username"];
+	        this.password = source["password"];
+	    }
+	}
+	export class JellyfinFailure {
+	    at: string;
+	    route_shape: string;
+	    status: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new JellyfinFailure(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.at = source["at"];
+	        this.route_shape = source["route_shape"];
+	        this.status = source["status"];
+	    }
+	}
+	export class JellyfinDiagnostics {
+	    enabled: boolean;
+	    listening: boolean;
+	    last_request_at?: string;
+	    last_client: string;
+	    last_failure?: JellyfinFailure;
+	
+	    static createFrom(source: any = {}) {
+	        return new JellyfinDiagnostics(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.enabled = source["enabled"];
+	        this.listening = source["listening"];
+	        this.last_request_at = source["last_request_at"];
+	        this.last_client = source["last_client"];
+	        this.last_failure = this.convertValues(source["last_failure"], JellyfinFailure);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	
+	export class JellyfinStatus {
+	    enabled: boolean;
+	    running: boolean;
+	    port: number;
+	    username: string;
+	    password_set: boolean;
+	    lan_urls: string[];
+	    startup_error: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new JellyfinStatus(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.enabled = source["enabled"];
+	        this.running = source["running"];
+	        this.port = source["port"];
+	        this.username = source["username"];
+	        this.password_set = source["password_set"];
+	        this.lan_urls = source["lan_urls"];
+	        this.startup_error = source["startup_error"];
+	    }
+	}
+
+}
+
+export namespace lan {
+
+	export class IOSPairingInfo {
+	    enabled: boolean;
+	    running: boolean;
+	    port: number;
+	    host: string;
+	    lan_hosts: string[];
+	    server_name: string;
+	    fingerprint: string;
+	    pairing_uri: string;
+	    qr_code: string;
+	    pin_set: boolean;
+	    error?: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new IOSPairingInfo(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.enabled = source["enabled"];
+	        this.running = source["running"];
+	        this.port = source["port"];
+	        this.host = source["host"];
+	        this.lan_hosts = source["lan_hosts"];
+	        this.server_name = source["server_name"];
+	        this.fingerprint = source["fingerprint"];
+	        this.pairing_uri = source["pairing_uri"];
+	        this.qr_code = source["qr_code"];
+	        this.pin_set = source["pin_set"];
+	        this.error = source["error"];
+	    }
+	}
+
+}
+
+export namespace mobile {
+	
+	export class ShortFeedAccessStatus {
+	    enabled: boolean;
+	    pin_set: boolean;
+	    listening: boolean;
+	    url: string;
+	    login_locked: boolean;
+	    locked_until?: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new ShortFeedAccessStatus(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.enabled = source["enabled"];
+	        this.pin_set = source["pin_set"];
+	        this.listening = source["listening"];
+	        this.url = source["url"];
+	        this.login_locked = source["login_locked"];
+	        this.locked_until = source["locked_until"];
+	    }
+	}
+	export class ShortFeedServerStatus {
+	    running: boolean;
+	    bind_address: string;
+	    port: number;
+	    url: string;
+	    lan_urls: string[];
+	    startup_error: string;
+	    fallback_used: boolean;
+	    allowed_access: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new ShortFeedServerStatus(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.running = source["running"];
+	        this.bind_address = source["bind_address"];
+	        this.port = source["port"];
+	        this.url = source["url"];
+	        this.lan_urls = source["lan_urls"];
+	        this.startup_error = source["startup_error"];
+	        this.fallback_used = source["fallback_used"];
+	        this.allowed_access = source["allowed_access"];
+	    }
+	}
+
+}
+
+export namespace models {
+
 	export class ChapterDraftJob {
 	    id: number;
 	    video_id?: number;
@@ -854,7 +2258,7 @@ export namespace models {
 	    static createFrom(source: any = {}) {
 	        return new PhotoRecap(source);
 	    }
-	
+
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.id = source["id"];
@@ -905,11 +2309,11 @@ export namespace models {
 	    revision: number;
 	    created_at: string;
 	    updated_at: string;
-	
+
 	    static createFrom(source: any = {}) {
 	        return new RecommendationFeedback(source);
 	    }
-	
+
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.id = source["id"];
@@ -946,11 +2350,11 @@ export namespace models {
 	    sort_mode: string;
 	    created_at: string;
 	    updated_at: string;
-	
+
 	    static createFrom(source: any = {}) {
 	        return new SavedLibraryView(source);
 	    }
-	
+
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.watch_state = source["watch_state"];
@@ -984,11 +2388,11 @@ export namespace models {
 	    alias: string;
 	    created_at: string;
 	    updated_at: string;
-	
+
 	    static createFrom(source: any = {}) {
 	        return new ScanDirectory(source);
 	    }
-	
+
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.id = source["id"];
@@ -1076,11 +2480,11 @@ export namespace models {
 	    scene_visual_interval_seconds: number;
 	    scene_model_mirror_url: string;
 	    updated_at: string;
-	
+
 	    static createFrom(source: any = {}) {
 	        return new Settings(source);
 	    }
-	
+
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.auto_structure_enabled = source["auto_structure_enabled"];
@@ -1162,7 +2566,7 @@ export namespace models {
 	        this.updated_at = source["updated_at"];
 	    }
 	}
-	
+
 	export class TaskFailureItem {
 	    id: number;
 	    run_id: number;
@@ -1405,7 +2809,7 @@ export namespace models {
 }
 
 export namespace services {
-	
+
 	export class AIQualityDecisionMetrics {
 	    decided: number;
 	    approved: number;
@@ -1619,9 +3023,9 @@ export namespace services {
 		}
 	}
 	
-	
-	
-	
+
+
+
 	export class AITaggingReviewItem {
 	    id: number;
 	    video_id: number;
@@ -1748,7 +3152,7 @@ export namespace services {
 	        this.message = source["message"];
 	    }
 	}
-	
+
 	export class AITaggingStatusSummary {
 	    config_available: boolean;
 	    pending: number;
@@ -1780,7 +3184,7 @@ export namespace services {
 	    static createFrom(source: any = {}) {
 	        return new ActivePersonIDsResult(source);
 	    }
-	
+
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.person_ids = source["person_ids"];
@@ -1804,11 +3208,11 @@ export namespace services {
 	export class AppendClipQueueRequest {
 	    preview_token: string;
 	    switch_to_inline: boolean;
-	
+
 	    static createFrom(source: any = {}) {
 	        return new AppendClipQueueRequest(source);
 	    }
-	
+
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.preview_token = source["preview_token"];
@@ -1984,11 +3388,11 @@ export namespace services {
 	    id: number;
 	    name: string;
 	    directory: string;
-	
+
 	    static createFrom(source: any = {}) {
 	        return new AutomationRuleSample(source);
 	    }
-	
+
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.media_kind = source["media_kind"];
@@ -2114,449 +3518,6 @@ export namespace services {
 		    return a;
 		}
 	}
-	export class BTSecretChange {
-	    operation: string;
-	    value: string;
-	
-	    static createFrom(source: any = {}) {
-	        return new BTSecretChange(source);
-	    }
-	
-	    constructor(source: any = {}) {
-	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.operation = source["operation"];
-	        this.value = source["value"];
-	    }
-	}
-	export class BTConnectionRequest {
-	    expected_revision: number;
-	    prowlarr_base: string;
-	    qb_base: string;
-	    qb_username: string;
-	    download_root: string;
-	    enabled: boolean;
-	    prowlarr_key: BTSecretChange;
-	    qb_password: BTSecretChange;
-	
-	    static createFrom(source: any = {}) {
-	        return new BTConnectionRequest(source);
-	    }
-	
-	    constructor(source: any = {}) {
-	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.expected_revision = source["expected_revision"];
-	        this.prowlarr_base = source["prowlarr_base"];
-	        this.qb_base = source["qb_base"];
-	        this.qb_username = source["qb_username"];
-	        this.download_root = source["download_root"];
-	        this.enabled = source["enabled"];
-	        this.prowlarr_key = this.convertValues(source["prowlarr_key"], BTSecretChange);
-	        this.qb_password = this.convertValues(source["qb_password"], BTSecretChange);
-	    }
-	
-		convertValues(a: any, classs: any, asMap: boolean = false): any {
-		    if (!a) {
-		        return a;
-		    }
-		    if (a.slice && a.map) {
-		        return (a as any[]).map(elem => this.convertValues(elem, classs));
-		    } else if ("object" === typeof a) {
-		        if (asMap) {
-		            for (const key of Object.keys(a)) {
-		                a[key] = new classs(a[key]);
-		            }
-		            return a;
-		        }
-		        return new classs(a);
-		    }
-		    return a;
-		}
-	}
-	export class BTConnectionTestResult {
-	    prowlarr_status: string;
-	    qb_status: string;
-	    prowlarr_version: string;
-	    qb_version: string;
-	    qb_api_version: string;
-	    metadata_preview_status: string;
-	
-	    static createFrom(source: any = {}) {
-	        return new BTConnectionTestResult(source);
-	    }
-	
-	    constructor(source: any = {}) {
-	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.prowlarr_status = source["prowlarr_status"];
-	        this.qb_status = source["qb_status"];
-	        this.prowlarr_version = source["prowlarr_version"];
-	        this.qb_version = source["qb_version"];
-	        this.qb_api_version = source["qb_api_version"];
-	        this.metadata_preview_status = source["metadata_preview_status"];
-	    }
-	}
-	export class BTConnectionView {
-	    instance_id: string;
-	    revision: number;
-	    prowlarr_base: string;
-	    qb_base: string;
-	    qb_username: string;
-	    download_root: string;
-	    enabled: boolean;
-	    prowlarr_key_configured: boolean;
-	    qb_password_configured: boolean;
-	    credential_status: string;
-	
-	    static createFrom(source: any = {}) {
-	        return new BTConnectionView(source);
-	    }
-	
-	    constructor(source: any = {}) {
-	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.instance_id = source["instance_id"];
-	        this.revision = source["revision"];
-	        this.prowlarr_base = source["prowlarr_base"];
-	        this.qb_base = source["qb_base"];
-	        this.qb_username = source["qb_username"];
-	        this.download_root = source["download_root"];
-	        this.enabled = source["enabled"];
-	        this.prowlarr_key_configured = source["prowlarr_key_configured"];
-	        this.qb_password_configured = source["qb_password_configured"];
-	        this.credential_status = source["credential_status"];
-	    }
-	}
-	export class BTControlRequest {
-	    task_id: string;
-	    expected_revision: number;
-	    action: string;
-	    confirmed: boolean;
-	
-	    static createFrom(source: any = {}) {
-	        return new BTControlRequest(source);
-	    }
-	
-	    constructor(source: any = {}) {
-	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.task_id = source["task_id"];
-	        this.expected_revision = source["expected_revision"];
-	        this.action = source["action"];
-	        this.confirmed = source["confirmed"];
-	    }
-	}
-	export class BTDuplicateMatchView {
-	    video_id: number;
-	    title: string;
-	    kind: string;
-	    relation: string;
-	    width: number;
-	    height: number;
-	    size: string;
-	
-	    static createFrom(source: any = {}) {
-	        return new BTDuplicateMatchView(source);
-	    }
-	
-	    constructor(source: any = {}) {
-	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.video_id = source["video_id"];
-	        this.title = source["title"];
-	        this.kind = source["kind"];
-	        this.relation = source["relation"];
-	        this.width = source["width"];
-	        this.height = source["height"];
-	        this.size = source["size"];
-	    }
-	}
-	export class BTDuplicateView {
-	    status: string;
-	    matches: BTDuplicateMatchView[];
-	    unhashed_videos: number;
-	    error: string;
-	    version_error: string;
-	
-	    static createFrom(source: any = {}) {
-	        return new BTDuplicateView(source);
-	    }
-	
-	    constructor(source: any = {}) {
-	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.status = source["status"];
-	        this.matches = this.convertValues(source["matches"], BTDuplicateMatchView);
-	        this.unhashed_videos = source["unhashed_videos"];
-	        this.error = source["error"];
-	        this.version_error = source["version_error"];
-	    }
-	
-		convertValues(a: any, classs: any, asMap: boolean = false): any {
-		    if (!a) {
-		        return a;
-		    }
-		    if (a.slice && a.map) {
-		        return (a as any[]).map(elem => this.convertValues(elem, classs));
-		    } else if ("object" === typeof a) {
-		        if (asMap) {
-		            for (const key of Object.keys(a)) {
-		                a[key] = new classs(a[key]);
-		            }
-		            return a;
-		        }
-		        return new classs(a);
-		    }
-		    return a;
-		}
-	}
-	export class BTFileView {
-	    duplicate?: BTDuplicateView;
-	    id: string;
-	    path: string;
-	    size: string;
-	    selected: boolean;
-	    selectable: boolean;
-	    padding: boolean;
-	    kind: string;
-	    progress: number;
-	    import_state: string;
-	    video_id?: number;
-	    error_code: string;
-	
-	    static createFrom(source: any = {}) {
-	        return new BTFileView(source);
-	    }
-	
-	    constructor(source: any = {}) {
-	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.duplicate = this.convertValues(source["duplicate"], BTDuplicateView);
-	        this.id = source["id"];
-	        this.path = source["path"];
-	        this.size = source["size"];
-	        this.selected = source["selected"];
-	        this.selectable = source["selectable"];
-	        this.padding = source["padding"];
-	        this.kind = source["kind"];
-	        this.progress = source["progress"];
-	        this.import_state = source["import_state"];
-	        this.video_id = source["video_id"];
-	        this.error_code = source["error_code"];
-	    }
-	
-		convertValues(a: any, classs: any, asMap: boolean = false): any {
-		    if (!a) {
-		        return a;
-		    }
-		    if (a.slice && a.map) {
-		        return (a as any[]).map(elem => this.convertValues(elem, classs));
-		    } else if ("object" === typeof a) {
-		        if (asMap) {
-		            for (const key of Object.keys(a)) {
-		                a[key] = new classs(a[key]);
-		            }
-		            return a;
-		        }
-		        return new classs(a);
-		    }
-		    return a;
-		}
-	}
-	export class BTIndexerSearchStatus {
-	    indexer_id: number;
-	    status: string;
-	    coverage: string;
-	
-	    static createFrom(source: any = {}) {
-	        return new BTIndexerSearchStatus(source);
-	    }
-	
-	    constructor(source: any = {}) {
-	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.indexer_id = source["indexer_id"];
-	        this.status = source["status"];
-	        this.coverage = source["coverage"];
-	    }
-	}
-	export class BTIndexerView {
-	    id: number;
-	    name: string;
-	    protocol: string;
-	    enabled: boolean;
-	    health: string;
-	
-	    static createFrom(source: any = {}) {
-	        return new BTIndexerView(source);
-	    }
-	
-	    constructor(source: any = {}) {
-	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.id = source["id"];
-	        this.name = source["name"];
-	        this.protocol = source["protocol"];
-	        this.enabled = source["enabled"];
-	        this.health = source["health"];
-	    }
-	}
-	export class BTResource {
-	    result_token: string;
-	    title: string;
-	    indexer_id: number;
-	    indexer: string;
-	    size: string;
-	    seeders?: number;
-	    publish_time?: string;
-	    poster_path: string;
-	
-	    static createFrom(source: any = {}) {
-	        return new BTResource(source);
-	    }
-	
-	    constructor(source: any = {}) {
-	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.result_token = source["result_token"];
-	        this.title = source["title"];
-	        this.indexer_id = source["indexer_id"];
-	        this.indexer = source["indexer"];
-	        this.size = source["size"];
-	        this.seeders = source["seeders"];
-	        this.publish_time = source["publish_time"];
-	        this.poster_path = source["poster_path"];
-	    }
-	}
-	export class BTResourceDetail {
-	    description: string;
-	    media_info: string;
-	    image_paths: string[];
-	
-	    static createFrom(source: any = {}) {
-	        return new BTResourceDetail(source);
-	    }
-	
-	    constructor(source: any = {}) {
-	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.description = source["description"];
-	        this.media_info = source["media_info"];
-	        this.image_paths = source["image_paths"];
-	    }
-	}
-	export class BTSearchResult {
-	    resources: BTResource[];
-	    indexers: BTIndexerSearchStatus[];
-	    truncated: boolean;
-	
-	    static createFrom(source: any = {}) {
-	        return new BTSearchResult(source);
-	    }
-	
-	    constructor(source: any = {}) {
-	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.resources = this.convertValues(source["resources"], BTResource);
-	        this.indexers = this.convertValues(source["indexers"], BTIndexerSearchStatus);
-	        this.truncated = source["truncated"];
-	    }
-	
-		convertValues(a: any, classs: any, asMap: boolean = false): any {
-		    if (!a) {
-		        return a;
-		    }
-		    if (a.slice && a.map) {
-		        return (a as any[]).map(elem => this.convertValues(elem, classs));
-		    } else if ("object" === typeof a) {
-		        if (asMap) {
-		            for (const key of Object.keys(a)) {
-		                a[key] = new classs(a[key]);
-		            }
-		            return a;
-		        }
-		        return new classs(a);
-		    }
-		    return a;
-		}
-	}
-	
-	export class BTSubmitRequest {
-	    draft_id: string;
-	    expected_revision: number;
-	    selected_file_ids: string[];
-	
-	    static createFrom(source: any = {}) {
-	        return new BTSubmitRequest(source);
-	    }
-	
-	    constructor(source: any = {}) {
-	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.draft_id = source["draft_id"];
-	        this.expected_revision = source["expected_revision"];
-	        this.selected_file_ids = source["selected_file_ids"];
-	    }
-	}
-	export class BTTaskView {
-	    id: string;
-	    revision: number;
-	    title: string;
-	    indexer_id: number;
-	    indexer_name: string;
-	    stage: string;
-	    remote_state: string;
-	    save_path: string;
-	    error_code: string;
-	    pending_action: string;
-	    unresolved_write: boolean;
-	    read_only_reason?: string;
-	    files: BTFileView[];
-	    selected_bytes: string;
-	    total_bytes: string;
-	    progress: number;
-	    download_complete: boolean;
-	    selected_video_count: number;
-	    imported_count: number;
-	    failed_count: number;
-	    expires_at?: string;
-	    actions: string[];
-	
-	    static createFrom(source: any = {}) {
-	        return new BTTaskView(source);
-	    }
-	
-	    constructor(source: any = {}) {
-	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.id = source["id"];
-	        this.revision = source["revision"];
-	        this.title = source["title"];
-	        this.indexer_id = source["indexer_id"];
-	        this.indexer_name = source["indexer_name"];
-	        this.stage = source["stage"];
-	        this.remote_state = source["remote_state"];
-	        this.save_path = source["save_path"];
-	        this.error_code = source["error_code"];
-	        this.pending_action = source["pending_action"];
-	        this.unresolved_write = source["unresolved_write"];
-	        this.read_only_reason = source["read_only_reason"];
-	        this.files = this.convertValues(source["files"], BTFileView);
-	        this.selected_bytes = source["selected_bytes"];
-	        this.total_bytes = source["total_bytes"];
-	        this.progress = source["progress"];
-	        this.download_complete = source["download_complete"];
-	        this.selected_video_count = source["selected_video_count"];
-	        this.imported_count = source["imported_count"];
-	        this.failed_count = source["failed_count"];
-	        this.expires_at = source["expires_at"];
-	        this.actions = source["actions"];
-	    }
-	
-		convertValues(a: any, classs: any, asMap: boolean = false): any {
-		    if (!a) {
-		        return a;
-		    }
-		    if (a.slice && a.map) {
-		        return (a as any[]).map(elem => this.convertValues(elem, classs));
-		    } else if ("object" === typeof a) {
-		        if (asMap) {
-		            for (const key of Object.keys(a)) {
-		                a[key] = new classs(a[key]);
-		            }
-		            return a;
-		        }
-		        return new classs(a);
-		    }
-		    return a;
-		}
-	}
 	export class BackupVerification {
 	    name: string;
 	    level: string;
@@ -2639,11 +3600,11 @@ export namespace services {
 	    name: string;
 	    size: number;
 	    fingerprint: string;
-	
+
 	    static createFrom(source: any = {}) {
 	        return new BackupRestoreRequest(source);
 	    }
-	
+
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.name = source["name"];
@@ -2667,11 +3628,11 @@ export namespace services {
 	    notice: string;
 	    recovery_pending: boolean;
 	    recovery_leftovers: string[];
-	
+
 	    static createFrom(source: any = {}) {
 	        return new BackupStatus(source);
 	    }
-	
+
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.available = source["available"];
@@ -2691,15 +3652,15 @@ export namespace services {
 	        this.recovery_leftovers = source["recovery_leftovers"];
 	    }
 	}
-	
+
 	export class BatchImageOperationError {
 	    image_id: number;
 	    error: string;
-	
+
 	    static createFrom(source: any = {}) {
 	        return new BatchImageOperationError(source);
 	    }
-	
+
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.image_id = source["image_id"];
@@ -2709,11 +3670,11 @@ export namespace services {
 	export class BatchImageOperationWarning {
 	    image_id: number;
 	    warning: string;
-	
+
 	    static createFrom(source: any = {}) {
 	        return new BatchImageOperationWarning(source);
 	    }
-	
+
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.image_id = source["image_id"];
@@ -2758,7 +3719,7 @@ export namespace services {
 		    return a;
 		}
 	}
-	
+
 	export class BatchItemResult {
 	    id: number;
 	    code: string;
@@ -2782,11 +3743,11 @@ export namespace services {
 	    failed: number;
 	    cancelled: number;
 	    items: BatchItemResult[];
-	
+
 	    static createFrom(source: any = {}) {
 	        return new BatchResult(source);
 	    }
-	
+
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.batch_id = source["batch_id"];
@@ -2832,11 +3793,11 @@ export namespace services {
 	export class BatchVideoOperationWarning {
 	    video_id: number;
 	    warning: string;
-	
+
 	    static createFrom(source: any = {}) {
 	        return new BatchVideoOperationWarning(source);
 	    }
-	
+
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.video_id = source["video_id"];
@@ -2849,11 +3810,11 @@ export namespace services {
 	    failed: number;
 	    errors: BatchVideoOperationError[];
 	    warnings: BatchVideoOperationWarning[];
-	
+
 	    static createFrom(source: any = {}) {
 	        return new BatchVideoOperationResult(source);
 	    }
-	
+
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.requested = source["requested"];
@@ -2881,7 +3842,7 @@ export namespace services {
 		    return a;
 		}
 	}
-	
+
 	export class BookmarkDTO {
 	    id: number;
 	    video_id: number;
@@ -2985,11 +3946,11 @@ export namespace services {
 	    keyword: string;
 	    cursor_id: number;
 	    limit: number;
-	
+
 	    static createFrom(source: any = {}) {
 	        return new BookmarkQuery(source);
 	    }
-	
+
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.video_id = source["video_id"];
@@ -3042,7 +4003,7 @@ export namespace services {
 	    static createFrom(source: any = {}) {
 	        return new BookmarkTopicReferences(source);
 	    }
-	
+
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.bookmark_id = source["bookmark_id"];
@@ -3098,193 +4059,6 @@ export namespace services {
 		    return a;
 		}
 	}
-	export class BrowserBridgeStatus {
-	    running: boolean;
-	    enabled: boolean;
-	    port: number;
-	    url: string;
-	    startup_error: string;
-	    allowed_access: string;
-	
-	    static createFrom(source: any = {}) {
-	        return new BrowserBridgeStatus(source);
-	    }
-	
-	    constructor(source: any = {}) {
-	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.running = source["running"];
-	        this.enabled = source["enabled"];
-	        this.port = source["port"];
-	        this.url = source["url"];
-	        this.startup_error = source["startup_error"];
-	        this.allowed_access = source["allowed_access"];
-	    }
-	}
-	export class DownloadDuplicateMatchView {
-	    video_id: number;
-	    kind: string;
-	    relation: string;
-	    title: string;
-	    width: number;
-	    height: number;
-	    size: number;
-	
-	    static createFrom(source: any = {}) {
-	        return new DownloadDuplicateMatchView(source);
-	    }
-	
-	    constructor(source: any = {}) {
-	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.video_id = source["video_id"];
-	        this.kind = source["kind"];
-	        this.relation = source["relation"];
-	        this.title = source["title"];
-	        this.width = source["width"];
-	        this.height = source["height"];
-	        this.size = source["size"];
-	    }
-	}
-	export class DownloadDuplicateView {
-	    status: string;
-	    matches: DownloadDuplicateMatchView[];
-	    unhashed_videos: number;
-	    error: string;
-	    version_error: string;
-	
-	    static createFrom(source: any = {}) {
-	        return new DownloadDuplicateView(source);
-	    }
-	
-	    constructor(source: any = {}) {
-	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.status = source["status"];
-	        this.matches = this.convertValues(source["matches"], DownloadDuplicateMatchView);
-	        this.unhashed_videos = source["unhashed_videos"];
-	        this.error = source["error"];
-	        this.version_error = source["version_error"];
-	    }
-	
-		convertValues(a: any, classs: any, asMap: boolean = false): any {
-		    if (!a) {
-		        return a;
-		    }
-		    if (a.slice && a.map) {
-		        return (a as any[]).map(elem => this.convertValues(elem, classs));
-		    } else if ("object" === typeof a) {
-		        if (asMap) {
-		            for (const key of Object.keys(a)) {
-		                a[key] = new classs(a[key]);
-		            }
-		            return a;
-		        }
-		        return new classs(a);
-		    }
-		    return a;
-		}
-	}
-	export class BrowserDownloadTask {
-	    id: string;
-	    url: string;
-	    kind: string;
-	    title: string;
-	    filename: string;
-	    output_path: string;
-	    directory: string;
-	    page_url: string;
-	    state: string;
-	    video_id: number;
-	    processed_seconds: number;
-	    bytes_written: number;
-	    error: string;
-	    import_error: string;
-	    import_status: string;
-	    retryable: boolean;
-	    duplicate?: DownloadDuplicateView;
-	    created_at: number;
-	    updated_at: number;
-	    finished_at: number;
-	
-	    static createFrom(source: any = {}) {
-	        return new BrowserDownloadTask(source);
-	    }
-	
-	    constructor(source: any = {}) {
-	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.id = source["id"];
-	        this.url = source["url"];
-	        this.kind = source["kind"];
-	        this.title = source["title"];
-	        this.filename = source["filename"];
-	        this.output_path = source["output_path"];
-	        this.directory = source["directory"];
-	        this.page_url = source["page_url"];
-	        this.state = source["state"];
-	        this.video_id = source["video_id"];
-	        this.processed_seconds = source["processed_seconds"];
-	        this.bytes_written = source["bytes_written"];
-	        this.error = source["error"];
-	        this.import_error = source["import_error"];
-	        this.import_status = source["import_status"];
-	        this.retryable = source["retryable"];
-	        this.duplicate = this.convertValues(source["duplicate"], DownloadDuplicateView);
-	        this.created_at = source["created_at"];
-	        this.updated_at = source["updated_at"];
-	        this.finished_at = source["finished_at"];
-	    }
-	
-		convertValues(a: any, classs: any, asMap: boolean = false): any {
-		    if (!a) {
-		        return a;
-		    }
-		    if (a.slice && a.map) {
-		        return (a as any[]).map(elem => this.convertValues(elem, classs));
-		    } else if ("object" === typeof a) {
-		        if (asMap) {
-		            for (const key of Object.keys(a)) {
-		                a[key] = new classs(a[key]);
-		            }
-		            return a;
-		        }
-		        return new classs(a);
-		    }
-		    return a;
-		}
-	}
-	export class BrowserDownloadActionResult {
-	    code: string;
-	    message?: string;
-	    task?: BrowserDownloadTask;
-	
-	    static createFrom(source: any = {}) {
-	        return new BrowserDownloadActionResult(source);
-	    }
-	
-	    constructor(source: any = {}) {
-	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.code = source["code"];
-	        this.message = source["message"];
-	        this.task = this.convertValues(source["task"], BrowserDownloadTask);
-	    }
-	
-		convertValues(a: any, classs: any, asMap: boolean = false): any {
-		    if (!a) {
-		        return a;
-		    }
-		    if (a.slice && a.map) {
-		        return (a as any[]).map(elem => this.convertValues(elem, classs));
-		    } else if ("object" === typeof a) {
-		        if (asMap) {
-		            for (const key of Object.keys(a)) {
-		                a[key] = new classs(a[key]);
-		            }
-		            return a;
-		        }
-		        return new classs(a);
-		    }
-		    return a;
-		}
-	}
-	
 	export class ChapterInput {
 	    id: number;
 	    start_ms: number;
@@ -3331,11 +4105,11 @@ export namespace services {
 	    retained: number;
 	    conflicts: ChapterInput[];
 	    code: string;
-	
+
 	    static createFrom(source: any = {}) {
 	        return new ChapterApplicationPreview(source);
 	    }
-	
+
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.apply_token = source["apply_token"];
@@ -3405,11 +4179,11 @@ export namespace services {
 	    job_id: number;
 	    set_id: string;
 	    revision: number;
-	
+
 	    static createFrom(source: any = {}) {
 	        return new ChapterApplicationReceipt(source);
 	    }
-	
+
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.job_id = source["job_id"];
@@ -3421,11 +4195,11 @@ export namespace services {
 	    job_id: number;
 	    expected_job_revision: number;
 	    expected_chapter_revision: number;
-	
+
 	    static createFrom(source: any = {}) {
 	        return new ChapterApplicationRequest(source);
 	    }
-	
+
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.job_id = source["job_id"];
@@ -3659,17 +4433,17 @@ export namespace services {
 	        this.status = source["status"];
 	    }
 	}
-	
-	
-	
+
+
+
 	export class ChapterJobPage {
 	    items: models.ChapterDraftJob[];
 	    next_cursor: number;
-	
+
 	    static createFrom(source: any = {}) {
 	        return new ChapterJobPage(source);
 	    }
-	
+
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.items = this.convertValues(source["items"], models.ChapterDraftJob);
@@ -3760,7 +4534,7 @@ export namespace services {
 	        this.data = this.convertValues(source["data"], ChapterDraftPreparation);
 	        this.error = this.convertValues(source["error"], ExperienceError);
 	    }
-	
+
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
 		    if (!a) {
 		        return a;
@@ -3829,7 +4603,7 @@ export namespace services {
 		    return a;
 		}
 	}
-	
+
 	export class ChapterSetPage {
 	    items: models.ChapterSet[];
 	    next_cursor: number;
@@ -3896,7 +4670,7 @@ export namespace services {
 		    return a;
 		}
 	}
-	
+
 	export class ChapterSetQuery {
 	    keyword: string;
 	    cursor_id: number;
@@ -3920,11 +4694,11 @@ export namespace services {
 	    source_version: string;
 	    source_status: string;
 	    chapters: ChapterInput[];
-	
+
 	    static createFrom(source: any = {}) {
 	        return new ChapterSetView(source);
 	    }
-	
+
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.set_id = source["set_id"];
@@ -4117,7 +4891,7 @@ export namespace services {
 	        this.data = this.convertValues(source["data"], VideoChapterSets);
 	        this.error = this.convertValues(source["error"], ExperienceError);
 	    }
-	
+
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
 		    if (!a) {
 		        return a;
@@ -4174,11 +4948,11 @@ export namespace services {
 	    short_seconds: number;
 	    low_width: number;
 	    low_height: number;
-	
+
 	    static createFrom(source: any = {}) {
 	        return new CleanupThresholds(source);
 	    }
-	
+
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.short_seconds = source["short_seconds"];
@@ -4195,11 +4969,11 @@ export namespace services {
 	    subtitle: boolean;
 	    collections: boolean;
 	    progress: boolean;
-	
+
 	    static createFrom(source: any = {}) {
 	        return new CleanupCuration(source);
 	    }
-	
+
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.favorite = source["favorite"];
@@ -4472,7 +5246,7 @@ export namespace services {
 	    phase: string;
 	    error: string;
 	    retained_paths: string[];
-	
+
 	    static createFrom(source: any = {}) {
 	        return new CleanupConsolidationItemStatus(source);
 	    }
@@ -4515,11 +5289,11 @@ export namespace services {
 	    destination: string;
 	    copy_only: boolean;
 	    cross_volume: boolean;
-	
+
 	    static createFrom(source: any = {}) {
 	        return new FileMigrationFile(source);
 	    }
-	
+
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.kind = source["kind"];
@@ -4617,11 +5391,11 @@ export namespace services {
 	    available_bytes: number;
 	    warnings: string[];
 	    errors: string[];
-	
+
 	    static createFrom(source: any = {}) {
 	        return new CleanupConsolidationPreview(source);
 	    }
-	
+
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.preview_id = source["preview_id"];
@@ -4685,7 +5459,7 @@ export namespace services {
 	    static createFrom(source: any = {}) {
 	        return new CleanupConsolidationRequest(source);
 	    }
-	
+
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.destination = source["destination"];
@@ -4858,7 +5632,7 @@ export namespace services {
 		    return a;
 		}
 	}
-	
+
 	export class CleanupDismissalPage {
 	    items: CleanupDismissalItem[];
 	    next_cursor: number;
@@ -4907,18 +5681,18 @@ export namespace services {
 	        this.removed = source["removed"];
 	    }
 	}
-	
+
 	export class CleanupProgress {
 	    stage: string;
 	    message: string;
 	    current: number;
 	    total: number;
 	    path: string;
-	
+
 	    static createFrom(source: any = {}) {
 	        return new CleanupProgress(source);
 	    }
-	
+
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.stage = source["stage"];
@@ -4928,8 +5702,8 @@ export namespace services {
 	        this.path = source["path"];
 	    }
 	}
-	
-	
+
+
 	export class CleanupStatus {
 	    running: boolean;
 	    completed: boolean;
@@ -4940,11 +5714,11 @@ export namespace services {
 	    analysis?: CleanupAnalysis;
 	    started_at?: string;
 	    updated_at?: string;
-	
+
 	    static createFrom(source: any = {}) {
 	        return new CleanupStatus(source);
 	    }
-	
+
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.running = source["running"];
@@ -4976,7 +5750,7 @@ export namespace services {
 		    return a;
 		}
 	}
-	
+
 	export class ClipBookmarkInput {
 	    topic_id: number;
 	    expected_topic_revision: number;
@@ -5056,7 +5830,7 @@ export namespace services {
 	        this.topic = this.convertValues(source["topic"], ClipTopicDTO);
 	        this.bookmark = this.convertValues(source["bookmark"], BookmarkDTO);
 	    }
-	
+
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
 		    if (!a) {
 		        return a;
@@ -5138,11 +5912,11 @@ export namespace services {
 	    end_ms: number;
 	    source_version: string;
 	    reason: string;
-	
+
 	    static createFrom(source: any = {}) {
 	        return new ClipQueueItem(source);
 	    }
-	
+
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.bookmark_id = source["bookmark_id"];
@@ -5166,11 +5940,11 @@ export namespace services {
 	    requires_inline: boolean;
 	    will_interrupt: boolean;
 	    notice: string;
-	
+
 	    static createFrom(source: any = {}) {
 	        return new ClipQueuePreview(source);
 	    }
-	
+
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.preview_token = source["preview_token"];
@@ -5261,11 +6035,11 @@ export namespace services {
 	    status: string;
 	    data?: ClipQueueAppendResult;
 	    error?: ExperienceError;
-	
+
 	    static createFrom(source: any = {}) {
 	        return new ClipQueueResult(source);
 	    }
-	
+
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.status = source["status"];
@@ -5291,7 +6065,7 @@ export namespace services {
 		    return a;
 		}
 	}
-	
+
 	export class ClipTopicEdit {
 	    topic_id: number;
 	    expected_revision: number;
@@ -5337,7 +6111,7 @@ export namespace services {
 	    static createFrom(source: any = {}) {
 	        return new ClipTopicPage(source);
 	    }
-	
+
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.items = this.convertValues(source["items"], ClipTopicDTO);
@@ -5518,7 +6292,7 @@ export namespace services {
 		    return a;
 		}
 	}
-	
+
 	export class ClipTopicQuery {
 	    cursor_id: number;
 	    limit: number;
@@ -5743,7 +6517,7 @@ export namespace services {
 	    static createFrom(source: any = {}) {
 	        return new CollectionSeasonReport(source);
 	    }
-	
+
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.season = source["season"];
@@ -5756,7 +6530,7 @@ export namespace services {
 	        this.missing_ranges = this.convertValues(source["missing_ranges"], EpisodeMissingRange);
 	        this.range_conflicts = source["range_conflicts"];
 	    }
-	
+
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
 		    if (!a) {
 		        return a;
@@ -5782,7 +6556,7 @@ export namespace services {
 	    uncertain: number;
 	    next_cursor: number;
 	    mixed_series: boolean;
-	
+
 	    static createFrom(source: any = {}) {
 	        return new CollectionEpisodeReport(source);
 	    }
@@ -5796,7 +6570,7 @@ export namespace services {
 	        this.next_cursor = source["next_cursor"];
 	        this.mixed_series = source["mixed_series"];
 	    }
-	
+
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
 		    if (!a) {
 		        return a;
@@ -5815,7 +6589,7 @@ export namespace services {
 		    return a;
 		}
 	}
-	
+
 	export class CollectionProgressWork {
 	    work_index: number;
 	    video_ids: number[];
@@ -5908,7 +6682,7 @@ export namespace services {
 		    return a;
 		}
 	}
-	
+
 	export class CollectionProgressPage {
 	    items: CollectionProgress[];
 	    total: number;
@@ -5953,7 +6727,7 @@ export namespace services {
 	    static createFrom(source: any = {}) {
 	        return new CollectionProgressRequest(source);
 	    }
-	
+
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.collection_ids = source["collection_ids"];
@@ -5963,8 +6737,8 @@ export namespace services {
 	        this.include_works = source["include_works"];
 	    }
 	}
-	
-	
+
+
 	export class CollectionSuggestionMemberView {
 	    video_id: number;
 	    name: string;
@@ -5975,7 +6749,7 @@ export namespace services {
 	    position: number;
 	    thumbnail_url: string;
 	    multiple_versions: boolean;
-	
+
 	    static createFrom(source: any = {}) {
 	        return new CollectionSuggestionMemberView(source);
 	    }
@@ -6004,11 +6778,11 @@ export namespace services {
 	    last_error: string;
 	    started_at?: string;
 	    updated_at?: string;
-	
+
 	    static createFrom(source: any = {}) {
 	        return new CollectionSuggestionStatus(source);
 	    }
-	
+
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.running = source["running"];
@@ -6075,7 +6849,7 @@ export namespace services {
 		    return a;
 		}
 	}
-	
+
 	export class ControlledPlaybackState {
 	    status: string;
 	    video_id: number;
@@ -6099,11 +6873,11 @@ export namespace services {
 	    detail: string;
 	    examples: string[];
 	    repairable: boolean;
-	
+
 	    static createFrom(source: any = {}) {
 	        return new DataHealthGroup(source);
 	    }
-	
+
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.key = source["key"];
@@ -6125,11 +6899,11 @@ export namespace services {
 	    repairable: boolean;
 	    link: string;
 	    duration_ms: number;
-	
+
 	    static createFrom(source: any = {}) {
 	        return new DataHealthCheckResult(source);
 	    }
-	
+
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.check = source["check"];
@@ -6162,7 +6936,7 @@ export namespace services {
 		    return a;
 		}
 	}
-	
+
 	export class DataHealthProgress {
 	    phase: string;
 	    check: string;
@@ -6947,8 +7721,68 @@ export namespace services {
 		    return a;
 		}
 	}
+	export class DownloadDuplicateMatchView {
+	    video_id: number;
+	    kind: string;
+	    relation: string;
+	    title: string;
+	    width: number;
+	    height: number;
+	    size: number;
 	
+	    static createFrom(source: any = {}) {
+	        return new DownloadDuplicateMatchView(source);
+	    }
 	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.video_id = source["video_id"];
+	        this.kind = source["kind"];
+	        this.relation = source["relation"];
+	        this.title = source["title"];
+	        this.width = source["width"];
+	        this.height = source["height"];
+	        this.size = source["size"];
+	    }
+	}
+	export class DownloadDuplicateView {
+	    status: string;
+	    matches: DownloadDuplicateMatchView[];
+	    unhashed_videos: number;
+	    error: string;
+	    version_error: string;
+
+	    static createFrom(source: any = {}) {
+	        return new DownloadDuplicateView(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.status = source["status"];
+	        this.matches = this.convertValues(source["matches"], DownloadDuplicateMatchView);
+	        this.unhashed_videos = source["unhashed_videos"];
+	        this.error = source["error"];
+	        this.version_error = source["version_error"];
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
 	export class EditAlignedSegment {
 	    long_start_ms: number;
 	    long_end_ms: number;
@@ -6957,11 +7791,11 @@ export namespace services {
 	    match_rate: number;
 	    status: string;
 	    applied: boolean;
-	
+
 	    static createFrom(source: any = {}) {
 	        return new EditAlignedSegment(source);
 	    }
-	
+
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.long_start_ms = source["long_start_ms"];
@@ -7206,8 +8040,8 @@ export namespace services {
 		    return a;
 		}
 	}
-	
-	
+
+
 	export class EditCutPoint {
 	    seq: number;
 	    segment: number;
@@ -7264,11 +8098,11 @@ export namespace services {
 	}
 	export class EditFramePosition {
 	    at_ms: number;
-	
+
 	    static createFrom(source: any = {}) {
 	        return new EditFramePosition(source);
 	    }
-	
+
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.at_ms = source["at_ms"];
@@ -7280,11 +8114,11 @@ export namespace services {
 	    source_version: string;
 	    at_ms: number;
 	    direction: number;
-	
+
 	    static createFrom(source: any = {}) {
 	        return new EditFrameRequest(source);
 	    }
-	
+
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.project_id = source["project_id"];
@@ -7357,7 +8191,7 @@ export namespace services {
 		}
 	}
 	
-	
+
 	export class EditIssue {
 	    code: string;
 	    key: string;
@@ -7439,7 +8273,7 @@ export namespace services {
 	        this.sources = this.convertValues(source["sources"], EditMergeSource);
 	        this.spec_source_video_id = source["spec_source_video_id"];
 	    }
-	
+
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
 		    if (!a) {
 		        return a;
@@ -7458,7 +8292,7 @@ export namespace services {
 		    return a;
 		}
 	}
-	
+
 	export class EditOutputSegment {
 	    video_id: number;
 	    in_ms: number;
@@ -7528,7 +8362,7 @@ export namespace services {
 	        this.dropped = source["dropped"];
 	        this.mappings = this.convertValues(source["mappings"], EditTrackMapping);
 	    }
-	
+
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
 		    if (!a) {
 		        return a;
@@ -7572,7 +8406,7 @@ export namespace services {
 	        this.candidates = this.convertValues(source["candidates"], EditStreamInfo);
 	        this.allowed_fills = source["allowed_fills"];
 	    }
-	
+
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
 		    if (!a) {
 		        return a;
@@ -7678,11 +8512,11 @@ export namespace services {
 	    frame_rate: string;
 	    hdr: boolean;
 	    selected: boolean;
-	
+
 	    static createFrom(source: any = {}) {
 	        return new EditSpecOption(source);
 	    }
-	
+
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.video_id = source["video_id"];
@@ -7712,11 +8546,11 @@ export namespace services {
 	    sample_rate: number;
 	    image: boolean;
 	    default: boolean;
-	
+
 	    static createFrom(source: any = {}) {
 	        return new EditStreamInfo(source);
 	    }
-	
+
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.index = source["index"];
@@ -8173,7 +9007,7 @@ export namespace services {
 		    return a;
 		}
 	}
-	
+
 	export class EditRecipeUpdateRequest {
 	    project_id: number;
 	    expected_revision: number;
@@ -8214,12 +9048,12 @@ export namespace services {
 	}
 	
 	
-	
-	
-	
-	
-	
-	
+
+
+
+
+
+
 	export class EnhancementCreateRequest {
 	    video_id: number;
 	    profile: string;
@@ -8246,11 +9080,11 @@ export namespace services {
 	    message: string;
 	    error: string;
 	    install_dir: string;
-	
+
 	    static createFrom(source: any = {}) {
 	        return new EnhancementModelStatus(source);
 	    }
-	
+
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.running = source["running"];
@@ -8272,11 +9106,11 @@ export namespace services {
 	    models_installable: boolean;
 	    state: string;
 	    hint: string;
-	
+
 	    static createFrom(source: any = {}) {
 	        return new EnhancementRuntimeCapability(source);
 	    }
-	
+
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.available = source["available"];
@@ -8358,643 +9192,8 @@ export namespace services {
 	        this.free_bytes = source["free_bytes"];
 	    }
 	}
-	export class EpisodeAcquisitionCursor {
-	    signature: string;
-	    created_at: string;
-	    id: string;
 	
-	    static createFrom(source: any = {}) {
-	        return new EpisodeAcquisitionCursor(source);
-	    }
-	
-	    constructor(source: any = {}) {
-	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.signature = source["signature"];
-	        this.created_at = source["created_at"];
-	        this.id = source["id"];
-	    }
-	}
-	export class EpisodeAcquisitionItem {
-	    origin_id: string;
-	    revision: number;
-	    task_id: string;
-	    file_id: string;
-	    collection_id: number;
-	    collection_title: string;
-	    title: string;
-	    requested_season: number;
-	    requested_episodes: number[];
-	    season?: number;
-	    episode?: number;
-	    video_id?: number;
-	    state: string;
-	    reason: string;
-	    can_associate: boolean;
-	
-	    static createFrom(source: any = {}) {
-	        return new EpisodeAcquisitionItem(source);
-	    }
-	
-	    constructor(source: any = {}) {
-	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.origin_id = source["origin_id"];
-	        this.revision = source["revision"];
-	        this.task_id = source["task_id"];
-	        this.file_id = source["file_id"];
-	        this.collection_id = source["collection_id"];
-	        this.collection_title = source["collection_title"];
-	        this.title = source["title"];
-	        this.requested_season = source["requested_season"];
-	        this.requested_episodes = source["requested_episodes"];
-	        this.season = source["season"];
-	        this.episode = source["episode"];
-	        this.video_id = source["video_id"];
-	        this.state = source["state"];
-	        this.reason = source["reason"];
-	        this.can_associate = source["can_associate"];
-	    }
-	}
-	export class EpisodeAcquisitionPage {
-	    items: EpisodeAcquisitionItem[];
-	    next_cursor?: EpisodeAcquisitionCursor;
-	
-	    static createFrom(source: any = {}) {
-	        return new EpisodeAcquisitionPage(source);
-	    }
-	
-	    constructor(source: any = {}) {
-	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.items = this.convertValues(source["items"], EpisodeAcquisitionItem);
-	        this.next_cursor = this.convertValues(source["next_cursor"], EpisodeAcquisitionCursor);
-	    }
-	
-		convertValues(a: any, classs: any, asMap: boolean = false): any {
-		    if (!a) {
-		        return a;
-		    }
-		    if (a.slice && a.map) {
-		        return (a as any[]).map(elem => this.convertValues(elem, classs));
-		    } else if ("object" === typeof a) {
-		        if (asMap) {
-		            for (const key of Object.keys(a)) {
-		                a[key] = new classs(a[key]);
-		            }
-		            return a;
-		        }
-		        return new classs(a);
-		    }
-		    return a;
-		}
-	}
-	export class EpisodeAcquisitionListResult {
-	    status: string;
-	    data?: EpisodeAcquisitionPage;
-	    error?: ExperienceError;
-	
-	    static createFrom(source: any = {}) {
-	        return new EpisodeAcquisitionListResult(source);
-	    }
-	
-	    constructor(source: any = {}) {
-	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.status = source["status"];
-	        this.data = this.convertValues(source["data"], EpisodeAcquisitionPage);
-	        this.error = this.convertValues(source["error"], ExperienceError);
-	    }
-	
-		convertValues(a: any, classs: any, asMap: boolean = false): any {
-		    if (!a) {
-		        return a;
-		    }
-		    if (a.slice && a.map) {
-		        return (a as any[]).map(elem => this.convertValues(elem, classs));
-		    } else if ("object" === typeof a) {
-		        if (asMap) {
-		            for (const key of Object.keys(a)) {
-		                a[key] = new classs(a[key]);
-		            }
-		            return a;
-		        }
-		        return new classs(a);
-		    }
-		    return a;
-		}
-	}
-	
-	export class EpisodeAcquisitionRequest {
-	    collection_id: number;
-	    task_id: string;
-	    cursor?: EpisodeAcquisitionCursor;
-	    limit: number;
-	
-	    static createFrom(source: any = {}) {
-	        return new EpisodeAcquisitionRequest(source);
-	    }
-	
-	    constructor(source: any = {}) {
-	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.collection_id = source["collection_id"];
-	        this.task_id = source["task_id"];
-	        this.cursor = this.convertValues(source["cursor"], EpisodeAcquisitionCursor);
-	        this.limit = source["limit"];
-	    }
-	
-		convertValues(a: any, classs: any, asMap: boolean = false): any {
-		    if (!a) {
-		        return a;
-		    }
-		    if (a.slice && a.map) {
-		        return (a as any[]).map(elem => this.convertValues(elem, classs));
-		    } else if ("object" === typeof a) {
-		        if (asMap) {
-		            for (const key of Object.keys(a)) {
-		                a[key] = new classs(a[key]);
-		            }
-		            return a;
-		        }
-		        return new classs(a);
-		    }
-		    return a;
-		}
-	}
-	export class EpisodeAssociationChoice {
-	    file_id: string;
-	    origin_id: string;
-	    expected_origin_revision: number;
-	    season: number;
-	    episode: number;
-	
-	    static createFrom(source: any = {}) {
-	        return new EpisodeAssociationChoice(source);
-	    }
-	
-	    constructor(source: any = {}) {
-	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.file_id = source["file_id"];
-	        this.origin_id = source["origin_id"];
-	        this.expected_origin_revision = source["expected_origin_revision"];
-	        this.season = source["season"];
-	        this.episode = source["episode"];
-	    }
-	}
-	export class EpisodeAssociationResult {
-	    collection_id: number;
-	    linked_count: number;
-	    video_ids: number[];
-	
-	    static createFrom(source: any = {}) {
-	        return new EpisodeAssociationResult(source);
-	    }
-	
-	    constructor(source: any = {}) {
-	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.collection_id = source["collection_id"];
-	        this.linked_count = source["linked_count"];
-	        this.video_ids = source["video_ids"];
-	    }
-	}
-	export class EpisodeAssociationConfirmResult {
-	    status: string;
-	    data?: EpisodeAssociationResult;
-	    error?: ExperienceError;
-	
-	    static createFrom(source: any = {}) {
-	        return new EpisodeAssociationConfirmResult(source);
-	    }
-	
-	    constructor(source: any = {}) {
-	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.status = source["status"];
-	        this.data = this.convertValues(source["data"], EpisodeAssociationResult);
-	        this.error = this.convertValues(source["error"], ExperienceError);
-	    }
-	
-		convertValues(a: any, classs: any, asMap: boolean = false): any {
-		    if (!a) {
-		        return a;
-		    }
-		    if (a.slice && a.map) {
-		        return (a as any[]).map(elem => this.convertValues(elem, classs));
-		    } else if ("object" === typeof a) {
-		        if (asMap) {
-		            for (const key of Object.keys(a)) {
-		                a[key] = new classs(a[key]);
-		            }
-		            return a;
-		        }
-		        return new classs(a);
-		    }
-		    return a;
-		}
-	}
-	export class EpisodeAssociationItem {
-	    origin_id: string;
-	    file_id: string;
-	    video_id: number;
-	    title: string;
-	    season: number;
-	    episode: number;
-	    existing_season?: number;
-	    existing_episode?: number;
-	    different_from_request: boolean;
-	    already_linked: boolean;
-	    conflict: string;
-	    message: string;
-	
-	    static createFrom(source: any = {}) {
-	        return new EpisodeAssociationItem(source);
-	    }
-	
-	    constructor(source: any = {}) {
-	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.origin_id = source["origin_id"];
-	        this.file_id = source["file_id"];
-	        this.video_id = source["video_id"];
-	        this.title = source["title"];
-	        this.season = source["season"];
-	        this.episode = source["episode"];
-	        this.existing_season = source["existing_season"];
-	        this.existing_episode = source["existing_episode"];
-	        this.different_from_request = source["different_from_request"];
-	        this.already_linked = source["already_linked"];
-	        this.conflict = source["conflict"];
-	        this.message = source["message"];
-	    }
-	}
-	export class EpisodeAssociationPreview {
-	    preview_token: string;
-	    expires_at: string;
-	    collection_id: number;
-	    collection_title: string;
-	    items: EpisodeAssociationItem[];
-	    conflicts: number;
-	
-	    static createFrom(source: any = {}) {
-	        return new EpisodeAssociationPreview(source);
-	    }
-	
-	    constructor(source: any = {}) {
-	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.preview_token = source["preview_token"];
-	        this.expires_at = source["expires_at"];
-	        this.collection_id = source["collection_id"];
-	        this.collection_title = source["collection_title"];
-	        this.items = this.convertValues(source["items"], EpisodeAssociationItem);
-	        this.conflicts = source["conflicts"];
-	    }
-	
-		convertValues(a: any, classs: any, asMap: boolean = false): any {
-		    if (!a) {
-		        return a;
-		    }
-		    if (a.slice && a.map) {
-		        return (a as any[]).map(elem => this.convertValues(elem, classs));
-		    } else if ("object" === typeof a) {
-		        if (asMap) {
-		            for (const key of Object.keys(a)) {
-		                a[key] = new classs(a[key]);
-		            }
-		            return a;
-		        }
-		        return new classs(a);
-		    }
-		    return a;
-		}
-	}
-	export class EpisodeAssociationPreviewResult {
-	    status: string;
-	    data?: EpisodeAssociationPreview;
-	    error?: ExperienceError;
-	
-	    static createFrom(source: any = {}) {
-	        return new EpisodeAssociationPreviewResult(source);
-	    }
-	
-	    constructor(source: any = {}) {
-	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.status = source["status"];
-	        this.data = this.convertValues(source["data"], EpisodeAssociationPreview);
-	        this.error = this.convertValues(source["error"], ExperienceError);
-	    }
-	
-		convertValues(a: any, classs: any, asMap: boolean = false): any {
-		    if (!a) {
-		        return a;
-		    }
-		    if (a.slice && a.map) {
-		        return (a as any[]).map(elem => this.convertValues(elem, classs));
-		    } else if ("object" === typeof a) {
-		        if (asMap) {
-		            for (const key of Object.keys(a)) {
-		                a[key] = new classs(a[key]);
-		            }
-		            return a;
-		        }
-		        return new classs(a);
-		    }
-		    return a;
-		}
-	}
-	export class EpisodeAssociationRequest {
-	    task_id: string;
-	    items: EpisodeAssociationChoice[];
-	
-	    static createFrom(source: any = {}) {
-	        return new EpisodeAssociationRequest(source);
-	    }
-	
-	    constructor(source: any = {}) {
-	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.task_id = source["task_id"];
-	        this.items = this.convertValues(source["items"], EpisodeAssociationChoice);
-	    }
-	
-		convertValues(a: any, classs: any, asMap: boolean = false): any {
-		    if (!a) {
-		        return a;
-		    }
-		    if (a.slice && a.map) {
-		        return (a as any[]).map(elem => this.convertValues(elem, classs));
-		    } else if ("object" === typeof a) {
-		        if (asMap) {
-		            for (const key of Object.keys(a)) {
-		                a[key] = new classs(a[key]);
-		            }
-		            return a;
-		        }
-		        return new classs(a);
-		    }
-		    return a;
-		}
-	}
-	
-	export class EpisodeCandidateHint {
-	    result_token: string;
-	    hint: string;
-	    library_status: string;
-	    download_status: string;
-	
-	    static createFrom(source: any = {}) {
-	        return new EpisodeCandidateHint(source);
-	    }
-	
-	    constructor(source: any = {}) {
-	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.result_token = source["result_token"];
-	        this.hint = source["hint"];
-	        this.library_status = source["library_status"];
-	        this.download_status = source["download_status"];
-	    }
-	}
-	export class EpisodeCandidatePage {
-	    items: EpisodeCandidateHint[];
-	
-	    static createFrom(source: any = {}) {
-	        return new EpisodeCandidatePage(source);
-	    }
-	
-	    constructor(source: any = {}) {
-	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.items = this.convertValues(source["items"], EpisodeCandidateHint);
-	    }
-	
-		convertValues(a: any, classs: any, asMap: boolean = false): any {
-		    if (!a) {
-		        return a;
-		    }
-		    if (a.slice && a.map) {
-		        return (a as any[]).map(elem => this.convertValues(elem, classs));
-		    } else if ("object" === typeof a) {
-		        if (asMap) {
-		            for (const key of Object.keys(a)) {
-		                a[key] = new classs(a[key]);
-		            }
-		            return a;
-		        }
-		        return new classs(a);
-		    }
-		    return a;
-		}
-	}
-	export class EpisodeCandidatesRequest {
-	    origin_token: string;
-	    result_tokens: string[];
-	
-	    static createFrom(source: any = {}) {
-	        return new EpisodeCandidatesRequest(source);
-	    }
-	
-	    constructor(source: any = {}) {
-	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.origin_token = source["origin_token"];
-	        this.result_tokens = source["result_tokens"];
-	    }
-	}
-	export class EpisodeCandidatesResult {
-	    status: string;
-	    data?: EpisodeCandidatePage;
-	    error?: ExperienceError;
-	
-	    static createFrom(source: any = {}) {
-	        return new EpisodeCandidatesResult(source);
-	    }
-	
-	    constructor(source: any = {}) {
-	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.status = source["status"];
-	        this.data = this.convertValues(source["data"], EpisodeCandidatePage);
-	        this.error = this.convertValues(source["error"], ExperienceError);
-	    }
-	
-		convertValues(a: any, classs: any, asMap: boolean = false): any {
-		    if (!a) {
-		        return a;
-		    }
-		    if (a.slice && a.map) {
-		        return (a as any[]).map(elem => this.convertValues(elem, classs));
-		    } else if ("object" === typeof a) {
-		        if (asMap) {
-		            for (const key of Object.keys(a)) {
-		                a[key] = new classs(a[key]);
-		            }
-		            return a;
-		        }
-		        return new classs(a);
-		    }
-		    return a;
-		}
-	}
-	export class EpisodeFileChoice {
-	    file_id: string;
-	    season: number;
-	    episode: number;
-	
-	    static createFrom(source: any = {}) {
-	        return new EpisodeFileChoice(source);
-	    }
-	
-	    constructor(source: any = {}) {
-	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.file_id = source["file_id"];
-	        this.season = source["season"];
-	        this.episode = source["episode"];
-	    }
-	}
-	export class EpisodeDownloadRequest {
-	    draft_id: string;
-	    expected_revision: number;
-	    selected_file_ids: string[];
-	    origin_token: string;
-	    file_episode_choices: EpisodeFileChoice[];
-	
-	    static createFrom(source: any = {}) {
-	        return new EpisodeDownloadRequest(source);
-	    }
-	
-	    constructor(source: any = {}) {
-	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.draft_id = source["draft_id"];
-	        this.expected_revision = source["expected_revision"];
-	        this.selected_file_ids = source["selected_file_ids"];
-	        this.origin_token = source["origin_token"];
-	        this.file_episode_choices = this.convertValues(source["file_episode_choices"], EpisodeFileChoice);
-	    }
-	
-		convertValues(a: any, classs: any, asMap: boolean = false): any {
-		    if (!a) {
-		        return a;
-		    }
-		    if (a.slice && a.map) {
-		        return (a as any[]).map(elem => this.convertValues(elem, classs));
-		    } else if ("object" === typeof a) {
-		        if (asMap) {
-		            for (const key of Object.keys(a)) {
-		                a[key] = new classs(a[key]);
-		            }
-		            return a;
-		        }
-		        return new classs(a);
-		    }
-		    return a;
-		}
-	}
-	export class EpisodeDownloadResult {
-	    status: string;
-	    data?: BTTaskView;
-	    error?: ExperienceError;
-	
-	    static createFrom(source: any = {}) {
-	        return new EpisodeDownloadResult(source);
-	    }
-	
-	    constructor(source: any = {}) {
-	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.status = source["status"];
-	        this.data = this.convertValues(source["data"], BTTaskView);
-	        this.error = this.convertValues(source["error"], ExperienceError);
-	    }
-	
-		convertValues(a: any, classs: any, asMap: boolean = false): any {
-		    if (!a) {
-		        return a;
-		    }
-		    if (a.slice && a.map) {
-		        return (a as any[]).map(elem => this.convertValues(elem, classs));
-		    } else if ("object" === typeof a) {
-		        if (asMap) {
-		            for (const key of Object.keys(a)) {
-		                a[key] = new classs(a[key]);
-		            }
-		            return a;
-		        }
-		        return new classs(a);
-		    }
-		    return a;
-		}
-	}
-	
-	
-	export class EpisodeResourceSearch {
-	    origin_token: string;
-	    expires_at: string;
-	    collection_id: number;
-	    collection_title: string;
-	    season: number;
-	    targets: number[];
-	    query: string;
-	    notice: string;
-	    report_signature: string;
-	
-	    static createFrom(source: any = {}) {
-	        return new EpisodeResourceSearch(source);
-	    }
-	
-	    constructor(source: any = {}) {
-	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.origin_token = source["origin_token"];
-	        this.expires_at = source["expires_at"];
-	        this.collection_id = source["collection_id"];
-	        this.collection_title = source["collection_title"];
-	        this.season = source["season"];
-	        this.targets = source["targets"];
-	        this.query = source["query"];
-	        this.notice = source["notice"];
-	        this.report_signature = source["report_signature"];
-	    }
-	}
-	export class EpisodeResourceSearchRequest {
-	    collection_id: number;
-	    season: number;
-	    episodes: number[];
-	    series_confirmed: boolean;
-	
-	    static createFrom(source: any = {}) {
-	        return new EpisodeResourceSearchRequest(source);
-	    }
-	
-	    constructor(source: any = {}) {
-	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.collection_id = source["collection_id"];
-	        this.season = source["season"];
-	        this.episodes = source["episodes"];
-	        this.series_confirmed = source["series_confirmed"];
-	    }
-	}
-	export class EpisodeSearchResult {
-	    status: string;
-	    data?: EpisodeResourceSearch;
-	    error?: ExperienceError;
-	
-	    static createFrom(source: any = {}) {
-	        return new EpisodeSearchResult(source);
-	    }
-	
-	    constructor(source: any = {}) {
-	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.status = source["status"];
-	        this.data = this.convertValues(source["data"], EpisodeResourceSearch);
-	        this.error = this.convertValues(source["error"], ExperienceError);
-	    }
-	
-		convertValues(a: any, classs: any, asMap: boolean = false): any {
-		    if (!a) {
-		        return a;
-		    }
-		    if (a.slice && a.map) {
-		        return (a as any[]).map(elem => this.convertValues(elem, classs));
-		    } else if ("object" === typeof a) {
-		        if (asMap) {
-		            for (const key of Object.keys(a)) {
-		                a[key] = new classs(a[key]);
-		            }
-		            return a;
-		        }
-		        return new classs(a);
-		    }
-		    return a;
-		}
-	}
-	
+
 	export class ExperienceMutation {
 	    changed: boolean;
 	
@@ -10037,38 +10236,6 @@ export namespace services {
 	        this.watching_dir = source["watching_dir"];
 	        this.last_sync_at = source["last_sync_at"];
 	        this.last_error = source["last_error"];
-	    }
-	}
-	export class IOSPairingInfo {
-	    enabled: boolean;
-	    running: boolean;
-	    port: number;
-	    host: string;
-	    lan_hosts: string[];
-	    server_name: string;
-	    fingerprint: string;
-	    pairing_uri: string;
-	    qr_code: string;
-	    pin_set: boolean;
-	    error?: string;
-	
-	    static createFrom(source: any = {}) {
-	        return new IOSPairingInfo(source);
-	    }
-	
-	    constructor(source: any = {}) {
-	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.enabled = source["enabled"];
-	        this.running = source["running"];
-	        this.port = source["port"];
-	        this.host = source["host"];
-	        this.lan_hosts = source["lan_hosts"];
-	        this.server_name = source["server_name"];
-	        this.fingerprint = source["fingerprint"];
-	        this.pairing_uri = source["pairing_uri"];
-	        this.qr_code = source["qr_code"];
-	        this.pin_set = source["pin_set"];
-	        this.error = source["error"];
 	    }
 	}
 	export class IdleWaitingTask {
@@ -11572,103 +11739,6 @@ export namespace services {
 	        this.position = source["position"];
 	        this.duration = source["duration"];
 	        this.message = source["message"];
-	    }
-	}
-	export class JellyfinConfigInput {
-	    enabled: boolean;
-	    port: number;
-	    username: string;
-	    password: string;
-	
-	    static createFrom(source: any = {}) {
-	        return new JellyfinConfigInput(source);
-	    }
-	
-	    constructor(source: any = {}) {
-	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.enabled = source["enabled"];
-	        this.port = source["port"];
-	        this.username = source["username"];
-	        this.password = source["password"];
-	    }
-	}
-	export class JellyfinFailure {
-	    at: string;
-	    route_shape: string;
-	    status: number;
-	
-	    static createFrom(source: any = {}) {
-	        return new JellyfinFailure(source);
-	    }
-	
-	    constructor(source: any = {}) {
-	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.at = source["at"];
-	        this.route_shape = source["route_shape"];
-	        this.status = source["status"];
-	    }
-	}
-	export class JellyfinDiagnostics {
-	    enabled: boolean;
-	    listening: boolean;
-	    last_request_at?: string;
-	    last_client: string;
-	    last_failure?: JellyfinFailure;
-	
-	    static createFrom(source: any = {}) {
-	        return new JellyfinDiagnostics(source);
-	    }
-	
-	    constructor(source: any = {}) {
-	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.enabled = source["enabled"];
-	        this.listening = source["listening"];
-	        this.last_request_at = source["last_request_at"];
-	        this.last_client = source["last_client"];
-	        this.last_failure = this.convertValues(source["last_failure"], JellyfinFailure);
-	    }
-	
-		convertValues(a: any, classs: any, asMap: boolean = false): any {
-		    if (!a) {
-		        return a;
-		    }
-		    if (a.slice && a.map) {
-		        return (a as any[]).map(elem => this.convertValues(elem, classs));
-		    } else if ("object" === typeof a) {
-		        if (asMap) {
-		            for (const key of Object.keys(a)) {
-		                a[key] = new classs(a[key]);
-		            }
-		            return a;
-		        }
-		        return new classs(a);
-		    }
-		    return a;
-		}
-	}
-	
-	export class JellyfinStatus {
-	    enabled: boolean;
-	    running: boolean;
-	    port: number;
-	    username: string;
-	    password_set: boolean;
-	    lan_urls: string[];
-	    startup_error: string;
-	
-	    static createFrom(source: any = {}) {
-	        return new JellyfinStatus(source);
-	    }
-	
-	    constructor(source: any = {}) {
-	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.enabled = source["enabled"];
-	        this.running = source["running"];
-	        this.port = source["port"];
-	        this.username = source["username"];
-	        this.password_set = source["password_set"];
-	        this.lan_urls = source["lan_urls"];
-	        this.startup_error = source["startup_error"];
 	    }
 	}
 	export class LibraryCounts {
@@ -18528,54 +18598,6 @@ export namespace services {
 		    }
 		    return a;
 		}
-	}
-	export class ShortFeedAccessStatus {
-	    enabled: boolean;
-	    pin_set: boolean;
-	    listening: boolean;
-	    url: string;
-	    login_locked: boolean;
-	    locked_until?: string;
-	
-	    static createFrom(source: any = {}) {
-	        return new ShortFeedAccessStatus(source);
-	    }
-	
-	    constructor(source: any = {}) {
-	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.enabled = source["enabled"];
-	        this.pin_set = source["pin_set"];
-	        this.listening = source["listening"];
-	        this.url = source["url"];
-	        this.login_locked = source["login_locked"];
-	        this.locked_until = source["locked_until"];
-	    }
-	}
-	export class ShortFeedServerStatus {
-	    running: boolean;
-	    bind_address: string;
-	    port: number;
-	    url: string;
-	    lan_urls: string[];
-	    startup_error: string;
-	    fallback_used: boolean;
-	    allowed_access: string;
-	
-	    static createFrom(source: any = {}) {
-	        return new ShortFeedServerStatus(source);
-	    }
-	
-	    constructor(source: any = {}) {
-	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.running = source["running"];
-	        this.bind_address = source["bind_address"];
-	        this.port = source["port"];
-	        this.url = source["url"];
-	        this.lan_urls = source["lan_urls"];
-	        this.startup_error = source["startup_error"];
-	        this.fallback_used = source["fallback_used"];
-	        this.allowed_access = source["allowed_access"];
-	    }
 	}
 	
 	export class StagedSourceFailure {

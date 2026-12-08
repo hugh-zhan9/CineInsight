@@ -1,6 +1,7 @@
 package services
 
-const experienceMaxSafeInteger = 9007199254740991
+const ExperienceMaxSafeInteger = 9007199254740991
+const experienceMaxSafeInteger = ExperienceMaxSafeInteger
 
 // ExperienceError is the bounded error projection for new desktop feature contracts.
 type ExperienceError struct {
@@ -24,38 +25,6 @@ type ReviewedTagMergeResult struct {
 	Status string           `json:"status"`
 	Data   *MergeTagsResult `json:"data"`
 	Error  *ExperienceError `json:"error"`
-}
-
-type EpisodeSearchResult struct {
-	Status string                 `json:"status"`
-	Data   *EpisodeResourceSearch `json:"data"`
-	Error  *ExperienceError       `json:"error"`
-}
-type EpisodeDownloadResult struct {
-	Status string           `json:"status"`
-	Data   *BTTaskView      `json:"data"`
-	Error  *ExperienceError `json:"error"`
-}
-type EpisodeAcquisitionListResult struct {
-	Status string                  `json:"status"`
-	Data   *EpisodeAcquisitionPage `json:"data"`
-	Error  *ExperienceError        `json:"error"`
-}
-type EpisodeAssociationPreviewResult struct {
-	Status string                     `json:"status"`
-	Data   *EpisodeAssociationPreview `json:"data"`
-	Error  *ExperienceError           `json:"error"`
-}
-type EpisodeAssociationConfirmResult struct {
-	Status string                    `json:"status"`
-	Data   *EpisodeAssociationResult `json:"data"`
-	Error  *ExperienceError          `json:"error"`
-}
-
-type EpisodeCandidatesResult struct {
-	Status string                `json:"status"`
-	Data   *EpisodeCandidatePage `json:"data"`
-	Error  *ExperienceError      `json:"error"`
 }
 
 type TextAIStatusResult struct {

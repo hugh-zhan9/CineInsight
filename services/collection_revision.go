@@ -5,6 +5,11 @@ import (
 	"video-master/models"
 )
 
+// ClaimCollectionMutation owns the collection aggregate CAS.
+func ClaimCollectionMutation(tx *gorm.DB, collectionID uint, expected ...int64) error {
+	return claimCollectionMutation(tx, collectionID, expected...)
+}
+
 // claimCollectionMutation owns the collection aggregate CAS. Normal edits read
 // its current revision; reviewed changes additionally supply the expected one.
 func claimCollectionMutation(tx *gorm.DB, collectionID uint, expected ...int64) error {

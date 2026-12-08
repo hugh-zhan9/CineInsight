@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"video-master/internal/browserbridge"
+	"video-master/internal/bt"
 	"video-master/models"
 	"video-master/services"
 )
@@ -430,14 +431,14 @@ func (s *iosHTTPServer) handleBTStatus(w http.ResponseWriter, r *http.Request) {
 		writeIOSJSON(w, http.StatusOK, map[string]any{
 			"ready":      false,
 			"connection": nil,
-			"indexers":   []services.BTIndexerView{},
+			"indexers":   []bt.BTIndexerView{},
 			"error":      err.Error(),
 		})
 		return
 	}
 	indexers, _ := s.app.ListBTIndexers()
 	if indexers == nil {
-		indexers = []services.BTIndexerView{}
+		indexers = []bt.BTIndexerView{}
 	}
 	writeIOSJSON(w, http.StatusOK, map[string]any{
 		"ready":      true,
@@ -578,7 +579,7 @@ func (s *iosHTTPServer) handleBTSubmit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		services.BTSubmitRequest
+		bt.BTSubmitRequest
 		Token               string `json:"token"`
 		SelectedFileIndexes []int  `json:"selected_file_indexes"`
 	}
@@ -625,7 +626,7 @@ func (s *iosHTTPServer) handleBTControl(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	var body struct {
-		services.BTControlRequest
+		bt.BTControlRequest
 		Revision    uint64 `json:"revision"`
 		DeleteFiles *bool  `json:"delete_files"`
 	}
@@ -664,7 +665,7 @@ func (s *iosHTTPServer) handleDownloads(w http.ResponseWriter, r *http.Request) 
 	}
 	btTasks, err := s.app.ListBTTasks("", 100)
 	if err != nil || btTasks == nil {
-		btTasks = []services.BTTaskView{}
+		btTasks = []bt.BTTaskView{}
 	}
 	browserTasks := s.app.ListDownloadTasks()
 	if browserTasks == nil {

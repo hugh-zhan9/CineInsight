@@ -14,6 +14,7 @@ import (
 	"time"
 	"video-master/internal/appdata"
 	"video-master/internal/browserbridge"
+	"video-master/internal/bt"
 	"video-master/internal/jellyfin"
 	"video-master/internal/mobile"
 	"video-master/internal/perfdiag"
@@ -93,6 +94,8 @@ type App struct {
 	shortFeedService      *mobile.ShortFeedService
 	personService         *services.PersonService
 	collectionService     *services.CollectionService
+	episodeService        *bt.EpisodeService
+	episodeServiceMu      sync.Mutex
 	watchlistService      *services.WatchlistService
 	collectionSuggestions *services.CollectionSuggestionService
 	videoDetailService    *services.VideoDetailService
@@ -229,6 +232,7 @@ func NewApp() *App {
 		shortFeedService:      shortFeedService,
 		personService:         personService,
 		collectionService:     collectionService,
+		episodeService:        bt.NewEpisodeService(collectionService),
 		watchlistService:      services.NewWatchlistService(dataDir),
 		collectionSuggestions: services.NewCollectionSuggestionService(collectionService),
 		videoDetailService:    services.NewVideoDetailService(personService, collectionService),

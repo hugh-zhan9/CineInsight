@@ -6,6 +6,7 @@ import (
 	"gorm.io/gorm"
 	"strings"
 	"video-master/database"
+	"video-master/internal/bt"
 	"video-master/services"
 )
 
@@ -95,21 +96,21 @@ func (a *App) experienceError(err error) *services.ExperienceError {
 	case errors.Is(err, services.ErrTextAIOutput):
 		code, message = "ai_output_invalid", "模型返回的条件无法校验，请改写查询或手动切换本地解析"
 
-	case errors.Is(err, services.ErrEpisodeSeriesConfirmation):
+	case errors.Is(err, bt.ErrEpisodeSeriesConfirmation):
 		code, message = "episode_series_confirmation_required", "作品集包含不同系列，请回到作品集重新核对缺集与搜索词"
-	case errors.Is(err, services.ErrEpisodeAlreadyFilled):
+	case errors.Is(err, bt.ErrEpisodeAlreadyFilled):
 		code, message = "episode_already_filled", "这一集已补齐，新下载的文件保留为未关联"
-	case errors.Is(err, services.ErrEpisodeContextChanged):
+	case errors.Is(err, bt.ErrEpisodeContextChanged):
 		code, message = "episode_context_changed", "季集资料或来源已变化，请重新核对"
-	case errors.Is(err, services.ErrCollectionOrderConflict), errors.Is(err, services.ErrCollectionEpisodeConflict), errors.Is(err, services.ErrBTConflict):
+	case errors.Is(err, services.ErrCollectionOrderConflict), errors.Is(err, services.ErrCollectionEpisodeConflict), errors.Is(err, bt.ErrBTConflict):
 		code, message = "conflict", "资料已变化，请刷新后重新确认"
-	case errors.Is(err, services.ErrBTSelection):
+	case errors.Is(err, bt.ErrBTSelection):
 		code, message = "invalid_input", "请选择有效的视频文件"
-	case errors.Is(err, services.ErrBTResultExpired):
+	case errors.Is(err, bt.ErrBTResultExpired):
 		code, message = "result_expired", "资源清单已过期，请重新搜索"
-	case errors.Is(err, services.ErrBTRestorePending):
+	case errors.Is(err, bt.ErrBTRestorePending):
 		code, message = "dependency_unavailable", "下载恢复尚未核实，请稍后重试"
-	case errors.Is(err, services.ErrBTMaintenance):
+	case errors.Is(err, bt.ErrBTMaintenance):
 		code, message = "maintenance", "下载协调已暂停，请稍后重试"
 	case errors.Is(err, services.ErrRecommendationFeedbackConflict):
 		code, message = "conflict", "资料已变化，请刷新后重新确认"
