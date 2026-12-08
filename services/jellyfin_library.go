@@ -579,16 +579,25 @@ func (s *JellyfinServer) queryItems(r *http.Request, q url.Values, related *mode
 			return nil, 0, start, err
 		}
 	}
-	for _, entry := range []struct{ name, column string }{{"IsFavorite", "videos.is_favorite"}, {"IsPlayed", "videos.is_watched"}} {
-		if value := jellyfinParam(q, entry.name); value != "" {
-			b, err := strconv.ParseBool(value)
-			if err != nil {
-				return nil, 0, start, errJellyfinQuery
-			}
-			query = query.Where(entry.column+" = ?", b)
+	if value := jellyfinParam(q, "IsFavorite"); value != "" {
+		b, err := strconv.ParseBool(value)
+		if err != nil {
+			return nil, 0, start, errJellyfinQuery
+		}
+		query = query.Where("videos.is_favorite = ?", b)
+	}
+	if value := jellyfinParam(q, "IsPlayed"); value != "" {
+		b, err := strconv.ParseBool(value)
+		if err != nil {
+			return nil, 0, start, errJellyfinQuery
+		}
+		if b {
+			query = query.Where("videos.is_watched = ?", true)
+		} else {
+			query = query.Where(unwatchedSQL)
 		}
 	}
-	// 「可续播」与片库的「继续观看」同一口径（D-PC42）：resumableSQL，重看中的已看片也算。
+	// 「可续播」与片库的「继续观看」同一口径：resumableSQL，与已看、未看严格互斥。
 	if value := jellyfinParam(q, "IsResumable"); value != "" {
 		b, err := strconv.ParseBool(value)
 		if err != nil {
@@ -608,7 +617,7 @@ func (s *JellyfinServer) queryItems(r *http.Request, q url.Values, related *mode
 		case "isplayed":
 			query = query.Where("videos.is_watched = ?", true)
 		case "isunplayed":
-			query = query.Where("videos.is_watched = ?", false)
+			query = query.Where(unwatchedSQL)
 		case "isresumable":
 			query = query.Where(resumableSQL)
 		case "isnotfolder":
@@ -1050,8 +1059,8 @@ func jellyfinIndexedSubtitles(r *http.Request, videoIDs []uint) (map[uint]bool, 
 }
 
 func jellyfinUserData(video models.Video) map[string]interface{} {
-	// 续播位置只在断点有效（resumable，D-PC42）时如实报告：已看之后又播到中途（重看）照常续播；
-	// 标已看之前留下的旧断点不报，客户端不会给「已播完」的条目从中途接着播。
+	// 续播位置只在断点有效（resumable）时如实报告：未标已看且有正断点才续播；
+	// 已看片恒报 PlaybackPositionTicks=0，客户端不会给「已播完」的条目从中途接着播。
 	// 与 IsResumable 的筛选口径（resumableSQL）一致。
 	positionTicks := int64(0)
 	if resumable(&video) {
@@ -1090,10 +1099,9 @@ var jellyfinKindFlags = []struct {
 // jellyfinSortNameExpr is the SQL for Jellyfin's SortName: the user title when set, else the file name.
 const jellyfinSortNameExpr = "LOWER(CASE WHEN videos.display_title <> '' THEN videos.display_title ELSE videos.name END)"
 
-// jellyfinNotResumableSQL is IsResumable=false: every row for which resumableSQL is not true.
-// IS NOT TRUE also takes the rows where resumableSQL evaluates to NULL (a watched row with a
-// breakpoint but no progress time), which Go's resumable reports as not resumable.
-const jellyfinNotResumableSQL = "(" + resumableSQL + ") IS NOT TRUE"
+// jellyfinNotResumableSQL is IsResumable=false: the complement of resumableSQL
+// (watched + unwatched). resumableSQL only references NOT NULL columns so it is always two-valued.
+const jellyfinNotResumableSQL = "NOT " + resumableSQL
 
 // jellyfinDatePlayedExpr is DatePlayed = max(last_played_at, watch_progress_updated_at) (D-PC42):
 // Jellyfin and in-app progress only move watch_progress_updated_at, desktop launches only

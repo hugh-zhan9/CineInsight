@@ -11,7 +11,8 @@ func TestLibraryCombinedConditionsAndSavedView(t *testing.T) {
 	setupVideoServiceTestDB(t)
 	for i, input := range []models.Video{
 		{Duration: 7200, IsFavorite: true}, {Duration: 7201, IsFavorite: true},
-		{Duration: 0, IsFavorite: true}, {Duration: 3600, IsFavorite: true, IsWatched: true}, {Duration: 3600},
+		{Duration: 0, IsFavorite: true}, {Duration: 3600, IsFavorite: true, IsWatched: true},
+		{Duration: 3600, IsFavorite: true, WatchPositionSeconds: 120}, {Duration: 3600},
 	} {
 		input.Name, input.Path = fmt.Sprint(i), fmt.Sprintf("/combined/%d.mp4", i)
 		if err := database.DB.Create(&input).Error; err != nil {

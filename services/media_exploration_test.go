@@ -446,3 +446,141 @@ func TestMediaExplorationStaleRevisionCannotOverwriteSameScene(t *testing.T) {
 		t.Fatal("stale write changed the current scene")
 	}
 }
+
+func TestMediaExplorationUnwatchedPriorityVersionGroupsAndFallback(t *testing.T) {
+	setupImageServiceTestDB(t)
+	img := models.Image{Name: "photo.jpg", Path: "/explore/photo.jpg", Directory: "/explore"}
+	if err := database.DB.Create(&img).Error; err != nil {
+		t.Fatal(err)
+	}
+	videos := []models.Video{
+		{Name: "u1.mp4", Path: "/explore/u1.mp4", Directory: "/explore", Duration: 100},
+		{Name: "u2.mp4", Path: "/explore/u2.mp4", Directory: "/explore", Duration: 100},
+		{Name: "watched.mp4", Path: "/explore/watched.mp4", Directory: "/explore", Duration: 100, IsWatched: true},
+		{Name: "resumable.mp4", Path: "/explore/resumable.mp4", Directory: "/explore", Duration: 100, WatchPositionSeconds: 30},
+		// 版本组 1：活跃成员之一已看 -> 整组非未看
+		{Name: "gw-a.mp4", Path: "/explore/gw-a.mp4", Directory: "/explore", Duration: 100},
+		{Name: "gw-b.mp4", Path: "/explore/gw-b.mp4", Directory: "/explore", Duration: 100, IsWatched: true},
+		// 版本组 2：活跃成员之一继续观看 -> 整组非未看
+		{Name: "gr-a.mp4", Path: "/explore/gr-a.mp4", Directory: "/explore", Duration: 100},
+		{Name: "gr-b.mp4", Path: "/explore/gr-b.mp4", Directory: "/explore", Duration: 100, WatchPositionSeconds: 12},
+		// 版本组 3：已看成员已失效，唯一活跃成员未看 -> 整组仍算未看
+		{Name: "gs-a.mp4", Path: "/explore/gs-a.mp4", Directory: "/explore", Duration: 100},
+		{Name: "gs-b.mp4", Path: "/explore/gs-b.mp4", Directory: "/explore", Duration: 100, IsWatched: true, IsStale: true},
+	}
+	if err := database.DB.Create(&videos).Error; err != nil {
+		t.Fatal(err)
+	}
+	groups := []models.VideoVersionGroup{
+		{Title: "watched-group", Revision: 1},
+		{Title: "resumable-group", Revision: 1},
+		{Title: "stale-watched-group", Revision: 1},
+	}
+	if err := database.DB.Create(&groups).Error; err != nil {
+		t.Fatal(err)
+	}
+	members := []models.VideoVersionMember{
+		{VideoID: videos[4].ID, GroupID: groups[0].ID, Position: 1},
+		{VideoID: videos[5].ID, GroupID: groups[0].ID, Position: 2},
+		{VideoID: videos[6].ID, GroupID: groups[1].ID, Position: 1},
+		{VideoID: videos[7].ID, GroupID: groups[1].ID, Position: 2},
+		{VideoID: videos[8].ID, GroupID: groups[2].ID, Position: 1},
+		{VideoID: videos[9].ID, GroupID: groups[2].ID, Position: 2},
+	}
+	if err := database.DB.Create(&members).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	s := NewMediaExplorationService()
+	state, err := s.Open(context.Background(), "all")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 1 张图片 + 2 个未看单视频 + 1 个仅失效成员已看的版本组 + 2 个已看/继续观看单视频 + 2 个活跃成员已看/继续观看的版本组 = 8 个单元
+	if len(state.Entries) != 8 {
+		t.Fatalf("expected 8 entries, got %d", len(state.Entries))
+	}
+	isPriority := func(e ExplorationSceneEntry) bool {
+		if e.Kind == "image" {
+			return e.MediaID == img.ID
+		}
+		return e.MediaID == videos[0].ID || e.MediaID == videos[1].ID || e.MediaID == videos[8].ID
+	}
+	for i, e := range state.Entries {
+		if i < 4 && !isPriority(e) {
+			t.Fatalf("slot %d should be unwatched video or image, got %+v", i, e)
+		}
+		if i >= 4 && isPriority(e) {
+			t.Fatalf("slot %d should be watched/resumable fallback, got %+v", i, e)
+		}
+	}
+
+	// 探索中途把 u1 标记为已看、u2 标记为继续观看，不标记展示直接换一墙：
+	// 两者应实时降到剩余未看单元（图片与 gs-a）之后。
+	if err := database.DB.Model(&models.Video{}).Where("id = ?", videos[0].ID).Update("is_watched", true).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := database.DB.Model(&models.Video{}).Where("id = ?", videos[1].ID).Update("watch_position_seconds", 25).Error; err != nil {
+		t.Fatal(err)
+	}
+	state = explorationUpdate(t, s, explorationRequest(state, "next"))
+	if len(state.Entries) != 8 {
+		t.Fatalf("expected 8 entries after next, got %d", len(state.Entries))
+	}
+	for i, e := range state.Entries {
+		stillPriority := (e.Kind == "image" && e.MediaID == img.ID) || (e.Kind == "video" && e.MediaID == videos[8].ID)
+		if i < 2 && !stillPriority {
+			t.Fatalf("after mid-round watch change, slot %d should be remaining unwatched/image, got %+v", i, e)
+		}
+		if i >= 2 && stillPriority {
+			t.Fatalf("after mid-round watch change, slot %d should be non-unwatched fallback, got %+v", i, e)
+		}
+	}
+}
+
+func TestMediaExplorationSceneFullUnwatchedThenFallback(t *testing.T) {
+	setupVideoServiceTestDB(t)
+	rows := make([]models.Video, explorationSceneLimit+2)
+	for i := range rows {
+		rows[i] = models.Video{
+			Name:      fmt.Sprintf("v-%d.mp4", i),
+			Path:      fmt.Sprintf("/explore/v-%d.mp4", i),
+			Directory: "/explore",
+			Duration:  120,
+		}
+	}
+	rows[0].IsWatched = true
+	rows[1].WatchPositionSeconds = 40
+	if err := database.DB.CreateInBatches(&rows, 100).Error; err != nil {
+		t.Fatal(err)
+	}
+	nonUnwatchedIDs := map[uint]bool{rows[0].ID: true, rows[1].ID: true}
+
+	s := NewMediaExplorationService()
+	state, err := s.Open(context.Background(), "video")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(state.Entries) != explorationSceneLimit {
+		t.Fatalf("expected full scene %d, got %d", explorationSceneLimit, len(state.Entries))
+	}
+	ids := make([]uint, 0, len(state.Entries))
+	for _, e := range state.Entries {
+		if nonUnwatchedIDs[e.MediaID] {
+			t.Fatalf("full unwatched scene should not include watched/resumable video %d", e.MediaID)
+		}
+		ids = append(ids, e.EntryID)
+	}
+
+	// 整屏未看展示完后换一墙，由已看与继续观看补齐。
+	state = explorationPresent(t, s, state, ids)
+	state = explorationUpdate(t, s, explorationRequest(state, "next"))
+	if len(state.Entries) != 2 {
+		t.Fatalf("expected 2 fallback entries, got %d", len(state.Entries))
+	}
+	for _, e := range state.Entries {
+		if !nonUnwatchedIDs[e.MediaID] {
+			t.Fatalf("expected watched/resumable fallback, got %d", e.MediaID)
+		}
+	}
+}

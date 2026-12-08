@@ -259,7 +259,7 @@ func explorationSnapshot(db *gorm.DB, state models.MediaExplorationState, epoch 
 
 func explorationAssignScene(db *gorm.DB, state *models.MediaExplorationState) error {
 	var entries []models.MediaExplorationEntry
-	if err := db.Where("state_id = ? AND available = ? AND presented_at IS NULL", state.ID, true).Order("order_position, id").Limit(explorationSceneLimit).Find(&entries).Error; err != nil {
+	if err := db.Where("state_id = ? AND available = ? AND presented_at IS NULL", state.ID, true).Order("CASE WHEN " + explorationNonUnwatchedSQL + " THEN 1 ELSE 0 END, order_position, id").Limit(explorationSceneLimit).Find(&entries).Error; err != nil {
 		return err
 	}
 	if len(entries) == 0 {

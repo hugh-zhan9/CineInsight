@@ -14,6 +14,11 @@ import (
 	"gorm.io/gorm/clause"
 )
 
+const explorationNonUnwatchedSQL = `(media_exploration_entries.media_kind = 'video' AND (
+	EXISTS (SELECT 1 FROM videos v WHERE v.id = media_exploration_entries.media_id AND v.deleted_at IS NULL AND NOT v.is_stale AND (v.is_watched OR v.watch_position_seconds > 0))
+	OR EXISTS (SELECT 1 FROM video_version_members vm1 JOIN video_version_members vm2 ON vm2.group_id = vm1.group_id JOIN videos v ON v.id = vm2.video_id WHERE vm1.video_id = media_exploration_entries.media_id AND v.deleted_at IS NULL AND NOT v.is_stale AND (v.is_watched OR v.watch_position_seconds > 0))
+))`
+
 func explorationVideoQuery(db *gorm.DB) (*gorm.DB, error) {
 	return applyLibraryFilter(db.Model(&models.Video{}).Where("videos.is_stale = ?", false), LibraryFilter{}, time.Now())
 }
@@ -83,6 +88,42 @@ func explorationMembers(row models.MediaExplorationEntry) ([]uint, error) {
 	return ids, err
 }
 
+func explorationNonUnwatchedUnits(db *gorm.DB, scope string, candidates []models.MediaExplorationEntry) (map[string]bool, error) {
+	nonUnwatched := map[string]bool{}
+	if scope == "image" || len(candidates) == 0 {
+		return nonUnwatched, nil
+	}
+	var ids []uint
+	if err := db.Model(&models.Video{}).
+		Where("videos.is_stale = ? AND (videos.is_watched OR videos.watch_position_seconds > 0)", false).
+		Pluck("videos.id", &ids).Error; err != nil {
+		return nil, err
+	}
+	if len(ids) == 0 {
+		return nonUnwatched, nil
+	}
+	watched := make(map[uint]bool, len(ids))
+	for _, id := range ids {
+		watched[id] = true
+	}
+	for _, candidate := range candidates {
+		if candidate.MediaKind != "video" {
+			continue
+		}
+		members, err := explorationMembers(candidate)
+		if err != nil {
+			return nil, err
+		}
+		for _, id := range members {
+			if watched[id] {
+				nonUnwatched[candidate.UnitKey] = true
+				break
+			}
+		}
+	}
+	return nonUnwatched, nil
+}
+
 func explorationSyncCandidates(db *gorm.DB, state *models.MediaExplorationState, fresh bool, avoid map[string]bool) error {
 	candidates, err := explorationCandidates(db, state.Scope)
 	if err != nil {
@@ -90,8 +131,18 @@ func explorationSyncCandidates(db *gorm.DB, state *models.MediaExplorationState,
 	}
 	if fresh {
 		shuffleExploration(candidates)
-		if len(avoid) > 0 {
-			sort.SliceStable(candidates, func(i, j int) bool { return !avoid[candidates[i].UnitKey] && avoid[candidates[j].UnitKey] })
+		nonUnwatched, err := explorationNonUnwatchedUnits(db, state.Scope, candidates)
+		if err != nil {
+			return err
+		}
+		if len(nonUnwatched) > 0 || len(avoid) > 0 {
+			sort.SliceStable(candidates, func(i, j int) bool {
+				ni, nj := nonUnwatched[candidates[i].UnitKey], nonUnwatched[candidates[j].UnitKey]
+				if ni != nj {
+					return !ni
+				}
+				return !avoid[candidates[i].UnitKey] && avoid[candidates[j].UnitKey]
+			})
 		}
 		for i := range candidates {
 			candidates[i].StateID, candidates[i].OrderPosition = state.ID, int64(i+1)

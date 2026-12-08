@@ -2,6 +2,7 @@ package services
 
 import (
 	"context"
+	"fmt"
 	"reflect"
 	"testing"
 	"video-master/database"
@@ -67,5 +68,54 @@ func TestMediaExplorationReplenishDeletedAndSmallPool(t *testing.T) {
 	unchanged := explorationUpdate(t, s, req)
 	if !reflect.DeepEqual(next.Entries, unchanged.Entries) || next.RoundID != unchanged.RoundID {
 		t.Fatal("no alternative must keep existing wall without cycling")
+	}
+}
+
+func TestMediaExplorationReplacePrioritizesUnwatchedDynamically(t *testing.T) {
+	setupVideoServiceTestDB(t)
+	rows := make([]models.Video, explorationSceneLimit+3)
+	for i := range rows {
+		rows[i] = models.Video{
+			Name:      fmt.Sprintf("r-%d.mp4", i),
+			Path:      fmt.Sprintf("/replace/r-%d.mp4", i),
+			Directory: "/replace",
+			Duration:  120,
+		}
+	}
+	if err := database.DB.CreateInBatches(&rows, 100).Error; err != nil {
+		t.Fatal(err)
+	}
+	s := NewMediaExplorationService()
+	state, err := s.Open(context.Background(), "video")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var waiting []models.MediaExplorationEntry
+	if err := database.DB.Where("scene_id = ?", "").Order("order_position, id").Find(&waiting).Error; err != nil {
+		t.Fatal(err)
+	}
+	if len(waiting) != 3 {
+		t.Fatalf("expected 3 waiting entries, got %d", len(waiting))
+	}
+	// 队首两条中途分别变为已看和继续观看，仅第 3 条保持未看。
+	if err := database.DB.Model(&models.Video{}).Where("id = ?", waiting[0].MediaID).Update("is_watched", true).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := database.DB.Model(&models.Video{}).Where("id = ?", waiting[1].MediaID).Update("watch_position_seconds", 18).Error; err != nil {
+		t.Fatal(err)
+	}
+	req := explorationRequest(state, "replace")
+	req.EntryIDs = []uint{state.Entries[0].EntryID}
+	next := explorationUpdate(t, s, req)
+	if next.Entries[0].MediaID != waiting[2].MediaID {
+		t.Fatalf("replace should pick remaining unwatched video %d ahead of watched/resumable, got %d", waiting[2].MediaID, next.Entries[0].MediaID)
+	}
+
+	// 再补位时已无未看候补，应回退到已看/继续观看。
+	req2 := explorationRequest(next, "replace")
+	req2.EntryIDs = []uint{next.Entries[1].EntryID}
+	fallback := explorationUpdate(t, s, req2)
+	if fallback.Entries[1].MediaID != waiting[0].MediaID && fallback.Entries[1].MediaID != waiting[1].MediaID {
+		t.Fatalf("replace should fall back to watched/resumable when unwatched exhausted, got %d", fallback.Entries[1].MediaID)
 	}
 }

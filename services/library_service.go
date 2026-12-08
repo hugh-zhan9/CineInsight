@@ -418,8 +418,11 @@ func applyLibraryFilterWithRootPolicy(query *gorm.DB, filter LibraryFilter, now 
 		return nil, err
 	}
 	filter = normalized
-	if filter.WatchState != RandomWatchAny {
-		query = query.Where("videos.is_watched = ?", filter.WatchState == RandomWatchWatched)
+	switch filter.WatchState {
+	case RandomWatchWatched:
+		query = query.Where("videos.is_watched = ?", true)
+	case RandomWatchUnwatched:
+		query = query.Where(unwatchedSQL)
 	}
 	if filter.FavoritesOnly {
 		query = query.Where("videos.is_favorite = ?", true)
@@ -502,10 +505,10 @@ func applyLibraryFilterWithRootPolicy(query *gorm.DB, filter LibraryFilter, now 
 	case LibraryViewLiked:
 		query = query.Where("videos.is_liked = ?", true)
 	case LibraryViewContinueWatching:
-		// 「继续观看」= 断点可续（D-PC42）：包括重看中的已看片；已看后留下的旧断点不算。
+		// 「继续观看」= 未看且有断点（三态严格互斥，已看优先）。
 		query = query.Where(resumableSQL)
 	case LibraryViewUnwatched:
-		query = query.Where("videos.is_watched = ?", false)
+		query = query.Where(unwatchedSQL)
 	case LibraryViewWatched:
 		query = query.Where("videos.is_watched = ?", true)
 	case LibraryViewRecentlyAdded:
@@ -717,24 +720,25 @@ func isWatchCompleted(position, duration float64) bool {
 	return duration > 0 && position > 0 && position >= duration-watchCompletionTail(duration)
 }
 
-// resumable 是「断点有效、可以续播」的唯一判定（D-PC42）：有断点，且没看完，或者这次断点是
-// 在最近一次标已看之后写的（重看）。resumableSQL 是它的 SQL 版本，两者必须同步修改。
+// resumable 是「继续观看（可续播）」的唯一判定：未标已看且有正断点。
+// 三态严格互斥且覆盖全集（已看优先）：已看（is_watched）、继续观看（resumable）、未看（unwatched）。
+// resumableSQL 是它的 SQL 版本，两者必须同步修改。
 func resumable(v *models.Video) bool {
-	if v == nil || v.WatchPositionSeconds <= 0 {
-		return false
-	}
-	if !v.IsWatched || v.WatchedAt == nil {
-		return true
-	}
-	return v.WatchProgressUpdatedAt != nil && v.WatchProgressUpdatedAt.After(*v.WatchedAt)
+	return v != nil && !v.IsWatched && v.WatchPositionSeconds > 0
 }
 
 // resumableSQL 是 resumable 的 SQL 版本，列名全部限定（PG 的 42702），可以嵌进任何以 videos
-// 为外层的查询。它在任何上下文里都是二值结果（含 NOT (…)）：watch_position_seconds 与 is_watched
-// 都是 NOT NULL 列，最后一项先判 watch_progress_updated_at IS NOT NULL 再比较——否则那一项在
-// 「已看、watched_at 非空、进度时间为空」的行上是 NULL，整个式子跟着变成 NULL，
-// NOT resumableSQL 也是 NULL，被当成 false 的一方就会漏掉这类行（PLAY-10）。
-const resumableSQL = `(videos.watch_position_seconds > 0 AND (NOT videos.is_watched OR videos.watched_at IS NULL OR (videos.watch_progress_updated_at IS NOT NULL AND videos.watch_progress_updated_at > videos.watched_at)))`
+// 为外层的查询。watch_position_seconds 与 is_watched 都是 NOT NULL 列，在任何上下文里都是二值结果。
+const resumableSQL = `(NOT videos.is_watched AND videos.watch_position_seconds > 0)`
+
+// unwatched 是「未看」的唯一判定：未标已看且无正断点（与已看、继续观看严格互斥）。
+// unwatchedSQL 是它的 SQL 版本，两者必须同步修改。
+func unwatched(v *models.Video) bool {
+	return v != nil && !v.IsWatched && v.WatchPositionSeconds <= 0
+}
+
+// unwatchedSQL 是 unwatched 的 SQL 版本，列名全部限定，与 resumableSQL、is_watched 两两互斥。
+const unwatchedSQL = `(NOT videos.is_watched AND videos.watch_position_seconds <= 0)`
 
 // 内嵌播放器上报进度时的起播来源（D-PC42）。
 const (

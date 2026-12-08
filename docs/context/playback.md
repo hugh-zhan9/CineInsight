@@ -24,7 +24,12 @@
 - **抽屉预览:** 视频列表项支持通过右侧抽屉进行内嵌预览。
 - **抽屉动作条（2026-09-30，D-PC47，PLAY-14）:** 抽屉顶部常驻「播放 / 收藏 / 点赞 / 已看」与 0.5 步进的星级评分；评分点一下即保存（`UpdateVideoRating(id, rating|null)`），不经「保存作品信息」。窄行变体（抽屉打开时的列表行）也提供「已看」切换。
 - **观看闭环:** 主片库视频记录收藏、已看、观看位置和更新时间；内嵌预览每 10 秒及暂停/关闭时保存进度，播放结束标记已看。字幕命中跳转优先于断点续播位置。进度上报为 `UpdateVideoWatchProgress(id, position, duration, completed, origin)`（2026-09-29/30，D-PC42）：`origin ∈ {resume, start, jump}` 表示本次起播来源（从断点、从片头、从字幕命中或手动指定时间）；`jump` 会话只允许把断点往前推（`NOT resumable OR 位置 <= 新位置` 时才写），看完后留下的旧断点不挡重看；`duration` 只在库内时长未知时采用。
-- **断点有效（D-PC42，PLAY-06 / PLAY-10）:** `resumable(v) = 位置 > 0 且（未看完，或 watched_at 为空，或这次断点写于最近一次标已看之后）`，Go 的 `resumable` / `resumableSQL` 与前端 `utils/watchState.js` 各一份、共用样例。「继续观看」、抽屉续播、IINA 起播与 Jellyfin 的 `PlaybackPositionTicks` / `IsResumable` 都按它判定，三端断点因此互通。
+- **观看三态严格互斥（2026-12-07 用户重定义，取代 D-PC42「重看已看片可续播」与「未看含继续观看」的旧口径）:**
+  - **已看：** `is_watched = true`（重看到一半仍归已看，不再进入「继续观看」，`resumable` 恒为 `false`）；
+  - **继续观看（断点可续）：** `resumable(v) = !is_watched 且 watch_position_seconds > 0`（SQL `resumableSQL = (NOT videos.is_watched AND videos.watch_position_seconds > 0)`）；
+  - **未看：** `unwatched(v) = !is_watched 且 watch_position_seconds <= 0`（SQL `unwatchedSQL = (NOT videos.is_watched AND videos.watch_position_seconds <= 0)`）。
+  - Go `services/library_service.go` 与前端 `utils/watchState.js` 逐字对齐，三态覆盖全集且两两互斥。
+- **随机与主动发现未看优先（2026-12-07）：** 桌面随机播放（`PlayRandomVideo` / `PlayRandomVideoWithFilter` / `PickRandomVideos`）、今晚看什么 / 首页 / 发现页 / 片尾结束推荐（`SuggestTonight`）、视觉探索画廊与媒体墙（`MediaExplorationService` 及 Android 探索）、手机短视频流（`ShortFeedService`）和 Jellyfin 随机推荐均优先从未看中抽取（桌面随机/发现按「未看且未播放 → 未看但有外部播放记录无断点 → 已看与继续观看」分层）；单条抽取时仅在当前范围全是已看和继续观看时回退，批量抽取时未看不足数量先放全部未看再由已看与继续观看补满；显式选择「重温（已看）」时照常只抽已看。详情页同目录/同标签/同人物、Jellyfin Similar 与回顾相关推荐保持原样。
 - **有效观看事件（2026-09-29/30，D-PC43，PLAY-07）:** 内嵌播放器在同一次播放累计播放时长首次越过 `viewThreshold(duration) = min(60 秒, 时长 × 0.5)`（时长未知取 60 秒），或判定看完时，调 `RecordViewEvent(videoID, "inline_view", sessionID)` 记一条 `inline_view` 事件（按会话在内存 LRU 去重，只追加 `play_events`）；拖动、循环回片头不算播放。它不改播放计数，也不参与随机算法。
 - **「算看完」的现行口径（2026-09-29/30，R6 / D-PC41 / D-PC42；推翻上一条的 1 秒容差、「断点文件消失不判已看」、「已看直接跳过」与「只前进不后退」守卫）:**
   - **判定式:** 片尾区间 `watchCompletionTail(d) = min(d × 5%, 180 秒)`，`isWatchCompleted(position, d) = d > 0 且 position > 0 且 position ≥ d − tail`。Go 端唯一定义在 `services/library_service.go`，前端在 `utils/watchState.js`（`VideoListPage` 与 `PreviewDrawer` 共用，含 `resumePosition`），两边用同一组样例对齐。内嵌播放器、Jellyfin、IINA 三条上报路径都只调它。判定成立时照旧标已看并把断点清零，`watched_at` 只记第一次看完；手动 `SetVideoWatched(true)` 仍不动断点；历史遗留行仍不回填（下一条）。

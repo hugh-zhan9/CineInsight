@@ -60,7 +60,7 @@ func explorationRefill(db *gorm.DB, state *models.MediaExplorationState, request
 			}
 			q = q.Where("id NOT IN ?", ids)
 		}
-		if err := q.Order("CASE WHEN presented_at IS NULL THEN 0 ELSE 1 END, order_position, id").Limit(len(targets) - len(candidates)).Find(&batch).Error; err != nil {
+		if err := q.Order("CASE WHEN presented_at IS NULL THEN 0 ELSE 1 END, CASE WHEN " + explorationNonUnwatchedSQL + " THEN 1 ELSE 0 END, order_position, id").Limit(len(targets) - len(candidates)).Find(&batch).Error; err != nil {
 			return err
 		}
 		if len(batch) == 0 {

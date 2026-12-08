@@ -242,8 +242,8 @@ export default {
       if (rating === null || rating === undefined) return '未评分';
       return `评分 ${rating}/10`;
     },
-    // 进度条与抽屉起播共用 watchState.js 的 resumePosition（D-PC41/42）：标已看之前留下的旧断点
-    // 不显示；标已看之后又在看的（重看）照常显示进度（PLAY-10）；落进片尾区间的按看完处理。
+    // 进度条与抽屉起播共用 watchState.js 的 resumePosition（D-PC41/42）：已看片不再续播、
+    // 不显示进度条；未看片有断点且未落进片尾区间时照常显示进度。
     watchProgressPercent() {
       const duration = Number(this.video.duration || 0);
       const position = resumePosition(this.video);
@@ -251,8 +251,7 @@ export default {
       return Math.min(100, Math.max(0, (position / duration) * 100));
     },
     watchProgressLabel() {
-      const verb = this.video.is_watched ? '重看到' : '看到';
-      return `${verb} ${this.formatDuration(this.video.watch_position_seconds)} / ${this.formatDuration(this.video.duration)}`;
+      return `看到 ${this.formatDuration(this.video.watch_position_seconds)} / ${this.formatDuration(this.video.duration)}`;
     },
     staleReasonText() {
       return staleReasonLabel(this.video.stale_reason);

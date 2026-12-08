@@ -96,6 +96,14 @@ func TestLibraryFiltersCoverBuiltInViewsAndSubtitleKeyword(t *testing.T) {
 	if err != nil || len(continuing) != 1 || continuing[0].ID != videos[1].ID {
 		t.Fatalf("继续观看视图错误 videos=%+v err=%v", continuing, err)
 	}
+	unwatchedVideos, err := svc.SearchLibraryVideos(LibraryFilter{SmartView: LibraryViewUnwatched}, 0, 0, 0, 20)
+	if err != nil || len(unwatchedVideos) != 1 || unwatchedVideos[0].ID != videos[0].ID {
+		t.Fatalf("未看视图应排除继续观看与已看 videos=%+v err=%v", unwatchedVideos, err)
+	}
+	watchedVideos, err := svc.SearchLibraryVideos(LibraryFilter{SmartView: LibraryViewWatched}, 0, 0, 0, 20)
+	if err != nil || len(watchedVideos) != 1 || watchedVideos[0].ID != videos[2].ID {
+		t.Fatalf("已看视图错误 videos=%+v err=%v", watchedVideos, err)
+	}
 	subtitles, err := svc.SearchLibraryVideos(LibraryFilter{SearchMode: LibrarySearchModeSubtitle, Keyword: "unique subtitle"}, 0, 0, 0, 20)
 	if err != nil || len(subtitles) != 1 || subtitles[0].ID != videos[1].ID {
 		t.Fatalf("字幕过滤错误 videos=%+v err=%v", subtitles, err)
@@ -972,8 +980,8 @@ func TestSetVideoWatchedKeepsResumePoint(t *testing.T) {
 	}
 }
 
-// 已看的视频上报中途位置：位置照记（重看），Jellyfin 与片库同一口径（resumable，D-PC42 / P-022）
-// 如实报告这个续播位置；标已看之前留下的旧断点仍报 0（该断言见 TestJellyfinPLAY09UserDataFollowsResumable）。
+// 已看的视频上报中途位置：位置照记，但三态严格互斥（已看优先），不再视为可续播，
+// Jellyfin 与片库同一口径（resumable）报告 PlaybackPositionTicks=0。
 func TestJellyfinUserDataReportsRewatchResumePoint(t *testing.T) {
 	setupVideoServiceTestDB(t)
 	svc := &VideoService{}
@@ -988,15 +996,15 @@ func TestJellyfinUserDataReportsRewatchResumePoint(t *testing.T) {
 	if err != nil {
 		t.Fatalf("更新观看进度失败: %v", err)
 	}
-	if !updated.IsWatched || updated.WatchPositionSeconds != 1800 {
-		t.Fatalf("重看已看的片子应当照常记断点: %+v", updated)
+	if !updated.IsWatched || updated.WatchPositionSeconds != 1800 || resumable(updated) {
+		t.Fatalf("重看已看的片子应当照常记断点但保持已看不可续播: %+v", updated)
 	}
 	data := jellyfinUserData(*updated)
 	if data["Played"] != true {
 		t.Fatalf("已看应当报 Played=true: %+v", data)
 	}
-	if ticks, _ := data["PlaybackPositionTicks"].(int64); ticks != int64(1800*1e7) {
-		t.Fatalf("重看写下的断点可续播，应当如实报告: %v", ticks)
+	if ticks, _ := data["PlaybackPositionTicks"].(int64); ticks != 0 {
+		t.Fatalf("已看优先下重看断点不视作可续播，应报 0: %v", ticks)
 	}
 }
 

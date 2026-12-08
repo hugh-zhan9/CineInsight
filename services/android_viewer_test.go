@@ -421,3 +421,114 @@ func TestAndroidLibraryPagesDetailsAndTrash(t *testing.T) {
 		t.Fatal("restored fixture not available")
 	}
 }
+
+func TestAndroidExploreUnwatchedPriorityAndDetailsPosition(t *testing.T) {
+	server, key, base := androidFixture(t)
+	unwatchedIDs := map[uint]bool{base.ID: true}
+	var extraUnwatched []uint
+	for i := 0; i < 12; i++ {
+		name := fmt.Sprintf("Unwatched-%d.mp4", i)
+		row := models.Video{Name: name, Directory: base.Directory, Path: filepath.Join(base.Directory, name), Duration: 120}
+		if err := database.DB.Create(&row).Error; err != nil {
+			t.Fatal(err)
+		}
+		unwatchedIDs[row.ID] = true
+		extraUnwatched = append(extraUnwatched, row.ID)
+	}
+	nonUnwatchedIDs := map[uint]bool{}
+	var watchedWithPos, resumableVideo models.Video
+	for i := 0; i < 4; i++ {
+		name := fmt.Sprintf("Watched-%d.mp4", i)
+		row := models.Video{Name: name, Directory: base.Directory, Path: filepath.Join(base.Directory, name), Duration: 120, IsWatched: true, WatchPositionSeconds: 18}
+		if err := database.DB.Create(&row).Error; err != nil {
+			t.Fatal(err)
+		}
+		nonUnwatchedIDs[row.ID] = true
+		if i == 0 {
+			watchedWithPos = row
+		}
+	}
+	for i := 0; i < 4; i++ {
+		name := fmt.Sprintf("Resumable-%d.mp4", i)
+		row := models.Video{Name: name, Directory: base.Directory, Path: filepath.Join(base.Directory, name), Duration: 120, WatchPositionSeconds: 32}
+		if err := database.DB.Create(&row).Error; err != nil {
+			t.Fatal(err)
+		}
+		nonUnwatchedIDs[row.ID] = true
+		if i == 0 {
+			resumableVideo = row
+		}
+	}
+
+	// 未看 >= 12：explore 视频应全部从未看中出。
+	page, err := server.androidBrowse(context.Background(), "explore", "video", "", 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(page.Items) != 12 {
+		t.Fatalf("expected 12 explore videos, got %d", len(page.Items))
+	}
+	for _, item := range page.Items {
+		if !unwatchedIDs[item.ID] {
+			t.Fatalf("explore returned non-unwatched video %d when 13 unwatched exist", item.ID)
+		}
+	}
+
+	// 将 8 条未看改为已看（剩余 5 条未看）：应先出全部 5 条未看，再用 7 条已看/继续观看补满 12 条。
+	for _, id := range extraUnwatched[:8] {
+		if err := database.DB.Model(&models.Video{}).Where("id = ?", id).Update("is_watched", true).Error; err != nil {
+			t.Fatal(err)
+		}
+		delete(unwatchedIDs, id)
+		nonUnwatchedIDs[id] = true
+	}
+	page, err = server.androidBrowse(context.Background(), "explore", "video", "", 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(page.Items) != 12 {
+		t.Fatalf("expected 12 explore videos with fallback, got %d", len(page.Items))
+	}
+	seen := map[uint]bool{}
+	for i, item := range page.Items {
+		if seen[item.ID] {
+			t.Fatalf("duplicate video %d in explore", item.ID)
+		}
+		seen[item.ID] = true
+		if i < 5 && !unwatchedIDs[item.ID] {
+			t.Fatalf("slot %d should be unwatched video, got %d", i, item.ID)
+		}
+		if i >= 5 && !nonUnwatchedIDs[item.ID] {
+			t.Fatalf("slot %d should be watched/resumable fallback, got %d", i, item.ID)
+		}
+	}
+
+	// details 对已看片不返回残留旧断点，仅对继续观看返回 position。
+	getDetail := func(videoID uint) (bool, float64) {
+		req := shortFeedRequest(http.MethodGet, fmt.Sprintf("/short-api/android/v1/details/video/%d", videoID), "", "127.0.0.1:5000")
+		req.TLS = &tls.ConnectionState{}
+		req.Header.Set("X-CineInsight-Viewer", key)
+		rec := httptest.NewRecorder()
+		server.Handler().ServeHTTP(rec, req)
+		if rec.Code != 200 {
+			t.Fatalf("details(%d) status=%d body=%s", videoID, rec.Code, rec.Body.String())
+		}
+		var payload struct {
+			Watched  bool    `json:"watched"`
+			Position float64 `json:"position"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
+			t.Fatal(err)
+		}
+		return payload.Watched, payload.Position
+	}
+	if watched, pos := getDetail(watchedWithPos.ID); !watched || pos != 0 {
+		t.Fatalf("watched video details should hide stale position: watched=%v pos=%v", watched, pos)
+	}
+	if watched, pos := getDetail(resumableVideo.ID); watched || pos != 32 {
+		t.Fatalf("resumable video details should return position=32: watched=%v pos=%v", watched, pos)
+	}
+	if watched, pos := getDetail(base.ID); watched || pos != 0 {
+		t.Fatalf("unwatched video details should return position=0: watched=%v pos=%v", watched, pos)
+	}
+}

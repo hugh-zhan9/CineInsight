@@ -571,7 +571,7 @@ import { isTextEntryTarget, shortcutActionForEvent } from '../utils/keyboardShor
 import { findCommand, registerCommands, unregisterCommands } from '../utils/commandRegistry.js';
 import { confirmAction, notify, notifyError } from '../utils/feedback.js';
 import { PLAYBACK_PROXY_CODE_LABELS, playbackProxyBatchSummary } from '../utils/playbackProxy.js';
-import { resumePosition } from '../utils/watchState.js';
+import { resumePosition, unwatched } from '../utils/watchState.js';
 import { scrubAbsolutePaths } from '../utils/pathText.js';
 import { formatLocalTime, subtitleExceptionText } from '../utils/subtitleTools.js';
 import { LIBRARY_MANAGE_SMART_VIEWS } from '../utils/appCommands.js';
@@ -1830,7 +1830,8 @@ export default {
       if (!String(video.directory || '').toLowerCase().includes(this.directoryKeyword.trim().toLowerCase())) return false;
       if (!String(video.name || '').toLowerCase().includes(this.filenameKeyword.trim().toLowerCase())) return false;
       if (this.extraConditions.favorites_only && !video.is_favorite) return false;
-      if (this.extraConditions.watch_state !== 'any' && Boolean(video.is_watched) !== (this.extraConditions.watch_state === 'watched')) return false;
+      if (this.extraConditions.watch_state === 'watched' && !Boolean(video.is_watched)) return false;
+      if (this.extraConditions.watch_state === 'unwatched' && !unwatched(video)) return false;
       if (this.extraConditions.min_duration_seconds > 0 && !(video.duration >= this.extraConditions.min_duration_seconds)) return false;
       if (this.extraConditions.max_duration_seconds > 0 && !(video.duration > 0 && video.duration <= this.extraConditions.max_duration_seconds)) return false;
       // 失效记录只属于「路径失效」视图（D-S02），其余视图一律不含。
@@ -2196,8 +2197,8 @@ export default {
       }
       this.videos.splice(index, 1, patched);
     },
-    // 起播位置与后端同一套判定（utils/watchState.js，D-PC41/42）：断点可续且没落进片尾区间才续播；
-    // 重看中的已看片也续播（PLAY-10）。
+    // 起播位置与后端同一套判定（utils/watchState.js，D-PC41/42）：未看且断点可续、没落进片尾区间才续播；
+    // 已看片一律从头播。
     resumePositionFor(video) {
       return resumePosition(video);
     },

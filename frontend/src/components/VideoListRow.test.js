@@ -27,7 +27,7 @@ describe('行内观看进度', () => {
   it('看到一半时显示进度', () => {
     const wrapper = row({ watch_position_seconds: 14 });
     expect(wrapper.vm.watchProgressPercent).toBe(50);
-    expect(wrapper.text()).toContain('看到');
+    expect(wrapper.text()).toContain('看到 00:14 / 00:28');
     wrapper.unmount();
   });
 
@@ -41,17 +41,17 @@ describe('行内观看进度', () => {
   });
 
   it('已看但断点还在的（手动标记）同样不显示', () => {
-    // 手动标已看会写 watched_at，断点是在那之前留下的：不是有效断点（D-PC42）。
     const wrapper = row({ watch_position_seconds: 14, is_watched: true, watched_at: '2026-09-30T12:00:00+08:00', watch_progress_updated_at: '2026-09-30T11:00:00+08:00' });
     expect(wrapper.vm.watchProgressPercent).toBe(0);
     wrapper.unmount();
   });
 
-  it('PLAY-10 标已看之后又在看（重看）时照常显示进度，文案写「重看到」', () => {
+  it('已看片即使在标已看之后有新断点也不再显示进度条与「重看到」', () => {
     const wrapper = row({ watch_position_seconds: 7, is_watched: true, watched_at: '2026-09-30T12:00:00+08:00', watch_progress_updated_at: '2026-09-30T13:00:00+08:00' });
-    expect(wrapper.vm.watchProgressPercent).toBe(25);
-    expect(wrapper.text()).toContain('重看到 00:07 / 00:28');
-    expect(wrapper.find('.video-thumbnail__progress').exists()).toBe(true);
+    expect(wrapper.vm.watchProgressPercent).toBe(0);
+    expect(wrapper.text()).not.toContain('重看到');
+    expect(wrapper.text()).not.toContain('看到');
+    expect(wrapper.find('.video-thumbnail__progress').exists()).toBe(false);
     wrapper.unmount();
   });
 

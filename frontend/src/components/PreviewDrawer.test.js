@@ -1355,7 +1355,7 @@ describe('P-037 内嵌观看会话与 watch-progress 载荷（D-PC42、D-PC43）
     expect(wrapper.emitted('watch-progress').at(-1)[0].origin).toBe('jump');
   });
 
-  it('PLAY-10 嵌套条目的续播用 watchState：标已看之前的旧断点从头播，重看中的断点续播', async () => {
+  it('PLAY-10 嵌套条目的续播用 watchState：已看片一律从头播，未看有断点时续播', async () => {
     const base = '2026-09-30T12:00:00+08:00';
     const watchedBefore = videoDetails(2, { video: { id: 2, duration: 7200, watch_position_seconds: 600, is_watched: true, watched_at: base, watch_progress_updated_at: '2026-09-30T11:00:00+08:00' } });
     api.GetVideoDetails.mockResolvedValue(watchedBefore);
@@ -1366,6 +1366,9 @@ describe('P-037 内嵌观看会话与 watch-progress 载荷（D-PC42、D-PC43）
     expect(wrapper.vm.playbackStartOptions().nestedResumePositionSeconds).toBe(0);
 
     wrapper.vm.details = videoDetails(2, { video: { id: 2, duration: 7200, watch_position_seconds: 600, is_watched: true, watched_at: base, watch_progress_updated_at: '2026-09-30T13:00:00+08:00' } });
+    expect(wrapper.vm.playbackStartOptions().nestedResumePositionSeconds).toBe(0);
+
+    wrapper.vm.details = videoDetails(2, { video: { id: 2, duration: 7200, watch_position_seconds: 600, is_watched: false } });
     expect(wrapper.vm.playbackStartOptions().nestedResumePositionSeconds).toBe(600);
   });
 });

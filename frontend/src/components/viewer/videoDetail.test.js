@@ -85,14 +85,28 @@ describe('viewingRecord', () => {
     expect(viewingRecord(null)).toEqual([]);
   });
 
-  it('shows plays, last played, watched date and inline progress', () => {
+  it('shows plays, last played and watched date without exposing residual progress on watched videos', () => {
     const tiles = viewingRecord(video(1, {
       play_count: 4, last_played_at: '2026-10-01T20:00:00+08:00', is_watched: true, watched_at: '2026-10-02T21:00:00+08:00',
-      watch_position_seconds: 75, duration: 600
+      watch_progress_updated_at: '2026-10-03T21:00:00+08:00', watch_position_seconds: 75, duration: 600
     }));
     expect(tiles.map(tile => [tile.key, tile.value])).toEqual([
-      ['plays', 4], ['last-played', '2026年10月1日'], ['watched', '2026年10月2日'], ['progress', '01:15 / 10:00']
+      ['plays', 4], ['last-played', '2026年10月1日'], ['watched', '2026年10月2日']
     ]);
+  });
+
+  it('shows inline progress only for unwatched videos with a valid resumable position', () => {
+    const resumableTiles = viewingRecord(video(1, {
+      is_watched: false, watch_position_seconds: 75, duration: 600
+    }));
+    expect(resumableTiles.map(tile => [tile.key, tile.value])).toEqual([
+      ['progress', '01:15 / 10:00']
+    ]);
+
+    const completedTailTiles = viewingRecord(video(1, {
+      is_watched: false, watch_position_seconds: 590, duration: 600
+    }));
+    expect(completedTailTiles).toEqual([]);
   });
 });
 

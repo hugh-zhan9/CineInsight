@@ -49,16 +49,6 @@ func (s *VideoService) SuggestTonight(ctx context.Context, request RandomPlayReq
 	return result, err
 }
 
-func sampleWeightedIDs(rows []videoScoreRow, playWeight float64, halfLifeDays int, now time.Time, count int) []uint {
-	weights, totalWeight := randomSelectionWeights(rows, playWeight, halfLifeDays, now)
-	indexes := weightedSampleWithoutReplacement(weights, totalWeight, count)
-	ids := make([]uint, 0, len(indexes))
-	for _, index := range indexes {
-		ids = append(ids, rows[index].ID)
-	}
-	return ids
-}
-
 func (s *VideoService) sampleTonightVideosFrom(db *gorm.DB, request RandomPlayRequest, count int) (*randomCandidatePool, []models.Video, error) {
 	pool, err := s.collectRandomCandidatesFrom(db, request)
 	if err != nil {
@@ -67,24 +57,7 @@ func (s *VideoService) sampleTonightVideosFrom(db *gorm.DB, request RandomPlayRe
 	if len(pool.rows) == 0 {
 		return pool, []models.Video{}, nil
 	}
-	now := time.Now()
-	var ids []uint
-	if pool.request.WatchState == RandomWatchWatched {
-		ids = sampleWeightedIDs(pool.rows, pool.playWeight, pool.halfLifeDays, now, count)
-	} else {
-		var fresh, fallback []videoScoreRow
-		for _, row := range pool.rows {
-			if !row.workWatched && !row.workPlayed {
-				fresh = append(fresh, row)
-			} else {
-				fallback = append(fallback, row)
-			}
-		}
-		ids = sampleWeightedIDs(fresh, pool.playWeight, pool.halfLifeDays, now, count)
-		if len(ids) < count && len(fallback) > 0 {
-			ids = append(ids, sampleWeightedIDs(fallback, pool.playWeight, pool.halfLifeDays, now, count-len(ids))...)
-		}
-	}
+	ids := samplePrioritizedRandomIDs(pool.rows, pool.request.WatchState, pool.playWeight, pool.halfLifeDays, time.Now(), count)
 	videos, err := getVideosByIDsFrom(db, ids)
 	if err != nil {
 		return nil, nil, fmt.Errorf("查询随机取样结果失败: %w", err)
@@ -93,7 +66,7 @@ func (s *VideoService) sampleTonightVideosFrom(db *gorm.DB, request RandomPlayRe
 }
 
 // tonightReasons 只引用真实字段：满足的条件、收藏、观看状态、已有的个人评分与播放次数。
-func tonightReasons(video models.Video, request RandomPlayRequest) []string {
+func tonightReasons(video models.Video, request RandomPlayRequest, inProgress bool) []string {
 	reasons := []string{"符合当前片库筛选"}
 	if request.MaxDurationSeconds > 0 {
 		reasons = append(reasons, "整片时长符合本次时间预算")
@@ -104,7 +77,11 @@ func tonightReasons(video models.Video, request RandomPlayRequest) []string {
 		reasons = append(reasons, "已收藏")
 	}
 	if !video.IsWatched {
-		reasons = append(reasons, "尚未标记已看")
+		if inProgress {
+			reasons = append(reasons, "正在继续观看")
+		} else {
+			reasons = append(reasons, "尚未标记已看")
+		}
 	} else if request.WatchState == RandomWatchWatched {
 		reasons = append(reasons, "看过，适合重温")
 	}
@@ -124,12 +101,12 @@ func tonightWorkReasons(video models.Video, pool *randomCandidatePool) []string 
 	for _, row := range pool.rows {
 		if row.ID == video.ID {
 			video.IsWatched = row.workWatched
-			reasons := tonightReasons(video, pool.request)
+			reasons := tonightReasons(video, pool.request, row.workInProgress)
 			if row.feedbackFactor == 0.5 {
 				reasons = append(reasons, "命中已选择的减少推荐标签，权重减半")
 			}
 			return reasons
 		}
 	}
-	return tonightReasons(video, pool.request)
+	return tonightReasons(video, pool.request, resumable(&video))
 }

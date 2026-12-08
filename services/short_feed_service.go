@@ -269,6 +269,8 @@ func (s *ShortFeedService) NextItemFiltered(exclude []ShortFeedMediaRef, scope s
 		return nil, ErrShortFeedNoEligibleVideos
 	}
 
+	all = preferUnwatchedVideoCandidates(all)
+
 	pool := shortFeedExcludeCandidates(all, exclude)
 	if len(pool) == 0 {
 		// 排除集把所有候选都盖住了。小库上这很常见（客户端固定发最近 12 条），
@@ -548,6 +550,26 @@ func (s *ShortFeedService) imageFileExists(img models.Image) bool {
 		return false
 	}
 	return true
+}
+
+func preferUnwatchedVideoCandidates(candidates []shortFeedCandidate) []shortFeedCandidate {
+	hasUnwatchedVideo := false
+	for _, candidate := range candidates {
+		if candidate.video != nil && unwatched(candidate.video) {
+			hasUnwatchedVideo = true
+			break
+		}
+	}
+	if !hasUnwatchedVideo {
+		return candidates
+	}
+	kept := make([]shortFeedCandidate, 0, len(candidates))
+	for _, candidate := range candidates {
+		if candidate.video == nil || unwatched(candidate.video) {
+			kept = append(kept, candidate)
+		}
+	}
+	return kept
 }
 
 func shortFeedExcludeCandidates(candidates []shortFeedCandidate, exclude []ShortFeedMediaRef) []shortFeedCandidate {

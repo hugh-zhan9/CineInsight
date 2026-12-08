@@ -1444,3 +1444,94 @@ func TestShortFeedAnimatedGIFIsAlwaysServedAsOriginal(t *testing.T) {
 		t.Fatalf("按扩展名判定的 GIF 也应直出: err=%v media=%+v", err, media)
 	}
 }
+
+func TestShortFeedUnwatchedPriorityAndTriStateScope(t *testing.T) {
+	setupVideoServiceTestDB(t)
+	root := t.TempDir()
+	svc := NewShortFeedService(&VideoService{})
+	svc.SetImageThumbnailService(NewImageThumbnailService(t.TempDir()))
+
+	unwatchedVideo := createShortFeedVideo(t, root, "unwatched.mp4", 20, false)
+	resumableVideo := createShortFeedVideo(t, root, "resumable.mp4", 20, false)
+	watchedVideo := createShortFeedVideo(t, root, "watched.mp4", 20, false)
+	watchedWithPos := createShortFeedVideo(t, root, "watched-pos.mp4", 20, false)
+	img := createShortFeedImage(t, root, "still.jpg", "jpg", false)
+
+	if err := database.DB.Model(&models.Video{}).Where("id = ?", resumableVideo.ID).Update("watch_position_seconds", 8).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := database.DB.Model(&models.Video{}).Where("id = ?", watchedVideo.ID).Update("is_watched", true).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := database.DB.Model(&models.Video{}).Where("id = ?", watchedWithPos.ID).Updates(map[string]any{"is_watched": true, "watch_position_seconds": 12}).Error; err != nil {
+		t.Fatal(err)
+	}
+	svc.invalidateCandidates()
+
+	counts, err := svc.ScopeCountsFiltered(ShortFeedMediaFilterVideo)
+	if err != nil {
+		t.Fatalf("统计范围失败: %v", err)
+	}
+	byScope := map[string]int{}
+	for _, item := range counts {
+		byScope[item.Scope] = item.Count
+	}
+	if byScope[ShortFeedScopeAll] != 4 || byScope[ShortFeedScopeUnwatched] != 1 {
+		t.Fatalf("未看计数应排除继续观看与已看视频: %+v", byScope)
+	}
+
+	for attempt := 0; attempt < 12; attempt++ {
+		dto, err := svc.NextItemFiltered(nil, ShortFeedScopeUnwatched, ShortFeedMediaFilterVideo)
+		if err != nil {
+			t.Fatalf("scope=unwatched 抽取失败: %v", err)
+		}
+		if dto.ID != unwatchedVideo.ID {
+			t.Fatalf("scope=unwatched 不应抽到已看或继续观看视频: got=%d want=%d", dto.ID, unwatchedVideo.ID)
+		}
+	}
+
+	// scope=all / media=video 存在未看视频时，即使未看视频进入 exclude 也绝不掉进已看/继续观看。
+	excludeUnwatched := []ShortFeedMediaRef{{Kind: ShortFeedMediaVideo, ID: unwatchedVideo.ID}}
+	for attempt := 0; attempt < 12; attempt++ {
+		dto, err := svc.NextItemFiltered(excludeUnwatched, ShortFeedScopeAll, ShortFeedMediaFilterVideo)
+		if err != nil {
+			t.Fatalf("scope=all 抽取失败: %v", err)
+		}
+		if dto.ID != unwatchedVideo.ID {
+			t.Fatalf("有未看视频时即使 exclude 命中也不应掉进已看/继续观看: got=%d want=%d", dto.ID, unwatchedVideo.ID)
+		}
+	}
+
+	// 混编流（scope=all / media=all）应只从未看视频和图片中抽取。
+	for attempt := 0; attempt < 20; attempt++ {
+		dto, err := svc.NextItemFiltered(nil, ShortFeedScopeAll, ShortFeedMediaFilterAll)
+		if err != nil {
+			t.Fatalf("混编流抽取失败: %v", err)
+		}
+		if dto.MediaKind == ShortFeedMediaVideo && dto.ID != unwatchedVideo.ID {
+			t.Fatalf("混编流在有未看视频时不应抽到已看/继续观看视频: got=%d", dto.ID)
+		}
+		if dto.MediaKind == ShortFeedMediaImage && dto.ID != img.ID {
+			t.Fatalf("意外图片 ID: %d", dto.ID)
+		}
+	}
+
+	// 所有视频变为已看/继续观看后，应回退到已看+继续观看池。
+	if err := database.DB.Model(&models.Video{}).Where("id = ?", unwatchedVideo.ID).Update("is_watched", true).Error; err != nil {
+		t.Fatal(err)
+	}
+	svc.invalidateCandidates()
+	seen := map[uint]bool{}
+	var exclude []ShortFeedMediaRef
+	for attempt := 0; attempt < 4; attempt++ {
+		dto, err := svc.NextItemFiltered(exclude, ShortFeedScopeAll, ShortFeedMediaFilterVideo)
+		if err != nil {
+			t.Fatalf("无未看视频回退抽取失败: %v", err)
+		}
+		seen[dto.ID] = true
+		exclude = append(exclude, ShortFeedMediaRef{Kind: ShortFeedMediaVideo, ID: dto.ID})
+	}
+	if !seen[resumableVideo.ID] || !seen[watchedVideo.ID] || !seen[watchedWithPos.ID] || !seen[unwatchedVideo.ID] {
+		t.Fatalf("无未看视频时应回退到全部已看+继续观看视频: seen=%+v", seen)
+	}
+}

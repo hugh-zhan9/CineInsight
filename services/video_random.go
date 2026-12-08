@@ -85,6 +85,7 @@ type videoScoreRow struct {
 	workScore       *float64
 	feedbackFactor  float64
 	workWatched     bool
+	workInProgress  bool
 	workPlayed      bool
 }
 
@@ -114,7 +115,22 @@ func (s *VideoService) playRandomVideoFrom(db *gorm.DB) (*PlaybackAttemptResult,
 	if err != nil {
 		return nil, err
 	}
-	return s.playRandomFromRowsFrom(db, pool.rows, pool.playWeight, pool.halfLifeDays, time.Now(), "按作品均衡权重选择")
+	if len(pool.rows) == 0 {
+		return &PlaybackAttemptResult{
+			DispatchSucceeded: false,
+			ReasonCode:        "no_videos",
+			UserMessage:       "随机播放失败：当前没有可播放的视频记录。",
+		}, nil
+	}
+	selectedVideo, err := selectPrioritizedRandomVideoFrom(db, pool, time.Now())
+	if err != nil {
+		return nil, err
+	}
+	result, err := s.dispatchFormalPlaybackFrom(db, selectedVideo, true)
+	if result != nil {
+		result.SelectionReason = "按作品均衡权重选择"
+	}
+	return result, err
 }
 
 // randomCandidatePool 是筛选内随机的候选集合，随机播放、随机取样与今晚看什么共用同一份边界、条件和权重配置。
@@ -220,11 +236,13 @@ func (s *VideoService) collectRandomWorks(db *gorm.DB, request RandomPlayRequest
 		return workKey{false, id}
 	}
 	watched := map[workKey]bool{}
+	hasProgress := map[workKey]bool{}
 	played := map[workKey]bool{}
 	scores := map[workKey]float64{}
 	for _, video := range history {
 		k := key(video.ID)
 		watched[k] = watched[k] || video.IsWatched
+		hasProgress[k] = hasProgress[k] || video.WatchPositionSeconds > 0
 		played[k] = played[k] || video.PlayCount > 0 || video.RandomPlayCount > 0 || video.LastPlayedAt != nil || video.WatchPositionSeconds > 0 || hasPlayEvent[video.ID]
 		score := decayedPlayScore(videoScoreRow{ID: video.ID, PlayCount: video.PlayCount, RandomPlayCount: video.RandomPlayCount, LastPlayedAt: video.LastPlayedAt}, playWeight, halfLifeDays, now)
 		if score > scores[k] {
@@ -297,11 +315,11 @@ func (s *VideoService) collectRandomWorks(db *gorm.DB, request RandomPlayRequest
 		if seen[k] || excluded[k] {
 			continue
 		}
-		if request.WatchState == RandomWatchUnwatched && watched[k] || request.WatchState == RandomWatchWatched && !watched[k] {
+		if request.WatchState == RandomWatchUnwatched && (watched[k] || hasProgress[k]) || request.WatchState == RandomWatchWatched && !watched[k] {
 			continue
 		}
 		// Smart views remain hard conditions, including contradictions with explicit work state.
-		if request.Filter.SmartView == LibraryViewUnwatched && watched[k] || request.Filter.SmartView == LibraryViewWatched && !watched[k] {
+		if request.Filter.SmartView == LibraryViewUnwatched && (watched[k] || hasProgress[k]) || request.Filter.SmartView == LibraryViewWatched && !watched[k] {
 			continue
 		}
 		if snoozed[k] {
@@ -318,7 +336,7 @@ func (s *VideoService) collectRandomWorks(db *gorm.DB, request RandomPlayRequest
 			boosted++
 		}
 		score := scores[k]
-		rows = append(rows, videoScoreRow{ID: video.ID, PlayCount: video.PlayCount, RandomPlayCount: video.RandomPlayCount, LastPlayedAt: video.LastPlayedAt, workScore: &score, feedbackFactor: factor, workWatched: watched[k], workPlayed: played[k]})
+		rows = append(rows, videoScoreRow{ID: video.ID, PlayCount: video.PlayCount, RandomPlayCount: video.RandomPlayCount, LastPlayedAt: video.LastPlayedAt, workScore: &score, feedbackFactor: factor, workWatched: watched[k], workInProgress: !watched[k] && hasProgress[k], workPlayed: played[k]})
 	}
 	summary := ""
 	if len(suppressed) > 0 || downweighted > 0 {
@@ -363,7 +381,7 @@ func (s *VideoService) playRandomVideoWithFilterFrom(db *gorm.DB, request Random
 	if err != nil {
 		return nil, err
 	}
-	video, err := selectWeightedRandomVideoFrom(db, pool.rows, pool.playWeight, pool.halfLifeDays, time.Now())
+	video, err := selectPrioritizedRandomVideoFrom(db, pool, time.Now())
 	if err != nil {
 		return nil, err
 	}
@@ -547,11 +565,7 @@ func (s *VideoService) sampleRandomVideosFrom(db *gorm.DB, request RandomPlayReq
 	if len(pool.rows) == 0 {
 		return pool, []models.Video{}, nil
 	}
-	weights, totalWeight := randomSelectionWeights(pool.rows, pool.playWeight, pool.halfLifeDays, time.Now())
-	ids := make([]uint, 0, count)
-	for _, index := range weightedSampleWithoutReplacement(weights, totalWeight, count) {
-		ids = append(ids, pool.rows[index].ID)
-	}
+	ids := samplePrioritizedRandomIDs(pool.rows, pool.request.WatchState, pool.playWeight, pool.halfLifeDays, time.Now(), count)
 	videos, err := getVideosByIDsFrom(db, ids)
 	if err != nil {
 		return nil, nil, fmt.Errorf("查询随机取样结果失败: %w", err)
@@ -638,45 +652,60 @@ func formatRandomDuration(seconds int64) string {
 	return fmt.Sprintf(" %d 秒", seconds)
 }
 
-func (s *VideoService) playRandomFromRowsFrom(db *gorm.DB, rows []videoScoreRow, playWeight float64, halfLifeDays int, now time.Time, selectionReason string) (*PlaybackAttemptResult, error) {
-	if len(rows) == 0 {
-		return &PlaybackAttemptResult{
-			DispatchSucceeded: false,
-			ReasonCode:        "no_videos",
-			UserMessage:       "随机播放失败：当前没有可播放的视频记录。",
-		}, nil
+func sampleWeightedIDs(rows []videoScoreRow, playWeight float64, halfLifeDays int, now time.Time, count int) []uint {
+	if count <= 0 || len(rows) == 0 {
+		return []uint{}
 	}
-	selectedVideo, err := selectWeightedRandomVideoFrom(db, rows, playWeight, halfLifeDays, now)
-	if err != nil {
-		return nil, err
+	weights, totalWeight := randomSelectionWeights(rows, playWeight, halfLifeDays, now)
+	indexes := weightedSampleWithoutReplacement(weights, totalWeight, count)
+	ids := make([]uint, 0, len(indexes))
+	for _, index := range indexes {
+		ids = append(ids, rows[index].ID)
 	}
-
-	// 使用数据库原子操作更新随机播放次数和最后播放时间
-	result, err := s.dispatchFormalPlaybackFrom(db, selectedVideo, true)
-	if result != nil {
-		result.SelectionReason = selectionReason
-	}
-	return result, err
+	return ids
 }
 
-// selectWeightedRandomVideo 按权重抽出一条候选，并只对它查询完整记录（含 Tags）。rows 不能为空。
-func selectWeightedRandomVideoFrom(db *gorm.DB, rows []videoScoreRow, playWeight float64, halfLifeDays int, now time.Time) (*models.Video, error) {
-	weights, totalWeight := randomSelectionWeights(rows, playWeight, halfLifeDays, now)
-
-	// 使用加权随机选择（Go 1.20+ 全局 rand 已自动 seed，无需手动调用）
-	randomValue := rand.Float64() * totalWeight
-	selectedIdx := len(rows) - 1 // 默认最后一个（防御浮点精度）
-	cumulative := 0.0
-	for i, w := range weights {
-		cumulative += w
-		if randomValue <= cumulative {
-			selectedIdx = i
-			break
+// samplePrioritizedRandomIDs 按三态优先分层无放回抽取：
+// 非重温模式下先从未看且未播（fresh）抽取，再从未看但有播放记录无断点（unwatchedPlayed）抽取，
+// 不足 count 时才从已看与继续观看（fallback）补齐；每层内沿用原均衡权重。
+func samplePrioritizedRandomIDs(rows []videoScoreRow, watchState string, playWeight float64, halfLifeDays int, now time.Time, count int) []uint {
+	if count <= 0 || len(rows) == 0 {
+		return []uint{}
+	}
+	if watchState == RandomWatchWatched {
+		return sampleWeightedIDs(rows, playWeight, halfLifeDays, now, count)
+	}
+	var fresh, unwatchedPlayed, fallback []videoScoreRow
+	for _, row := range rows {
+		switch {
+		case row.workWatched || row.workInProgress:
+			fallback = append(fallback, row)
+		case !row.workPlayed:
+			fresh = append(fresh, row)
+		default:
+			unwatchedPlayed = append(unwatchedPlayed, row)
 		}
 	}
+	ids := make([]uint, 0, min(count, len(rows)))
+	for _, tier := range [][]videoScoreRow{fresh, unwatchedPlayed, fallback} {
+		if len(ids) >= count {
+			break
+		}
+		if len(tier) == 0 {
+			continue
+		}
+		ids = append(ids, sampleWeightedIDs(tier, playWeight, halfLifeDays, now, count-len(ids))...)
+	}
+	return ids
+}
 
+func selectPrioritizedRandomVideoFrom(db *gorm.DB, pool *randomCandidatePool, now time.Time) (*models.Video, error) {
+	ids := samplePrioritizedRandomIDs(pool.rows, pool.request.WatchState, pool.playWeight, pool.halfLifeDays, now, 1)
+	if len(ids) == 0 {
+		return nil, gorm.ErrRecordNotFound
+	}
 	var selectedVideo models.Video
-	if err := db.Preload("Tags").First(&selectedVideo, rows[selectedIdx].ID).Error; err != nil {
+	if err := db.Preload("Tags").First(&selectedVideo, ids[0]).Error; err != nil {
 		return nil, fmt.Errorf("查询选中视频失败: %w", err)
 	}
 	return &selectedVideo, nil

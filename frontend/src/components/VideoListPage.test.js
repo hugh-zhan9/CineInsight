@@ -1348,13 +1348,13 @@ describe('续播位置', () => {
     wrapper.unmount();
   });
 
-  it('PLAY-10 已看片按「断点是否在标已看之后写的」决定续不续播', async () => {
+  it('PLAY-10 已看片一律不续播，无论断点时间早于、晚于标已看时间或为空', async () => {
     const wrapper = await mountPage();
     const watchedAt = '2026-09-30T12:00:00+08:00';
     const resumeOf = progressAt => wrapper.vm.resumePositionFor({
       id: 1, duration: 7200, watch_position_seconds: 600, is_watched: true, watched_at: watchedAt, watch_progress_updated_at: progressAt
     });
-    expect(resumeOf('2026-09-30T13:00:00+08:00')).toBe(600);
+    expect(resumeOf('2026-09-30T13:00:00+08:00')).toBe(0);
     expect(resumeOf('2026-09-30T11:00:00+08:00')).toBe(0);
     expect(resumeOf(null)).toBe(0);
     wrapper.unmount();
@@ -1741,6 +1741,27 @@ describe('P-034 智能视图口径', () => {
     expect(wrapper.vm.matchesSmartView({ is_stale: true, stale_reason: '' })).toBe(true);
     expect(wrapper.vm.matchesSmartView({ is_stale: true, stale_reason: 'offline_root' })).toBe(false);
     expect(wrapper.vm.matchesSmartView({ is_stale: false })).toBe(false);
+    wrapper.unmount();
+  });
+
+  it('watch_state 额外条件按底层三态严格互斥：unwatched 排除继续观看的片，watched 仅认 is_watched', async () => {
+    const wrapper = await mountPage();
+    const freshUnwatched = { is_watched: false, watch_position_seconds: 0 };
+    const inProgress = { is_watched: false, watch_position_seconds: 120 };
+    const watchedPlain = { is_watched: true, watch_position_seconds: 0 };
+    const watchedWithPos = { is_watched: true, watch_position_seconds: 120 };
+
+    wrapper.vm.extraConditions = { ...wrapper.vm.extraConditions, watch_state: 'unwatched' };
+    expect(wrapper.vm.matchesSmartView(freshUnwatched)).toBe(true);
+    expect(wrapper.vm.matchesSmartView(inProgress)).toBe(false);
+    expect(wrapper.vm.matchesSmartView(watchedPlain)).toBe(false);
+    expect(wrapper.vm.matchesSmartView(watchedWithPos)).toBe(false);
+
+    wrapper.vm.extraConditions = { ...wrapper.vm.extraConditions, watch_state: 'watched' };
+    expect(wrapper.vm.matchesSmartView(freshUnwatched)).toBe(false);
+    expect(wrapper.vm.matchesSmartView(inProgress)).toBe(false);
+    expect(wrapper.vm.matchesSmartView(watchedPlain)).toBe(true);
+    expect(wrapper.vm.matchesSmartView(watchedWithPos)).toBe(true);
     wrapper.unmount();
   });
 });

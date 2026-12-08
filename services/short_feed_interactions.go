@@ -148,7 +148,7 @@ func (f *shortFeedScopeFacts) matches(scope string, candidate shortFeedCandidate
 	switch scope {
 	case ShortFeedScopeUnwatched:
 		// 图片没有"已看"这个概念，因此不参与未看范围，而不是被当成永远未看。
-		return candidate.video != nil && !candidate.video.IsWatched
+		return candidate.video != nil && unwatched(candidate.video)
 	case ShortFeedScopeFavorites:
 		if candidate.video != nil {
 			return f.favoritedVideos[candidate.video.ID]

@@ -12,7 +12,7 @@
 
 AVI/DivX、ASF/WMV、MPEG-PS（`.mpg`/`.mpeg`）和 QuickTime（`.mov`/`.qt`）在 ffprobe 确认容器后，可用同族别名协商。流和下载返回原始字节，保留对应的 MIME 与 Range/HEAD 支持。对 Fileball/Filebar/Filebox，服务端也允许直放 MP4/M4V、MKV、WebM、FLV/F4V、TS/M2TS/MTS、3GP、VOB、RM/RMVB 和 OGV/OGG 等识别到的原片容器，即使客户端通用 profile 未列出该容器或编码。原片仍须有主视频流，且须遵守直放开关、码率上限、显式排除和容器定向的 profile 条件。实际能否解码取决于客户端。
 
-搜索推荐（带 `SortBy=Random` 或 `SortBy=IsFavoriteOrLiked,Random` 的首页/搜索随机列表）按当前范围持久化无放回推送：推荐过一次的视频默认不再重复出现，直到当前范围内没有未推荐视频时才自动重置该范围历史并开启新一轮（不足一页时先推完剩余未推荐项再从新一轮补足，单批不重复）。
+搜索推荐（带 `SortBy=Random` 或 `SortBy=IsFavoriteOrLiked,Random` 的首页/搜索随机列表）按当前范围持久化无放回推送，且优先从未看（未标已看且无播放断点）中抽取：未看数足够一页时即使开启新一轮也只从未看中出，未看不足一页或全部为已看/继续观看时再从已看与继续观看中按同样无放回逻辑补满（单批不重复）。「未看」「继续观看」「已看」三态严格互斥（已看优先），Fileball 的「最新 未看」与「继续观看」不再出现同一条视频。
 
 Filebar/Fileball/Filebox 请求详情页的 `SpecialFeatures` 时，服务端返回同一目录下其他可见视频，按名称排序，最多 50 条。Filebar 1.4.13 使用该接口填充「附加」列表。非此类客户端的 `SpecialFeatures` 仍返回空数组，可通过 `Similar` 获取同目录及其他相关视频，同目录匹配默认排在前面。两条入口都不扫描目录，不把独立视频当作影片分段。
 

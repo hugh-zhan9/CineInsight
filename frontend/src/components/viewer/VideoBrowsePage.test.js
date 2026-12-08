@@ -98,8 +98,10 @@ describe('VideoBrowsePage pure helpers', () => {
     expect(videoBrowseMark(video(1))).toBeNull();
     expect(videoBrowseMark(video(1, { watch_position_seconds: 120 }))).toEqual({ kind: 'progress', label: '在看' });
     expect(videoBrowseMark(video(1, { is_watched: true }))).toEqual({ kind: 'watched', label: '看过' });
-    // 看完后留下的旧断点不算在看（resumable 的重看规则）。
+    // 已看优先：无论断点时间在标已看之前还是之后，已看片都归「看过」。
     expect(videoBrowseMark(video(1, { is_watched: true, watch_position_seconds: 50, watched_at: '2026-10-12T10:00:00Z', watch_progress_updated_at: '2026-10-11T10:00:00Z' })))
+      .toEqual({ kind: 'watched', label: '看过' });
+    expect(videoBrowseMark(video(1, { is_watched: true, watch_position_seconds: 50, watched_at: '2026-10-12T10:00:00Z', watch_progress_updated_at: '2026-10-13T10:00:00Z' })))
       .toEqual({ kind: 'watched', label: '看过' });
   });
 

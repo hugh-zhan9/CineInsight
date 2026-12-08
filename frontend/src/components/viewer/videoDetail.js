@@ -2,6 +2,7 @@
 // 组件只负责取数与渲染，这些规则单独测。
 import { formatDuration } from '../../utils/mediaDetails.js';
 import { heroFrameURLs, videoArtwork, videoThumbnail } from '../../utils/recap.js';
+import { resumePosition } from '../../utils/watchState.js';
 
 // 相关推荐：同一批人物的其他作品（抽屉人物详情里 RelatedVideoItem 列的那份数据，GetPersonDetail）。
 export const RELATED_PEOPLE_LIMIT = 4;
@@ -104,7 +105,7 @@ export function viewingRecord(video) {
   const lastPlayed = formatRecordDate(video.last_played_at);
   if (lastPlayed) tiles.push({ key: 'last-played', icon: 'clock', label: '最近播放', value: lastPlayed, unit: '' });
   if (video.is_watched) tiles.push({ key: 'watched', icon: 'days', label: '标记已看', value: formatRecordDate(video.watched_at) || '已看', unit: '' });
-  const position = formatDuration(video.watch_position_seconds);
+  const position = formatDuration(resumePosition(video));
   if (position) {
     const total = formatDuration(video.duration);
     tiles.push({ key: 'progress', icon: 'play', label: '应用内看到', value: total ? `${position} / ${total}` : position, unit: '' });

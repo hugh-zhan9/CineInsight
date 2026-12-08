@@ -11,6 +11,8 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -580,10 +582,10 @@ func TestJellyfinPLAY09UserDataFollowsResumable(t *testing.T) {
 		played *time.Time
 	}{
 		{"in progress", models.Video{WatchPositionSeconds: 30, WatchProgressUpdatedAt: at(3), LastPlayedAt: at(1)}, 30e7, at(3)},
-		{"rewatch after watched", models.Video{IsWatched: true, WatchedAt: at(2), WatchPositionSeconds: 40, WatchProgressUpdatedAt: at(4)}, 40e7, at(4)},
+		{"rewatch after watched", models.Video{IsWatched: true, WatchedAt: at(2), WatchPositionSeconds: 40, WatchProgressUpdatedAt: at(4)}, 0, at(4)},
 		{"breakpoint older than watched", models.Video{IsWatched: true, WatchedAt: at(4), WatchPositionSeconds: 40, WatchProgressUpdatedAt: at(2), LastPlayedAt: at(5)}, 0, at(5)},
 		{"watched without progress time", models.Video{IsWatched: true, WatchedAt: at(4), WatchPositionSeconds: 40}, 0, nil},
-		{"legacy watched without watched_at", models.Video{IsWatched: true, WatchPositionSeconds: 12}, 12e7, nil},
+		{"legacy watched without watched_at", models.Video{IsWatched: true, WatchPositionSeconds: 12}, 0, nil},
 		{"no breakpoint", models.Video{LastPlayedAt: at(6)}, 0, at(6)},
 	}
 	for _, c := range cases {
@@ -659,7 +661,7 @@ func TestJellyfinPLAY09ResumableSetOrderAndDatePlayedMatchLibrary(t *testing.T) 
 	for _, video := range desktop.Videos {
 		want += names[jellyfinID(jellyVideo, video.ID)]
 	}
-	if want != "BCA" {
+	if want != "BA" {
 		t.Fatalf("desktop continue-watching fixture: %q", want)
 	}
 	for _, path := range []string{
@@ -672,11 +674,11 @@ func TestJellyfinPLAY09ResumableSetOrderAndDatePlayedMatchLibrary(t *testing.T) 
 			t.Errorf("%s: %q want %q (desktop 继续观看)", path, got, want)
 		}
 	}
-	if got := order("/Items?IsResumable=false&SortBy=SortName"); got != "DEF" {
-		t.Errorf("IsResumable=false: %q want DEF", got)
+	if got := order("/Items?IsResumable=false&SortBy=SortName"); got != "CDEF" {
+		t.Errorf("IsResumable=false: %q want CDEF", got)
 	}
 	items, _ := jellyfinItems(t, jellyfinRequest(s, "GET", "/Items?SortBy=SortName", token, ""))
-	wantTicks := map[string]float64{"A": 30e7, "B": 20e7, "C": 40e7, "D": 0, "E": 0, "F": 0}
+	wantTicks := map[string]float64{"A": 30e7, "B": 20e7, "C": 0, "D": 0, "E": 0, "F": 0}
 	for _, item := range items {
 		name := names[item["Id"].(string)]
 		if ticks := item["UserData"].(map[string]interface{})["PlaybackPositionTicks"].(float64); ticks != wantTicks[name] {
@@ -689,6 +691,108 @@ func TestJellyfinPLAY09ResumableSetOrderAndDatePlayedMatchLibrary(t *testing.T) 
 	if got := order("/Items?SortBy=DatePlayed&SortOrder=Ascending"); got != "FDACBE" {
 		t.Errorf("DatePlayed asc: %q want FDACBE", got)
 	}
+}
+
+// 三态严格互斥：Fileball 的「最新 未看」(/Items/Latest?ParentId=<未看视图>) 与「继续观看」(/Items/Resume)，
+// 以及 IsPlayed=false / Filters=IsUnplayed 与 IsResumable=true / IsPlayed=true 互不重叠且覆盖全集。
+func TestJellyfinThreeStateMutualExclusion(t *testing.T) {
+	s, token, unwatched, resuming := jellyfinLibraryFixture(t)
+	root := unwatched.Directory
+	watched := models.Video{Name: "watched.mp4", Path: filepath.Join(root, "watched.mp4"), Directory: root, Duration: 100, Size: 10}
+	watchedWithPos := models.Video{Name: "watched-pos.mp4", Path: filepath.Join(root, "watched-pos.mp4"), Directory: root, Duration: 100, Size: 10}
+	for _, video := range []*models.Video{&watched, &watchedWithPos} {
+		if err := database.DB.Create(video).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	now := time.Date(2026, 9, 29, 12, 0, 0, 0, time.UTC)
+	if err := database.DB.Model(&resuming).Updates(map[string]interface{}{
+		"watch_position_seconds":    35,
+		"watch_progress_updated_at": now,
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := database.DB.Model(&watched).Updates(map[string]interface{}{
+		"is_watched": true,
+		"watched_at": now,
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := database.DB.Model(&watchedWithPos).Updates(map[string]interface{}{
+		"is_watched":                true,
+		"watched_at":                now,
+		"watch_position_seconds":    45,
+		"watch_progress_updated_at": now.Add(time.Minute),
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	unwatchedID := jellyfinID(jellyVideo, unwatched.ID)
+	resumingID := jellyfinID(jellyVideo, resuming.ID)
+	watchedID := jellyfinID(jellyVideo, watched.ID)
+	watchedWithPosID := jellyfinID(jellyVideo, watchedWithPos.ID)
+
+	sortedIDs := func(items []map[string]interface{}) []string {
+		ids := make([]string, 0, len(items))
+		for _, item := range items {
+			ids = append(ids, item["Id"].(string))
+		}
+		sort.Strings(ids)
+		return ids
+	}
+	checkItems := func(path string, want ...string) {
+		t.Helper()
+		items, total := jellyfinItems(t, jellyfinRequest(s, "GET", path, token, ""))
+		sort.Strings(want)
+		got := sortedIDs(items)
+		if total != len(want) || !slices.Equal(got, want) {
+			t.Errorf("%s: got %v (total=%d), want %v", path, got, total, want)
+		}
+	}
+
+	// Fileball: GET /Users/{id}/Items/Latest?ParentId=<未看视图> returns a JSON array directly.
+	w := jellyfinRequest(s, "GET", "/Users/"+jellyfinUserID+"/Items/Latest?ParentId="+jellyfinID(jellyView, 4)+"&Limit=16", token, "")
+	if w.Code != 200 {
+		t.Fatalf("Items/Latest unwatched: %d %s", w.Code, w.Body)
+	}
+	var latestItems []map[string]interface{}
+	if err := json.Unmarshal(w.Body.Bytes(), &latestItems); err != nil {
+		t.Fatal(err)
+	}
+	if got := sortedIDs(latestItems); !slices.Equal(got, []string{unwatchedID}) {
+		t.Errorf("Items/Latest?ParentId=unwatched: got %v, want [%s]", got, unwatchedID)
+	}
+
+	// 继续观看视图与 Items/Resume / IsResumable=true / Filters=IsResumable：只含 resuming。
+	for _, path := range []string{
+		"/Users/" + jellyfinUserID + "/Items/Resume?Limit=12",
+		"/Items?ParentId=" + jellyfinID(jellyView, 3),
+		"/Items?IsResumable=true",
+		"/Items?Filters=IsResumable",
+	} {
+		checkItems(path, resumingID)
+	}
+
+	// 未看视图与 IsPlayed=false / Filters=IsUnplayed：只含 unwatched，排除 resuming。
+	for _, path := range []string{
+		"/Items?ParentId=" + jellyfinID(jellyView, 4),
+		"/Items?IsPlayed=false",
+		"/Items?Filters=IsUnplayed",
+	} {
+		checkItems(path, unwatchedID)
+	}
+
+	// 已看视图与 IsPlayed=true / Filters=IsPlayed：含 watched 和 watchedWithPos（已看优先）。
+	for _, path := range []string{
+		"/Items?ParentId=" + jellyfinID(jellyView, 5),
+		"/Items?IsPlayed=true",
+		"/Items?Filters=IsPlayed",
+	} {
+		checkItems(path, watchedID, watchedWithPosID)
+	}
+
+	// IsResumable=false：除 resuming 之外的全部（unwatched + watched + watchedWithPos）。
+	checkItems("/Items?IsResumable=false", unwatchedID, watchedID, watchedWithPosID)
 }
 
 // ===== MEDIA-08：HasSubtitles 与片库「无字幕」同口径 =====

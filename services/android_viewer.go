@@ -156,6 +156,33 @@ func viewerSearch(query *gorm.DB, column, term string) *gorm.DB {
 
 const viewerVideoTitle = "COALESCE(NULLIF(videos.display_title,''),videos.name)"
 
+func viewerExploreVideos(db *gorm.DB, limit int) ([]androidCard, error) {
+	columns := "videos.id," + viewerVideoTitle + " AS title, videos.description AS detail,videos.duration,CASE WHEN videos.is_watched THEN 0 ELSE videos.watch_position_seconds END AS position,videos.is_favorite AS favorite"
+	query, err := viewerVideos(db)
+	if err != nil {
+		return nil, err
+	}
+	var rows []androidCard
+	if err := query.Where(unwatchedSQL).Select(columns).Order("RANDOM()").Limit(limit).Scan(&rows).Error; err != nil {
+		return nil, err
+	}
+	if len(rows) < limit {
+		fallback, err := viewerVideos(db)
+		if err != nil {
+			return nil, err
+		}
+		var more []androidCard
+		if err := fallback.Where("NOT " + unwatchedSQL).Select(columns).Order("RANDOM()").Limit(limit - len(rows)).Scan(&more).Error; err != nil {
+			return nil, err
+		}
+		rows = append(rows, more...)
+	}
+	for index := range rows {
+		rows[index].Kind = "video"
+	}
+	return rows, nil
+}
+
 func viewerMediaPage(db *gorm.DB, kind, filter, term string, parent uint, offset, limit int, order string) ([]androidCard, error) {
 	var query *gorm.DB
 	var err error
@@ -265,7 +292,11 @@ func (s *ShortFeedHTTPServer) androidBrowse(ctx context.Context, tab, filter, te
 		for _, pick := range picks {
 			video := pick.Video
 			if allow[video.ID] {
-				page.Items = append(page.Items, androidCard{ID: video.ID, Kind: "video", Title: defaultViewerParam(video.DisplayTitle, video.Name), Detail: strings.Join(pick.Reasons, " · "), Duration: video.Duration, Position: video.WatchPositionSeconds, Favorite: video.IsFavorite})
+				position := 0.0
+				if resumable(&video) {
+					position = video.WatchPositionSeconds
+				}
+				page.Items = append(page.Items, androidCard{ID: video.ID, Kind: "video", Title: defaultViewerParam(video.DisplayTitle, video.Name), Detail: strings.Join(pick.Reasons, " · "), Duration: video.Duration, Position: position, Favorite: video.IsFavorite})
 			}
 		}
 	case "explore":
@@ -274,7 +305,13 @@ func (s *ShortFeedHTTPServer) androidBrowse(ctx context.Context, tab, filter, te
 			if filter != "" && filter != "all" && filter != kind {
 				continue
 			}
-			rows, e := viewerMediaPage(db, kind, "", "", 0, 0, 12, "RANDOM()")
+			var rows []androidCard
+			var e error
+			if kind == "video" {
+				rows, e = viewerExploreVideos(db, 12)
+			} else {
+				rows, e = viewerMediaPage(db, kind, "", "", 0, 0, 12, "RANDOM()")
+			}
 			if e != nil {
 				return page, e
 			}

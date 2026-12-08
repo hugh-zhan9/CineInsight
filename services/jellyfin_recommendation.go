@@ -23,6 +23,48 @@ func jellyfinSortHasRandom(q url.Values) bool {
 	return false
 }
 
+func pickRandomRecommendationTier(scopeQuery *gorm.DB, seenSub *gorm.DB, scopeTotal int64, need int) ([]uint, bool, error) {
+	if scopeTotal <= 0 || need <= 0 {
+		return nil, false, nil
+	}
+	target := int(min(int64(need), scopeTotal))
+	var unseenIDs []uint
+	if err := scopeQuery.Session(&gorm.Session{}).Where("videos.id NOT IN (?)", seenSub).Order("RANDOM()").Limit(target).Pluck("videos.id", &unseenIDs).Error; err != nil {
+		return nil, false, err
+	}
+	resetScope := len(unseenIDs) < target
+	if !resetScope {
+		return unseenIDs, false, nil
+	}
+	refillNeed := target - len(unseenIDs)
+	refill := scopeQuery.Session(&gorm.Session{})
+	if len(unseenIDs) > 0 {
+		refill = refill.Where("videos.id NOT IN ?", unseenIDs)
+	}
+	var refillIDs []uint
+	if err := refill.Order("RANDOM()").Limit(refillNeed).Pluck("videos.id", &refillIDs).Error; err != nil {
+		return nil, false, err
+	}
+	return append(unseenIDs, refillIDs...), true, nil
+}
+
+func clearRecommendationHistoryInScope(tx *gorm.DB, scopeQuery *gorm.DB) error {
+	var seenInScope []uint
+	seenSubTx := tx.Model(&models.JellyfinRecommendationHistory{}).Select("video_id")
+	scope := scopeQuery.Session(&gorm.Session{}).Where("videos.id IN (?)", seenSubTx)
+	// Keep the candidate filters, but read the history on the transaction connection.
+	scope.Statement.ConnPool = tx.Statement.ConnPool
+	if err := scope.Pluck("videos.id", &seenInScope).Error; err != nil {
+		return err
+	}
+	for chunk := range slices.Chunk(seenInScope, 500) {
+		if err := tx.Where("video_id IN ?", chunk).Delete(&models.JellyfinRecommendationHistory{}).Error; err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (s *JellyfinServer) selectRandomRecommendationVideos(r *http.Request, query *gorm.DB, total int64, limit int) ([]models.Video, error) {
 	s.recommendMu.Lock()
 	defer s.recommendMu.Unlock()
@@ -32,44 +74,55 @@ func (s *JellyfinServer) selectRandomRecommendationVideos(r *http.Request, query
 
 	silentDB := database.DB.Session(&gorm.Session{Logger: logger.Default.LogMode(logger.Silent)}).WithContext(r.Context())
 	seenSub := silentDB.Model(&models.JellyfinRecommendationHistory{}).Select("video_id")
-	var unseenIDs []uint
-	if err := query.Session(&gorm.Session{}).Where("videos.id NOT IN (?)", seenSub).Order("RANDOM()").Limit(limit).Pluck("videos.id", &unseenIDs).Error; err != nil {
+
+	unwatchedQuery := query.Session(&gorm.Session{}).Where(unwatchedSQL)
+	fallbackQuery := query.Session(&gorm.Session{}).Where("NOT " + unwatchedSQL)
+
+	var unwatchedTotal int64
+	if err := unwatchedQuery.Session(&gorm.Session{}).Count(&unwatchedTotal).Error; err != nil {
 		return nil, err
 	}
 
-	selectedIDs := unseenIDs
-	resetScope := len(unseenIDs) < limit && int64(len(unseenIDs)) < total
-	if resetScope {
-		need := limit - len(unseenIDs)
-		refill := query.Session(&gorm.Session{})
-		if len(unseenIDs) > 0 {
-			refill = refill.Where("videos.id NOT IN ?", unseenIDs)
-		}
-		var refillIDs []uint
-		if err := refill.Order("RANDOM()").Limit(need).Pluck("videos.id", &refillIDs).Error; err != nil {
+	var (
+		unwatchedIDs   []uint
+		resetUnwatched bool
+		fallbackIDs    []uint
+		resetFallback  bool
+		err            error
+	)
+	if unwatchedTotal > 0 {
+		unwatchedIDs, resetUnwatched, err = pickRandomRecommendationTier(unwatchedQuery, seenSub, unwatchedTotal, limit)
+		if err != nil {
 			return nil, err
 		}
-		selectedIDs = append(unseenIDs, refillIDs...)
+	}
+	if len(unwatchedIDs) < limit {
+		var fallbackTotal int64
+		if err := fallbackQuery.Session(&gorm.Session{}).Count(&fallbackTotal).Error; err != nil {
+			return nil, err
+		}
+		if fallbackTotal > 0 {
+			fallbackIDs, resetFallback, err = pickRandomRecommendationTier(fallbackQuery, seenSub, fallbackTotal, limit-len(unwatchedIDs))
+			if err != nil {
+				return nil, err
+			}
+		}
 	}
 
+	selectedIDs := append(unwatchedIDs, fallbackIDs...)
 	if len(selectedIDs) == 0 {
 		return []models.Video{}, nil
 	}
 
-	err := silentDB.Transaction(func(tx *gorm.DB) error {
-		if resetScope {
-			var seenInScope []uint
-			seenSubTx := tx.Model(&models.JellyfinRecommendationHistory{}).Select("video_id")
-			scope := query.Session(&gorm.Session{}).Where("videos.id IN (?)", seenSubTx)
-			// Keep the candidate filters, but read the history on the transaction connection.
-			scope.Statement.ConnPool = tx.Statement.ConnPool
-			if err := scope.Pluck("videos.id", &seenInScope).Error; err != nil {
+	err = silentDB.Transaction(func(tx *gorm.DB) error {
+		if resetUnwatched {
+			if err := clearRecommendationHistoryInScope(tx, unwatchedQuery); err != nil {
 				return err
 			}
-			for chunk := range slices.Chunk(seenInScope, 500) {
-				if err := tx.Where("video_id IN ?", chunk).Delete(&models.JellyfinRecommendationHistory{}).Error; err != nil {
-					return err
-				}
+		}
+		if resetFallback {
+			if err := clearRecommendationHistoryInScope(tx, fallbackQuery); err != nil {
+				return err
 			}
 		}
 		now := s.now().UTC()

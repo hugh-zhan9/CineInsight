@@ -154,7 +154,11 @@ func (s *ShortFeedHTTPServer) androidDetails(w http.ResponseWriter, r *http.Requ
 	if err == nil && info.Mode().IsRegular() {
 		version = videoSourceVersion(video.ID, info.Size(), info.ModTime().UnixNano())
 	}
-	data := map[string]any{"title": defaultViewerParam(video.DisplayTitle, video.Name), "original_title": video.OriginalTitle, "description": video.Description, "duration": video.Duration, "width": video.Width, "height": video.Height, "size": video.Size, "year": video.Year, "people": people, "collections": collections, "tags": tags, "version": version, "position": video.WatchPositionSeconds, "favorite": video.IsFavorite, "watched": video.IsWatched, "rating": video.PersonalRating, "plays": video.PlayCount, "queue_available": s.viewer.queue != nil}
+	position := 0.0
+	if resumable(&video) {
+		position = video.WatchPositionSeconds
+	}
+	data := map[string]any{"title": defaultViewerParam(video.DisplayTitle, video.Name), "original_title": video.OriginalTitle, "description": video.Description, "duration": video.Duration, "width": video.Width, "height": video.Height, "size": video.Size, "year": video.Year, "people": people, "collections": collections, "tags": tags, "version": version, "position": position, "favorite": video.IsFavorite, "watched": video.IsWatched, "rating": video.PersonalRating, "plays": video.PlayCount, "queue_available": s.viewer.queue != nil}
 	data["display_title"] = video.DisplayTitle
 	var history []models.PlayEvent
 	if db.Select("played_at").Where("video_id=?", id).Order("played_at DESC").Limit(15).Find(&history).Error == nil {

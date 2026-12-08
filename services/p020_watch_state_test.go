@@ -100,79 +100,122 @@ func TestWatchCompletionSamplesPLAY11(t *testing.T) {
 	}
 }
 
-// PLAY-10：resumable 与 resumableSQL 必须同口径——Go 用于续播，SQL 用于「继续观看」与 Jellyfin。
+// PLAY-10：三态严格互斥（已看优先）：is_watched / resumable / unwatched 覆盖全集且两两互斥；
+// Go 侧与 SQL 侧（resumableSQL / unwatchedSQL）及片库筛选必须同口径。
 func TestResumableMatchesResumableSQLPLAY10(t *testing.T) {
 	setupVideoServiceTestDB(t)
 	base := time.Now().Truncate(time.Second)
 	before, after := base.Add(-time.Hour), base.Add(time.Hour)
 	cases := []struct {
-		name  string
-		video models.Video
-		want  bool
+		name          string
+		video         models.Video
+		wantResumable bool
+		wantUnwatched bool
 	}{
-		{"没有断点", models.Video{Name: "a.mp4"}, false},
-		{"没看完有断点", models.Video{Name: "b.mp4", WatchPositionSeconds: 10}, true},
-		{"已看但不知道何时标的", models.Video{Name: "c.mp4", WatchPositionSeconds: 10, IsWatched: true}, true},
-		{"标已看之前留下的断点", models.Video{Name: "d.mp4", WatchPositionSeconds: 10, IsWatched: true, WatchedAt: &base, WatchProgressUpdatedAt: &before}, false},
-		{"标已看之后重看", models.Video{Name: "e.mp4", WatchPositionSeconds: 10, IsWatched: true, WatchedAt: &base, WatchProgressUpdatedAt: &after}, true},
-		{"已看且没有进度时间", models.Video{Name: "f.mp4", WatchPositionSeconds: 10, IsWatched: true, WatchedAt: &base}, false},
-		{"已看且断点为 0", models.Video{Name: "g.mp4", IsWatched: true, WatchedAt: &base, WatchProgressUpdatedAt: &after}, false},
-		{"同一时刻写入不算重看", models.Video{Name: "h.mp4", WatchPositionSeconds: 10, IsWatched: true, WatchedAt: &base, WatchProgressUpdatedAt: &base}, false},
+		{"没有断点", models.Video{Name: "a.mp4"}, false, true},
+		{"没看完有断点", models.Video{Name: "b.mp4", WatchPositionSeconds: 10}, true, false},
+		{"已看但不知道何时标的", models.Video{Name: "c.mp4", WatchPositionSeconds: 10, IsWatched: true}, false, false},
+		{"标已看之前留下的断点", models.Video{Name: "d.mp4", WatchPositionSeconds: 10, IsWatched: true, WatchedAt: &base, WatchProgressUpdatedAt: &before}, false, false},
+		{"标已看之后重看", models.Video{Name: "e.mp4", WatchPositionSeconds: 10, IsWatched: true, WatchedAt: &base, WatchProgressUpdatedAt: &after}, false, false},
+		{"已看且没有进度时间", models.Video{Name: "f.mp4", WatchPositionSeconds: 10, IsWatched: true, WatchedAt: &base}, false, false},
+		{"已看且断点为 0", models.Video{Name: "g.mp4", IsWatched: true, WatchedAt: &base, WatchProgressUpdatedAt: &after}, false, false},
+		{"同一时刻写入不算重看", models.Video{Name: "h.mp4", WatchPositionSeconds: 10, IsWatched: true, WatchedAt: &base, WatchProgressUpdatedAt: &base}, false, false},
 	}
-	expected := map[uint]bool{}
+	expectedResumable := map[uint]bool{}
+	expectedUnwatched := map[uint]bool{}
+	expectedWatched := map[uint]bool{}
 	for index := range cases {
 		created := p020Video(t, cases[index].video)
 		reloaded := p020Reload(t, created.ID)
-		if got := resumable(&reloaded); got != cases[index].want {
-			t.Fatalf("%s: resumable=%v want %v", cases[index].name, got, cases[index].want)
+		gotResumable := resumable(&reloaded)
+		gotUnwatched := unwatched(&reloaded)
+		if gotResumable != cases[index].wantResumable {
+			t.Fatalf("%s: resumable=%v want %v", cases[index].name, gotResumable, cases[index].wantResumable)
 		}
-		expected[created.ID] = cases[index].want
+		if gotUnwatched != cases[index].wantUnwatched {
+			t.Fatalf("%s: unwatched=%v want %v", cases[index].name, gotUnwatched, cases[index].wantUnwatched)
+		}
+		// 三态严格互斥且覆盖全集：每条记录恰好落入已看 / 继续观看 / 未看之一。
+		matched := 0
+		for _, state := range []bool{reloaded.IsWatched, gotResumable, gotUnwatched} {
+			if state {
+				matched++
+			}
+		}
+		if matched != 1 {
+			t.Fatalf("%s: 三态必须覆盖全集且两两互斥 watched=%v resumable=%v unwatched=%v", cases[index].name, reloaded.IsWatched, gotResumable, gotUnwatched)
+		}
+		expectedWatched[created.ID] = reloaded.IsWatched
+		expectedResumable[created.ID] = cases[index].wantResumable
+		expectedUnwatched[created.ID] = cases[index].wantUnwatched
 	}
-	// 两个方向都要对齐（A-I-2）：resumableSQL 恰为 resumable 的集合，NOT resumableSQL 恰为
-	// !resumable 的集合。式子里只要有一项在某行上是 NULL，那一行两边都查不到。
-	for _, direction := range []struct {
-		clause string
-		negate bool
-	}{{resumableSQL, false}, {"NOT " + resumableSQL, true}} {
+	checkSQL := func(clause string, expected map[uint]bool, negate bool) {
+		t.Helper()
 		var ids []uint
-		if err := database.DB.Model(&models.Video{}).Where(direction.clause).Order("id").Pluck("id", &ids).Error; err != nil {
-			t.Fatalf("%s 查询失败: %v", direction.clause, err)
+		if err := database.DB.Model(&models.Video{}).Where(clause).Order("id").Pluck("id", &ids).Error; err != nil {
+			t.Fatalf("%s 查询失败: %v", clause, err)
 		}
 		got := map[uint]bool{}
 		for _, id := range ids {
 			got[id] = true
 		}
 		for id, want := range expected {
-			if direction.negate {
+			if negate {
 				want = !want
 			}
 			if got[id] != want {
-				t.Fatalf("video %d: %s 命中=%v，Go 侧应为 %v", id, direction.clause, got[id], want)
+				t.Fatalf("video %d: %s 命中=%v，Go 侧应为 %v", id, clause, got[id], want)
 			}
 		}
 		if len(ids) != len(got) {
-			t.Fatalf("%s 结果有重复: %v", direction.clause, ids)
+			t.Fatalf("%s 结果有重复: %v", clause, ids)
 		}
+	}
+	checkSQL(resumableSQL, expectedResumable, false)
+	checkSQL("NOT "+resumableSQL, expectedResumable, true)
+	checkSQL(unwatchedSQL, expectedUnwatched, false)
+	checkSQL("NOT "+unwatchedSQL, expectedUnwatched, true)
+	checkSQL("videos.is_watched", expectedWatched, false)
+
+	// 片库筛选 SmartView 与 WatchState 均遵守三态严格互斥。
+	svc := &VideoService{}
+	watchedCount, err := svc.CountLibraryVideos(LibraryFilter{SmartView: LibraryViewWatched})
+	if err != nil || watchedCount != 6 {
+		t.Fatalf("已看视图计数应为 6，实际 %d err=%v", watchedCount, err)
+	}
+	continueCount, err := svc.CountLibraryVideos(LibraryFilter{SmartView: LibraryViewContinueWatching})
+	if err != nil || continueCount != 1 {
+		t.Fatalf("继续观看视图计数应为 1，实际 %d err=%v", continueCount, err)
+	}
+	unwatchedViewCount, err := svc.CountLibraryVideos(LibraryFilter{SmartView: LibraryViewUnwatched})
+	if err != nil || unwatchedViewCount != 1 {
+		t.Fatalf("未看视图计数应为 1，实际 %d err=%v", unwatchedViewCount, err)
+	}
+	unwatchedStateCount, err := svc.CountLibraryVideos(LibraryFilter{WatchState: RandomWatchUnwatched})
+	if err != nil || unwatchedStateCount != 1 {
+		t.Fatalf("WatchState=unwatched 计数应为 1，实际 %d err=%v", unwatchedStateCount, err)
+	}
+	if watchedCount+continueCount+unwatchedViewCount != int64(len(cases)) {
+		t.Fatalf("三态之和应等于全集 %d，实际 %d+%d+%d", len(cases), watchedCount, continueCount, unwatchedViewCount)
 	}
 }
 
 // PLAY-10（A-I-2）：已看、watched_at 非空、进度时间为空、留着旧断点的行——旧断点不是有效断点，
-// 从字幕命中起播（jump）往回写的进度必须写得进去。旧的 resumableSQL 在这类行上是 NULL，
-// NOT resumableSQL 也是 NULL，条件更新整个落空。
+// 从字幕命中起播（jump）往回写的进度必须写得进去；但已看优先，写入后仍归已看、不进继续观看。
 func TestUpdateVideoWatchProgressJumpOverLegacyStalePointPLAY10(t *testing.T) {
 	setupVideoServiceTestDB(t)
 	svc := &VideoService{}
 	watchedAt := time.Now().Add(-time.Hour)
 	legacy := p020Video(t, models.Video{Name: "legacy-stale.mp4", Duration: 7200, WatchPositionSeconds: 3000, IsWatched: true, WatchedAt: &watchedAt})
 	if resumable(&legacy) {
-		t.Fatal("夹具：这类行的旧断点不该可续播")
+		t.Fatal("夹具：已看视频不应可续播")
 	}
 	updated, err := svc.UpdateVideoWatchProgress(legacy.ID, 600, 0, false, WatchProgressOriginJump)
 	if err != nil {
 		t.Fatalf("jump 上报失败: %v", err)
 	}
-	if updated.WatchPositionSeconds != 600 || updated.WatchProgressUpdatedAt == nil || !resumable(updated) {
-		t.Fatalf("旧断点不该挡住 jump 进度: %+v", updated)
+	if updated.WatchPositionSeconds != 600 || updated.WatchProgressUpdatedAt == nil || !updated.IsWatched || resumable(updated) {
+		t.Fatalf("旧断点不该挡住 jump 进度且已看仍不进继续观看: %+v", updated)
 	}
 }
 
@@ -220,8 +263,8 @@ func TestUpdateVideoWatchProgressJumpOnlyMovesForwardPLAY10(t *testing.T) {
 		t.Fatal(err)
 	}
 	time.Sleep(5 * time.Millisecond)
-	if updated, err = svc.UpdateVideoWatchProgress(stalePoint.ID, 600, 0, false, WatchProgressOriginJump); err != nil || updated.WatchPositionSeconds != 600 || !resumable(updated) {
-		t.Fatalf("旧断点不该挡住重看的 jump 进度: %+v err=%v", updated, err)
+	if updated, err = svc.UpdateVideoWatchProgress(stalePoint.ID, 600, 0, false, WatchProgressOriginJump); err != nil || updated.WatchPositionSeconds != 600 || !updated.IsWatched || resumable(updated) {
+		t.Fatalf("旧断点不该挡住重看的 jump 进度且已看仍不进继续观看: %+v err=%v", updated, err)
 	}
 
 	for _, origin := range []string{"", "seek"} {
@@ -234,31 +277,50 @@ func TestUpdateVideoWatchProgressJumpOnlyMovesForwardPLAY10(t *testing.T) {
 	}
 }
 
-// PLAY-10：已看片重看写下的断点会被续播；看完后重看的断点在「继续观看」里出现。
+// PLAY-10：已看优先，重看已看片写下断点后仍归已看、不进「继续观看」也不算「未看」；
+// 显式标回未看后保留的断点才进入「继续观看」。
 func TestRewatchProgressIsResumablePLAY10(t *testing.T) {
 	setupVideoServiceTestDB(t)
 	svc := &VideoService{}
 	video := p020Video(t, models.Video{Name: "rewatch.mp4", Duration: 7200})
 	finished, err := svc.UpdateVideoWatchProgress(video.ID, 7200, 0, false, WatchProgressOriginResume)
-	if err != nil || !finished.IsWatched || resumable(finished) {
-		t.Fatalf("看完后不应可续播: %+v err=%v", finished, err)
+	if err != nil || !finished.IsWatched || resumable(finished) || unwatched(finished) {
+		t.Fatalf("看完后应仅归已看: %+v err=%v", finished, err)
 	}
 	time.Sleep(5 * time.Millisecond)
 	again, err := svc.UpdateVideoWatchProgress(video.ID, 600, 0, false, WatchProgressOriginStart)
 	if err != nil {
 		t.Fatalf("重看上报失败: %v", err)
 	}
-	if !again.IsWatched || again.WatchPositionSeconds != 600 || !resumable(again) {
-		t.Fatalf("重看写下的断点应当可续播: %+v", again)
+	if !again.IsWatched || again.WatchPositionSeconds != 600 || resumable(again) || unwatched(again) {
+		t.Fatalf("已看优先：重看写下的断点仍归已看、不可续播也不算未看: %+v", again)
 	}
 	page, err := svc.ListContinueWatchingWithFilter(LibraryFilter{}, "", 0, 20)
-	if err != nil || len(page.Videos) != 1 || page.Videos[0].ID != video.ID {
-		t.Fatalf("重看中的已看片应出现在继续观看: %+v err=%v", page, err)
+	if err != nil || len(page.Videos) != 0 {
+		t.Fatalf("重看中的已看片不应出现在继续观看: %+v err=%v", page, err)
 	}
-	// 手动标已看（误点保护：断点不动），断点早于这次已看时间，不再续播。
+	if count, err := svc.CountLibraryVideos(LibraryFilter{SmartView: LibraryViewWatched}); err != nil || count != 1 {
+		t.Fatalf("已看视图应包含重看中的已看片: count=%d err=%v", count, err)
+	}
+	if count, err := svc.CountLibraryVideos(LibraryFilter{SmartView: LibraryViewUnwatched}); err != nil || count != 0 {
+		t.Fatalf("未看视图不应包含重看中的已看片: count=%d err=%v", count, err)
+	}
+	// 显式取消已看（断点保留），此时从已看切为继续观看，仍与未看互斥。
+	reopened, err := svc.SetVideoWatched(video.ID, false)
+	if err != nil || reopened.IsWatched || reopened.WatchPositionSeconds != 600 || !resumable(reopened) || unwatched(reopened) {
+		t.Fatalf("取消已看后保留的断点应归入继续观看: %+v err=%v", reopened, err)
+	}
+	page, err = svc.ListContinueWatchingWithFilter(LibraryFilter{}, "", 0, 20)
+	if err != nil || len(page.Videos) != 1 || page.Videos[0].ID != video.ID {
+		t.Fatalf("取消已看后应出现在继续观看: %+v err=%v", page, err)
+	}
+	if count, err := svc.CountLibraryVideos(LibraryFilter{SmartView: LibraryViewUnwatched}); err != nil || count != 0 {
+		t.Fatalf("继续观看中的视频不应出现在未看视图: count=%d err=%v", count, err)
+	}
+	// 再次手动标已看（误点保护：断点不动），重归已看、离开继续观看。
 	manual, err := svc.SetVideoWatched(video.ID, true)
-	if err != nil || manual.WatchPositionSeconds != 600 || resumable(manual) {
-		t.Fatalf("手动标已看后断点保留但不再续播: %+v err=%v", manual, err)
+	if err != nil || !manual.IsWatched || manual.WatchPositionSeconds != 600 || resumable(manual) || unwatched(manual) {
+		t.Fatalf("手动标已看后断点保留但归回已看: %+v err=%v", manual, err)
 	}
 }
 
@@ -343,11 +405,11 @@ func TestContinueWatchingOrdersByProgressUpdatedAtPLAY09(t *testing.T) {
 	v4 := p020Video(t, models.Video{Name: "v4.mp4", WatchPositionSeconds: 400, WatchProgressUpdatedAt: at(2)})
 	p020Video(t, models.Video{Name: "v5.mp4", WatchProgressUpdatedAt: at(9)})
 	p020Video(t, models.Video{Name: "v6.mp4", WatchPositionSeconds: 50, IsWatched: true, WatchedAt: at(10), WatchProgressUpdatedAt: at(5)})
-	v7 := p020Video(t, models.Video{Name: "v7.mp4", WatchPositionSeconds: 60, IsWatched: true, WatchedAt: at(0), WatchProgressUpdatedAt: at(4)})
+	p020Video(t, models.Video{Name: "v7.mp4", WatchPositionSeconds: 60, IsWatched: true, WatchedAt: at(0), WatchProgressUpdatedAt: at(4)})
 	v8 := p020Video(t, models.Video{Name: "v8.mp4", WatchPositionSeconds: 500})
 
 	svc := &VideoService{}
-	want := []uint{v7.ID, v2.ID, v4.ID, v1.ID, v8.ID, v3.ID}
+	want := []uint{v2.ID, v4.ID, v1.ID, v8.ID, v3.ID}
 	var got []uint
 	cursorAt, cursorID := "", uint(0)
 	for pageIndex := 0; pageIndex < 5; pageIndex++ {
@@ -898,8 +960,8 @@ func TestIINASyncAdoptsRewatchAfterWatchedPLAY06(t *testing.T) {
 		t.Fatalf("标已看之前的断点不该把已看片拉回在看: %+v", refreshed)
 	}
 	refreshed := p020Reload(t, rewatch.ID)
-	if refreshed.WatchPositionSeconds != 2400 || !refreshed.IsWatched || !resumable(&refreshed) {
-		t.Fatalf("重看写下的断点应当采用并可续播: %+v", refreshed)
+	if refreshed.WatchPositionSeconds != 2400 || !refreshed.IsWatched || resumable(&refreshed) {
+		t.Fatalf("重看写下的断点应当采用但已看优先不进继续观看: %+v", refreshed)
 	}
 }
 
@@ -924,8 +986,8 @@ func TestIINASyncWatchedWithoutWatchedAtComparesModTimePLAY06(t *testing.T) {
 	if err != nil || result.Updated != 1 || result.Skipped != 2 {
 		t.Fatalf("同步结果不对: %+v err=%v", result, err)
 	}
-	if refreshed := p020Reload(t, newer.ID); refreshed.WatchPositionSeconds != 1800 || !refreshed.IsWatched || !resumable(&refreshed) {
-		t.Fatalf("比库里新的写入应当采用: %+v", refreshed)
+	if refreshed := p020Reload(t, newer.ID); refreshed.WatchPositionSeconds != 1800 || !refreshed.IsWatched || resumable(&refreshed) {
+		t.Fatalf("比库里新的写入应当采用且已看优先不进继续观看: %+v", refreshed)
 	}
 	if refreshed := p020Reload(t, older.ID); refreshed.WatchPositionSeconds != 0 {
 		t.Fatalf("不比库里新的写入应当跳过: %+v", refreshed)
@@ -936,36 +998,35 @@ func TestIINASyncWatchedWithoutWatchedAtComparesModTimePLAY06(t *testing.T) {
 }
 
 // PLAY-06（A-m4）：已看、watched_at 与 watch_progress_updated_at 都为空（升级前的历史行）——无从比较
-// 新旧，不采用 watch_later，不论断点文件多新、位置多靠前；已看状态与断点都不动。对照：同样两个时间都
-// 为空但未看的行照常采用；已看但断点可续（位置 > 0）的行不在这一步跳过（与修复 H 之前一致）。
+// 新旧，不采用 watch_later，不论断点文件多新、位置多靠前；已看优先下带旧断点的已看行同样不可续播，一并跳过。
 func TestIINASyncWatchedWithoutAnyTimestampSkipsPLAY06(t *testing.T) {
 	setupVideoServiceTestDB(t)
 	service, dir := newIINATestService(t)
 	watched := p020Video(t, models.Video{Name: "no-times-watched.mp4", Duration: 7200, IsWatched: true})
 	unwatched := p020Video(t, models.Video{Name: "no-times-unwatched.mp4", Duration: 7200})
-	resumableWatched := p020Video(t, models.Video{Name: "no-times-resumable.mp4", Duration: 7200, IsWatched: true, WatchPositionSeconds: 300})
-	for _, video := range []models.Video{watched, unwatched, resumableWatched} {
+	watchedWithPos := p020Video(t, models.Video{Name: "no-times-resumable.mp4", Duration: 7200, IsWatched: true, WatchPositionSeconds: 300})
+	for _, video := range []models.Video{watched, unwatched, watchedWithPos} {
 		writeIINAEntry(t, dir, video.Path, "start=2400\n")
 		mustSetFileModTime(t, filepath.Join(dir, iinaWatchLaterName(video.Path)), time.Now())
 	}
 
 	result, err := service.Sync()
-	if err != nil || result.Updated != 2 || result.Skipped != 1 {
+	if err != nil || result.Updated != 1 || result.Skipped != 2 {
 		t.Fatalf("同步结果不对: %+v err=%v", result, err)
 	}
 	if refreshed := p020Reload(t, watched.ID); !refreshed.IsWatched || refreshed.WatchPositionSeconds != 0 || refreshed.WatchProgressUpdatedAt != nil {
 		t.Fatalf("无从比较新旧的已看行应跳过: %+v", refreshed)
 	}
 	for _, change := range result.Changes {
-		if change.VideoID == watched.ID {
+		if change.VideoID == watched.ID || change.VideoID == watchedWithPos.ID {
 			t.Fatalf("跳过的行不该回报变更: %+v", change)
 		}
 	}
 	if refreshed := p020Reload(t, unwatched.ID); refreshed.WatchPositionSeconds != 2400 {
 		t.Fatalf("未看的行照常采用: %+v", refreshed)
 	}
-	if refreshed := p020Reload(t, resumableWatched.ID); refreshed.WatchPositionSeconds != 2400 || !refreshed.IsWatched {
-		t.Fatalf("已看但断点可续的行照常采用、不改已看: %+v", refreshed)
+	if refreshed := p020Reload(t, watchedWithPos.ID); refreshed.WatchPositionSeconds != 300 || !refreshed.IsWatched || resumable(&refreshed) {
+		t.Fatalf("已看优先下无时间戳的带断点已看行同样跳过: %+v", refreshed)
 	}
 }
 

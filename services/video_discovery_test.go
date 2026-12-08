@@ -315,3 +315,69 @@ func TestTonightWatchedOnlyForRewatching(t *testing.T) {
 		t.Fatalf("unwatched state should filter out watched videos: %+v %v", got, err)
 	}
 }
+
+func TestTonightThreeTierPriorityAndInProgressReasons(t *testing.T) {
+	setupVideoServiceTestDB(t)
+	fresh := models.Video{Name: "fresh.mp4", Path: "/fixture/fresh.mp4", Directory: "/fixture", Duration: 10}
+	unwatchedPlayed := models.Video{Name: "unwatched-played.mp4", Path: "/fixture/unwatched-played.mp4", Directory: "/fixture", Duration: 10, PlayCount: 2}
+	inProgress := models.Video{Name: "in-progress.mp4", Path: "/fixture/in-progress.mp4", Directory: "/fixture", Duration: 10, WatchPositionSeconds: 4}
+	watched := models.Video{Name: "watched.mp4", Path: "/fixture/watched.mp4", Directory: "/fixture", Duration: 10, IsWatched: true}
+	groupPrimary := models.Video{Name: "group-primary.mp4", Path: "/fixture/group-primary.mp4", Directory: "/fixture", Duration: 10}
+	groupAlt := models.Video{Name: "group-alt.mp4", Path: "/fixture/group-alt.mp4", Directory: "/fixture", Duration: 10, WatchPositionSeconds: 5}
+	for _, video := range []*models.Video{&fresh, &unwatchedPlayed, &inProgress, &watched, &groupPrimary, &groupAlt} {
+		if err := database.DB.Create(video).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	group := models.VideoVersionGroup{Title: "work-in-progress", Revision: 1}
+	if err := database.DB.Create(&group).Error; err != nil {
+		t.Fatal(err)
+	}
+	for _, member := range []models.VideoVersionMember{
+		{VideoID: groupPrimary.ID, GroupID: group.ID, Position: 1},
+		{VideoID: groupAlt.ID, GroupID: group.ID, Position: 2},
+	} {
+		if err := database.DB.Create(&member).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	svc := &VideoService{}
+	ctx := context.Background()
+	for range 20 {
+		got, err := svc.SuggestTonight(ctx, RandomPlayRequest{}, 5)
+		if err != nil || len(got) != 5 {
+			t.Fatalf("expected 5 suggestions, got %+v err=%v", got, err)
+		}
+		if got[0].Video.ID != fresh.ID || got[1].Video.ID != unwatchedPlayed.ID {
+			t.Fatalf("expected fresh then unwatchedPlayed first, got %d, %d", got[0].Video.ID, got[1].Video.ID)
+		}
+		for _, item := range got {
+			reasons := strings.Join(item.Reasons, " ")
+			switch item.Video.ID {
+			case fresh.ID, unwatchedPlayed.ID:
+				if !strings.Contains(reasons, "尚未标记已看") || strings.Contains(reasons, "正在继续观看") {
+					t.Fatalf("unwatched reasons mismatch for %s: %v", item.Video.Name, item.Reasons)
+				}
+			case inProgress.ID, groupPrimary.ID:
+				if !strings.Contains(reasons, "正在继续观看") || strings.Contains(reasons, "尚未标记已看") {
+					t.Fatalf("in-progress reasons mismatch for %s: %v", item.Video.Name, item.Reasons)
+				}
+			case watched.ID:
+				if strings.Contains(reasons, "正在继续观看") || strings.Contains(reasons, "尚未标记已看") {
+					t.Fatalf("watched reasons mismatch: %v", item.Reasons)
+				}
+			default:
+				t.Fatalf("unexpected video %d", item.Video.ID)
+			}
+		}
+	}
+
+	unwatchedOnly, err := svc.SuggestTonight(ctx, RandomPlayRequest{WatchState: RandomWatchUnwatched}, 10)
+	if err != nil || len(unwatchedOnly) != 2 {
+		t.Fatalf("unwatched mode should exclude watched and in-progress works: %+v err=%v", unwatchedOnly, err)
+	}
+	if unwatchedOnly[0].Video.ID != fresh.ID || unwatchedOnly[1].Video.ID != unwatchedPlayed.ID {
+		t.Fatalf("unwatched mode ordering mismatch: %+v", unwatchedOnly)
+	}
+}
