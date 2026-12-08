@@ -57,6 +57,11 @@ func NewMediaProbeService() *MediaProbeService {
 	return newMediaProbeServiceWithRunner(runLocalFFProbe)
 }
 
+// NewMediaProbeServiceWithRunner creates a MediaProbeService with a custom ffprobe runner (used by tests).
+func NewMediaProbeServiceWithRunner(runner func(ctx context.Context, path string) (stdout []byte, stderr string, err error)) *MediaProbeService {
+	return newMediaProbeServiceWithRunner(runner)
+}
+
 func newMediaProbeServiceWithRunner(runner mediaProbeRunner) *MediaProbeService {
 	return &MediaProbeService{runner: runner, now: time.Now, gates: make(map[uint]*mediaProbeGate)}
 }
@@ -351,6 +356,29 @@ func deriveHDR(transfer, primaries string) *bool {
 	return nil
 }
 
+// MediaProbeFingerprint 描述原片文件的大小与修改时间指纹。
+type MediaProbeFingerprint = mediaProbeFingerprint
+
+func NewMediaProbeFingerprint(size, modTimeNS int64) MediaProbeFingerprint {
+	return mediaProbeFingerprint{size: size, modTimeNS: modTimeNS}
+}
+
+func MediaProbeStat(path string) (MediaProbeFingerprint, error) {
+	return mediaProbeStat(path)
+}
+
+func (f mediaProbeFingerprint) Size() int64 { return f.size }
+
+func (f mediaProbeFingerprint) ModTimeNS() int64 { return f.modTimeNS }
+
+func (f mediaProbeFingerprint) Matches(other MediaProbeFingerprint) bool {
+	return f.matches(other)
+}
+
+func (f mediaProbeFingerprint) MatchesSnapshot(snapshot models.VideoTechnicalMetadata) bool {
+	return f.matchesSnapshot(snapshot)
+}
+
 type mediaProbeFingerprint struct {
 	size      int64
 	modTimeNS int64
@@ -387,6 +415,21 @@ func (s *MediaProbeService) RefreshForSource(ctx context.Context, videoID uint, 
 		return errors.New("expected probe source is empty")
 	}
 	return s.refreshForSource(ctx, videoID, expectedSourceVersion, false)
+}
+
+// EnsureSnapshotForSource ensures a fresh probe snapshot matching expectedSourceVersion.
+func (s *MediaProbeService) EnsureSnapshotForSource(ctx context.Context, videoID uint, expectedSourceVersion string) error {
+	return s.ensureSnapshotForSource(ctx, videoID, expectedSourceVersion)
+}
+
+// GateWaiterCount returns the number of concurrent callers waiting on the probe gate for videoID.
+func (s *MediaProbeService) GateWaiterCount(videoID uint) int {
+	s.gatesMu.Lock()
+	defer s.gatesMu.Unlock()
+	if gate := s.gates[videoID]; gate != nil {
+		return gate.refs
+	}
+	return 0
 }
 
 // ensureSnapshotForSource may reuse a probe another caller completed while

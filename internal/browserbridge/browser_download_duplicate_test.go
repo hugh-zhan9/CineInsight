@@ -1,4 +1,4 @@
-package services
+package browserbridge
 
 import (
 	"context"
@@ -9,6 +9,7 @@ import (
 	"time"
 	"video-master/database"
 	"video-master/models"
+	"video-master/services"
 )
 
 // downloadTestTask 造一个「已完成且已入库」的下载：文件真实存在，片库里有同路径的记录。
@@ -21,16 +22,16 @@ func downloadTestTask(t *testing.T, dir, id, name string, content []byte) (Brows
 }
 
 // fakeExactChecker 像真查重一样记下查的是哪一份（片库记录与文件指纹），结论是「与 match 相同」。
-func fakeExactChecker(match uint, calls *[]string) func(context.Context, string, uint) (DownloadDuplicateResult, error) {
-	return func(_ context.Context, outputPath string, videoID uint) (DownloadDuplicateResult, error) {
+func fakeExactChecker(match uint, calls *[]string) func(context.Context, string, uint) (services.DownloadDuplicateResult, error) {
+	return func(_ context.Context, outputPath string, videoID uint) (services.DownloadDuplicateResult, error) {
 		*calls = append(*calls, outputPath)
 		info, err := os.Stat(outputPath)
 		if err != nil {
-			return DownloadDuplicateResult{}, errors.New("读取失败")
+			return services.DownloadDuplicateResult{}, errors.New("读取失败")
 		}
-		return DownloadDuplicateResult{Status: DownloadDuplicateFound, CheckedAt: time.Now(), VideoID: videoID,
+		return services.DownloadDuplicateResult{Status: services.DownloadDuplicateFound, CheckedAt: time.Now(), VideoID: videoID,
 			SourceSize: info.Size(), SourceModTimeNS: info.ModTime().UnixNano(),
-			Matches: []DownloadDuplicateMatch{{VideoID: match, Kind: DownloadDuplicateExact, Relation: DownloadRelationSame}}}, nil
+			Matches: []services.DownloadDuplicateMatch{{VideoID: match, Kind: services.DownloadDuplicateExact, Relation: services.DownloadRelationSame}}}, nil
 	}
 }
 
@@ -62,7 +63,7 @@ func TestBrowserDownloadDuplicateCheckRunsAfterDoneAndPersists(t *testing.T) {
 		t.Fatalf("只查已完成的任务: %v", calls)
 	}
 	got, ok, _, _ := service.findTask("t1")
-	if !ok || got.State != browserDownloadStateDone || got.Duplicate == nil || got.Duplicate.Status != DownloadDuplicateFound || got.Duplicate.Matches[0].Title != "kept.mp4" {
+	if !ok || got.State != browserDownloadStateDone || got.Duplicate == nil || got.Duplicate.Status != services.DownloadDuplicateFound || got.Duplicate.Matches[0].Title != "kept.mp4" {
 		t.Fatalf("结论应写回任务并带上对方标题: %+v", got)
 	}
 	if len(found) != 1 || found[0].ID != "t1" {
@@ -74,14 +75,14 @@ func TestBrowserDownloadDuplicateCheckRunsAfterDoneAndPersists(t *testing.T) {
 			pushedT1 = &pushed[index]
 		}
 	}
-	if pushedT1 == nil || pushedT1.Duplicate == nil || pushedT1.Duplicate.Status != DownloadDuplicateFound {
+	if pushedT1 == nil || pushedT1.Duplicate == nil || pushedT1.Duplicate.Status != services.DownloadDuplicateFound {
 		t.Fatalf("结论应立刻推送给已打开的下载页，不被节流吞掉: %+v", pushedT1)
 	}
-	if result, ok := decodeDownloadDuplicateResult(mustLoadBrowserDownloadRow(t, "t1").DuplicateResult); !ok || result.Matches[0].VideoID != kept.ID {
+	if result, ok := services.DecodeDownloadDuplicateResult(mustLoadBrowserDownloadRow(t, "t1").DuplicateResult); !ok || result.Matches[0].VideoID != kept.ID {
 		t.Fatal("结论应落库")
 	}
 	failed, _, _, _ := service.findTask("t2")
-	if failed.State != browserDownloadStateDone || failed.Duplicate == nil || failed.Duplicate.Status != DownloadDuplicateFailed || failed.Duplicate.Error == "" {
+	if failed.State != browserDownloadStateDone || failed.Duplicate == nil || failed.Duplicate.Status != services.DownloadDuplicateFailed || failed.Duplicate.Error == "" {
 		t.Fatalf("查重失败只记 failed，下载仍是完成: %+v", failed)
 	}
 
@@ -93,7 +94,7 @@ func TestBrowserDownloadDuplicateCheckRunsAfterDoneAndPersists(t *testing.T) {
 			history = &item
 		}
 	}
-	if history == nil || history.Duplicate == nil || history.Duplicate.Status != DownloadDuplicateFound || len(history.Duplicate.Matches) != 1 {
+	if history == nil || history.Duplicate == nil || history.Duplicate.Status != services.DownloadDuplicateFound || len(history.Duplicate.Matches) != 1 {
 		t.Fatalf("重启后历史应保留查重结论: %+v", history)
 	}
 }
@@ -124,7 +125,7 @@ func TestBrowserDownloadDuplicateViewsAreResolvedAtListTime(t *testing.T) {
 	if err := database.DB.Delete(&models.Video{}, kept.ID).Error; err != nil {
 		t.Fatal(err)
 	}
-	if listed := find(); listed.Duplicate == nil || listed.Duplicate.Status != DownloadDuplicateNone || len(listed.Duplicate.Matches) != 0 {
+	if listed := find(); listed.Duplicate == nil || listed.Duplicate.Status != services.DownloadDuplicateNone || len(listed.Duplicate.Matches) != 0 {
 		t.Fatalf("对方被删后不应再列出: %+v", listed.Duplicate)
 	}
 	if err := database.DB.Delete(&models.Video{}, self.ID).Error; err != nil {
@@ -146,11 +147,11 @@ func TestBrowserDownloadDuplicateIgnoresStaleIdentity(t *testing.T) {
 	}))
 	task, self := downloadTestTask(t, downloads, "h1", "movie.mp4", []byte("original download"))
 	info, _ := os.Stat(task.OutputPath)
-	result := DownloadDuplicateResult{Status: DownloadDuplicateFound, VideoID: self.ID, SourceSize: info.Size(), SourceModTimeNS: info.ModTime().UnixNano(),
-		Matches: []DownloadDuplicateMatch{{VideoID: version.ID, Kind: DownloadDuplicateVersion, Relation: DownloadRelationHigher}}}
+	result := services.DownloadDuplicateResult{Status: services.DownloadDuplicateFound, VideoID: self.ID, SourceSize: info.Size(), SourceModTimeNS: info.ModTime().UnixNano(),
+		Matches: []services.DownloadDuplicateMatch{{VideoID: version.ID, Kind: services.DownloadDuplicateVersion, Relation: services.DownloadRelationHigher}}}
 	now := time.Now()
 	if err := database.DB.Create(&models.BrowserDownloadTask{TaskUID: "h1", FileName: "movie.mp4", Directory: downloads, Status: browserDownloadStateDone,
-		DuplicateResult: encodeDownloadDuplicateResult(result), CreatedAt: now, UpdatedAt: now}).Error; err != nil {
+		DuplicateResult: services.EncodeDownloadDuplicateResult(result), CreatedAt: now, UpdatedAt: now}).Error; err != nil {
 		t.Fatal(err)
 	}
 	// 原来那份被删了，同一路径上来了另一部片（另一条片库记录）。
@@ -188,12 +189,12 @@ func TestBrowserDownloadDismissAndClearDuplicate(t *testing.T) {
 		DismissDuplicatePair: func(videoID, otherID uint) error { pairs = append(pairs, [2]uint{videoID, otherID}); return nil },
 	}))
 	task, self := downloadTestTask(t, downloads, "m1", "new.mp4", []byte("new download"))
-	result := DownloadDuplicateResult{Status: DownloadDuplicateFound, VideoID: self.ID, Matches: []DownloadDuplicateMatch{
-		{VideoID: exact.ID, Kind: DownloadDuplicateExact, Relation: DownloadRelationSame},
-		{VideoID: version.ID, Kind: DownloadDuplicateVersion, Relation: DownloadRelationHigher},
-		{VideoID: grouped.ID, Kind: DownloadDuplicateVersion, Relation: DownloadRelationLower},
+	result := services.DownloadDuplicateResult{Status: services.DownloadDuplicateFound, VideoID: self.ID, Matches: []services.DownloadDuplicateMatch{
+		{VideoID: exact.ID, Kind: services.DownloadDuplicateExact, Relation: services.DownloadRelationSame},
+		{VideoID: version.ID, Kind: services.DownloadDuplicateVersion, Relation: services.DownloadRelationHigher},
+		{VideoID: grouped.ID, Kind: services.DownloadDuplicateVersion, Relation: services.DownloadRelationLower},
 	}}
-	task.duplicateResult = encodeDownloadDuplicateResult(result)
+	task.duplicateResult = services.EncodeDownloadDuplicateResult(result)
 	service.entries["m1"] = &browserDownloadEntry{task: task}
 
 	got, err := service.DismissDownloadDuplicate("m1", exact.ID)
@@ -205,7 +206,7 @@ func TestBrowserDownloadDismissAndClearDuplicate(t *testing.T) {
 		t.Fatalf("清除不写忽略: %+v pairs=%v err=%v", got, pairs, err)
 	}
 	got, err = service.DismissDownloadDuplicate("m1", version.ID)
-	if err != nil || got.Code != BrowserDownloadCodeOK || len(pairs) != 1 || pairs[0] != [2]uint{self.ID, version.ID} || got.Task.Duplicate.Status != DownloadDuplicateNone {
+	if err != nil || got.Code != BrowserDownloadCodeOK || len(pairs) != 1 || pairs[0] != [2]uint{self.ID, version.ID} || got.Task.Duplicate.Status != services.DownloadDuplicateNone {
 		t.Fatalf("其他版本应写忽略、拿光后状态为 none: %+v pairs=%v err=%v", got, pairs, err)
 	}
 	if again, _ := service.DismissDownloadDuplicate("m1", version.ID); again.Code != BrowserDownloadCodeDuplicateNotFound {
@@ -214,17 +215,17 @@ func TestBrowserDownloadDismissAndClearDuplicate(t *testing.T) {
 
 	// 已入库的历史任务（不在内存里）：片库记录按路径现算，照样写忽略，返回的任务也带着记录。
 	historyTask, historySelf := downloadTestTask(t, downloads, "h2", "imported.mp4", []byte("imported download"))
-	historyResult := DownloadDuplicateResult{Status: DownloadDuplicateFound, VideoID: historySelf.ID, Matches: []DownloadDuplicateMatch{{VideoID: version.ID, Kind: DownloadDuplicateVersion}}}
+	historyResult := services.DownloadDuplicateResult{Status: services.DownloadDuplicateFound, VideoID: historySelf.ID, Matches: []services.DownloadDuplicateMatch{{VideoID: version.ID, Kind: services.DownloadDuplicateVersion}}}
 	now := time.Now()
 	if err := database.DB.Create(&models.BrowserDownloadTask{TaskUID: "h2", FileName: historyTask.Filename, Directory: downloads, Status: browserDownloadStateDone,
-		DuplicateResult: encodeDownloadDuplicateResult(historyResult), CreatedAt: now, UpdatedAt: now}).Error; err != nil {
+		DuplicateResult: services.EncodeDownloadDuplicateResult(historyResult), CreatedAt: now, UpdatedAt: now}).Error; err != nil {
 		t.Fatal(err)
 	}
 	got, err = service.DismissDownloadDuplicate("h2", version.ID)
 	if err != nil || got.Code != BrowserDownloadCodeOK || len(pairs) != 2 || pairs[1] != [2]uint{historySelf.ID, version.ID} || got.Task.VideoID != historySelf.ID {
 		t.Fatalf("已入库的历史任务应写忽略并带回片库记录: %+v pairs=%v err=%v", got, pairs, err)
 	}
-	if stored, ok := decodeDownloadDuplicateResult(mustLoadBrowserDownloadRow(t, "h2").DuplicateResult); !ok || len(stored.Matches) != 0 {
+	if stored, ok := services.DecodeDownloadDuplicateResult(mustLoadBrowserDownloadRow(t, "h2").DuplicateResult); !ok || len(stored.Matches) != 0 {
 		t.Fatal("历史任务应直接改表")
 	}
 	if missing, _ := service.DismissDownloadDuplicate("nope", exact.ID); missing.Code != BrowserDownloadCodeTaskNotFound {
@@ -237,10 +238,10 @@ func TestBrowserDownloadStopDuplicateChecksCancelsQueue(t *testing.T) {
 	setupVideoServiceTestDB(t)
 	started := make(chan struct{}, 1)
 	service := withBrowserDownloadStore(NewBrowserDownloadService(BrowserDownloadDeps{
-		CheckDuplicates: func(ctx context.Context, _ string, _ uint) (DownloadDuplicateResult, error) {
+		CheckDuplicates: func(ctx context.Context, _ string, _ uint) (services.DownloadDuplicateResult, error) {
 			started <- struct{}{}
 			<-ctx.Done()
-			return DownloadDuplicateResult{}, ctx.Err()
+			return services.DownloadDuplicateResult{}, ctx.Err()
 		},
 	}))
 	task, _ := downloadTestTask(t, t.TempDir(), "t1", "a.mp4", []byte("a"))
@@ -280,13 +281,13 @@ func TestBrowserDownloadPipelineQueuesDuplicateCheckAfterDone(t *testing.T) {
 		},
 		ImportDirectory: func(string, string) (uint, error) { return 42, nil },
 		FFmpegPath:      func() (string, error) { return binary, nil },
-		CheckDuplicates: func(_ context.Context, outputPath string, videoID uint) (DownloadDuplicateResult, error) {
+		CheckDuplicates: func(_ context.Context, outputPath string, videoID uint) (services.DownloadDuplicateResult, error) {
 			for _, task := range service.ListTasks() {
 				stateAtCheck = task.State
 			}
 			checked = append(checked, outputPath)
 			checkedIDs = append(checkedIDs, videoID)
-			return DownloadDuplicateResult{Status: DownloadDuplicateNone, Matches: []DownloadDuplicateMatch{}, VideoID: videoID}, nil
+			return services.DownloadDuplicateResult{Status: services.DownloadDuplicateNone, Matches: []services.DownloadDuplicateMatch{}, VideoID: videoID}, nil
 		},
 	})
 	service.Start(context.Background())
@@ -319,11 +320,11 @@ func TestBrowserDownloadDuplicateStaleWhenLibraryRecordChanges(t *testing.T) {
 	}))
 	task, self := downloadTestTask(t, downloads, "h1", "movie.mp4", []byte("same file all along"))
 	info, _ := os.Stat(task.OutputPath)
-	result := DownloadDuplicateResult{Status: DownloadDuplicateFound, VideoID: self.ID, SourceSize: info.Size(), SourceModTimeNS: info.ModTime().UnixNano(),
-		Matches: []DownloadDuplicateMatch{{VideoID: version.ID, Kind: DownloadDuplicateVersion}}}
+	result := services.DownloadDuplicateResult{Status: services.DownloadDuplicateFound, VideoID: self.ID, SourceSize: info.Size(), SourceModTimeNS: info.ModTime().UnixNano(),
+		Matches: []services.DownloadDuplicateMatch{{VideoID: version.ID, Kind: services.DownloadDuplicateVersion}}}
 	now := time.Now()
 	if err := database.DB.Create(&models.BrowserDownloadTask{TaskUID: "h1", FileName: "movie.mp4", Directory: downloads, Status: browserDownloadStateDone,
-		DuplicateResult: encodeDownloadDuplicateResult(result), CreatedAt: now, UpdatedAt: now}).Error; err != nil {
+		DuplicateResult: services.EncodeDownloadDuplicateResult(result), CreatedAt: now, UpdatedAt: now}).Error; err != nil {
 		t.Fatal(err)
 	}
 	if err := database.DB.Delete(&models.Video{}, self.ID).Error; err != nil {
@@ -354,9 +355,9 @@ func TestBrowserDownloadDuplicateStaleWhenFileReplacedInPlace(t *testing.T) {
 	}))
 	task, self := downloadTestTask(t, downloads, "m1", "movie.mp4", []byte("checked content"))
 	info, _ := os.Stat(task.OutputPath)
-	task.duplicateResult = encodeDownloadDuplicateResult(DownloadDuplicateResult{Status: DownloadDuplicateFound, VideoID: self.ID,
+	task.duplicateResult = services.EncodeDownloadDuplicateResult(services.DownloadDuplicateResult{Status: services.DownloadDuplicateFound, VideoID: self.ID,
 		SourceSize: info.Size(), SourceModTimeNS: info.ModTime().UnixNano(),
-		Matches: []DownloadDuplicateMatch{{VideoID: version.ID, Kind: DownloadDuplicateVersion}}})
+		Matches: []services.DownloadDuplicateMatch{{VideoID: version.ID, Kind: services.DownloadDuplicateVersion}}})
 	service.entries["m1"] = &browserDownloadEntry{task: task}
 	if err := os.WriteFile(task.OutputPath, []byte("re-encoded, different content"), 0o644); err != nil {
 		t.Fatal(err)

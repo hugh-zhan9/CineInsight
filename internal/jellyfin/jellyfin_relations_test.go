@@ -1,4 +1,4 @@
-package services
+package jellyfin
 
 import (
 	"bytes"
@@ -15,6 +15,7 @@ import (
 	"testing"
 	"video-master/database"
 	"video-master/models"
+	"video-master/services"
 )
 
 func TestJellyfinPeopleCollectionsAndRelatedVideos(t *testing.T) {
@@ -194,7 +195,7 @@ func TestJellyfinNewEntityQueryNormalization(t *testing.T) {
 func TestJellyfinEntityArtworkVisibilityAndPrivacy(t *testing.T) {
 	s, token, video, _ := jellyfinLibraryFixture(t)
 	dir := t.TempDir()
-	s.people, s.collections = NewPersonService(dir), NewCollectionService(dir)
+	s.people, s.collections = services.NewPersonService(dir), services.NewCollectionService(dir)
 	person, err := s.people.CreatePerson("Portrait", "")
 	if err != nil {
 		t.Fatal(err)

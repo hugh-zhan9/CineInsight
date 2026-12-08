@@ -3,22 +3,22 @@ package app
 import (
 	"errors"
 	"fmt"
-	"video-master/services"
+	"video-master/internal/jellyfin"
 )
 
 // GetJellyfinStatus returns connection details without any login secrets.
-func (a *App) GetJellyfinStatus() services.JellyfinStatus {
+func (a *App) GetJellyfinStatus() jellyfin.JellyfinStatus {
 	if a.jellyfinServer == nil {
-		return services.JellyfinStatus{Port: 8096}
+		return jellyfin.JellyfinStatus{Port: 8096}
 	}
 	return a.jellyfinServer.Status()
 }
 
 // GetJellyfinDiagnostics returns the switch and listener state plus the last request, client and
 // failure seen by the Jellyfin server (D-PC47). It never carries tokens, passwords or media paths.
-func (a *App) GetJellyfinDiagnostics() services.JellyfinDiagnostics {
+func (a *App) GetJellyfinDiagnostics() jellyfin.JellyfinDiagnostics {
 	if a.jellyfinServer == nil {
-		return services.JellyfinDiagnostics{}
+		return jellyfin.JellyfinDiagnostics{}
 	}
 	return a.jellyfinServer.Diagnostics()
 }
@@ -32,22 +32,22 @@ var errJellyfinRelaunchPending = errors.New("后端已切换，请先重启应�
 //
 // 与恢复备份、切换后端共用 restoreMu，但用 TryLock（m7）：那两件事可能要跑很久（迁移按表复制、
 // pg_restore），设置页的保存按钮不能一直挂着等它们结束，拿不到锁就立即拒绝。
-func (a *App) ConfigureJellyfin(input services.JellyfinConfigInput) (services.JellyfinStatus, error) {
+func (a *App) ConfigureJellyfin(input jellyfin.JellyfinConfigInput) (jellyfin.JellyfinStatus, error) {
 	if a.databaseSwitchService != nil && a.databaseSwitchService.RelaunchPending() {
-		return services.JellyfinStatus{}, errJellyfinRelaunchPending
+		return jellyfin.JellyfinStatus{}, errJellyfinRelaunchPending
 	}
 	if !a.restoreMu.TryLock() {
-		return services.JellyfinStatus{}, errDatabaseMaintenanceBusy
+		return jellyfin.JellyfinStatus{}, errDatabaseMaintenanceBusy
 	}
 	defer a.restoreMu.Unlock()
 	if a.restoreTerminal {
 		if a.databaseSwitchService != nil && a.databaseSwitchService.RelaunchPending() {
-			return services.JellyfinStatus{}, errJellyfinRelaunchPending
+			return jellyfin.JellyfinStatus{}, errJellyfinRelaunchPending
 		}
-		return services.JellyfinStatus{}, fmt.Errorf("数据库恢复后请先重启应用")
+		return jellyfin.JellyfinStatus{}, fmt.Errorf("数据库恢复后请先重启应用")
 	}
 	if a.jellyfinServer == nil {
-		return services.JellyfinStatus{}, fmt.Errorf("Jellyfin 服务尚未初始化")
+		return jellyfin.JellyfinStatus{}, fmt.Errorf("Jellyfin 服务尚未初始化")
 	}
 	return a.jellyfinServer.Configure(input)
 }

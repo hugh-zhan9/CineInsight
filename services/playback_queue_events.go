@@ -107,7 +107,7 @@ func (s *PlaybackQueueService) report(ctx context.Context, event InlineQueueEven
 			r.seeking = false
 			r.playing = true
 			r.position = event.Position
-			r.tracker.advance(r.viewKey(), r.position, now, false)
+			r.tracker.Advance(r.viewKey(), r.position, now, false)
 			if !r.started {
 				r.started = true
 				factCtx, cancel := playbackFactContext(ctx)
@@ -189,7 +189,7 @@ func (s *PlaybackQueueService) sampleQueueView(r *playbackQueueRun, position flo
 	if !r.playing {
 		return r.played
 	}
-	segment := r.tracker.advance(r.viewKey(), position, now, finish)
+	segment := r.tracker.Advance(r.viewKey(), position, now, finish)
 	if finish {
 		r.played += segment
 		return r.played

@@ -78,7 +78,7 @@ type controlledViewRun struct {
 	seq, cycle                                            uint64
 	playing, started, seeking, afterSeek, ended, recorded bool
 	position, duration, seekLanding, played               float64
-	tracker                                               jellyfinViewTracker
+	tracker                                               PlaybackViewTracker
 	lastSaved                                             time.Time
 }
 
@@ -239,7 +239,7 @@ func (o *controlledPlayback) report(event InlineQueueEvent) error {
 		r.ended = false
 		r.recorded = false
 		r.played = 0
-		r.tracker = jellyfinViewTracker{}
+		r.tracker = PlaybackViewTracker{}
 		r.lastSaved = time.Time{}
 	}
 	r.seq = event.Seq
@@ -285,7 +285,7 @@ func (o *controlledPlayback) report(event InlineQueueEvent) error {
 		r.playing = true
 		r.seeking = false
 		r.position = event.Position
-		r.tracker.advance(r.key(), r.position, now, false)
+		r.tracker.Advance(r.key(), r.position, now, false)
 		o.state.Status = "playing"
 		o.changed()
 		return nil
@@ -337,7 +337,7 @@ func (o *controlledPlayback) sample(r *controlledViewRun, position float64, now 
 	if !r.playing {
 		return r.played
 	}
-	segment := r.tracker.advance(r.key(), position, now, finish)
+	segment := r.tracker.Advance(r.key(), position, now, finish)
 	if finish {
 		r.played += segment
 		return r.played

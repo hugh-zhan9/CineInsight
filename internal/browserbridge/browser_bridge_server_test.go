@@ -1,4 +1,4 @@
-package services
+package browserbridge
 
 import (
 	"bytes"
@@ -10,6 +10,8 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"video-master/services"
 )
 
 type fakeBridgeAuth struct {
@@ -413,35 +415,10 @@ func TestBrowserBridgePlayGoesThroughLocalProxy(t *testing.T) {
 	}
 }
 
-func TestLaunchStreamInIINAUsesURLScheme(t *testing.T) {
-	原Open := openURLSchemeFn
-	t.Cleanup(func() { openURLSchemeFn = 原Open })
-
-	var opened string
-	openURLSchemeFn = func(deepLink string) error { opened = deepLink; return nil }
-
-	// 非 http 协议不给播：这条会变成播放器的输入
-	if err := LaunchStreamInIINA("file:///etc/passwd", nil); err == nil {
-		t.Fatal("file:// 应当被拒")
-	}
-
-	if err := LaunchStreamInIINA("http://127.0.0.1:18110/bridge/v1/stream/abc/index.m3u8", nil); err != nil {
-		t.Fatalf("正常调用不该失败：%v", err)
-	}
-	// 必须走 iina:// scheme：实测 iina-cli 对本机地址一次请求都不发，scheme 才通。
-	if !strings.HasPrefix(opened, "iina://weblink?url=") {
-		t.Fatalf("应当用 iina:// scheme 打开，实际 %q", opened)
-	}
-	// 地址要整体转义，不然查询串里的 & 会把参数截断
-	if !strings.Contains(opened, "http%3A%2F%2F127.0.0.1%3A18110") {
-		t.Fatalf("地址没有正确转义：%q", opened)
-	}
-}
-
 // 下载查重结果带着片库里的片名、分辨率与大小：桥接接口列任务时不交给浏览器插件（2026-10-12 审查 Minor 5）。
 func TestBrowserBridgeDownloadListOmitsDuplicateInfo(t *testing.T) {
 	enqueuer := &fakeEnqueuer{tasks: []BrowserDownloadTask{{ID: "bd1", Filename: "x.mp4", State: "done",
-		Duplicate: &DownloadDuplicateView{Status: DownloadDuplicateFound, Matches: []DownloadDuplicateMatchView{{VideoID: 7, Title: "片库里的片名"}}}}}}
+		Duplicate: &services.DownloadDuplicateView{Status: services.DownloadDuplicateFound, Matches: []services.DownloadDuplicateMatchView{{VideoID: 7, Title: "片库里的片名"}}}}}}
 	handler := newBridgeTestServer(&fakeBridgeAuth{token: "t", enabled: true}, enqueuer)
 	recorder := bridgeRequest(t, handler, http.MethodGet, "/bridge/v1/downloads", nil, func(r *http.Request) {
 		r.Header.Set(BrowserBridgeTokenHeader, "t")

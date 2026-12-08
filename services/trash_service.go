@@ -139,6 +139,21 @@ var systemTrashMove = moveToSystemTrash
 // 目录里找。单测替换成临时目录。
 var trashLookupDirs = defaultTrashLookupDirs
 
+// SetSystemTrashHooksForTest replaces systemTrashMove (and optionally trashLookupDirs) and returns a restore function.
+func SetSystemTrashHooksForTest(mover func(string) (string, error), lookup func(string) []string) func() {
+	prevMove, prevLookup := systemTrashMove, trashLookupDirs
+	if mover != nil {
+		systemTrashMove = mover
+	}
+	if lookup != nil {
+		trashLookupDirs = lookup
+	}
+	return func() {
+		systemTrashMove = prevMove
+		trashLookupDirs = prevLookup
+	}
+}
+
 // originalFileState 读取原路径一侧的状态，不跟随符号链接（m1）。原路径上是符号链接（或目录等非普通文件）
 // 时返回 ErrTrashOriginalNotRegular：它可能正指向废纸篓（或旧版 trash/）里的那个文件，跟随它会把「废纸篓里的
 // 文件」误当成「已在原处」，随后清理残留名字时就会删掉真正的文件。

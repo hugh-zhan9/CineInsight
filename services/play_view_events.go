@@ -28,6 +28,26 @@ const (
 	viewEventSessionIDMaxLength = 64
 )
 
+// ViewThreshold 是有效观看的累计播放阈值（秒）：min(60, 时长 × 50%)；时长未知取 60。
+func ViewThreshold(duration float64) float64 {
+	return viewThreshold(duration)
+}
+
+// ResetViewEventDedupForTest resets the in-memory view-event dedup LRU and returns a restore function.
+func ResetViewEventDedupForTest(capacity int) func() {
+	if capacity <= 0 {
+		capacity = viewEventDedupCapacity
+	}
+	previous := viewEvents
+	viewEvents = newViewEventDedup(capacity)
+	return func() { viewEvents = previous }
+}
+
+// RecordPlayViewEvent 记录一条去重后的有效观看事件（供 Jellyfin 等服务端上报路径复用）。
+func RecordPlayViewEvent(videoID uint, source, sessionID string, at time.Time) (bool, error) {
+	return viewEvents.record(videoID, source, sessionID, at)
+}
+
 // viewThreshold 是有效观看的累计播放阈值（秒）：min(60, 时长 × 50%)；时长未知（≤0、NaN、Inf）取 60。
 // 后端只在这里定义；服务端自己判定阈值的路径（Jellyfin 进度上报）直接调用它，前端内嵌播放器与
 // 手机端用同一组样例对齐的 JS 版本。

@@ -1,4 +1,4 @@
-package services
+package browserbridge
 
 import (
 	"bufio"
@@ -21,6 +21,7 @@ import (
 
 	"video-master/database"
 	"video-master/models"
+	"video-master/services"
 
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -124,7 +125,7 @@ type BrowserDownloadTask struct {
 	// Retryable 为 true 表示内存里仍有这次请求的规格（含请求头），同一会话内可以直接重试。
 	Retryable bool `json:"retryable"`
 	// Duplicate 是下载完成后的查重结果（D-DD-04），还没查时为空；对方视频的标题等按 ID 现查。
-	Duplicate *DownloadDuplicateView `json:"duplicate"`
+	Duplicate *services.DownloadDuplicateView `json:"duplicate"`
 	// duplicateResult 是落库的查重结论原文（D-DD-03），不直接给界面。
 	duplicateResult string
 	CreatedAt       int64 `json:"created_at"`
@@ -155,13 +156,13 @@ type BrowserDownloadDeps struct {
 	// FFmpegPath 解析 ffmpeg 可执行文件。
 	FFmpegPath func() (string, error)
 	// Tasks 是后台任务登记表，可为 nil。
-	Tasks *BackgroundTaskRegistry
+	Tasks *services.BackgroundTaskRegistry
 	// Now 供测试注入时钟。
 	Now func() time.Time
 	// Reveal 在系统文件管理器里定位文件，默认 revealPath；测试注入替身，免得真去开 Finder。
 	Reveal func(path string) error
 	// CheckDuplicates 是下载完成后的查重（D-DD-01，App 接上 DownloadDuplicateChecker）；为空不查。
-	CheckDuplicates func(ctx context.Context, outputPath string, videoID uint) (DownloadDuplicateResult, error)
+	CheckDuplicates func(ctx context.Context, outputPath string, videoID uint) (services.DownloadDuplicateResult, error)
 	// DismissDuplicatePair 写「不是同一部」的忽略（App 接上清理中心的近似重复忽略）。
 	DismissDuplicatePair func(videoID, otherID uint) error
 	// DuplicateFound 在查出重复后调用（桌面通知与应用内提示）；可为 nil。
@@ -269,7 +270,7 @@ func NewBrowserDownloadService(deps BrowserDownloadDeps) *BrowserDownloadService
 		deps.FFmpegPath = findBrowserDownloadFFmpeg
 	}
 	if deps.Reveal == nil {
-		deps.Reveal = revealPath
+		deps.Reveal = services.RevealPath
 	}
 	return &BrowserDownloadService{
 		deps:    deps,
@@ -447,7 +448,7 @@ func (s *BrowserDownloadService) pump() {
 			log.Printf("browser download: 读取设置失败 %v", err)
 			return
 		}
-		limit := normalizeBrowserDownloadConcurrency(settings.Concurrency)
+		limit := services.NormalizeBrowserDownloadConcurrency(settings.Concurrency)
 
 		s.mu.Lock()
 		if s.running >= limit || len(s.queue) == 0 {
@@ -474,8 +475,8 @@ func (s *BrowserDownloadService) pump() {
 		go func(taskID string, taskCtx context.Context, cancelFn context.CancelFunc) {
 			defer s.wg.Done()
 			defer cancelFn()
-			s.deps.Tasks.Begin(BackgroundTaskBrowserDownload)
-			defer s.deps.Tasks.End(BackgroundTaskBrowserDownload)
+			s.deps.Tasks.Begin(services.BackgroundTaskBrowserDownload)
+			defer s.deps.Tasks.End(services.BackgroundTaskBrowserDownload)
 			s.run(taskCtx, taskID, settings)
 			s.mu.Lock()
 			s.running--
@@ -556,7 +557,7 @@ func browserDownloadImportOutcome(videoID uint, err error) (string, string) {
 	case errors.Is(err, ErrBrowserDownloadNotInScanRoots):
 		return BrowserDownloadImportNotInScanRoots, ErrBrowserDownloadNotInScanRoots.Error()
 	default:
-		return BrowserDownloadImportFailed, scrubPlaybackProxyPaths(err.Error())
+		return BrowserDownloadImportFailed, services.ScrubPlaybackProxyPaths(err.Error())
 	}
 }
 
@@ -1160,7 +1161,7 @@ func (s *BrowserDownloadService) RevealDownload(taskUID string) (BrowserDownload
 		return check, err
 	}
 	if err := s.deps.Reveal(task.OutputPath); err != nil {
-		return BrowserDownloadActionResult{Code: BrowserDownloadCodeRevealFailed, Message: scrubPlaybackProxyPaths(err.Error()), Task: &task}, nil
+		return BrowserDownloadActionResult{Code: BrowserDownloadCodeRevealFailed, Message: services.ScrubPlaybackProxyPaths(err.Error()), Task: &task}, nil
 	}
 	return BrowserDownloadActionResult{Code: BrowserDownloadCodeOK, Task: &task}, nil
 }
@@ -1312,7 +1313,7 @@ func sanitizeBrowserDownloadError(message string, secrets []string) string {
 		urls = append(urls, redact(browserDownloadStripURL(match)))
 		return fmt.Sprintf("\x00%d\x00", len(urls)-1) + suffix
 	})
-	text = scrubPlaybackProxyPaths(redact(text))
+	text = services.ScrubPlaybackProxyPaths(redact(text))
 	for index, stripped := range urls {
 		text = strings.Replace(text, fmt.Sprintf("\x00%d\x00", index), stripped, 1)
 	}
@@ -1717,19 +1718,8 @@ func sanitizeBrowserDownloadExtension(raw string) string {
 }
 
 // NormalizeBrowserDownloadConcurrency 与设置页同口径：非正取默认 2，超过 4 收到 4。
-// 上限压得低是有意的：这些任务在跑 ffmpeg，同时开太多只会互相抢带宽。
-func normalizeBrowserDownloadConcurrency(value int) int {
-	if value <= 0 {
-		return 2
-	}
-	if value > 4 {
-		return 4
-	}
-	return value
-}
-
 func NormalizeBrowserDownloadConcurrency(value int) int {
-	return normalizeBrowserDownloadConcurrency(value)
+	return services.NormalizeBrowserDownloadConcurrency(value)
 }
 
 func findBrowserDownloadFFmpeg() (string, error) {
@@ -1766,7 +1756,7 @@ func (w *limitedWriter) Write(p []byte) (int, error) {
 
 // BrowserDownloadImporterFromScan 把"下载完成后入库"接到既有扫描上（D-B05）。
 // 下载目录不在扫描目录列表里时不报错也不入库——是否把它加进片库是用户的决定。
-func BrowserDownloadImporterFromScan(videos *VideoService, directories func() ([]models.ScanDirectory, error)) func(string, string) (uint, error) {
+func BrowserDownloadImporterFromScan(videos *services.VideoService, directories func() ([]models.ScanDirectory, error)) func(string, string) (uint, error) {
 	return func(directory, outputPath string) (uint, error) {
 		if videos == nil || directories == nil {
 			return 0, nil
@@ -1803,7 +1793,7 @@ func BrowserDownloadImporterFromScan(videos *VideoService, directories func() ([
 		if result != nil {
 			for _, scanErr := range result.Errors {
 				if scanErr.Path == outputPath {
-					return 0, fmt.Errorf("扫描这个文件时出错：%s", scrubPlaybackProxyPaths(scanErr.Error))
+					return 0, fmt.Errorf("扫描这个文件时出错：%s", services.ScrubPlaybackProxyPaths(scanErr.Error))
 				}
 			}
 		}
@@ -1821,7 +1811,7 @@ func BrowserDownloadImporterFromScan(videos *VideoService, directories func() ([
 //   - 目录已不存在：报 directory_missing。
 //
 // 文案不带路径（G-3）。
-func BrowserDownloadScanDirectoryCheck(validation *ScanDirectoryValidation, excluded bool) (bool, BrowserDownloadActionResult) {
+func BrowserDownloadScanDirectoryCheck(validation *services.ScanDirectoryValidation, excluded bool) (bool, BrowserDownloadActionResult) {
 	switch {
 	case excluded:
 		return false, BrowserDownloadActionResult{Code: BrowserDownloadCodeDirectoryExcluded, Message: "下载目录在扫描黑名单里，加入扫描目录也不会入库，请先在设置页把它移出黑名单"}
@@ -1840,7 +1830,7 @@ func BrowserDownloadScanDirectoryCheck(validation *ScanDirectoryValidation, excl
 // BrowserDownloadDirectoryExcluded 报告下载目录是否落在扫描黑名单（Settings.ScanExcludePaths，
 // 换行分隔）里：与扫描同一个判定（isScanPathExcluded）。
 func BrowserDownloadDirectoryExcluded(scanExcludePaths, directory string) bool {
-	return isScanPathExcluded(filepath.Clean(directory), parseScanExcludePaths(scanExcludePaths))
+	return services.IsScanPathExcluded(filepath.Clean(directory), services.ParseScanExcludePaths(scanExcludePaths))
 }
 
 // BrowserDownloadDirectoryCovered 报告下载目录是否落在某个扫描目录之内（含相等）。

@@ -272,6 +272,11 @@ func truncatePlaybackProxyStderr(text string) string {
 // playbackProxyAbsolutePathPattern 匹配以 / 开头的连续 token（绝对路径）。
 var playbackProxyAbsolutePathPattern = regexp.MustCompile(`/[^\s'"]*`)
 
+// ScrubPlaybackProxyPaths 把绝对路径擦成 <path>。
+func ScrubPlaybackProxyPaths(text string) string {
+	return scrubPlaybackProxyPaths(text)
+}
+
 // scrubPlaybackProxyPaths 把绝对路径擦成 <path>。
 //
 // ffmpeg / ffprobe 的报错里几乎一定带源文件全路径，而这段文本会两头外泄：

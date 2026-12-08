@@ -1,4 +1,4 @@
-package services
+package jellyfin
 
 import (
 	"net/http"

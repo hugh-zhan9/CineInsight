@@ -174,6 +174,14 @@ func normalizeScanExcludePaths(raw string) string {
 	return strings.Join(parseScanExcludePaths(raw), "\n")
 }
 
+func ParseScanExcludePaths(raw string) []string {
+	return parseScanExcludePaths(raw)
+}
+
+func IsScanPathExcluded(path string, excludedPaths []string) bool {
+	return isScanPathExcluded(path, excludedPaths)
+}
+
 func parseScanExcludePaths(raw string) []string {
 	paths := make([]string, 0)
 	seen := make(map[string]struct{})
@@ -206,6 +214,18 @@ func positiveOrDefault(value int, fallback int) int {
 		return value
 	}
 	return fallback
+}
+
+// NormalizeBrowserDownloadConcurrency 与设置页同口径：非正取默认 2，超过 4 收到 4。
+// 上限压得低是有意的：这些任务在跑 ffmpeg，同时开太多只会互相抢带宽。
+func NormalizeBrowserDownloadConcurrency(value int) int {
+	if value <= 0 {
+		return 2
+	}
+	if value > 4 {
+		return 4
+	}
+	return value
 }
 
 // RememberDeleteFileChoice updates only the last confirmed deletion choice.

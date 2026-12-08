@@ -13,6 +13,8 @@ import (
 	"sync"
 	"time"
 	"video-master/internal/appdata"
+	"video-master/internal/browserbridge"
+	"video-master/internal/jellyfin"
 	"video-master/internal/perfdiag"
 	"video-master/models"
 	"video-master/services"
@@ -139,13 +141,13 @@ type App struct {
 	shortFeedServer       *services.ShortFeedHTTPServer
 	iosServer             *iosHTTPServer
 	iosStartupError       string
-	jellyfinServer        *services.JellyfinServer
+	jellyfinServer        *jellyfin.JellyfinServer
 	shortFeedStartupError string
 	// 浏览器插件桥接（D-B03、D-B04）。与手机端 feed 服务是两条互不相干的通道：
 	// feed 绑 0.0.0.0、只读、无鉴权；桥接只绑 127.0.0.1、要令牌，因为它能让
 	// 桌面端按外部请求去取任意地址并往磁盘写文件。
-	browserDownloads       *services.BrowserDownloadService
-	browserBridge          *services.BrowserBridgeServer
+	browserDownloads       *browserbridge.BrowserDownloadService
+	browserBridge          *browserbridge.BrowserBridgeServer
 	startupError           string
 	logMu                  sync.Mutex
 	logFile                *os.File // 保持日志文件句柄引用，防止泄漏
@@ -290,7 +292,7 @@ func NewApp() *App {
 	app.libraryQueries = services.NewLibraryQueryService(videoService, app.textAI)
 	app.wireBrowserBridge()
 	app.wireBT(dataDir)
-	app.jellyfinServer = services.NewJellyfinServer(videoService, app.thumbnailService, mediaProbeService, personService, collectionService)
+	app.jellyfinServer = jellyfin.NewJellyfinServer(videoService, app.thumbnailService, mediaProbeService, personService, collectionService)
 	app.wireBackgroundTaskRegistry()
 	app.configureCleanupConsolidation(dataDir)
 	app.wireDesktopNotifier()
@@ -311,18 +313,18 @@ func NewApp() *App {
 // 是用户在浏览器里点出来的；`-c copy` 是网络与 IO 密集，占重媒体槽会被超分、
 // 转封装那类长任务饿死。它自带并发上限。
 func (a *App) wireBrowserBridge() {
-	a.browserDownloads = services.NewBrowserDownloadService(services.BrowserDownloadDeps{
-		Settings: func() (services.BrowserDownloadSettings, error) {
+	a.browserDownloads = browserbridge.NewBrowserDownloadService(browserbridge.BrowserDownloadDeps{
+		Settings: func() (browserbridge.BrowserDownloadSettings, error) {
 			settings, err := a.settingsService.GetSettings()
 			if err != nil {
-				return services.BrowserDownloadSettings{}, err
+				return browserbridge.BrowserDownloadSettings{}, err
 			}
-			return services.BrowserDownloadSettings{
+			return browserbridge.BrowserDownloadSettings{
 				Directory:   settings.BrowserDownloadDirectory,
 				Concurrency: settings.BrowserDownloadConcurrency,
 			}, nil
 		},
-		ImportDirectory: a.importDownloadAndMatchWatchlist(services.BrowserDownloadImporterFromScan(a.videoService, a.directoryService.GetAllDirectories)),
+		ImportDirectory: a.importDownloadAndMatchWatchlist(browserbridge.BrowserDownloadImporterFromScan(a.videoService, a.directoryService.GetAllDirectories)),
 		Tasks:           a.backgroundTasks,
 		// 下载完自动查重（D-DD-01..05）：判据沿用清理中心，新片指纹顺带写进同一张表。
 		CheckDuplicates: (&services.DownloadDuplicateChecker{PerceptualHash: a.perceptualHash}).Check,
@@ -331,12 +333,12 @@ func (a *App) wireBrowserBridge() {
 		},
 		DuplicateFound: a.notifyDownloadDuplicate,
 	})
-	a.browserBridge = services.NewBrowserBridgeServer(a.browserDownloads, settingsBridgeAuth{settings: a.settingsService})
+	a.browserBridge = browserbridge.NewBrowserBridgeServer(a.browserDownloads, settingsBridgeAuth{settings: a.settingsService})
 	// 「用 IINA 播放」：把流直接交给本机播放器，不下载。请求头一起带过去——
 	// 这类站点的 CDN 认 Referer，缺了直接 403。
 	a.browserBridge.SetStreamPlayer(services.LaunchStreamInIINA)
 	// 播放器传不进请求头，所以流先过一道本机代理，由代理去源站时加 Referer。
-	a.browserBridge.SetStreamProxy(services.NewStreamProxy())
+	a.browserBridge.SetStreamProxy(browserbridge.NewStreamProxy())
 }
 
 // wireBackgroundTaskRegistry 把全部长任务服务接进登记表（D-014）。
@@ -684,7 +686,7 @@ func (a *App) wireStartupHooks(emit func(event string, data any)) {
 			}
 		}
 	})
-	a.browserDownloads.SetEventEmitter(func(tasks []services.BrowserDownloadTask) {
+	a.browserDownloads.SetEventEmitter(func(tasks []browserbridge.BrowserDownloadTask) {
 		emitTaskState("browser-download-tasks", tasks)
 	})
 	a.watchlistService.SetEnrichmentEventEmitter(func(progress services.WatchlistEnrichProgress) {

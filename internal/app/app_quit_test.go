@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 	"video-master/database"
+	"video-master/internal/browserbridge"
 	"video-master/internal/dbtest"
 	"video-master/models"
 	"video-master/services"
@@ -94,23 +95,23 @@ func TestMEDIA10BeforeCloseLetsInternalQuitThrough(t *testing.T) {
 
 // queuedBrowserDownloads 建一个下载服务并让一个任务停在排队：入队时读得到设置，之后派发时
 // 读设置失败，队列就不会往下走（不起 ffmpeg）。
-func queuedBrowserDownloads(t *testing.T, title string) *services.BrowserDownloadService {
+func queuedBrowserDownloads(t *testing.T, title string) *browserbridge.BrowserDownloadService {
 	t.Helper()
 	var mu sync.Mutex
 	calls := 0
 	directory := t.TempDir()
-	downloads := services.NewBrowserDownloadService(services.BrowserDownloadDeps{
-		Settings: func() (services.BrowserDownloadSettings, error) {
+	downloads := browserbridge.NewBrowserDownloadService(browserbridge.BrowserDownloadDeps{
+		Settings: func() (browserbridge.BrowserDownloadSettings, error) {
 			mu.Lock()
 			defer mu.Unlock()
 			calls++
 			if calls > 1 {
-				return services.BrowserDownloadSettings{}, errors.New("测试：派发时读不到设置")
+				return browserbridge.BrowserDownloadSettings{}, errors.New("测试：派发时读不到设置")
 			}
-			return services.BrowserDownloadSettings{Directory: directory, Concurrency: 1}, nil
+			return browserbridge.BrowserDownloadSettings{Directory: directory, Concurrency: 1}, nil
 		},
 	})
-	if _, err := downloads.Enqueue(services.BrowserDownloadRequest{URL: "https://example.com/stream.m3u8", Kind: "hls", Title: title}); err != nil {
+	if _, err := downloads.Enqueue(browserbridge.BrowserDownloadRequest{URL: "https://example.com/stream.m3u8", Kind: "hls", Title: title}); err != nil {
 		t.Fatalf("入队失败: %v", err)
 	}
 	return downloads

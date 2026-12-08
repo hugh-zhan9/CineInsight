@@ -1,4 +1,4 @@
-package services
+package jellyfin
 
 import (
 	"bytes"
@@ -15,6 +15,7 @@ import (
 	"time"
 	"video-master/database"
 	"video-master/models"
+	"video-master/services"
 )
 
 func jellyfinTestServer(t *testing.T) *JellyfinServer {
@@ -23,7 +24,7 @@ func jellyfinTestServer(t *testing.T) *JellyfinServer {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s := NewJellyfinServer(&VideoService{}, nil, nil, nil, nil)
+	s := NewJellyfinServer(&services.VideoService{}, nil, nil, nil, nil)
 	s.config = models.Settings{JellyfinEnabled: true, JellyfinPort: 8096, JellyfinUsername: "viewer", JellyfinPasswordHash: string(hash), JellyfinServerID: strings.Repeat("a", 32)}
 	return s
 }
@@ -176,7 +177,7 @@ func TestJellyfinExpiredRevokedAndBoundedSessions(t *testing.T) {
 }
 func TestJellyfinConfigureAndGenericSavePreserveCredentials(t *testing.T) {
 	setupVideoServiceTestDB(t)
-	s := NewJellyfinServer(&VideoService{}, nil, nil, nil, nil)
+	s := NewJellyfinServer(&services.VideoService{}, nil, nil, nil, nil)
 	defer s.Stop()
 	status, err := s.Configure(JellyfinConfigInput{Username: "viewer", Password: "test-password"})
 	if err != nil {
@@ -199,7 +200,7 @@ func TestJellyfinConfigureAndGenericSavePreserveCredentials(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer database.DB.Callback().Update().Remove(callback)
-	if err := (&SettingsService{}).UpdateSettings(models.Settings{JellyfinUsername: "overwrite", JellyfinPasswordHash: "overwrite"}); err != nil {
+	if err := (&services.SettingsService{}).UpdateSettings(models.Settings{JellyfinUsername: "overwrite", JellyfinPasswordHash: "overwrite"}); err != nil {
 		t.Fatal(err)
 	}
 	for _, field := range []string{"JellyfinEnabled", "JellyfinPort", "JellyfinUsername", "JellyfinPasswordHash", "JellyfinServerID"} {
@@ -228,7 +229,7 @@ func TestJellyfinConfigureAndGenericSavePreserveCredentials(t *testing.T) {
 }
 func TestJellyfinConcurrentConfigurationMatchesListener(t *testing.T) {
 	setupVideoServiceTestDB(t)
-	s := NewJellyfinServer(&VideoService{}, nil, nil, nil, nil)
+	s := NewJellyfinServer(&services.VideoService{}, nil, nil, nil, nil)
 	defer s.Stop()
 	var wg sync.WaitGroup
 	for _, name := range []string{"first", "second"} {
@@ -255,7 +256,7 @@ func TestJellyfinPortConflictIsVisibleAndNeverFallsBack(t *testing.T) {
 	}
 	defer listener.Close()
 	port := listener.Addr().(*net.TCPAddr).Port
-	s := NewJellyfinServer(&VideoService{}, nil, nil, nil, nil)
+	s := NewJellyfinServer(&services.VideoService{}, nil, nil, nil, nil)
 	defer s.Stop()
 	status, err := s.Configure(JellyfinConfigInput{Enabled: true, Port: port, Username: "viewer", Password: "test-password"})
 	if err != nil {
@@ -317,4 +318,14 @@ func TestJellyfinStopCancelsAndDrainsReadHandlers(t *testing.T) {
 		t.Fatal("Stop did not drain")
 	}
 	<-clientDone
+}
+
+func TestJellyfinMapTileRouteIsAbsent(t *testing.T) {
+	setupVideoServiceTestDB(t)
+	s := jellyfinTestServer(t)
+	token := jellyfinLogin(t, s)
+	response := jellyfinRequest(s, "GET", "/preview/map-tile/osm/0/0/0.png?generation=x", token, "")
+	if response.Code != 404 {
+		t.Fatalf("Jellyfin map route status %d", response.Code)
+	}
 }

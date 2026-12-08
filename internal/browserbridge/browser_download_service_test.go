@@ -1,4 +1,4 @@
-package services
+package browserbridge
 
 import (
 	"context"
@@ -14,7 +14,9 @@ import (
 	"testing"
 	"time"
 
+	"video-master/database"
 	"video-master/models"
+	"video-master/services"
 )
 
 // writeFakeFFmpeg 造一个假的 ffmpeg：吐几行进度、把最后一个参数当输出路径写出去。
@@ -488,7 +490,7 @@ func TestBrowserDownloadQueueFullIsRejected(t *testing.T) {
 func TestBrowserDownloadImporterRequiresScanDirectory(t *testing.T) {
 	// 下载目录不在扫描目录里时，如实说清楚"文件保存了但没入库"，
 	// 不自作主张把它加进扫描目录。
-	importer := BrowserDownloadImporterFromScan(&VideoService{}, func() ([]models.ScanDirectory, error) {
+	importer := BrowserDownloadImporterFromScan(&services.VideoService{}, func() ([]models.ScanDirectory, error) {
 		return []models.ScanDirectory{{Path: "/library/videos"}}, nil
 	})
 	_, err := importer("/downloads", "/downloads/a.mp4")
@@ -498,6 +500,54 @@ func TestBrowserDownloadImporterRequiresScanDirectory(t *testing.T) {
 	}
 	if strings.Contains(err.Error(), "/downloads") || strings.Contains(err.Error(), "没有入库") {
 		t.Fatalf("原因里不该带路径，也不该重复「没有入库」：%q", err.Error())
+	}
+}
+
+// 回归用例：下载目录里别人的坏文件（下了一半的 mkv、损坏的分卷）扫描时会报错，
+// 但那不是这次下载的失败。早先把任何扫描错误都算成入库失败，一次成功的下载
+// 会因为隔壁一个坏文件被判成"文件已保存，但没有入库"。
+func TestBrowserDownloadImportIgnoresUnrelatedScanErrors(t *testing.T) {
+	setupVideoServiceTestDB(t)
+	root := t.TempDir()
+	if err := database.DB.Create(&models.ScanDirectory{Path: root, Alias: "downloads"}).Error; err != nil {
+		t.Fatalf("创建扫描目录失败: %v", err)
+	}
+
+	// 这次下载的产物：文件在盘上，记录已在库里
+	ours := filepath.Join(root, "ours.mp4")
+	if err := os.WriteFile(ours, []byte("video"), 0o644); err != nil {
+		t.Fatalf("造文件失败: %v", err)
+	}
+	past := time.Now().Add(-10 * time.Minute)
+	if err := os.Chtimes(ours, past, past); err != nil {
+		t.Fatalf("回拨时间失败: %v", err)
+	}
+	if err := database.DB.Create(&models.Video{Name: "ours.mp4", Path: ours, Directory: root}).Error; err != nil {
+		t.Fatalf("创建视频记录失败: %v", err)
+	}
+
+	// 隔壁一个坏文件：扫描时 ffprobe 会失败
+	broken := filepath.Join(root, "broken.mkv")
+	if err := os.WriteFile(broken, []byte("not a real matroska"), 0o644); err != nil {
+		t.Fatalf("造坏文件失败: %v", err)
+	}
+	if err := os.Chtimes(broken, past, past); err != nil {
+		t.Fatalf("回拨时间失败: %v", err)
+	}
+
+	importer := BrowserDownloadImporterFromScan(&services.VideoService{}, func() ([]models.ScanDirectory, error) {
+		var dirs []models.ScanDirectory
+		err := database.DB.Find(&dirs).Error
+		return dirs, err
+	})
+	if _, err := importer(root, ours); err != nil {
+		t.Fatalf("这次下载的文件已经在库里，不该因为隔壁坏文件报失败：%v", err)
+	}
+
+	// 反面：产物确实没进库时，仍然要如实报失败
+	missing := filepath.Join(root, "never-imported.mp4")
+	if _, err := importer(root, missing); err == nil {
+		t.Fatal("产物没进库时应当报失败")
 	}
 }
 

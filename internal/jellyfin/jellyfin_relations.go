@@ -1,4 +1,4 @@
-package services
+package jellyfin
 
 import (
 	"crypto/sha256"
@@ -12,6 +12,7 @@ import (
 	"gorm.io/gorm/logger"
 	"video-master/database"
 	"video-master/models"
+	"video-master/services"
 )
 
 func jellyfinTypedIDs(raw, kind string) ([]uint, error) {
@@ -31,7 +32,7 @@ func jellyfinTypedIDs(raw, kind string) ([]uint, error) {
 }
 
 func (s *JellyfinServer) peopleQuery(r *http.Request) (*gorm.DB, error) {
-	videos, err := s.videoQuery(r, LibraryFilter{})
+	videos, err := s.videoQuery(r, services.LibraryFilter{})
 	if err != nil {
 		return nil, err
 	}
@@ -65,7 +66,7 @@ func (s *JellyfinServer) serveEntityImage(w http.ResponseWriter, r *http.Request
 		jellyfinError(w, 405, "方法不支持")
 		return
 	}
-	var asset ManagedImageAsset
+	var asset services.ManagedImageAsset
 	var err error
 	if kind == jellyPerson {
 		if _, err := s.visiblePerson(r, id); s.libraryError(w, err) {
@@ -77,7 +78,7 @@ func (s *JellyfinServer) serveEntityImage(w http.ResponseWriter, r *http.Request
 			asset, err = s.people.ResolvePersonAvatar(id)
 		}
 	} else {
-		query, queryErr := s.videoQuery(r, LibraryFilter{})
+		query, queryErr := s.videoQuery(r, services.LibraryFilter{})
 		if s.libraryError(w, queryErr) {
 			return
 		}
@@ -134,7 +135,7 @@ func (s *JellyfinServer) sameDirectoryVideos(r *http.Request, source *models.Vid
 	if source == nil || source.Directory == "" {
 		return []map[string]interface{}{}, nil
 	}
-	query, err := s.videoQuery(r, LibraryFilter{})
+	query, err := s.videoQuery(r, services.LibraryFilter{})
 	if err != nil {
 		return nil, err
 	}

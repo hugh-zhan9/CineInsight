@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 	"video-master/database"
+	"video-master/internal/browserbridge"
 	"video-master/models"
 	"video-master/services"
 )
@@ -153,7 +154,7 @@ type taskCenterSources struct {
 	subtitleQueue  services.SubtitleQueueSnapshot
 	subtitleJobs   []services.SubtitleJobItem
 	enhancement    []services.EnhancementTaskView
-	downloads      []services.BrowserDownloadTask
+	downloads      []browserbridge.BrowserDownloadTask
 	proxy          services.PlaybackProxyStatus
 	consolidations []services.CleanupConsolidationSummary
 	videoEdits     []services.EditProjectSummary
@@ -418,7 +419,7 @@ func browserDownloadActive(state string) bool {
 	return state == browserDownloadQueued || state == browserDownloadRunning || state == browserDownloadImporting
 }
 
-func downloadRecentJob(task services.BrowserDownloadTask) TaskRecentJob {
+func downloadRecentJob(task browserbridge.BrowserDownloadTask) TaskRecentJob {
 	title := task.Title
 	if title == "" {
 		title = task.Filename
@@ -433,7 +434,7 @@ func downloadRecentJob(task services.BrowserDownloadTask) TaskRecentJob {
 		FinishedAt: unixMilliTime(task.FinishedAt),
 		Actions:    []string{},
 	}
-	if task.ImportStatus != "" && task.ImportStatus != services.BrowserDownloadImportImported {
+	if task.ImportStatus != "" && task.ImportStatus != browserbridge.BrowserDownloadImportImported {
 		job.ErrorCode = task.ImportStatus
 		if job.Message == "" {
 			job.Message = task.ImportError
@@ -449,9 +450,9 @@ func downloadRecentJob(task services.BrowserDownloadTask) TaskRecentJob {
 		job.Actions = append(job.Actions, "reveal")
 	}
 	switch task.ImportStatus {
-	case services.BrowserDownloadImportNotInScanRoots:
+	case browserbridge.BrowserDownloadImportNotInScanRoots:
 		job.Actions = append(job.Actions, "add_directory_to_scan", "reimport")
-	case services.BrowserDownloadImportFailed:
+	case browserbridge.BrowserDownloadImportFailed:
 		job.Actions = append(job.Actions, "reimport")
 	}
 	return job

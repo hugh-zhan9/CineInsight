@@ -10,6 +10,7 @@ import (
 	"time"
 	"video-master/database"
 	"video-master/internal/dbtest"
+	"video-master/internal/jellyfin"
 	"video-master/models"
 	"video-master/services"
 
@@ -335,7 +336,7 @@ func TestAPP02ConfigureJellyfinDoesNotWaitForMaintenanceAndReportsRelaunchPendin
 	dataDir, _ := prepareConfigOnlySwitchBack(t)
 	app := newMaintenanceTestApp(dataDir)
 	t.Cleanup(func() { app.releaseDatabaseRestoreMode(); releasePlaybackAfterShutdownTest(app) })
-	input := services.JellyfinConfigInput{Enabled: false}
+	input := jellyfin.JellyfinConfigInput{Enabled: false}
 
 	app.restoreMu.Lock()
 	done := make(chan error, 1)

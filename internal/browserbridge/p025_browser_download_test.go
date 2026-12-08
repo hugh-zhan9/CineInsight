@@ -1,4 +1,4 @@
-package services
+package browserbridge
 
 import (
 	"context"
@@ -13,6 +13,7 @@ import (
 
 	"video-master/database"
 	"video-master/models"
+	"video-master/services"
 
 	"gorm.io/gorm"
 )
@@ -326,8 +327,8 @@ func TestBrowserDownloadImportActionsMEDIA09(t *testing.T) {
 		t.Fatal(err)
 	}
 	binary, _ := writeFakeFFmpeg(t, fakeFFmpegSuccess)
-	directories := &DirectoryService{}
-	importer := BrowserDownloadImporterFromScan(&VideoService{}, directories.GetAllDirectories)
+	directories := &services.DirectoryService{}
+	importer := BrowserDownloadImporterFromScan(&services.VideoService{}, directories.GetAllDirectories)
 	var revealed []string
 	newService := func() *BrowserDownloadService {
 		service := withBrowserDownloadStore(NewBrowserDownloadService(BrowserDownloadDeps{

@@ -37,7 +37,7 @@ func runBTSelectiveDownloadToLibrary(t *testing.T, supplement bool) {
 	if os.Getenv("CINEINSIGHT_BT_QB_PROBE") != "1" {
 		t.Skip("explicit isolated-profile test only")
 	}
-	binary, err := findBrowserDownloadFFmpeg()
+	binary, err := findThumbnailFFmpeg()
 	if err != nil {
 		t.Fatal(err)
 	}

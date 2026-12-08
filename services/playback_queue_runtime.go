@@ -114,7 +114,7 @@ type playbackQueueRun struct {
 	seekLanding                float64
 	position, duration, played float64
 	lastSaved                  time.Time
-	tracker                    jellyfinViewTracker
+	tracker                    PlaybackViewTracker
 }
 
 type PlaybackQueueService struct {

@@ -11,6 +11,7 @@ import (
 	"gorm.io/gorm"
 
 	"video-master/database"
+	"video-master/internal/browserbridge"
 	"video-master/models"
 	"video-master/services"
 )
@@ -35,9 +36,9 @@ func (a settingsBridgeAuth) BridgeCredentials() (string, bool, error) {
 }
 
 // GetBrowserBridgeStatus 返回桥接服务当前状态，供设置页显示。
-func (a *App) GetBrowserBridgeStatus() services.BrowserBridgeStatus {
+func (a *App) GetBrowserBridgeStatus() browserbridge.BrowserBridgeStatus {
 	if a.browserBridge == nil {
-		return services.BrowserBridgeStatus{AllowedAccess: "127.0.0.1 only, token required"}
+		return browserbridge.BrowserBridgeStatus{AllowedAccess: "127.0.0.1 only, token required"}
 	}
 	status := a.browserBridge.Status()
 	log.Printf("API GetBrowserBridgeStatus running=%v port=%d err=%q", status.Running, status.Port, status.StartupError)
@@ -88,19 +89,19 @@ func (a *App) CancelBrowserDownloadTask(id string) error {
 
 // ListDownloadTasks 返回本次会话的下载任务与表里的历史（D-PC21）。历史任务不带请求头，
 // retryable 为 false，只能回浏览器重新推送。
-func (a *App) ListDownloadTasks() []services.BrowserDownloadTask {
+func (a *App) ListDownloadTasks() []browserbridge.BrowserDownloadTask {
 	if a.browserDownloads == nil {
-		return []services.BrowserDownloadTask{}
+		return []browserbridge.BrowserDownloadTask{}
 	}
 	tasks := a.browserDownloads.ListDownloadTasks()
 	if tasks == nil {
-		return []services.BrowserDownloadTask{}
+		return []browserbridge.BrowserDownloadTask{}
 	}
 	return tasks
 }
 
 // RetryDownload 在同一会话内重试失败或已取消的下载；重启后的任务返回 retry_requires_browser。
-func (a *App) RetryDownload(taskUID string) (services.BrowserDownloadActionResult, error) {
+func (a *App) RetryDownload(taskUID string) (browserbridge.BrowserDownloadActionResult, error) {
 	if a.browserDownloads == nil {
 		return browserDownloadUnavailable(), nil
 	}
@@ -120,26 +121,26 @@ func (a *App) RetryDownload(taskUID string) (services.BrowserDownloadActionResul
 // 刷新）。这里同步调用 rescanAddedDirectory 而不是像 App.AddDirectory 那样另起 goroutine：随后的
 // ReimportDownload 还要对同一目录跑一次入库并确认这一个任务的文件进没进库，两次扫描串行，
 // 不会并发扫同一目录。
-func (a *App) AddDownloadDirectoryToScan(taskUID string) (services.BrowserDownloadActionResult, error) {
+func (a *App) AddDownloadDirectoryToScan(taskUID string) (browserbridge.BrowserDownloadActionResult, error) {
 	if a.browserDownloads == nil {
 		return browserDownloadUnavailable(), nil
 	}
 	directory, check, err := a.browserDownloads.FinishedDownloadDirectory(taskUID)
-	if err != nil || check.Code != services.BrowserDownloadCodeOK {
+	if err != nil || check.Code != browserbridge.BrowserDownloadCodeOK {
 		log.Printf("API AddDownloadDirectoryToScan task=%s code=%s err=%v", taskUID, check.Code, err)
 		return check, err
 	}
 	validation, err := a.directoryService.ValidateScanDirectory(directory)
 	if err != nil {
-		return services.BrowserDownloadActionResult{}, fmt.Errorf("检查扫描目录失败：%w", err)
+		return browserbridge.BrowserDownloadActionResult{}, fmt.Errorf("检查扫描目录失败：%w", err)
 	}
 	settings, err := a.settingsService.GetSettings()
 	if err != nil {
-		return services.BrowserDownloadActionResult{}, fmt.Errorf("读取设置失败：%w", err)
+		return browserbridge.BrowserDownloadActionResult{}, fmt.Errorf("读取设置失败：%w", err)
 	}
-	covered, precheck := services.BrowserDownloadScanDirectoryCheck(validation,
-		services.BrowserDownloadDirectoryExcluded(settings.ScanExcludePaths, directory))
-	if precheck.Code != services.BrowserDownloadCodeOK {
+	covered, precheck := browserbridge.BrowserDownloadScanDirectoryCheck(validation,
+		browserbridge.BrowserDownloadDirectoryExcluded(settings.ScanExcludePaths, directory))
+	if precheck.Code != browserbridge.BrowserDownloadCodeOK {
 		log.Printf("API AddDownloadDirectoryToScan task=%s code=%s", taskUID, precheck.Code)
 		return precheck, nil
 	}
@@ -147,7 +148,7 @@ func (a *App) AddDownloadDirectoryToScan(taskUID string) (services.BrowserDownlo
 		added, err := a.directoryService.AddDirectory(directory, "")
 		if err != nil {
 			log.Printf("API AddDownloadDirectoryToScan task=%s add directory err=%v", taskUID, err)
-			return services.BrowserDownloadActionResult{}, fmt.Errorf("加入扫描目录失败：%w", err)
+			return browserbridge.BrowserDownloadActionResult{}, fmt.Errorf("加入扫描目录失败：%w", err)
 		}
 		a.reconfigureLibraryWatcher()
 		if added != nil {
@@ -160,7 +161,7 @@ func (a *App) AddDownloadDirectoryToScan(taskUID string) (services.BrowserDownlo
 }
 
 // ReimportDownload 对已完成下载的目录重跑一次入库（D-PC25）。
-func (a *App) ReimportDownload(taskUID string) (services.BrowserDownloadActionResult, error) {
+func (a *App) ReimportDownload(taskUID string) (browserbridge.BrowserDownloadActionResult, error) {
 	if a.browserDownloads == nil {
 		return browserDownloadUnavailable(), nil
 	}
@@ -170,7 +171,7 @@ func (a *App) ReimportDownload(taskUID string) (services.BrowserDownloadActionRe
 }
 
 // RevealDownload 在系统文件管理器里定位下载的文件（D-PC25）。
-func (a *App) RevealDownload(taskUID string) (services.BrowserDownloadActionResult, error) {
+func (a *App) RevealDownload(taskUID string) (browserbridge.BrowserDownloadActionResult, error) {
 	if a.browserDownloads == nil {
 		return browserDownloadUnavailable(), nil
 	}
@@ -181,7 +182,7 @@ func (a *App) RevealDownload(taskUID string) (services.BrowserDownloadActionResu
 
 // DismissDownloadDuplicate 是下载查重提示里的「不是同一部」（D-DD-04）：其他版本写进近似重复忽略，
 // 相同文件只从这条提示里拿掉。
-func (a *App) DismissDownloadDuplicate(taskUID string, videoID uint) (services.BrowserDownloadActionResult, error) {
+func (a *App) DismissDownloadDuplicate(taskUID string, videoID uint) (browserbridge.BrowserDownloadActionResult, error) {
 	if a.browserDownloads == nil {
 		return browserDownloadUnavailable(), nil
 	}
@@ -191,7 +192,7 @@ func (a *App) DismissDownloadDuplicate(taskUID string, videoID uint) (services.B
 }
 
 // ClearDownloadDuplicate 只把一项从下载查重提示里拿掉、不写忽略（例如已经和它建立了版本组）。
-func (a *App) ClearDownloadDuplicate(taskUID string, videoID uint) (services.BrowserDownloadActionResult, error) {
+func (a *App) ClearDownloadDuplicate(taskUID string, videoID uint) (browserbridge.BrowserDownloadActionResult, error) {
 	if a.browserDownloads == nil {
 		return browserDownloadUnavailable(), nil
 	}
@@ -202,7 +203,7 @@ func (a *App) ClearDownloadDuplicate(taskUID string, videoID uint) (services.Bro
 
 // notifyDownloadDuplicate 在下载查出重复时提醒：窗口在后台发桌面通知（只带片名，不带路径与原因），
 // 在前台由界面弹应用内提示（download-duplicate-found 事件）。
-func (a *App) notifyDownloadDuplicate(task services.BrowserDownloadTask) {
+func (a *App) notifyDownloadDuplicate(task browserbridge.BrowserDownloadTask) {
 	if task.Duplicate == nil || len(task.Duplicate.Matches) == 0 {
 		return
 	}
@@ -221,8 +222,8 @@ func (a *App) notifyDownloadDuplicate(task services.BrowserDownloadTask) {
 	}
 }
 
-func browserDownloadUnavailable() services.BrowserDownloadActionResult {
-	return services.BrowserDownloadActionResult{Code: services.BrowserDownloadCodeServiceUnavailable, Message: "下载服务未启用"}
+func browserDownloadUnavailable() browserbridge.BrowserDownloadActionResult {
+	return browserbridge.BrowserDownloadActionResult{Code: browserbridge.BrowserDownloadCodeServiceUnavailable, Message: "下载服务未启用"}
 }
 
 // startBrowserBridge 在应用启动时按设置决定要不要开桥接。

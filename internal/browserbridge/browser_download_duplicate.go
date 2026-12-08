@@ -1,10 +1,13 @@
-package services
+package browserbridge
 
 import (
 	"context"
 	"log"
 	"time"
 	"video-master/models"
+	"video-master/services"
+
+	"gorm.io/gorm"
 )
 
 // 下载完自动查重在下载服务这一侧的部分（D-DD-01 / D-DD-03 / D-DD-04）：任务落到「完成」之后排进
@@ -78,19 +81,19 @@ func (s *BrowserDownloadService) runDuplicateChecks() {
 		if !ok {
 			continue
 		}
-		checkCtx, cancel := context.WithTimeout(ctx, downloadDuplicateCheckTimeout)
+		checkCtx, cancel := context.WithTimeout(ctx, services.DownloadDuplicateCheckTimeout)
 		result, err := s.deps.CheckDuplicates(checkCtx, task.OutputPath, task.VideoID)
 		cancel()
 		if err != nil {
 			if ctx.Err() != nil {
 				continue
 			}
-			text := downloadDuplicateErrorText(err)
+			text := services.DownloadDuplicateErrorText(err)
 			log.Printf("browser download: 查重失败 task=%s reason=%s", id, text)
-			result = DownloadDuplicateResult{Status: DownloadDuplicateFailed, CheckedAt: s.deps.Now(), Matches: []DownloadDuplicateMatch{}, Error: text, VideoID: task.VideoID}
+			result = services.DownloadDuplicateResult{Status: services.DownloadDuplicateFailed, CheckedAt: s.deps.Now(), Matches: []services.DownloadDuplicateMatch{}, Error: text, VideoID: task.VideoID}
 		}
 		updated, saved := s.saveDuplicateResult(id, result)
-		if saved && updated.Duplicate != nil && updated.Duplicate.Status == DownloadDuplicateFound && s.deps.DuplicateFound != nil {
+		if saved && updated.Duplicate != nil && updated.Duplicate.Status == services.DownloadDuplicateFound && s.deps.DuplicateFound != nil {
 			s.deps.DuplicateFound(updated)
 		}
 	}
@@ -121,8 +124,8 @@ func (s *BrowserDownloadService) annotateHistoryTask(task BrowserDownloadTask) B
 // saveDuplicateResult 把查重结论写回任务：内存里有就改内存（随后照常落库），已经被裁出内存的
 // 直接改表并刷新历史快照；两种情况都立刻推送一次（不受进度推送的节流影响，审查 I-3）。
 // 返回补好片库记录与界面视图的任务快照；任务已不存在时 saved 为 false。
-func (s *BrowserDownloadService) saveDuplicateResult(id string, result DownloadDuplicateResult) (BrowserDownloadTask, bool) {
-	raw := encodeDownloadDuplicateResult(result)
+func (s *BrowserDownloadService) saveDuplicateResult(id string, result services.DownloadDuplicateResult) (BrowserDownloadTask, bool) {
+	raw := services.EncodeDownloadDuplicateResult(result)
 	task, found, inMemory, err := s.findTask(id)
 	if err != nil || !found {
 		return BrowserDownloadTask{}, false
@@ -189,16 +192,16 @@ func (s *BrowserDownloadService) resolveDuplicateMatch(taskUID string, videoID u
 	if !inMemory {
 		task = s.annotateHistoryTask(task)
 	}
-	result, ok := decodeDownloadDuplicateResult(task.duplicateResult)
+	result, ok := services.DecodeDownloadDuplicateResult(task.duplicateResult)
 	if !ok {
 		return BrowserDownloadActionResult{Code: BrowserDownloadCodeDuplicateNotFound, Message: "这条下载没有查重结果"}, nil
 	}
 	// 结论查的已经不是这次下载现在的那一份（同名路径换了文件、重新入库换了记录）：作废，不据此写忽略。
-	if !downloadDuplicateStillApplies(result, task) {
+	if !services.DownloadDuplicateStillApplies(result, task.VideoID, task.OutputPath) {
 		return BrowserDownloadActionResult{Code: BrowserDownloadCodeDuplicateNotFound, Message: "这条提示已经过期，请刷新后再看"}, nil
 	}
-	kept := make([]DownloadDuplicateMatch, 0, len(result.Matches))
-	var removed *DownloadDuplicateMatch
+	kept := make([]services.DownloadDuplicateMatch, 0, len(result.Matches))
+	var removed *services.DownloadDuplicateMatch
 	for index, match := range result.Matches {
 		if match.VideoID == videoID && removed == nil {
 			removed = &result.Matches[index]
@@ -209,7 +212,7 @@ func (s *BrowserDownloadService) resolveDuplicateMatch(taskUID string, videoID u
 	if removed == nil {
 		return BrowserDownloadActionResult{Code: BrowserDownloadCodeDuplicateNotFound, Message: "这条提示里没有这部视频"}, nil
 	}
-	if writeDismissal && removed.Kind == DownloadDuplicateVersion && task.VideoID != 0 {
+	if writeDismissal && removed.Kind == services.DownloadDuplicateVersion && task.VideoID != 0 {
 		if s.deps.DismissDuplicatePair == nil {
 			return BrowserDownloadActionResult{Code: BrowserDownloadCodeServiceUnavailable, Message: "忽略记录不可用"}, nil
 		}
@@ -218,12 +221,23 @@ func (s *BrowserDownloadService) resolveDuplicateMatch(taskUID string, videoID u
 		}
 	}
 	result.Matches = kept
-	if len(kept) == 0 && result.Status == DownloadDuplicateFound {
-		result.Status = DownloadDuplicateNone
+	if len(kept) == 0 && result.Status == services.DownloadDuplicateFound {
+		result.Status = services.DownloadDuplicateNone
 	}
 	updated, saved := s.saveDuplicateResult(taskUID, result)
 	if !saved {
 		return BrowserDownloadActionResult{Code: BrowserDownloadCodeTaskNotFound, Message: "没有这个下载任务"}, nil
 	}
 	return BrowserDownloadActionResult{Code: BrowserDownloadCodeOK, Task: &updated}, nil
+}
+
+func resolveDownloadDuplicateViews(db *gorm.DB, tasks []BrowserDownloadTask) {
+	subjects := make([]services.DownloadDuplicateSubject, len(tasks))
+	for i, task := range tasks {
+		subjects[i] = services.DownloadDuplicateSubject{VideoID: task.VideoID, Path: task.OutputPath, Raw: task.duplicateResult}
+	}
+	views := services.ResolveDuplicateSubjectViews(db, subjects)
+	for i := range tasks {
+		tasks[i].Duplicate = views[i]
+	}
 }

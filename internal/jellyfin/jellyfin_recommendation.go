@@ -1,4 +1,4 @@
-package services
+package jellyfin
 
 import (
 	"net/http"
@@ -8,6 +8,7 @@ import (
 	"strings"
 	"video-master/database"
 	"video-master/models"
+	"video-master/services"
 
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -75,8 +76,8 @@ func (s *JellyfinServer) selectRandomRecommendationVideos(r *http.Request, query
 	silentDB := database.DB.Session(&gorm.Session{Logger: logger.Default.LogMode(logger.Silent)}).WithContext(r.Context())
 	seenSub := silentDB.Model(&models.JellyfinRecommendationHistory{}).Select("video_id")
 
-	unwatchedQuery := query.Session(&gorm.Session{}).Where(unwatchedSQL)
-	fallbackQuery := query.Session(&gorm.Session{}).Where("NOT " + unwatchedSQL)
+	unwatchedQuery := query.Session(&gorm.Session{}).Where(services.UnwatchedSQL)
+	fallbackQuery := query.Session(&gorm.Session{}).Where("NOT " + services.UnwatchedSQL)
 
 	var unwatchedTotal int64
 	if err := unwatchedQuery.Session(&gorm.Session{}).Count(&unwatchedTotal).Error; err != nil {

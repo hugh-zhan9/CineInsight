@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"video-master/database"
+	"video-master/internal/browserbridge"
 	"video-master/models"
 	"video-master/services"
 
@@ -39,19 +40,19 @@ func TestAddDownloadDirectoryToScanImportsDownloadMEDIA09(t *testing.T) {
 	}
 
 	directories := &services.DirectoryService{}
-	downloads := services.NewBrowserDownloadService(services.BrowserDownloadDeps{
-		ImportDirectory: services.BrowserDownloadImporterFromScan(&services.VideoService{}, directories.GetAllDirectories),
+	downloads := browserbridge.NewBrowserDownloadService(browserbridge.BrowserDownloadDeps{
+		ImportDirectory: browserbridge.BrowserDownloadImporterFromScan(&services.VideoService{}, directories.GetAllDirectories),
 	})
 	downloads.SetStore(func() *gorm.DB { return database.DB })
 	// videoService：真正加了目录时会像 App.AddDirectory 一样跑 rescanAddedDirectory（M-5）。
 	app := &App{directoryService: directories, settingsService: &services.SettingsService{}, browserDownloads: downloads, videoService: &services.VideoService{}}
 
-	if listed := app.ListDownloadTasks(); len(listed) != 1 || listed[0].ImportStatus != services.BrowserDownloadImportNotInScanRoots {
+	if listed := app.ListDownloadTasks(); len(listed) != 1 || listed[0].ImportStatus != browserbridge.BrowserDownloadImportNotInScanRoots {
 		t.Fatalf("历史任务应当现算出 not_in_scan_roots: %+v", listed)
 	}
 
 	result, err := app.AddDownloadDirectoryToScan(row.TaskUID)
-	if err != nil || result.Code != services.BrowserDownloadCodeOK || result.Task == nil || result.Task.ImportStatus != services.BrowserDownloadImportImported {
+	if err != nil || result.Code != browserbridge.BrowserDownloadCodeOK || result.Task == nil || result.Task.ImportStatus != browserbridge.BrowserDownloadImportImported {
 		t.Fatalf("加入扫描目录后应当入库成功: %+v err=%v", result, err)
 	}
 	dirs, err := directories.GetAllDirectories()
@@ -68,7 +69,7 @@ func TestAddDownloadDirectoryToScanImportsDownloadMEDIA09(t *testing.T) {
 
 	// 再点一次：目录已在扫描范围内，不重复添加。
 	again, err := app.AddDownloadDirectoryToScan(row.TaskUID)
-	if err != nil || again.Code != services.BrowserDownloadCodeOK {
+	if err != nil || again.Code != browserbridge.BrowserDownloadCodeOK {
 		t.Fatalf("重复加入应当直接重新入库: %+v err=%v", again, err)
 	}
 	if dirs, _ := directories.GetAllDirectories(); len(dirs) != 1 {
@@ -76,7 +77,7 @@ func TestAddDownloadDirectoryToScanImportsDownloadMEDIA09(t *testing.T) {
 	}
 
 	// 重启后的任务不能重试：请求头不在内存里。
-	if retry, err := app.RetryDownload(row.TaskUID); err != nil || retry.Code != services.BrowserDownloadCodeRetryRequiresBrowser {
+	if retry, err := app.RetryDownload(row.TaskUID); err != nil || retry.Code != browserbridge.BrowserDownloadCodeRetryRequiresBrowser {
 		t.Fatalf("历史任务重试应返回 retry_requires_browser: %+v err=%v", retry, err)
 	}
 }
@@ -124,8 +125,8 @@ func TestAddDownloadDirectoryToScanPrechecksMEDIA09(t *testing.T) {
 	if _, err := directories.AddDirectory(childRoot, ""); err != nil {
 		t.Fatal(err)
 	}
-	downloads := services.NewBrowserDownloadService(services.BrowserDownloadDeps{
-		ImportDirectory: services.BrowserDownloadImporterFromScan(&services.VideoService{}, directories.GetAllDirectories),
+	downloads := browserbridge.NewBrowserDownloadService(browserbridge.BrowserDownloadDeps{
+		ImportDirectory: browserbridge.BrowserDownloadImporterFromScan(&services.VideoService{}, directories.GetAllDirectories),
 	})
 	downloads.SetStore(func() *gorm.DB { return database.DB })
 	app := &App{directoryService: directories, settingsService: &services.SettingsService{}, browserDownloads: downloads, videoService: &services.VideoService{}}
@@ -134,8 +135,8 @@ func TestAddDownloadDirectoryToScanPrechecksMEDIA09(t *testing.T) {
 		uid  string
 		code string
 	}{
-		{excludedRow.TaskUID, services.BrowserDownloadCodeDirectoryExcluded},
-		{nestedRow.TaskUID, services.BrowserDownloadCodeDirectoryNested},
+		{excludedRow.TaskUID, browserbridge.BrowserDownloadCodeDirectoryExcluded},
+		{nestedRow.TaskUID, browserbridge.BrowserDownloadCodeDirectoryNested},
 	} {
 		result, err := app.AddDownloadDirectoryToScan(tc.uid)
 		if err != nil || result.Code != tc.code || result.Message == "" {

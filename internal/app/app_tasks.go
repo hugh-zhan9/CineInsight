@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"time"
+	"video-master/internal/browserbridge"
 	"video-master/models"
 	"video-master/services"
 )
@@ -925,7 +926,7 @@ func (a *App) taskCenterBackup(src *taskCenterSources) taskCenterKeyState {
 // 任务在 Recent 里给。上一轮是最近结束（完成或失败）的那一个下载。
 func (a *App) taskCenterBrowserDownload(src *taskCenterSources) taskCenterKeyState {
 	var state taskCenterKeyState
-	var latest *services.BrowserDownloadTask
+	var latest *browserbridge.BrowserDownloadTask
 	for index := range src.downloads {
 		task := &src.downloads[index]
 		if task.State != browserDownloadDone && task.State != browserDownloadFailed {

@@ -1,6 +1,7 @@
 package services
 
 import (
+	"strings"
 	"testing"
 
 	"video-master/models"
@@ -92,5 +93,30 @@ func TestLaunchPlaybackFallsBackWhenIINAMissing(t *testing.T) {
 	}
 	if opened != 1 {
 		t.Fatalf("应当用系统默认方式打开一次，实际 %d", opened)
+	}
+}
+
+func TestLaunchStreamInIINAUsesURLScheme(t *testing.T) {
+	原Open := openURLSchemeFn
+	t.Cleanup(func() { openURLSchemeFn = 原Open })
+
+	var opened string
+	openURLSchemeFn = func(deepLink string) error { opened = deepLink; return nil }
+
+	// 非 http 协议不给播：这条会变成播放器的输入
+	if err := LaunchStreamInIINA("file:///etc/passwd", nil); err == nil {
+		t.Fatal("file:// 应当被拒")
+	}
+
+	if err := LaunchStreamInIINA("http://127.0.0.1:18110/bridge/v1/stream/abc/index.m3u8", nil); err != nil {
+		t.Fatalf("正常调用不该失败：%v", err)
+	}
+	// 必须走 iina:// scheme：实测 iina-cli 对本机地址一次请求都不发，scheme 才通。
+	if !strings.HasPrefix(opened, "iina://weblink?url=") {
+		t.Fatalf("应当用 iina:// scheme 打开，实际 %q", opened)
+	}
+	// 地址要整体转义，不然查询串里的 & 会把参数截断
+	if !strings.Contains(opened, "http%3A%2F%2F127.0.0.1%3A18110") {
+		t.Fatalf("地址没有正确转义：%q", opened)
 	}
 }

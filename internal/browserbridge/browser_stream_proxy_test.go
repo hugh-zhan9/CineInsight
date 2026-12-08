@@ -1,4 +1,4 @@
-package services
+package browserbridge
 
 import (
 	"encoding/base64"

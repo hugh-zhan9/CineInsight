@@ -1,4 +1,4 @@
-package services
+package jellyfin
 
 import (
 	"bytes"
@@ -10,6 +10,7 @@ import (
 	"testing"
 	"video-master/database"
 	"video-master/models"
+	"video-master/services"
 )
 
 // Query strings below were recorded from Infuse (jellyfin/jellyfin#7921) and Jellyfin Web.
@@ -77,7 +78,7 @@ func TestJellyfinGroupRecursiveReturnsVideos(t *testing.T) {
 	if err := database.DB.Model(&first).Association("Tags").Append(&tag); err != nil {
 		t.Fatal(err)
 	}
-	collection, err := NewCollectionService(t.TempDir()).CreateCollection("boxset", "")
+	collection, err := services.NewCollectionService(t.TempDir()).CreateCollection("boxset", "")
 	if err != nil {
 		t.Fatal(err)
 	}

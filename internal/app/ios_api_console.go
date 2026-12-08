@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"video-master/internal/browserbridge"
 	"video-master/models"
 	"video-master/services"
 )
@@ -667,7 +668,7 @@ func (s *iosHTTPServer) handleDownloads(w http.ResponseWriter, r *http.Request) 
 	}
 	browserTasks := s.app.ListDownloadTasks()
 	if browserTasks == nil {
-		browserTasks = []services.BrowserDownloadTask{}
+		browserTasks = []browserbridge.BrowserDownloadTask{}
 	}
 	writeIOSJSON(w, http.StatusOK, map[string]any{
 		"bt_tasks":      btTasks,

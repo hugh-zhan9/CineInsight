@@ -1,4 +1,4 @@
-package services
+package jellyfin
 
 import (
 	"bytes"
@@ -14,6 +14,7 @@ import (
 
 	"video-master/database"
 	"video-master/models"
+	"video-master/services"
 )
 
 func TestJellyfinLegacyAVIDirectPlayAndRange(t *testing.T) {
@@ -26,7 +27,7 @@ func jellyfinOriginalFixture(t *testing.T, ext, format, videoCodec, audioCodec s
 	t.Helper()
 	ffmpeg, _ := requireEditFFmpeg(t)
 	server, token, item, _ := jellyfinLibraryFixture(t)
-	server.probe = NewMediaProbeService()
+	server.probe = services.NewMediaProbeService()
 	item.Path = filepath.Join(item.Directory, "original"+ext)
 	item.Name = filepath.Base(item.Path)
 	runFixtureCommand(t, ffmpeg, "-hide_banner", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=s=160x96:r=25:d=1",

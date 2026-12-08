@@ -1,4 +1,4 @@
-package services
+package jellyfin
 
 import (
 	"context"
@@ -16,6 +16,7 @@ import (
 	"time"
 	"video-master/database"
 	"video-master/models"
+	"video-master/services"
 )
 
 func jellyfinSubtitlePath(video models.Video) string {
@@ -238,8 +239,8 @@ func (s *JellyfinServer) servePlayback(w http.ResponseWriter, r *http.Request, p
 			s.libraryError(w, probeErr)
 			return
 		}
-		source := mediaProbeFingerprint{size: info.Size(), modTimeNS: info.ModTime().UnixNano()}
-		fresh := probeErr == nil && source.matchesSnapshot(snapshot)
+		source := services.NewMediaProbeFingerprint(info.Size(), info.ModTime().UnixNano())
+		fresh := probeErr == nil && source.MatchesSnapshot(snapshot)
 		if !fresh {
 			if s.probe == nil {
 				jellyfinError(w, 503, "视频技术信息不可用")
@@ -247,8 +248,8 @@ func (s *JellyfinServer) servePlayback(w http.ResponseWriter, r *http.Request, p
 			}
 			ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 			defer cancel()
-			sourceVersion := videoSourceVersion(id, source.size, source.modTimeNS)
-			if err := s.probe.ensureSnapshotForSource(ctx, id, sourceVersion); err != nil {
+			sourceVersion := services.VideoSourceVersion(id, source.Size(), source.ModTimeNS())
+			if err := s.probe.EnsureSnapshotForSource(ctx, id, sourceVersion); err != nil {
 				jellyfinError(w, 503, "无法读取原片技术信息，请在桌面检查 ffprobe")
 				return
 			}
@@ -259,8 +260,8 @@ func (s *JellyfinServer) servePlayback(w http.ResponseWriter, r *http.Request, p
 			if err := database.DB.WithContext(r.Context()).First(&snapshot, "video_id = ?", id).Error; s.libraryError(w, err) {
 				return
 			}
-			current, err := mediaProbeStat(video.Path)
-			if err != nil || !source.matches(current) || !current.matchesSnapshot(snapshot) {
+			current, err := services.MediaProbeStat(video.Path)
+			if err != nil || !source.Matches(current) || !current.MatchesSnapshot(snapshot) {
 				jellyfinError(w, 503, "原片已变化，请重试")
 				return
 			}
@@ -404,9 +405,9 @@ func (s *JellyfinServer) mutateUserData(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 	var video *models.Video
-	action := MediaStateActionWatched
+	action := services.MediaStateActionWatched
 	if parts[2] == "favoriteitems" {
-		action = MediaStateActionFavorite
+		action = services.MediaStateActionFavorite
 		video, err = s.video.SetVideoFavorite(id, r.Method == "POST")
 	} else {
 		video, err = s.video.SetVideoWatched(id, r.Method == "POST")
@@ -414,7 +415,7 @@ func (s *JellyfinServer) mutateUserData(w http.ResponseWriter, r *http.Request, 
 	if s.libraryError(w, err) {
 		return
 	}
-	PublishMediaStateChange(MediaStateKindVideo, action, MediaStateSourceJellyfin, []uint{id}, nil)
+	services.PublishMediaStateChange(services.MediaStateKindVideo, action, services.MediaStateSourceJellyfin, []uint{id}, nil)
 	jellyfinJSON(w, jellyfinUserData(*video))
 }
 
@@ -453,10 +454,10 @@ func (s *JellyfinServer) playbackProgress(w http.ResponseWriter, r *http.Request
 	}
 	// 有效观看（jellyfin_view）按播放会话去重：开始上报只立累计起点，进度与停止上报才判阈值与看完。
 	deviceID, _ := jellyfinClientInfo(r)
-	viewKeys := s.viewSessions.keys(id, strings.TrimSpace(input.PlaySessionId), deviceID, identity.token, s.now())
+	viewKeys := s.viewSessions.Keys(id, strings.TrimSpace(input.PlaySessionId), deviceID, identity.token, s.now())
 	started, stopped := len(parts) == 2, len(parts) == 3 && parts[2] == "stopped"
 	if input.PositionTicks == nil && stopped {
-		s.viewSessions.forget(viewKeys.session)
+		s.viewSessions.Forget(viewKeys.Session)
 	}
 	if input.PositionTicks != nil {
 		seconds := float64(*input.PositionTicks) / 1e7
@@ -465,12 +466,12 @@ func (s *JellyfinServer) playbackProgress(w http.ResponseWriter, r *http.Request
 		// 在两个客户端上会得出不同的已看结论。
 		// Jellyfin 客户端上报的就是它当前的播放位置，按最近一次写入为准（允许往回写）；
 		// 时长由服务层取库里的值。
-		if _, err = s.video.UpdateVideoWatchProgress(id, seconds, 0, false, WatchProgressOriginResume); s.libraryError(w, err) {
+		if _, err = s.video.UpdateVideoWatchProgress(id, seconds, 0, false, services.WatchProgressOriginResume); s.libraryError(w, err) {
 			return
 		}
-		PublishMediaStateChange(MediaStateKindVideo, MediaStateActionProgress, MediaStateSourceJellyfin, []uint{id}, nil)
+		services.PublishMediaStateChange(services.MediaStateKindVideo, services.MediaStateActionProgress, services.MediaStateSourceJellyfin, []uint{id}, nil)
 		if started {
-			s.viewSessions.advance(viewKeys.session, seconds, s.now(), false)
+			s.viewSessions.Advance(viewKeys.Session, seconds, s.now(), false)
 		} else {
 			s.recordJellyfinView(*video, viewKeys, seconds, stopped)
 		}

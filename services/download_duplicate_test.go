@@ -214,26 +214,26 @@ func TestResolveDownloadDuplicateViewsDropsGoneVideos(t *testing.T) {
 	if err := database.DB.Delete(&models.Video{}, gone.ID).Error; err != nil {
 		t.Fatal(err)
 	}
-	tasks := []BrowserDownloadTask{
-		{ID: "a", duplicateResult: encodeDownloadDuplicateResult(DownloadDuplicateResult{Status: DownloadDuplicateFound, Matches: []DownloadDuplicateMatch{
+	subjects := []DownloadDuplicateSubject{
+		{Raw: encodeDownloadDuplicateResult(DownloadDuplicateResult{Status: DownloadDuplicateFound, Matches: []DownloadDuplicateMatch{
 			{VideoID: kept.ID, Kind: DownloadDuplicateExact, Relation: DownloadRelationSame},
 			{VideoID: gone.ID, Kind: DownloadDuplicateVersion, Relation: DownloadRelationLower},
 		}})},
-		{ID: "b", duplicateResult: encodeDownloadDuplicateResult(DownloadDuplicateResult{Status: DownloadDuplicateFound, Matches: []DownloadDuplicateMatch{
+		{Raw: encodeDownloadDuplicateResult(DownloadDuplicateResult{Status: DownloadDuplicateFound, Matches: []DownloadDuplicateMatch{
 			{VideoID: gone.ID, Kind: DownloadDuplicateExact, Relation: DownloadRelationSame},
 		}})},
-		{ID: "c"},
+		{},
 	}
-	resolveDownloadDuplicateViews(database.DB, tasks)
-	first := tasks[0].Duplicate
+	views := ResolveDuplicateSubjectViews(database.DB, subjects)
+	first := views[0]
 	if first == nil || first.Status != DownloadDuplicateFound || len(first.Matches) != 1 || first.Matches[0].Title != "保留的片" || first.Matches[0].Width != 1920 || first.Matches[0].Size != 4 {
 		t.Fatalf("应只剩保留的那部并带上标题、分辨率与大小: %+v", first)
 	}
-	if tasks[1].Duplicate == nil || tasks[1].Duplicate.Status != DownloadDuplicateNone || len(tasks[1].Duplicate.Matches) != 0 {
-		t.Fatalf("对方都已删除时应显示为没有重复: %+v", tasks[1].Duplicate)
+	if views[1] == nil || views[1].Status != DownloadDuplicateNone || len(views[1].Matches) != 0 {
+		t.Fatalf("对方都已删除时应显示为没有重复: %+v", views[1])
 	}
-	if tasks[2].Duplicate != nil {
-		t.Fatalf("还没查过的任务不应有结果: %+v", tasks[2].Duplicate)
+	if views[2] != nil {
+		t.Fatalf("还没查过的任务不应有结果: %+v", views[2])
 	}
 }
 

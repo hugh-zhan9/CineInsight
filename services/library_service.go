@@ -62,6 +62,9 @@ const (
 // 注意：设计文档写的是 media_streams.codec_type，实际列是 stream_type。
 const hasEmbeddedSubtitleSQL = `EXISTS (SELECT 1 FROM media_streams ms WHERE ms.video_id = videos.id AND ms.stream_type = 'subtitle')`
 
+// HasAnySubtitleSQL 是「有字幕」的唯一判定式（D-PC17）。
+const HasAnySubtitleSQL = hasAnySubtitleSQL
+
 // hasAnySubtitleSQL 是「有字幕」的唯一判定式（D-PC17）：字幕索引有片段、同目录有旁挂字幕，
 // 或探测到内嵌字幕流。「无字幕」视图取它的反面，Jellyfin 的 HasSubtitles 也应复用它，
 // 不得各自再写一份。列名全部限定，可以直接嵌进任何以 videos 为外层的查询（PG 的 42702）。
@@ -407,6 +410,14 @@ func applyScanScopeWithRootPolicy(query *gorm.DB, includeRoots, requireRoots boo
 	return query.Where(conditions), nil
 }
 
+func ApplyLibraryFilter(query *gorm.DB, filter LibraryFilter, now time.Time) (*gorm.DB, error) {
+	return applyLibraryFilter(query, filter, now)
+}
+
+func ApplyLibraryFilterWithRootPolicy(query *gorm.DB, filter LibraryFilter, now time.Time, requireRoots bool) (*gorm.DB, error) {
+	return applyLibraryFilterWithRootPolicy(query, filter, now, requireRoots)
+}
+
 func applyLibraryFilter(query *gorm.DB, filter LibraryFilter, now time.Time) (*gorm.DB, error) {
 	return applyLibraryFilterWithRootPolicy(query, filter, now, false)
 }
@@ -714,10 +725,20 @@ func (s *VideoService) SetVideoWatchedFromLink(videoID uint, watched bool) error
 // watchCompletionTail 是片尾区间（D-PC41）：时长的 5%，最多 180 秒。
 func watchCompletionTail(duration float64) float64 { return math.Min(duration*0.05, 180) }
 
+// IsWatchCompleted 是「算看完」的唯一判定（D-PC41）。
+func IsWatchCompleted(position, duration float64) bool {
+	return isWatchCompleted(position, duration)
+}
+
 // isWatchCompleted 是「算看完」的唯一判定（D-PC41）：内嵌播放器、Jellyfin、IINA 三条上报路径
 // 都只调用它。位置必须真的往前走过，时长未知时一律不算看完。前端 utils/watchState.js 用同一组样例对齐。
 func isWatchCompleted(position, duration float64) bool {
 	return duration > 0 && position > 0 && position >= duration-watchCompletionTail(duration)
+}
+
+// Resumable 是「继续观看（可续播）」的唯一判定：未标已看且有正断点。
+func Resumable(v *models.Video) bool {
+	return resumable(v)
 }
 
 // resumable 是「继续观看（可续播）」的唯一判定：未标已看且有正断点。
@@ -726,6 +747,9 @@ func isWatchCompleted(position, duration float64) bool {
 func resumable(v *models.Video) bool {
 	return v != nil && !v.IsWatched && v.WatchPositionSeconds > 0
 }
+
+// ResumableSQL 是 resumable 的 SQL 版本，列名全部限定（PG 的 42702）。
+const ResumableSQL = resumableSQL
 
 // resumableSQL 是 resumable 的 SQL 版本，列名全部限定（PG 的 42702），可以嵌进任何以 videos
 // 为外层的查询。watch_position_seconds 与 is_watched 都是 NOT NULL 列，在任何上下文里都是二值结果。
@@ -736,6 +760,9 @@ const resumableSQL = `(NOT videos.is_watched AND videos.watch_position_seconds >
 func unwatched(v *models.Video) bool {
 	return v != nil && !v.IsWatched && v.WatchPositionSeconds <= 0
 }
+
+// UnwatchedSQL 是 unwatched 的 SQL 版本，列名全部限定，与 ResumableSQL、is_watched 两两互斥。
+const UnwatchedSQL = unwatchedSQL
 
 // unwatchedSQL 是 unwatched 的 SQL 版本，列名全部限定，与 resumableSQL、is_watched 两两互斥。
 const unwatchedSQL = `(NOT videos.is_watched AND videos.watch_position_seconds <= 0)`
@@ -1012,6 +1039,11 @@ type ActiveTagIDsResult struct {
 	Dropped int    `json:"dropped"`
 }
 
+// ActiveTagIDs 过滤掉不存在或已软删的标签 ID（D-PC35）。
+func ActiveTagIDs(ids []uint) ([]uint, int, error) {
+	return activeTagIDs(ids)
+}
+
 // activeTagIDs 过滤掉不存在或已软删的标签 ID（D-PC35），返回保留的 ID（去重、升序）与被剔除的数量。
 // 目前唯一的调用方是桌面入口 FilterActiveTagIDs：前端保存或应用视图前经它剔除失效标签；
 // 服务端的保存/应用路径本身不调用它（视图 JSON 保留原 ID，是否忽略由前端据返回值决定）。
@@ -1042,6 +1074,11 @@ func (s *VideoService) FilterActiveTagIDs(ids []uint) (*ActiveTagIDsResult, erro
 type ActivePersonIDsResult struct {
 	PersonIDs []uint `json:"person_ids"`
 	Dropped   int    `json:"dropped"`
+}
+
+// ActivePersonIDs 过滤掉已不存在的人物 ID。
+func ActivePersonIDs(ids []uint) ([]uint, int, error) {
+	return activePersonIDs(ids)
 }
 
 // activePersonIDs 与 activeTagIDs 同构：过滤掉已不存在的人物 ID，返回保留的 ID（去重、升序）与被剔除的数量。
@@ -1339,6 +1376,11 @@ func (s *VideoService) ListRecentlyPlayedWithFilter(filter LibraryFilter, cursor
 	var videos []models.Video
 	err = query.Order("videos.last_played_at DESC, videos.id DESC").Limit(limit).Find(&videos).Error
 	return videos, err
+}
+
+// OrderContinueWatching 是「继续观看」的唯一排序口径（D-PC42、PLAY-09）。
+func OrderContinueWatching(query *gorm.DB) *gorm.DB {
+	return orderContinueWatching(query)
 }
 
 // orderContinueWatching 是「继续观看」的唯一排序口径（D-PC42、PLAY-09），片库与 Jellyfin 的 Items/Resume 共用：

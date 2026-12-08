@@ -46,6 +46,11 @@ func getVideosByIDsFrom(db *gorm.DB, ids []uint) ([]models.Video, error) {
 	return ordered, nil
 }
 
+// GetPlayWeight 获取播放权重配置。
+func (s *VideoService) GetPlayWeight() (float64, error) {
+	return s.getPlayWeight()
+}
+
 // getPlayWeight 获取播放权重配置
 func (s *VideoService) getPlayWeight() (float64, error) {
 	var settings models.Settings
@@ -57,6 +62,11 @@ func (s *VideoService) getPlayWeight() (float64, error) {
 		w = 0.1
 	}
 	return w, nil
+}
+
+// ScoreExprForTable 返回播放分数的 SQL 表达式片段。
+func ScoreExprForTable(tablePrefix string, playWeight float64) string {
+	return scoreExprForTable(tablePrefix, playWeight)
 }
 
 // scoreExprForTable 返回播放分数的 SQL 表达式片段，使用 fmt.Sprintf 将权重直接嵌入 SQL，
@@ -156,6 +166,10 @@ func (s *VideoService) GetVideosByDirectory(dir string) ([]models.Video, error) 
 		Order("id desc").
 		Find(&videos).Error
 	return videos, err
+}
+
+func EscapeSQLLike(input string) string {
+	return escapeSQLLike(input)
 }
 
 func escapeSQLLike(input string) string {

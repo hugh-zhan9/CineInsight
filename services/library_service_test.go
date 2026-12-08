@@ -980,34 +980,6 @@ func TestSetVideoWatchedKeepsResumePoint(t *testing.T) {
 	}
 }
 
-// 已看的视频上报中途位置：位置照记，但三态严格互斥（已看优先），不再视为可续播，
-// Jellyfin 与片库同一口径（resumable）报告 PlaybackPositionTicks=0。
-func TestJellyfinUserDataReportsRewatchResumePoint(t *testing.T) {
-	setupVideoServiceTestDB(t)
-	svc := &VideoService{}
-	video := models.Video{Name: "rewatch.mp4", Path: filepath.Join(t.TempDir(), "rewatch.mp4"), Directory: "/tmp", Duration: 7200}
-	if err := database.DB.Create(&video).Error; err != nil {
-		t.Fatalf("创建视频失败: %v", err)
-	}
-	if _, err := svc.SetVideoWatched(video.ID, true); err != nil {
-		t.Fatalf("标已看失败: %v", err)
-	}
-	updated, err := svc.UpdateVideoWatchProgress(video.ID, 1800, 0, false, WatchProgressOriginResume)
-	if err != nil {
-		t.Fatalf("更新观看进度失败: %v", err)
-	}
-	if !updated.IsWatched || updated.WatchPositionSeconds != 1800 || resumable(updated) {
-		t.Fatalf("重看已看的片子应当照常记断点但保持已看不可续播: %+v", updated)
-	}
-	data := jellyfinUserData(*updated)
-	if data["Played"] != true {
-		t.Fatalf("已看应当报 Played=true: %+v", data)
-	}
-	if ticks, _ := data["PlaybackPositionTicks"].(int64); ticks != 0 {
-		t.Fatalf("已看优先下重看断点不视作可续播，应报 0: %v", ticks)
-	}
-}
-
 // 拔掉移动硬盘后图片只标失效（is_stale），图片库网格不再显示它们；顶栏图片数要跟着变，
 // 黑名单目录里的同理（2026-10-12）。
 func TestGetLibraryCountsSkipsStaleAndExcludedImages(t *testing.T) {

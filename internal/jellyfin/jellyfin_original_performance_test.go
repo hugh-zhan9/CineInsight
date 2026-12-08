@@ -1,4 +1,4 @@
-package services
+package jellyfin
 
 import (
 	"context"
@@ -12,6 +12,7 @@ import (
 	"gorm.io/gorm"
 	"video-master/database"
 	"video-master/models"
+	"video-master/services"
 )
 
 func TestJellyfinConcurrentColdPlaybackInfoProbesOriginalOnce(t *testing.T) {
@@ -26,7 +27,7 @@ func TestJellyfinConcurrentColdPlaybackInfoProbesOriginalOnce(t *testing.T) {
 			close(release)
 		}
 	}()
-	s.probe = newMediaProbeServiceWithRunner(func(ctx context.Context, path string) ([]byte, string, error) {
+	s.probe = services.NewMediaProbeServiceWithRunner(func(ctx context.Context, path string) ([]byte, string, error) {
 		if path != video.Path {
 			t.Errorf("expected original probe, got %q", path)
 		}
@@ -52,9 +53,7 @@ func TestJellyfinConcurrentColdPlaybackInfoProbesOriginalOnce(t *testing.T) {
 	go request()
 	deadline := time.Now().Add(5 * time.Second)
 	for {
-		s.probe.gatesMu.Lock()
-		waiting := s.probe.gates[video.ID].refs == 2
-		s.probe.gatesMu.Unlock()
+		waiting := s.probe.GateWaiterCount(video.ID) == 2
 		if waiting {
 			break
 		}

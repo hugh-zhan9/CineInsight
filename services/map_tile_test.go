@@ -310,10 +310,4 @@ func TestMapTileRouteIsAbsentFromAuthenticatedLANServers(t *testing.T) {
 	if out.Header().Get("Content-Type") == "image/png" {
 		t.Fatal("phone exposed desktop tile data")
 	}
-	jellyfin := jellyfinTestServer(t)
-	token := jellyfinLogin(t, jellyfin)
-	response := jellyfinRequest(jellyfin, "GET", "/preview/map-tile/osm/0/0/0.png?generation=x", token, "")
-	if response.Code != 404 {
-		t.Fatalf("Jellyfin map route status %d", response.Code)
-	}
 }

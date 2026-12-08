@@ -5,6 +5,11 @@ import (
 	"fmt"
 )
 
+// VideoSourceVersion returns an opaque representation of the existing size/mtime source identity.
+func VideoSourceVersion(videoID uint, size, modTimeNS int64) string {
+	return videoSourceVersion(videoID, size, modTimeNS)
+}
+
 // This is an opaque representation of the existing size/mtime source identity,
 // not a content hash. Including videoID prevents accepting another video's token.
 func videoSourceVersion(videoID uint, size, modTimeNS int64) string {

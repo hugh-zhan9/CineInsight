@@ -67,6 +67,11 @@ func openPath(path string, isDir bool) error {
 	return cmd.Start()
 }
 
+// RevealPath 在系统文件管理器里定位到该文件本身。
+func RevealPath(path string) error {
+	return revealPath(path)
+}
+
 // revealPath 在系统文件管理器里定位到该文件本身，而不是只打开所在目录——
 // 审阅重复文件时"哪一份被选中了"比"打开哪个文件夹"更有用。
 // Linux 没有跨发行版的通用做法，退回打开所在目录。

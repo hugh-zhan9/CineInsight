@@ -1,4 +1,4 @@
-package services
+package jellyfin
 
 import (
 	"context"
@@ -27,6 +27,7 @@ import (
 	"video-master/database"
 	"video-master/internal/lan"
 	"video-master/models"
+	"video-master/services"
 )
 
 const jellyfinUserID = "ff000000000000000000000000000001"
@@ -88,14 +89,14 @@ type JellyfinServer struct {
 	// configureTxHook runs inside Configure's transaction after the settings write and the session
 	// deletion; a test returns an error from it to force the rollback on either backend (B-m7).
 	configureTxHook func(tx *gorm.DB) error
-	video           *VideoService
-	thumbnail       *ThumbnailService
-	probe           *MediaProbeService
-	people          *PersonService
-	collections     *CollectionService
+	video           *services.VideoService
+	thumbnail       *services.ThumbnailService
+	probe           *services.MediaProbeService
+	people          *services.PersonService
+	collections     *services.CollectionService
 	// diagnostics is guarded by mu; viewSessions has its own lock.
 	diagnostics  jellyfinDiagnosticsState
-	viewSessions jellyfinViewTracker
+	viewSessions services.PlaybackViewTracker
 	// now is the clock for session expiry and view accumulation; tests replace it.
 	now func() time.Time
 	// Set by the library adapter; authentication always runs before dispatch.
@@ -103,7 +104,7 @@ type JellyfinServer struct {
 }
 
 // NewJellyfinServer creates a disabled server without opening a port.
-func NewJellyfinServer(video *VideoService, thumbnail *ThumbnailService, probe *MediaProbeService, people *PersonService, collections *CollectionService) *JellyfinServer {
+func NewJellyfinServer(video *services.VideoService, thumbnail *services.ThumbnailService, probe *services.MediaProbeService, people *services.PersonService, collections *services.CollectionService) *JellyfinServer {
 	s := &JellyfinServer{video: video, thumbnail: thumbnail, probe: probe, people: people, collections: collections, sessions: make(map[[32]byte]jellyfinSession), unknownTokens: make(map[[32]byte]time.Time), store: defaultJellyfinSessionStore(), loginSlot: make(chan struct{}, 1), now: time.Now}
 	s.api = http.HandlerFunc(s.serveLibrary)
 	return s

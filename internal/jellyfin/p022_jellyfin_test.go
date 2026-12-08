@@ -1,4 +1,4 @@
-package services
+package jellyfin
 
 import (
 	"bytes"
@@ -20,6 +20,7 @@ import (
 	"time"
 	"video-master/database"
 	"video-master/models"
+	"video-master/services"
 
 	"gorm.io/gorm"
 )
@@ -483,7 +484,7 @@ func p022ViewEvents(t *testing.T, videoID uint) int {
 // 同一播放会话累计播放首次越过 viewThreshold（时长 100 → 50 秒）或看完时记一条；暂停与拖动不算播放，
 // 开始上报只立起点；PlaySessionId 缺失时按条目 + 设备去重。
 func TestJellyfinPLAY07ViewEventOncePerPlaySessionAfterThresholdOrCompletion(t *testing.T) {
-	useFreshViewEventDedup(t, viewEventDedupCapacity)
+	useFreshViewEventDedup(t, 0)
 	s, token, first, second := jellyfinLibraryFixture(t)
 	clock := newP022Clock(time.Now().UTC().Truncate(time.Second))
 	s.now = clock.now
@@ -593,7 +594,7 @@ func TestJellyfinPLAY09UserDataFollowsResumable(t *testing.T) {
 		if ticks, _ := data["PlaybackPositionTicks"].(int64); ticks != c.ticks {
 			t.Errorf("%s: ticks %d want %d", c.name, ticks, c.ticks)
 		}
-		if resumable(&c.video) != (c.ticks > 0) {
+		if services.Resumable(&c.video) != (c.ticks > 0) {
 			t.Errorf("%s: ticks disagree with resumable", c.name)
 		}
 		got, ok := data["LastPlayedDate"].(string)
@@ -653,7 +654,7 @@ func TestJellyfinPLAY09ResumableSetOrderAndDatePlayedMatchLibrary(t *testing.T) 
 		return out
 	}
 
-	desktop, err := s.video.ListContinueWatchingWithFilter(LibraryFilter{}, "", 0, 50)
+	desktop, err := s.video.ListContinueWatchingWithFilter(services.LibraryFilter{}, "", 0, 50)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -819,7 +820,7 @@ func TestJellyfinMEDIA08HasSubtitlesMatchesLibraryNoSubtitleView(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	query, err := applyLibraryFilter(database.DB.Model(&models.Video{}), LibraryFilter{SmartView: LibraryViewNoSubtitle}, time.Now())
+	query, err := services.ApplyLibraryFilter(database.DB.Model(&models.Video{}), services.LibraryFilter{SmartView: services.LibraryViewNoSubtitle}, time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -878,17 +879,17 @@ func TestJellyfinMETA07SavedViewIgnoresDeletedTagsAndPeople(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	save := func(name string, filter LibraryFilter) string {
+	save := func(name string, filter services.LibraryFilter) string {
 		t.Helper()
-		view, err := s.video.SaveLibraryView(SavedLibraryViewInput{Name: name, LibraryFilter: filter})
+		view, err := s.video.SaveLibraryView(services.SavedLibraryViewInput{Name: name, LibraryFilter: filter})
 		if err != nil {
 			t.Fatal(err)
 		}
 		return jellyfinID(jellySaved, view.ID)
 	}
-	byTags := save("both tags", LibraryFilter{TagIDs: []uint{tags[0].ID, tags[1].ID}})
-	byStays := save("stays", LibraryFilter{PersonIDs: []uint{people[1].ID}})
-	byGone := save("gone", LibraryFilter{PersonIDs: []uint{people[0].ID}, TagIDs: []uint{tags[0].ID}})
+	byTags := save("both tags", services.LibraryFilter{TagIDs: []uint{tags[0].ID, tags[1].ID}})
+	byStays := save("stays", services.LibraryFilter{PersonIDs: []uint{people[1].ID}})
+	byGone := save("gone", services.LibraryFilter{PersonIDs: []uint{people[0].ID}, TagIDs: []uint{tags[0].ID}})
 	ids := func(parent string) map[uint]bool {
 		t.Helper()
 		items, _ := jellyfinItems(t, jellyfinRequest(s, "GET", "/Items?ParentId="+parent, token, ""))
@@ -915,10 +916,10 @@ func TestJellyfinMETA07SavedViewIgnoresDeletedTagsAndPeople(t *testing.T) {
 	check("person filter is read from the view", byStays, second.ID)
 	check("person+tag before delete", byGone, first.ID)
 
-	if err := (&TagService{}).DeleteTag(tags[1].ID); err != nil {
+	if err := (&services.TagService{}).DeleteTag(tags[1].ID); err != nil {
 		t.Fatal(err)
 	}
-	if err := NewPersonService(t.TempDir()).DeletePerson(people[0].ID); err != nil {
+	if err := services.NewPersonService(t.TempDir()).DeletePerson(people[0].ID); err != nil {
 		t.Fatal(err)
 	}
 	// 与桌面同口径：失效条件忽略，剩下的条件照常生效。
@@ -937,7 +938,7 @@ func TestJellyfinMETA07SavedViewIgnoresDeletedTagsAndPeople(t *testing.T) {
 // 远端客户端不提供永久删除，记录与文件都保持原样（详细设计 §2.1）。
 func TestJellyfinLIB05TrashUnsupportedKeepsExistingDeleteFailureMapping(t *testing.T) {
 	s, token, first, _ := jellyfinLibraryFixture(t)
-	p010WithSystemTrash(t, func(string) (string, error) { return "", ErrTrashUnsupportedVolume })
+	p010WithSystemTrash(t, func(string) (string, error) { return "", services.ErrTrashUnsupportedVolume })
 	var logs bytes.Buffer
 	previous := log.Writer()
 	log.SetOutput(&logs)
@@ -1092,7 +1093,7 @@ func TestJellyfinPLAY14SessionLimitEvictsLeastRecentlySeen(t *testing.T) {
 // 去重键，停止上报接着同一个会话累计、去重，只记一条。换 PlaySessionId 再报片尾位置（看完捷径）：
 // 同一「条目 + 设备」10 分钟窗口内不重复记；窗口内累计越过阈值的新会话、别的设备照记，走出窗口后照记。
 func TestJellyfinPLAY07PlaySessionAliasAndCompletionWindow(t *testing.T) {
-	useFreshViewEventDedup(t, viewEventDedupCapacity)
+	useFreshViewEventDedup(t, 0)
 	s, token, first, second := jellyfinLibraryFixture(t)
 	clock := newP022Clock(time.Now().UTC().Truncate(time.Second))
 	s.now = clock.now

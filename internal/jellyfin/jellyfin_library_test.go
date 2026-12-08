@@ -1,4 +1,4 @@
-package services
+package jellyfin
 
 import (
 	"bytes"
@@ -14,6 +14,7 @@ import (
 	"testing"
 	"video-master/database"
 	"video-master/models"
+	"video-master/services"
 )
 
 func jellyfinLibraryFixture(t *testing.T) (*JellyfinServer, string, models.Video, models.Video) {
@@ -116,7 +117,7 @@ func TestJellyfinTagsCollectionsAndSavedViewIntersection(t *testing.T) {
 	if err := database.DB.Model(&first).Association("Tags").Append(&tag); err != nil {
 		t.Fatal(err)
 	}
-	collection, err := NewCollectionService(t.TempDir()).CreateCollection("collection", "")
+	collection, err := services.NewCollectionService(t.TempDir()).CreateCollection("collection", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -125,7 +126,7 @@ func TestJellyfinTagsCollectionsAndSavedViewIntersection(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	view, err := s.video.SaveLibraryView(SavedLibraryViewInput{Name: "saved", LibraryFilter: LibraryFilter{TagIDs: []uint{tag.ID}}})
+	view, err := s.video.SaveLibraryView(services.SavedLibraryViewInput{Name: "saved", LibraryFilter: services.LibraryFilter{TagIDs: []uint{tag.ID}}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -153,7 +154,7 @@ func TestJellyfinTagsCollectionsAndSavedViewIntersection(t *testing.T) {
 	}
 }
 func TestJellyfinOriginalRangeSubtitleAndWatchState(t *testing.T) {
-	useFreshViewEventDedup(t, viewEventDedupCapacity)
+	useFreshViewEventDedup(t, 0)
 	s, token, first, _ := jellyfinLibraryFixture(t)
 	id := jellyfinID(jellyVideo, first.ID)
 	r := httptest.NewRequest("GET", "/Videos/"+id+"/stream?Static=true&api_key="+token, nil)
@@ -294,7 +295,7 @@ func TestReviewJellyfinCapabilities(t *testing.T) {
 }
 func TestReviewJellyfinFilterContract(t *testing.T) {
 	s, token, v, _ := jellyfinLibraryFixture(t)
-	if _, err := s.video.UpdateVideoWatchProgress(v.ID, 25, 0, false, WatchProgressOriginResume); err != nil {
+	if _, err := s.video.UpdateVideoWatchProgress(v.ID, 25, 0, false, services.WatchProgressOriginResume); err != nil {
 		t.Fatal(err)
 	}
 	for _, query := range []string{"ExcludeItemIds=" + jellyfinID(jellyVideo, v.ID), "IsResumable=false"} {
@@ -328,7 +329,7 @@ func TestReviewJellyfinReadScansOutsideScope(t *testing.T) {
 	if err := database.DB.Create(&outside).Error; err != nil {
 		t.Fatal(err)
 	}
-	view, err := s.video.SaveLibraryView(SavedLibraryViewInput{Name: "no subtitles", LibraryFilter: LibraryFilter{SmartView: LibraryViewNoSubtitle}})
+	view, err := s.video.SaveLibraryView(services.SavedLibraryViewInput{Name: "no subtitles", LibraryFilter: services.LibraryFilter{SmartView: services.LibraryViewNoSubtitle}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -352,7 +353,7 @@ func TestReviewJellyfinHashLogOnSaveFailure(t *testing.T) {
 	}
 	var buf bytes.Buffer
 	database.DB.Logger = logger.New(log.New(&buf, "", 0), logger.Config{LogLevel: logger.Warn})
-	s := NewJellyfinServer(&VideoService{}, nil, nil, nil, nil)
+	s := NewJellyfinServer(&services.VideoService{}, nil, nil, nil, nil)
 	_, err := s.Configure(JellyfinConfigInput{Username: "viewer", Password: "test-password"})
 	if err == nil {
 		t.Fatal("expected rejected write")
@@ -383,7 +384,7 @@ func TestJellyfinProgressNearEndMarksWatched(t *testing.T) {
 	if err := database.DB.Create(&second).Error; err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.video.UpdateVideoWatchProgress(second.ID, 50, 0, false, WatchProgressOriginResume); err != nil {
+	if _, err := s.video.UpdateVideoWatchProgress(second.ID, 50, 0, false, services.WatchProgressOriginResume); err != nil {
 		t.Fatalf("记录断点失败: %v", err)
 	}
 	database.DB.First(&second, second.ID)
@@ -394,12 +395,12 @@ func TestJellyfinProgressNearEndMarksWatched(t *testing.T) {
 
 func TestJellyfinSavedViewDirectoryAndFilenameConditions(t *testing.T) {
 	s, token, first, _ := jellyfinLibraryFixture(t)
-	for _, filter := range []LibraryFilter{
+	for _, filter := range []services.LibraryFilter{
 		{DirectoryKeyword: first.Directory, FilenameKeyword: first.Name},
 		{DirectoryKeyword: "absent-directory", FilenameKeyword: first.Name},
 		{DirectoryKeyword: first.Directory, FilenameKeyword: "absent-file"},
 	} {
-		view, err := s.video.SaveLibraryView(SavedLibraryViewInput{Name: fmt.Sprintf("file view %d", len(filter.DirectoryKeyword)+len(filter.FilenameKeyword)), LibraryFilter: filter})
+		view, err := s.video.SaveLibraryView(services.SavedLibraryViewInput{Name: fmt.Sprintf("file view %d", len(filter.DirectoryKeyword)+len(filter.FilenameKeyword)), LibraryFilter: filter})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -417,5 +418,33 @@ func TestJellyfinSavedViewDirectoryAndFilenameConditions(t *testing.T) {
 		if err := s.video.DeleteSavedLibraryView(view.ID); err != nil {
 			t.Fatal(err)
 		}
+	}
+}
+
+// 已看的视频上报中途位置：位置照记，但三态严格互斥（已看优先），不再视为可续播，
+// Jellyfin 与片库同一口径（Resumable）报告 PlaybackPositionTicks=0。
+func TestJellyfinUserDataReportsRewatchResumePoint(t *testing.T) {
+	setupVideoServiceTestDB(t)
+	svc := &services.VideoService{}
+	video := models.Video{Name: "rewatch.mp4", Path: filepath.Join(t.TempDir(), "rewatch.mp4"), Directory: "/tmp", Duration: 7200}
+	if err := database.DB.Create(&video).Error; err != nil {
+		t.Fatalf("创建视频失败: %v", err)
+	}
+	if _, err := svc.SetVideoWatched(video.ID, true); err != nil {
+		t.Fatalf("标已看失败: %v", err)
+	}
+	updated, err := svc.UpdateVideoWatchProgress(video.ID, 1800, 0, false, services.WatchProgressOriginResume)
+	if err != nil {
+		t.Fatalf("更新观看进度失败: %v", err)
+	}
+	if !updated.IsWatched || updated.WatchPositionSeconds != 1800 || services.Resumable(updated) {
+		t.Fatalf("重看已看的片子应当照常记断点但保持已看不可续播: %+v", updated)
+	}
+	data := jellyfinUserData(*updated)
+	if data["Played"] != true {
+		t.Fatalf("已看应当报 Played=true: %+v", data)
+	}
+	if ticks, _ := data["PlaybackPositionTicks"].(int64); ticks != 0 {
+		t.Fatalf("已看优先下重看断点不视作可续播，应报 0: %v", ticks)
 	}
 }

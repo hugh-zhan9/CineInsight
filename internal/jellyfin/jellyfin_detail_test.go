@@ -1,4 +1,4 @@
-package services
+package jellyfin
 
 import (
 	"bytes"
@@ -14,6 +14,7 @@ import (
 	"testing"
 	"video-master/database"
 	"video-master/models"
+	"video-master/services"
 )
 
 func jellyfinObject(t *testing.T, w *httptest.ResponseRecorder) map[string]interface{} {
@@ -230,7 +231,7 @@ func TestJellyfinSearchHintsAndSemanticFilters(t *testing.T) {
 	if list, _ = hints("SearchTerm=alp&IncludeItemTypes=BoxSet"); len(list) != 0 {
 		t.Errorf("collections search should find nothing here: %v", list)
 	}
-	collection, err := NewCollectionService(t.TempDir()).CreateCollection("Alpha Set", "")
+	collection, err := services.NewCollectionService(t.TempDir()).CreateCollection("Alpha Set", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -375,5 +376,20 @@ func TestJellyfinDeleteMovesVideoToTrash(t *testing.T) {
 	}
 	if _, err := os.Stat(first.Path); err != nil {
 		t.Errorf("first must survive the revoked delete: %v", err)
+	}
+}
+
+// Jellyfin 条目有年份才输出 ProductionYear。
+func TestJellyfinItemProductionYear(t *testing.T) {
+	s, token, video, _ := jellyfinLibraryFixture(t)
+	path := "/Items/" + jellyfinID(jellyVideo, video.ID)
+	if item := jellyfinObject(t, jellyfinRequest(s, "GET", path, token, "")); item["ProductionYear"] != nil {
+		t.Fatalf("invented year: %v", item["ProductionYear"])
+	}
+	if err := database.DB.Model(&models.Video{}).Where("id = ?", video.ID).Update("year", 1997).Error; err != nil {
+		t.Fatal(err)
+	}
+	if item := jellyfinObject(t, jellyfinRequest(s, "GET", path, token, "")); item["ProductionYear"] != float64(1997) {
+		t.Fatalf("ProductionYear = %#v", item["ProductionYear"])
 	}
 }

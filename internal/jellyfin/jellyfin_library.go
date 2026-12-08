@@ -1,4 +1,4 @@
-package services
+package jellyfin
 
 import (
 	"encoding/json"
@@ -16,6 +16,7 @@ import (
 	"time"
 	"video-master/database"
 	"video-master/models"
+	"video-master/services"
 )
 
 const (
@@ -29,8 +30,8 @@ const (
 )
 
 var jellyfinViews = []struct{ name, view string }{
-	{"全部视频", LibraryViewAll}, {"收藏", LibraryViewFavorites}, {"继续观看", LibraryViewContinueWatching},
-	{"未看", LibraryViewUnwatched}, {"已看", LibraryViewWatched}, {"最近添加", LibraryViewRecentlyAdded}, {"最近播放", LibraryViewRecentlyPlayed},
+	{"全部视频", services.LibraryViewAll}, {"收藏", services.LibraryViewFavorites}, {"继续观看", services.LibraryViewContinueWatching},
+	{"未看", services.LibraryViewUnwatched}, {"已看", services.LibraryViewWatched}, {"最近添加", services.LibraryViewRecentlyAdded}, {"最近播放", services.LibraryViewRecentlyPlayed},
 }
 
 func jellyfinID(kind string, id uint) string { return fmt.Sprintf("%s%030x", kind, id) }
@@ -113,7 +114,7 @@ func (s *JellyfinServer) views(r *http.Request) ([]map[string]interface{}, error
 	}
 	items = append(items, s.folder(jellyGroup, 1, "作品集", "CollectionFolder", "boxsets"), s.folder(jellyGroup, 2, "标签", "CollectionFolder", "movies"))
 	var views []models.SavedLibraryView
-	if err := database.DB.WithContext(r.Context()).Where("smart_view <> ?", LibraryViewStale).Order("LOWER(name), id").Find(&views).Error; err != nil {
+	if err := database.DB.WithContext(r.Context()).Where("smart_view <> ?", services.LibraryViewStale).Order("LOWER(name), id").Find(&views).Error; err != nil {
 		return nil, err
 	}
 	for _, view := range views {
@@ -454,7 +455,7 @@ func (s *JellyfinServer) folderByID(r *http.Request, kind string, id uint) (map[
 		return s.folder(kind, id, row.Name, "Folder", ""), nil
 	case jellySaved:
 		var row models.SavedLibraryView
-		if err := database.DB.WithContext(r.Context()).Where("smart_view <> ?", LibraryViewStale).First(&row, id).Error; err != nil {
+		if err := database.DB.WithContext(r.Context()).Where("smart_view <> ?", services.LibraryViewStale).First(&row, id).Error; err != nil {
 			return nil, err
 		}
 		return s.folder(kind, id, row.Name, "CollectionFolder", "movies"), nil
@@ -513,7 +514,7 @@ func (s *JellyfinServer) queryItems(r *http.Request, q url.Values, related *mode
 	if !wantsVideos || jellyfinScopeEmpty(q, false) {
 		return []map[string]interface{}{}, 0, start, nil
 	}
-	filter := LibraryFilter{}
+	filter := services.LibraryFilter{}
 	switch kind {
 	case jellyView:
 		if id > uint(len(jellyfinViews)) {
@@ -527,7 +528,7 @@ func (s *JellyfinServer) queryItems(r *http.Request, q url.Values, related *mode
 		if err := database.DB.WithContext(r.Context()).First(&view, id).Error; err != nil {
 			return nil, 0, start, err
 		}
-		filter = LibraryFilter{SearchMode: view.SearchMode, Keyword: view.Keyword, DirectoryKeyword: view.DirectoryKeyword, FilenameKeyword: view.FilenameKeyword, SmartView: view.SmartView, MinSize: view.MinSize, MaxSize: view.MaxSize, MinHeight: view.MinHeight, MaxHeight: view.MaxHeight, MinRating: view.MinRating, MaxRating: view.MaxRating, SortMode: view.SortMode, WatchState: view.WatchState, FavoritesOnly: view.FavoritesOnly, MinDurationSeconds: view.MinDurationSeconds, MaxDurationSeconds: view.MaxDurationSeconds}
+		filter = services.LibraryFilter{SearchMode: view.SearchMode, Keyword: view.Keyword, DirectoryKeyword: view.DirectoryKeyword, FilenameKeyword: view.FilenameKeyword, SmartView: view.SmartView, MinSize: view.MinSize, MaxSize: view.MaxSize, MinHeight: view.MinHeight, MaxHeight: view.MaxHeight, MinRating: view.MinRating, MaxRating: view.MaxRating, SortMode: view.SortMode, WatchState: view.WatchState, FavoritesOnly: view.FavoritesOnly, MinDurationSeconds: view.MinDurationSeconds, MaxDurationSeconds: view.MaxDurationSeconds}
 		if err := json.Unmarshal([]byte(view.TagIDsJSON), &filter.TagIDs); err != nil {
 			return nil, 0, start, err
 		}
@@ -536,10 +537,10 @@ func (s *JellyfinServer) queryItems(r *http.Request, q url.Values, related *mode
 		}
 		// 视图保留已删除标签与人物的原 ID（D-PC35）：与桌面一致，失效条件直接忽略，
 		// 而不是按 AND 语义把整个视图查空（META-07）。
-		if filter.TagIDs, _, err = activeTagIDs(filter.TagIDs); err != nil {
+		if filter.TagIDs, _, err = services.ActiveTagIDs(filter.TagIDs); err != nil {
 			return nil, 0, start, err
 		}
-		if filter.PersonIDs, _, err = activePersonIDs(filter.PersonIDs); err != nil {
+		if filter.PersonIDs, _, err = services.ActivePersonIDs(filter.PersonIDs); err != nil {
 			return nil, 0, start, err
 		}
 	case jellyCollection, jellyGroup, jellyPerson:
@@ -574,7 +575,7 @@ func (s *JellyfinServer) queryItems(r *http.Request, q url.Values, related *mode
 	}
 	// Additional client filters intersect the saved view instead of replacing it.
 	if search := jellyfinParam(q, "SearchTerm"); search != "" {
-		query, err = applyLibraryFilter(query, LibraryFilter{Keyword: search}, time.Now())
+		query, err = services.ApplyLibraryFilter(query, services.LibraryFilter{Keyword: search}, time.Now())
 		if err != nil {
 			return nil, 0, start, err
 		}
@@ -594,17 +595,17 @@ func (s *JellyfinServer) queryItems(r *http.Request, q url.Values, related *mode
 		if b {
 			query = query.Where("videos.is_watched = ?", true)
 		} else {
-			query = query.Where(unwatchedSQL)
+			query = query.Where(services.UnwatchedSQL)
 		}
 	}
-	// 「可续播」与片库的「继续观看」同一口径：resumableSQL，与已看、未看严格互斥。
+	// 「可续播」与片库的「继续观看」同一口径：ResumableSQL，与已看、未看严格互斥。
 	if value := jellyfinParam(q, "IsResumable"); value != "" {
 		b, err := strconv.ParseBool(value)
 		if err != nil {
 			return nil, 0, start, errJellyfinQuery
 		}
 		if b {
-			query = query.Where(resumableSQL)
+			query = query.Where(services.ResumableSQL)
 		} else {
 			query = query.Where(jellyfinNotResumableSQL)
 		}
@@ -617,9 +618,9 @@ func (s *JellyfinServer) queryItems(r *http.Request, q url.Values, related *mode
 		case "isplayed":
 			query = query.Where("videos.is_watched = ?", true)
 		case "isunplayed":
-			query = query.Where(unwatchedSQL)
+			query = query.Where(services.UnwatchedSQL)
 		case "isresumable":
-			query = query.Where(resumableSQL)
+			query = query.Where(services.ResumableSQL)
 		case "isnotfolder":
 		case "isfolder":
 			query = query.Where("1 = 0")
@@ -641,7 +642,7 @@ func (s *JellyfinServer) queryItems(r *http.Request, q url.Values, related *mode
 	}
 	// Alphabet-index parameters compare against the lower-cased sort name, like Jellyfin's SortName.
 	if raw := jellyfinParam(q, "NameStartsWith"); raw != "" {
-		query = query.Where(jellyfinSortNameExpr+" LIKE ? ESCAPE '\\'", strings.ToLower(escapeSQLLike(raw))+"%")
+		query = query.Where(jellyfinSortNameExpr+" LIKE ? ESCAPE '\\'", strings.ToLower(services.EscapeSQLLike(raw))+"%")
 	}
 	if raw := jellyfinParam(q, "NameStartsWithOrGreater"); raw != "" {
 		query = query.Where(jellyfinSortNameExpr+" >= ?", strings.ToLower(raw))
@@ -734,10 +735,10 @@ func (s *JellyfinServer) queryItems(r *http.Request, q url.Values, related *mode
 	return items, total, start, nil
 }
 
-func (s *JellyfinServer) videoQuery(r *http.Request, filter LibraryFilter) (*gorm.DB, error) {
+func (s *JellyfinServer) videoQuery(r *http.Request, filter services.LibraryFilter) (*gorm.DB, error) {
 	// Error SQL would otherwise interpolate private scan roots and search terms.
 	// Empty configured roots are not permission to expose historical orphan rows.
-	query, err := applyLibraryFilterWithRootPolicy(database.DB.Session(&gorm.Session{Logger: logger.Default.LogMode(logger.Silent)}).WithContext(r.Context()).Model(&models.Video{}), filter, time.Now(), true)
+	query, err := services.ApplyLibraryFilterWithRootPolicy(database.DB.Session(&gorm.Session{Logger: logger.Default.LogMode(logger.Silent)}).WithContext(r.Context()).Model(&models.Video{}), filter, time.Now(), true)
 	if err != nil {
 		return nil, err
 	}
@@ -754,7 +755,7 @@ func (s *JellyfinServer) visiblePlaybackVideo(r *http.Request, id uint) (*models
 }
 
 func (s *JellyfinServer) loadVisibleVideo(r *http.Request, id uint, includeTags bool) (*models.Video, error) {
-	query, err := s.videoQuery(r, LibraryFilter{})
+	query, err := s.videoQuery(r, services.LibraryFilter{})
 	if err != nil {
 		return nil, err
 	}
@@ -766,7 +767,7 @@ func (s *JellyfinServer) loadVisibleVideo(r *http.Request, id uint, includeTags 
 	return &video, err
 }
 
-func (s *JellyfinServer) orderVideos(query *gorm.DB, q url.Values, filter LibraryFilter, kind string, id uint) (*gorm.DB, error) {
+func (s *JellyfinServer) orderVideos(query *gorm.DB, q url.Values, filter services.LibraryFilter, kind string, id uint) (*gorm.DB, error) {
 	orders, err := jellyfinSortOrders(q)
 	if err != nil {
 		return nil, err
@@ -800,28 +801,28 @@ func (s *JellyfinServer) orderVideos(query *gorm.DB, q url.Values, filter Librar
 	if kind == jellyCollection {
 		return query.Order(fmt.Sprintf("(SELECT position FROM collection_videos WHERE collection_id = %d AND video_id = videos.id) ASC", id)).Order("videos.id ASC"), nil
 	}
-	if filter.SortMode == LibrarySortRatingAsc || filter.SortMode == LibrarySortRatingDesc {
+	if filter.SortMode == services.LibrarySortRatingAsc || filter.SortMode == services.LibrarySortRatingDesc {
 		direction := " ASC"
-		if filter.SortMode == LibrarySortRatingDesc {
+		if filter.SortMode == services.LibrarySortRatingDesc {
 			direction = " DESC"
 		}
 		return query.Order("CASE WHEN videos.personal_rating IS NULL THEN 1 ELSE 0 END ASC").Order("videos.personal_rating" + direction).Order("videos.id DESC"), nil
 	}
-	if filter.SmartView == LibraryViewContinueWatching || jellyfinResumeRequested(q) {
-		// Same order as the library's 继续观看 (PLAY-09): one shared helper, see orderContinueWatching.
-		return orderContinueWatching(query), nil
+	if filter.SmartView == services.LibraryViewContinueWatching || jellyfinResumeRequested(q) {
+		// Same order as the library's 继续观看 (PLAY-09): one shared helper, see OrderContinueWatching.
+		return services.OrderContinueWatching(query), nil
 	}
-	if filter.SmartView == LibraryViewRecentlyAdded {
+	if filter.SmartView == services.LibraryViewRecentlyAdded {
 		return query.Order("videos.created_at DESC").Order("videos.id DESC"), nil
 	}
-	if filter.SmartView == LibraryViewRecentlyPlayed {
+	if filter.SmartView == services.LibraryViewRecentlyPlayed {
 		return query.Order("videos.last_played_at DESC").Order("videos.id DESC"), nil
 	}
-	weight, err := s.video.getPlayWeight()
+	weight, err := s.video.GetPlayWeight()
 	if err != nil {
 		return nil, err
 	}
-	return query.Order(scoreExprForTable("videos.", weight) + " ASC").Order("videos.size DESC").Order("videos.id DESC"), nil
+	return query.Order(services.ScoreExprForTable("videos.", weight) + " ASC").Order("videos.size DESC").Order("videos.id DESC"), nil
 }
 
 func (s *JellyfinServer) listFolders(r *http.Request, q url.Values, group uint, start, limit int) ([]map[string]interface{}, int64, int, error) {
@@ -1048,7 +1049,7 @@ func jellyfinIndexedSubtitles(r *http.Request, videoIDs []uint) (map[uint]bool, 
 	}
 	var ids []uint
 	if err := database.DB.WithContext(r.Context()).Model(&models.Video{}).
-		Where("videos.id IN ?", videoIDs).Where(hasAnySubtitleSQL).
+		Where("videos.id IN ?", videoIDs).Where(services.HasAnySubtitleSQL).
 		Pluck("videos.id", &ids).Error; err != nil {
 		return nil, err
 	}
@@ -1059,11 +1060,11 @@ func jellyfinIndexedSubtitles(r *http.Request, videoIDs []uint) (map[uint]bool, 
 }
 
 func jellyfinUserData(video models.Video) map[string]interface{} {
-	// 续播位置只在断点有效（resumable）时如实报告：未标已看且有正断点才续播；
+	// 续播位置只在断点有效（Resumable）时如实报告：未标已看且有正断点才续播；
 	// 已看片恒报 PlaybackPositionTicks=0，客户端不会给「已播完」的条目从中途接着播。
-	// 与 IsResumable 的筛选口径（resumableSQL）一致。
+	// 与 IsResumable 的筛选口径（ResumableSQL）一致。
 	positionTicks := int64(0)
-	if resumable(&video) {
+	if services.Resumable(&video) {
 		positionTicks = int64(video.WatchPositionSeconds * 1e7)
 	}
 	data := map[string]interface{}{"Key": jellyfinID(jellyVideo, video.ID), "ItemId": jellyfinID(jellyVideo, video.ID), "IsFavorite": video.IsFavorite, "Played": video.IsWatched, "PlaybackPositionTicks": positionTicks, "PlayCount": video.PlayCount}
@@ -1101,7 +1102,7 @@ const jellyfinSortNameExpr = "LOWER(CASE WHEN videos.display_title <> '' THEN vi
 
 // jellyfinNotResumableSQL is IsResumable=false: the complement of resumableSQL
 // (watched + unwatched). resumableSQL only references NOT NULL columns so it is always two-valued.
-const jellyfinNotResumableSQL = "NOT " + resumableSQL
+const jellyfinNotResumableSQL = "NOT " + services.ResumableSQL
 
 // jellyfinDatePlayedExpr is DatePlayed = max(last_played_at, watch_progress_updated_at) (D-PC42):
 // Jellyfin and in-app progress only move watch_progress_updated_at, desktop launches only

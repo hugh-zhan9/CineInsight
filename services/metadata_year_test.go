@@ -209,16 +209,3 @@ func TestUpdateVideoDetailsReplacesYear(t *testing.T) {
 		}
 	}
 }
-
-// Jellyfin 条目有年份才输出 ProductionYear。
-func TestJellyfinItemProductionYear(t *testing.T) {
-	s, token, video, _ := jellyfinLibraryFixture(t)
-	path := "/Items/" + jellyfinID(jellyVideo, video.ID)
-	if item := jellyfinObject(t, jellyfinRequest(s, "GET", path, token, "")); item["ProductionYear"] != nil {
-		t.Fatalf("invented year: %v", item["ProductionYear"])
-	}
-	mcMust(t, database.DB.Model(&models.Video{}).Where("id = ?", video.ID).Update("year", 1997).Error)
-	if item := jellyfinObject(t, jellyfinRequest(s, "GET", path, token, "")); item["ProductionYear"] != float64(1997) {
-		t.Fatalf("ProductionYear = %#v", item["ProductionYear"])
-	}
-}

@@ -36,7 +36,8 @@ const (
 	DownloadRelationSmaller = "smaller"
 	DownloadRelationSimilar = "similar"
 
-	downloadDuplicateCheckTimeout = 2 * time.Minute
+	DownloadDuplicateCheckTimeout = 2 * time.Minute
+	downloadDuplicateCheckTimeout = DownloadDuplicateCheckTimeout
 )
 
 // DownloadDuplicateResult 是落进 browser_download_tasks.duplicate_result 的查重结论（D-DD-03）：
@@ -66,6 +67,11 @@ type downloadDuplicateStageError struct {
 
 func (e *downloadDuplicateStageError) Error() string { return e.Stage + ": " + e.Err.Error() }
 func (e *downloadDuplicateStageError) Unwrap() error { return e.Err }
+
+// DownloadDuplicateErrorText 是能给用户看、能进日志的失败说明（不带路径）。
+func DownloadDuplicateErrorText(err error) string {
+	return downloadDuplicateErrorText(err)
+}
 
 // downloadDuplicateErrorText 是能给用户看、能进日志的失败说明（不带路径）。
 func downloadDuplicateErrorText(err error) string {
@@ -366,6 +372,15 @@ func downloadRelation(width, height int, size int64, otherWidth, otherHeight int
 	return DownloadRelationSimilar
 }
 
+// EncodeDownloadDuplicateResult / DecodeDownloadDuplicateResult 是落库列的编解码；空串表示还没查。
+func EncodeDownloadDuplicateResult(result DownloadDuplicateResult) string {
+	return encodeDownloadDuplicateResult(result)
+}
+
+func DecodeDownloadDuplicateResult(raw string) (DownloadDuplicateResult, bool) {
+	return decodeDownloadDuplicateResult(raw)
+}
+
 // encodeDownloadDuplicateResult / decodeDownloadDuplicateResult 是落库列的编解码；空串表示还没查。
 func encodeDownloadDuplicateResult(result DownloadDuplicateResult) string {
 	data, err := json.Marshal(result)
@@ -386,37 +401,34 @@ func decodeDownloadDuplicateResult(raw string) (DownloadDuplicateResult, bool) {
 	return result, true
 }
 
-// downloadDuplicateStillApplies 核对一条结论查的还是不是这次下载现在的那一份：片库记录一致、
+// DownloadDuplicateStillApplies 核对一条结论查的还是不是这次下载现在的那一份：片库记录一致、
 // 文件还在且大小与修改时间没变（2026-10-12 审查 I-2）。没记下文件指纹的（skipped / 早期结论）只核记录。
-func downloadDuplicateStillApplies(result DownloadDuplicateResult, task BrowserDownloadTask) bool {
-	if result.VideoID != task.VideoID {
+func DownloadDuplicateStillApplies(result DownloadDuplicateResult, videoID uint, outputPath string) bool {
+	if result.VideoID != videoID {
 		return false
 	}
 	if result.SourceSize == 0 && result.SourceModTimeNS == 0 {
 		return true
 	}
-	info, err := os.Stat(task.OutputPath)
+	info, err := os.Stat(outputPath)
 	return err == nil && info.Mode().IsRegular() && info.Size() == result.SourceSize && info.ModTime().UnixNano() == result.SourceModTimeNS
 }
 
-// resolveDownloadDuplicateViews 把一批任务的查重结论换成界面用的视图：按 ID 一次查出对方视频，
-// 对方已删除或不在片库可见范围内的匹配丢掉；这次下载自己的记录或文件已经变了（结论作废）、
-// 或自己的片库记录已经不可见（移到废纸篓之后）的，整条提示不再显示。
-type downloadDuplicateSubject struct {
+// DownloadDuplicateSubject 描述一条待解析查重视图的下载条目（供浏览器下载与 BT 下载共用）。
+type DownloadDuplicateSubject struct {
 	VideoID   uint
 	Path, Raw string
 }
 
-func resolveDownloadDuplicateViews(db *gorm.DB, tasks []BrowserDownloadTask) {
-	subjects := make([]downloadDuplicateSubject, len(tasks))
-	for i, task := range tasks {
-		subjects[i] = downloadDuplicateSubject{VideoID: task.VideoID, Path: task.OutputPath, Raw: task.duplicateResult}
-	}
-	views := resolveDuplicateSubjectViews(db, subjects)
-	for i := range tasks {
-		tasks[i].Duplicate = views[i]
-	}
+type downloadDuplicateSubject = DownloadDuplicateSubject
+
+// ResolveDuplicateSubjectViews 把一批任务的查重结论换成界面用的视图：按 ID 一次查出对方视频，
+// 对方已删除或不在片库可见范围内的匹配丢掉；这次下载自己的记录或文件已经变了（结论作废）、
+// 或自己的片库记录已经不可见（移到废纸篓之后）的，整条提示不再显示。
+func ResolveDuplicateSubjectViews(db *gorm.DB, tasks []DownloadDuplicateSubject) []*DownloadDuplicateView {
+	return resolveDuplicateSubjectViews(db, tasks)
 }
+
 func resolveDuplicateSubjectViews(db *gorm.DB, tasks []downloadDuplicateSubject) []*DownloadDuplicateView {
 	out := make([]*DownloadDuplicateView, len(tasks))
 	ids := []uint{}
@@ -445,7 +457,7 @@ func resolveDuplicateSubjectViews(db *gorm.DB, tasks []downloadDuplicateSubject)
 	}
 	for index := range tasks {
 		result, ok := decodeDownloadDuplicateResult(tasks[index].Raw)
-		if !ok || !downloadDuplicateStillApplies(result, BrowserDownloadTask{VideoID: tasks[index].VideoID, OutputPath: tasks[index].Path}) {
+		if !ok || !DownloadDuplicateStillApplies(result, tasks[index].VideoID, tasks[index].Path) {
 			out[index] = nil
 			continue
 		}
