@@ -2,7 +2,7 @@ import { flushPromises, mount, enableAutoUnmount } from '@vue/test-utils';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const api = vi.hoisted(() => ({ GetRecap: vi.fn(), ListRecapItems: vi.fn() }));
-vi.mock('../../wailsjs/go/main/App', () => api);
+vi.mock('../../wailsjs/go/app/App', () => api);
 import RecapPage, { RECAP_ACTIVITY_DEBOUNCE_MS, RECAP_POLL_MS } from './RecapPage.vue';
 
 enableAutoUnmount(afterEach);

@@ -64,7 +64,7 @@
 </template>
 
 <script>
-import { CancelSceneRuntimePrepare, GetSceneRuntimeStatus, PrepareSceneRuntime } from '../../../wailsjs/go/main/App';
+import { CancelSceneRuntimePrepare, GetSceneRuntimeStatus, PrepareSceneRuntime } from '../../../wailsjs/go/app/App';
 import { confirmAction, notifyError } from '../../utils/feedback.js';
 import { sceneErrorText } from '../../utils/sceneSearch.js';
 import ProgressBar from '../ui/ProgressBar.vue';

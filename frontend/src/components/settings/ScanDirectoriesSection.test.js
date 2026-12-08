@@ -5,7 +5,7 @@ const api = vi.hoisted(() => Object.fromEntries([
   'SelectDirectory', 'GetAllDirectories', 'AddDirectory', 'UpdateDirectory', 'UpdateDirectoryWithMode', 'ValidateScanDirectory',
   'DeleteDirectory', 'RetryLibraryWatcherRoot', 'GetAllImageDirectories', 'AddImageDirectory', 'UpdateImageDirectory', 'DeleteImageDirectory'
 ].map(name => [name, vi.fn()])));
-vi.mock('../../../wailsjs/go/main/App', () => api);
+vi.mock('../../../wailsjs/go/app/App', () => api);
 const feedback = vi.hoisted(() => ({ confirmAction: vi.fn(() => Promise.resolve(true)), notify: vi.fn(), notifyError: vi.fn() }));
 vi.mock('../../utils/feedback.js', async (importOriginal) => ({ ...(await importOriginal()), ...feedback }));
 

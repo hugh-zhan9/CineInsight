@@ -2,7 +2,7 @@
 // 忽略接口（DismissNearDuplicateGroup 等）不回记录 ID，撤销接口 UndoCleanupDismissals 要的是记录 ID，所以撤销时
 // 按设计用 ListCleanupDismissals 找回这一步写下的记录：每条记录由它涉及的媒体唯一确定（同一对 / 同一个视频同一类
 // 只有一条，重复忽略只刷新指纹），按媒体键对上就是它。找不到任何一条说明已经在「已忽略」里撤销过了。
-import { ListCleanupDismissals, UndoCleanupDismissals } from '../../wailsjs/go/main/App';
+import { ListCleanupDismissals, UndoCleanupDismissals } from '../../wailsjs/go/app/App';
 
 const PAGE_SIZE = 200;
 // 新写的记录排在最前（按记录 ID 倒序）；重复忽略刷新的旧记录可能在后面，最多往后翻这么多页。

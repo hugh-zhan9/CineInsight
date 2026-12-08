@@ -9,7 +9,7 @@
   </section>
 </template>
 <script>
-import { GetVideoStructure, RetryVideoStructure, ResolveVideoStructure } from '../../wailsjs/go/main/App';
+import { GetVideoStructure, RetryVideoStructure, ResolveVideoStructure } from '../../wailsjs/go/app/App';
 import { chapterTime } from '../utils/chapters.js';
 import { runtimeEventsMixin } from './video-list/runtimeEvents.js';
 export default {

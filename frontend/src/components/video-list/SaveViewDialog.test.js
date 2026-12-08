@@ -2,7 +2,7 @@ import { flushPromises, mount } from '@vue/test-utils';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const api = vi.hoisted(() => ({ SaveLibraryView: vi.fn(), UpdateSavedLibraryView: vi.fn() }));
-vi.mock('../../../wailsjs/go/main/App', () => api);
+vi.mock('../../../wailsjs/go/app/App', () => api);
 
 import SaveViewDialog, { parseSavedViewIDs, savedViewFilter } from './SaveViewDialog.vue';
 

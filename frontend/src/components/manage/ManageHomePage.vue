@@ -61,7 +61,7 @@
 import { markRaw } from 'vue';
 import {
   GetAllDirectories, GetBackgroundTasks, GetCleanupStatus, GetImageCleanupStatus, GetLibraryWatcherStatus, GetPendingWorkSummary
-} from '../../../wailsjs/go/main/App';
+} from '../../../wailsjs/go/app/App';
 import PageHeader from '../ui/PageHeader.vue';
 import StatTile from '../ui/StatTile.vue';
 import { runtimeEventsMixin } from '../video-list/runtimeEvents.js';

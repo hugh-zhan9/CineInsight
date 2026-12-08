@@ -1,7 +1,7 @@
 // ⌘K 统一搜索（D-P2-05，详细设计 §3.4）：命令面板在命令之外同时搜的几组——视频、人物、作品集、台词、画面，
 // 以及粘贴或拖入一张图时的「以图」。这里只编排既有接口（不加后端搜索），把各组结果整理成面板能直接画的条目，
 // 并给出各组「查看全部」去哪一页、带什么参数。状态（每组的加载中 / 出错 / 结果）在 CommandPalette 里。
-import { ListCollections, ListPeople, SearchLibraryVideoPage, SearchScenes, SearchScenesByImage } from '../../wailsjs/go/main/App';
+import { ListCollections, ListPeople, SearchLibraryVideoPage, SearchScenes, SearchScenesByImage } from '../../wailsjs/go/app/App';
 import { formatDuration } from './mediaDetails.js';
 import { videoArtwork } from './recap.js';
 import {

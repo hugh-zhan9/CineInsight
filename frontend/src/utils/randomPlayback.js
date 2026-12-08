@@ -6,7 +6,7 @@
 //
 // UI 二期（D-P2-01）：「随机播放一部」的流程（主键、今晚看什么里的「随机播放一部」、结果条「换一个」）从片库页
 // 抽到这里的 randomPlaybackMixin，片库管理页（VideoListPage）与视频海报墙（viewer/VideoBrowsePage）共用。
-import { PlayRandomVideoWithFilter, RerollRandom } from '../../wailsjs/go/main/App';
+import { PlayRandomVideoWithFilter, RerollRandom } from '../../wailsjs/go/app/App';
 import { notify, notifyError } from '../utils/feedback.js';
 
 export const RANDOM_CONDITIONS_STORAGE_KEY = 'library-random-conditions';

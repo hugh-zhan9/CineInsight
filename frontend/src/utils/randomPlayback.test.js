@@ -2,7 +2,7 @@ import { flushPromises, mount } from '@vue/test-utils';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const api = vi.hoisted(() => ({ PlayRandomVideoWithFilter: vi.fn(), RerollRandom: vi.fn() }));
-vi.mock('../../wailsjs/go/main/App', () => api);
+vi.mock('../../wailsjs/go/app/App', () => api);
 vi.mock('./feedback.js', () => ({ notify: vi.fn(), notifyError: vi.fn() }));
 
 import * as feedback from './feedback.js';

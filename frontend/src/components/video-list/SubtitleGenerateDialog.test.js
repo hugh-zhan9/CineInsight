@@ -21,7 +21,7 @@ const api = vi.hoisted(() => new Proxy({}, {
     return target[prop];
   }
 }));
-vi.mock('../../../wailsjs/go/main/App', () => api);
+vi.mock('../../../wailsjs/go/app/App', () => api);
 
 import SubtitleGenerateDialog from './SubtitleGenerateDialog.vue';
 import { registerCommands, unregisterCommands } from '../../utils/commandRegistry.js';

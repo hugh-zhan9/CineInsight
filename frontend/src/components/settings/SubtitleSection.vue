@@ -87,7 +87,7 @@
 </template>
 
 <script>
-import { CancelSubtitleEnginePreparation, GetSubtitleEngineStatuses, PrepareSubtitleEngine, PrepareAppleSubtitleLanguage } from '../../../wailsjs/go/main/App';
+import { CancelSubtitleEnginePreparation, GetSubtitleEngineStatuses, PrepareSubtitleEngine, PrepareAppleSubtitleLanguage } from '../../../wailsjs/go/app/App';
 
 // 准备进度的阶段说法（subtitle-progress 事件 action=prepare 的 phase）。后端个别阶段的
 // message 仍是英文（模型下载），界面统一按阶段说中文。

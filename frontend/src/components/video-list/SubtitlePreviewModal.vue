@@ -26,7 +26,7 @@
 </template>
 
 <script>
-import { GetSubtitleSegments } from '../../../wailsjs/go/main/App';
+import { GetSubtitleSegments } from '../../../wailsjs/go/app/App';
 import AppBadge from '../ui/AppBadge.vue';
 import DialogShell from '../ui/DialogShell.vue';
 import EmptyState from '../ui/EmptyState.vue';

@@ -41,7 +41,7 @@
 </template>
 
 <script>
-import { RenameVideo, RenameDirectory, SelectFolderToRename, GetSettings } from '../../../wailsjs/go/main/App';
+import { RenameVideo, RenameDirectory, SelectFolderToRename, GetSettings } from '../../../wailsjs/go/app/App';
 import DialogShell from '../ui/DialogShell.vue';
 import { notify, notifyError } from '../../utils/feedback.js';
 

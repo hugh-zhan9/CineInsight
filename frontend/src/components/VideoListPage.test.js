@@ -39,7 +39,7 @@ const api = vi.hoisted(() => Object.fromEntries([
   'ListPeople', 'GetCollectionSuggestionStatus'
 ].map(name => [name, vi.fn()])));
 
-vi.mock('../../wailsjs/go/main/App', () => api);
+vi.mock('../../wailsjs/go/app/App', () => api);
 vi.mock('./ScanDialog.vue', () => ({ default: { template: '<div />' } }));
 vi.mock('./TagManagerDialog.vue', () => ({ default: { template: '<div />' } }));
 vi.mock('./AddTagDialog.vue', () => ({ default: { template: '<div />' } }));

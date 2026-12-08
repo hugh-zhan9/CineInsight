@@ -21,7 +21,7 @@
   </div>
 </template>
 <script>
-import { SetRecommendationFeedback, SetRecommendationTagPreference, ListRecommendationFeedback, RevokeRecommendationFeedback } from '../../wailsjs/go/main/App';
+import { SetRecommendationFeedback, SetRecommendationTagPreference, ListRecommendationFeedback, RevokeRecommendationFeedback } from '../../wailsjs/go/app/App';
 export default {
   name: 'RecommendationFeedback',
   props: { expanded: Boolean, video: { type: Object, default: null } },

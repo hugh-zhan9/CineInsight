@@ -11,7 +11,7 @@ const api = vi.hoisted(() => ({
   RecordViewEvent: vi.fn(),
   RequestPreviewProxy: vi.fn()
 }));
-vi.mock('../../../wailsjs/go/main/App', () => ({...api,GetPlaybackSession:api.GetPreviewSession}));
+vi.mock('../../../wailsjs/go/app/App', () => ({...api,GetPlaybackSession:api.GetPreviewSession}));
 vi.mock('../../utils/feedback.js', () => ({ confirmAction: vi.fn(() => Promise.resolve(true)) }));
 
 import InlineVideoPlayer from './InlineVideoPlayer.vue';

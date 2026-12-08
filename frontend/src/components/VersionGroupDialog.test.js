@@ -15,7 +15,7 @@ const api = vi.hoisted(() => Object.fromEntries([
   'GetVersionGroup', 'ListVersionGroups', 'AddVersionMembers', 'RemoveVersionMember', 'ReorderVersionMembers',
   'UpdateVersionGroup', 'DissolveVersionGroup'
 ].map(name => [name, vi.fn()])));
-vi.mock('../../wailsjs/go/main/App', () => api);
+vi.mock('../../wailsjs/go/app/App', () => api);
 
 import VersionGroupDialog from './VersionGroupDialog.vue';
 

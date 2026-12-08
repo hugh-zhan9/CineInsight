@@ -398,7 +398,7 @@ import {
   GetPersonImages, RefreshVideoTechnicalMetadata, RemoveCollectionCover, RemoveCollectionVideo, RemovePersonAvatar, RemovePersonImage, RemovePersonVideo, ReorderCollectionVideos, SearchLibraryVideoPage,
   SelectCollectionCover, SelectDirectory, SelectPersonAvatar, SetCollectionCover, SetPersonAvatar, UpdateCollection, UpdatePerson, UpdateVideoDetails,
   UpdateVideoRating, SetVideoFavorite, SetVideoLiked, SetVideoWatched, GetSubtitleSegments
-} from '../../wailsjs/go/main/App';
+} from '../../wailsjs/go/app/App';
 import { createDetailNavigator, createVideoDetailsDraft, formatBytes, formatFrameRate as formatFrameRateValue, mergeCollectionCandidates, mergePersonCandidates, moveCollectionMember, toggleEntityID, validateRatingDraft, validateYearDraft } from '../utils/mediaDetails.js';
 import { resumePosition } from '../utils/watchState.js';
 import ImageSourceDialog from './ImageSourceDialog.vue';

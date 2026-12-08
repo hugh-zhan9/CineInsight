@@ -28,7 +28,7 @@ const api = vi.hoisted(() => ({
   CreatePlaybackProxy: vi.fn()
 }));
 
-vi.mock('../../wailsjs/go/main/App', () => api);
+vi.mock('../../wailsjs/go/app/App', () => api);
 
 import SubtitleWorkbench from './SubtitleWorkbench.vue';
 

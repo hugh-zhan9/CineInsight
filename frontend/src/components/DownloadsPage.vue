@@ -92,7 +92,7 @@
 import {
   AddDownloadDirectoryToScan, CancelBrowserDownloadTask, ClearDownloadDuplicate, CreateVersionGroup, DismissDownloadDuplicate, ListDownloadTasks,
   ReimportDownload, RetryDownload, RevealDownload
-} from '../../wailsjs/go/main/App';
+} from '../../wailsjs/go/app/App';
 import BTDownloadsPanel from './bt/BTDownloadsPanel.vue';
 import { episodeAPI } from '../utils/episodeAcquisition.js';
 import { btAPI } from '../utils/btAPI.js';

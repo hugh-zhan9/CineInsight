@@ -20,7 +20,7 @@
 </template>
 <script setup>
 import { ref, watch, onBeforeUnmount } from 'vue';
-import { ListImageAnniversaries } from '../../../wailsjs/go/main/App';
+import { ListImageAnniversaries } from '../../../wailsjs/go/app/App';
 import PhotoLightbox from './PhotoPreview.vue';
 import AppBanner from '../ui/AppBanner.vue';
 import { functionalPolishError } from '../../utils/functionalPolishErrors.js';

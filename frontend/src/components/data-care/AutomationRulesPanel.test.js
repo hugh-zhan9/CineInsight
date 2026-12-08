@@ -8,7 +8,7 @@ const api = vi.hoisted(() => new Proxy({}, {
     return target[prop];
   }
 }));
-vi.mock('../../../wailsjs/go/main/App', () => api);
+vi.mock('../../../wailsjs/go/app/App', () => api);
 
 import AutomationRulesPanel, { AUTOMATION_RULES_RUN_EVENT } from './AutomationRulesPanel.vue';
 import { feedbackState, resetFeedback, resolveConfirm } from '../../utils/feedback.js';

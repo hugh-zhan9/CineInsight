@@ -26,7 +26,7 @@
   </div>
 </template>
 <script>
-import { GetPlaybackSubtitle } from '../../../wailsjs/go/main/App';
+import { GetPlaybackSubtitle } from '../../../wailsjs/go/app/App';
 import AppIcon from '../ui/AppIcon.vue';
 import BasePopover from '../ui/BasePopover.vue';
 import PlaybackTranscript from './PlaybackTranscript.vue';

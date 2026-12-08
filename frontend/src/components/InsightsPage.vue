@@ -141,7 +141,7 @@
 </template>
 
 <script>
-import { GetImageInsights, GetLibraryInsights } from '../../wailsjs/go/main/App';
+import { GetImageInsights, GetLibraryInsights } from '../../wailsjs/go/app/App';
 import BucketChart from './insights/BucketChart.vue';
 import StorageHealthPanel from './insights/StorageHealthPanel.vue';
 import AppBanner from './ui/AppBanner.vue';

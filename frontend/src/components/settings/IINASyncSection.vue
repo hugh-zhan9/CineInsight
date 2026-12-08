@@ -23,7 +23,7 @@
 </template>
 
 <script>
-import { GetIINASyncStatus } from '../../../wailsjs/go/main/App';
+import { GetIINASyncStatus } from '../../../wailsjs/go/app/App';
 
 export default {
   name: 'IINASyncSection',

@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const api = vi.hoisted(() => ({
   GetPreviewSession: vi.fn(), GetVideoDetails: vi.fn(), RequestPreviewProxy: vi.fn(), CancelPreviewProxy: vi.fn(), CreatePlaybackProxy: vi.fn()
 }));
-vi.mock('../../wailsjs/go/main/App', () => api);
+vi.mock('../../wailsjs/go/app/App', () => api);
 
 import VersionCompareDialog from './VersionCompareDialog.vue';
 import DialogShell from './ui/DialogShell.vue';

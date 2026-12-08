@@ -119,7 +119,7 @@
 </template>
 
 <script>
-import { GetSemanticIndexStatus, StartSemanticIndex, CancelSemanticIndex, TestAITaggingConnection } from '../../../wailsjs/go/main/App';
+import { GetSemanticIndexStatus, StartSemanticIndex, CancelSemanticIndex, TestAITaggingConnection } from '../../../wailsjs/go/app/App';
 import PhotoAITaskPanel from '../PhotoAITaskPanel.vue';
 import { confirmAction, notifyError } from '../../utils/feedback.js';
 

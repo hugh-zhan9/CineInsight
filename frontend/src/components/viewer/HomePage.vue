@@ -214,7 +214,7 @@ import MediaRail from '../ui/MediaRail.vue';
 import {
   GetRecap, GetVideoDetails, ListCollectionProgress, ListCollectionProgressPage, ListContinueWatchingWithFilter, ListWatchlistInLibrary,
   ListWatchlistInLibraryPage, SearchLibraryVideoPage, SuggestTonightVideos
-} from '../../../wailsjs/go/main/App';
+} from '../../../wailsjs/go/app/App';
 import RecapBackdrop from '../recap/RecapBackdrop.vue';
 import RecapCountUp from '../recap/RecapCountUp.vue';
 import RecapIcon from '../recap/RecapIcon.vue';

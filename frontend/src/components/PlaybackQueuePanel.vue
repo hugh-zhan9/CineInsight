@@ -57,7 +57,7 @@
 </template>
 <script>
 import PlaybackEndScreen from './player/PlaybackEndScreen.vue';
-import { GetPlaybackQueue, EditPlaybackQueue, PlayPlaybackQueue, NextPlaybackQueue, StopPlaybackQueue, ControlPlaybackQueue } from '../../wailsjs/go/main/App';
+import { GetPlaybackQueue, EditPlaybackQueue, PlayPlaybackQueue, NextPlaybackQueue, StopPlaybackQueue, ControlPlaybackQueue } from '../../wailsjs/go/app/App';
 import DialogShell from './ui/DialogShell.vue';
 import QueueInlinePlayer from './QueueInlinePlayer.vue';
 import { runtimeEventsMixin } from './video-list/runtimeEvents.js';

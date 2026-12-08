@@ -27,7 +27,7 @@
 import DialogShell from './ui/DialogShell.vue';
 import EmptyState from './ui/EmptyState.vue';
 import SkeletonBlock from './ui/SkeletonBlock.vue';
-import { SearchImagePage } from '../../wailsjs/go/main/App';
+import { SearchImagePage } from '../../wailsjs/go/app/App';
 // 从图片库挑一张作人物头像。保存进行中（busy）时 ×、Esc 与选择都不响应，DialogShell 在标题旁转圈。
 export default {
   components: { DialogShell, EmptyState, SkeletonBlock },

@@ -3,7 +3,7 @@ import {
  AcquireNativePlaybackOwner, ReleaseNativePlaybackOwner, OpenNativePlayback,
  CommandNativePlayback, SetNativePlaybackViewport, GetNativePlaybackSnapshot,
  CloseNativePlayback, ConfigureNativePlaybackSubtitles, GetNativePlaybackCapability
-} from '../../wailsjs/go/main/App';
+} from '../../wailsjs/go/app/App';
 import { prepareActivePlayer, releaseActivePlayer, retireActivePlayer } from './activePlayer.js';
 const api={
  capability:()=>GetNativePlaybackCapability(),acquire:r=>AcquireNativePlaybackOwner(r),release:r=>ReleaseNativePlaybackOwner(r),open:r=>OpenNativePlayback(r),

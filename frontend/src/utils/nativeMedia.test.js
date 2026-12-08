@@ -1,7 +1,7 @@
 import {afterEach,beforeEach,expect,it,vi} from 'vitest';
 import {flushPromises,mount} from '@vue/test-utils';
 const api=vi.hoisted(()=>Object.fromEntries(['AcquireNativePlaybackOwner','ReleaseNativePlaybackOwner','OpenNativePlayback','CommandNativePlayback','SetNativePlaybackViewport','GetNativePlaybackSnapshot','CloseNativePlayback','ConfigureNativePlaybackSubtitles','GetNativePlaybackCapability','NotifyPlaybackActivity','GetPlaybackProxy','GetPlaybackProxyStatus','GetPlaybackSubtitle','RecordViewEvent','CancelPreviewProxy','GetPlaybackSession','RequestPreviewProxy'].map(name=>[name,vi.fn()])));
-vi.mock('../../wailsjs/go/main/App',()=>api);
+vi.mock('../../wailsjs/go/app/App',()=>api);
 import './nativeMedia.js';
 import InlineVideoPlayer from '../components/player/InlineVideoPlayer.vue';
 let listeners,state;

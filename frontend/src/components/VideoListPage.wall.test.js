@@ -11,7 +11,7 @@ const api = vi.hoisted(() => new Proxy({}, {
     return target[prop];
   }
 }));
-vi.mock('../../wailsjs/go/main/App', () => api);
+vi.mock('../../wailsjs/go/app/App', () => api);
 vi.mock('./PreviewDrawer.vue', () => ({ default: { template: '<div />' } }));
 vi.mock('./VirtualVideoList.vue', () => ({
   default: {

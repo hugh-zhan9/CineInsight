@@ -65,7 +65,7 @@
 
 <script>
 import { markRaw } from 'vue';
-import { GetEnhancementCapability, SaveMediaProcessing, SetMediaProcessingDirty } from '../../wailsjs/go/main/App';
+import { GetEnhancementCapability, SaveMediaProcessing, SetMediaProcessingDirty } from '../../wailsjs/go/app/App';
 import DialogShell from './ui/DialogShell.vue';
 import AppBanner from './ui/AppBanner.vue';
 import ImageCompareDialog from './ImageCompareDialog.vue';

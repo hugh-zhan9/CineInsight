@@ -1,7 +1,7 @@
 import { mount, flushPromises } from '@vue/test-utils';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const bridge = vi.hoisted(() => ({ GetPreviewSession: vi.fn(), OpenMediaExploration: vi.fn(), GetMediaExplorationItems: vi.fn(), UpdateMediaExploration: vi.fn() }));
-vi.mock('../../../wailsjs/go/main/App', () => bridge);
+vi.mock('../../../wailsjs/go/app/App', () => bridge);
 vi.mock('../../utils/feedback.js', () => ({ confirmAction: vi.fn(async () => true) }));
 import ExplorePage from './ExplorePage.vue';
 

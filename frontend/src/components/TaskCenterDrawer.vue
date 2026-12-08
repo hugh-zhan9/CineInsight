@@ -146,7 +146,7 @@ import TaskFailureDetails from './TaskFailureDetails.vue';
 import {
   CancelBrowserDownloadTask, CancelEditProject, CancelEnhancementTask, CancelSubtitleTask, CreatePlaybackProxy, AddDownloadDirectoryToScan,
   GetTaskCenterSnapshot, OpenDirectory, ReimportDownload, ResolveSubtitleJob, RetryDownload, RetryEnhancementTask, RevealDownload
-} from '../../wailsjs/go/main/App';
+} from '../../wailsjs/go/app/App';
 import { runtimeEventsMixin } from './video-list/runtimeEvents.js';
 import { backgroundTaskLabel, idleWaitReasonLabel } from '../utils/idleScheduling.js';
 import { taskActionRunner } from '../utils/taskCommands.js';

@@ -1,10 +1,10 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 
-vi.mock('../../wailsjs/go/main/App', () => ({
+vi.mock('../../wailsjs/go/app/App', () => ({
   GetImageCleanupStatus: vi.fn()
 }));
 
-import { GetImageCleanupStatus } from '../../wailsjs/go/main/App';
+import { GetImageCleanupStatus } from '../../wailsjs/go/app/App';
 import {
   photoCleanupStore,
   startPhotoCleanupPolling,

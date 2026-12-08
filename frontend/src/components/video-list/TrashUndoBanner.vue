@@ -31,7 +31,7 @@
 <script>
 import {
   CancelBatchDelete, DeleteImagesWithResult, DeleteVideosWithResult, PermanentlyDeleteImages, PermanentlyDeleteVideos, RestoreTrashBatch
-} from '../../../wailsjs/go/main/App';
+} from '../../../wailsjs/go/app/App';
 import TrashCenterDialog, { isTrashItemSuccess, summarizeTrashFailures, trashErrorText, trashResultText } from '../TrashCenterDialog.vue';
 import TrashUnsupportedDialog from '../TrashUnsupportedDialog.vue';
 import ProgressBar from '../ui/ProgressBar.vue';

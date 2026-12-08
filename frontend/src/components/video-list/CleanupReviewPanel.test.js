@@ -25,7 +25,7 @@ const api = vi.hoisted(() => new Proxy({}, {
   }
 }));
 
-vi.mock('../../../wailsjs/go/main/App', () => api);
+vi.mock('../../../wailsjs/go/app/App', () => api);
 
 import CleanupReviewPanel from './CleanupReviewPanel.vue';
 import { feedbackState, resetFeedback, runToastAction } from '../../utils/feedback.js';

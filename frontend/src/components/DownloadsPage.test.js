@@ -10,7 +10,7 @@ const api = vi.hoisted(() => new Proxy({}, {
     return target[prop];
   }
 }));
-vi.mock('../../wailsjs/go/main/App', () => api);
+vi.mock('../../wailsjs/go/app/App', () => api);
 const feedback = vi.hoisted(() => ({ confirmAction: vi.fn(() => Promise.resolve(true)), notify: vi.fn(), notifyError: vi.fn(), notifySuccess: vi.fn() }));
 vi.mock('../utils/feedback.js', async (importOriginal) => ({ ...(await importOriginal()), ...feedback }));
 const compare = vi.hoisted(() => ({ openVersionCompare: vi.fn(() => true) }));

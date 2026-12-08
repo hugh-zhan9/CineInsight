@@ -21,7 +21,7 @@
   </DialogShell>
 </template>
 <script>
-import { CountLibraryVideos, GetPendingWorkSummary, GetSceneRuntimeStatus, GetSubtitleEngineStatuses, GetSystemHealthSection } from '../../wailsjs/go/main/App';
+import { CountLibraryVideos, GetPendingWorkSummary, GetSceneRuntimeStatus, GetSubtitleEngineStatuses, GetSystemHealthSection } from '../../wailsjs/go/app/App';
 import DialogShell from './ui/DialogShell.vue';
 import { findCommand, isCommandEnabled } from '../utils/commandRegistry.js';
 import { SETUP_GOALS, SETUP_STATE_LABELS, capabilityGoalSteps } from '../utils/capabilitySetup.js';

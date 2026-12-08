@@ -91,7 +91,7 @@
 </template>
 
 <script>
-import { GetMetadataCompleteness, GetMetadataCompletenessByDirectory, ListMetadataBatchEdits, UndoMetadataBatchEdit } from '../../../wailsjs/go/main/App';
+import { GetMetadataCompleteness, GetMetadataCompletenessByDirectory, ListMetadataBatchEdits, UndoMetadataBatchEdit } from '../../../wailsjs/go/app/App';
 import { logFrontend } from '../../utils/frontendLog.js';
 import { isMissingFilterField, missingFieldLabel } from '../../utils/metadataCompleteness.js';
 import { batchEditErrorMessage, describeBatchOp, undoResultText } from '../../utils/metadataBatchEdit.js';

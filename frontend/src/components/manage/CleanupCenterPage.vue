@@ -78,7 +78,7 @@
 <script>
 import {
   GetFrameHashBackfillStatus, GetPerceptualHashBackfillStatus, StartFrameHashBackfill, StartPerceptualHashBackfill
-} from '../../../wailsjs/go/main/App';
+} from '../../../wailsjs/go/app/App';
 import PhotoCleanupPage from '../PhotoCleanupPage.vue';
 import AppTabs from '../ui/AppTabs.vue';
 import PageHeader from '../ui/PageHeader.vue';

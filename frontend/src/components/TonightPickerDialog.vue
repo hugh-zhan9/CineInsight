@@ -46,7 +46,7 @@
 
 <script>
 import RecommendationFeedback from './RecommendationFeedback.vue';
-import { SuggestTonightVideos } from '../../wailsjs/go/main/App';
+import { SuggestTonightVideos } from '../../wailsjs/go/app/App';
 import DialogShell from './ui/DialogShell.vue';
 import RelatedVideoItem from './RelatedVideoItem.vue';
 import { tagBackgroundColor } from '../utils/tagColor.js';

@@ -1,4 +1,4 @@
-import { SearchDialogueVideoGroups, ListDialogueVideoHits, SearchVisualResults, SearchImageResults, PreviewSearchClips, StopPlaybackQueue, SearchLibraryVideoPage, ListPeople, ListCollections } from '../../wailsjs/go/main/App';
+import { SearchDialogueVideoGroups, ListDialogueVideoHits, SearchVisualResults, SearchImageResults, PreviewSearchClips, StopPlaybackQueue, SearchLibraryVideoPage, ListPeople, ListCollections } from '../../wailsjs/go/app/App';
 import { experienceData } from './experienceResult.js';
 import { clipTopicAPI } from './clipTopics.js';
 export const searchResultsAPI = {

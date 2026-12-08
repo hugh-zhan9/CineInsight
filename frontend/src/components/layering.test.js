@@ -7,7 +7,7 @@ import { h, vShow, withDirectives } from 'vue';
 const api = vi.hoisted(() => ({
   GetSettings: vi.fn(), LogFrontend: vi.fn(), ConfirmQuit: vi.fn(), RevealImage: vi.fn(), SearchLibraryVideoPage: vi.fn()
 }));
-vi.mock('../../wailsjs/go/main/App', async (importOriginal) => ({ ...(await importOriginal()), ...api }));
+vi.mock('../../wailsjs/go/app/App', async (importOriginal) => ({ ...(await importOriginal()), ...api }));
 
 import AppFeedback, { TOAST_GAP, TOAST_INSET } from './AppFeedback.vue';
 import CommandPalette from './CommandPalette.vue';

@@ -12,7 +12,7 @@
   </section>
 </template>
 <script>
-import { SuggestTonightVideos } from '../../../wailsjs/go/main/App';
+import { SuggestTonightVideos } from '../../../wailsjs/go/app/App';
 import { formatDuration } from '../../utils/mediaDetails.js';
 import { translateBackendError } from '../../utils/feedback.js';
 export default {

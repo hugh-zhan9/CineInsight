@@ -29,7 +29,7 @@
   </DialogShell>
 </template>
 <script>
-import { SaveViewingDiary, SearchLibraryVideoPage } from '../../wailsjs/go/main/App';
+import { SaveViewingDiary, SearchLibraryVideoPage } from '../../wailsjs/go/app/App';
 import DialogShell from './ui/DialogShell.vue';
 
 let formSeq = 0;

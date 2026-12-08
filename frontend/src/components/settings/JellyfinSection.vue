@@ -53,7 +53,7 @@
 </template>
 
 <script>
-import { ConfigureJellyfin, GetJellyfinDiagnostics, GetJellyfinStatus } from '../../../wailsjs/go/main/App';
+import { ConfigureJellyfin, GetJellyfinDiagnostics, GetJellyfinStatus } from '../../../wailsjs/go/app/App';
 import { confirmAction } from '../../utils/feedback.js';
 
 function formatTime(value) {

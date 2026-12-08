@@ -7,7 +7,7 @@ const api = vi.hoisted(() => ({
   CancelSemanticIndex: vi.fn(),
   TestAITaggingConnection: vi.fn(),
 }));
-vi.mock('../../../wailsjs/go/main/App', () => api);
+vi.mock('../../../wailsjs/go/app/App', () => api);
 vi.mock('../PhotoAITaskPanel.vue', () => ({ default: { template: '<div />' } }));
 
 import AITagSection from './AITagSection.vue';

@@ -1,7 +1,7 @@
 import { mount, flushPromises } from '@vue/test-utils';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 const api = vi.hoisted(() => ({ GetWallpaperPreflight: vi.fn(), SetWallpaper: vi.fn() }));
-vi.mock('../../wailsjs/go/main/App', () => api);
+vi.mock('../../wailsjs/go/app/App', () => api);
 import WallpaperButton from './WallpaperButton.vue';
 
 beforeEach(() => {

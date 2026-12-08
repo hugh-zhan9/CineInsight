@@ -5,7 +5,7 @@ const api = vi.hoisted(() => ({
   SelectDirectory: vi.fn(), SyncDirectoryWithProgress: vi.fn(), AddVideo: vi.fn(),
   DeleteVideo: vi.fn(), GetVideosByDirectory: vi.fn(), AddDirectory: vi.fn(), ValidateScanDirectory: vi.fn()
 }));
-vi.mock('../../wailsjs/go/main/App', () => api);
+vi.mock('../../wailsjs/go/app/App', () => api);
 vi.mock('../utils/feedback.js', () => ({ notify: vi.fn(), notifyError: vi.fn() }));
 import ScanDialog from './ScanDialog.vue';
 

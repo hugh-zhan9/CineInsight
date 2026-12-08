@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 const api = vi.hoisted(() => ({ PlayVideo: vi.fn(), UpdateVideoWatchProgress: vi.fn() }));
-vi.mock('../../wailsjs/go/main/App', () => api);
+vi.mock('../../wailsjs/go/app/App', () => api);
 import { playVideoAfterProgress, saveVideoWatchProgress, waitForVideoWatchProgress } from './watchProgress.js';
 const tick = () => new Promise(resolve => setTimeout(resolve, 0));
 beforeEach(() => vi.resetAllMocks());

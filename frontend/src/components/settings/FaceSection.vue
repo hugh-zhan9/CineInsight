@@ -96,7 +96,7 @@ import {
   ClearFaceData,
   GetFaceDataUsage,
   RunGatedTaskNow
-} from '../../../wailsjs/go/main/App';
+} from '../../../wailsjs/go/app/App';
 import { confirmAction, notifyError, notifySuccess } from '../../utils/feedback.js';
 import { idleWaitReasonLabel, isIdleGateNotWaitingError } from '../../utils/idleScheduling.js';
 import TaskFailureList from '../video-list/TaskFailureList.vue';

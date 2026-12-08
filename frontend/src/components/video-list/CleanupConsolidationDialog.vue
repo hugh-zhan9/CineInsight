@@ -56,7 +56,7 @@
 
 <script>
 import { markRaw } from 'vue';
-import { PreviewCleanupConsolidation, StartCleanupConsolidation, GetCleanupConsolidationStatus, CancelCleanupConsolidation, SelectMigrationDestinationDirectory, GetBackgroundTasks } from '../../../wailsjs/go/main/App';
+import { PreviewCleanupConsolidation, StartCleanupConsolidation, GetCleanupConsolidationStatus, CancelCleanupConsolidation, SelectMigrationDestinationDirectory, GetBackgroundTasks } from '../../../wailsjs/go/app/App';
 import AppSpinner from '../ui/AppSpinner.vue';
 import DialogShell from '../ui/DialogShell.vue';
 import ProgressBar from '../ui/ProgressBar.vue';

@@ -48,7 +48,7 @@
 import { markRaw } from 'vue';
 import DialogShell from './ui/DialogShell.vue';
 import SegmentedControl from './ui/SegmentedControl.vue';
-import { SaveQuoteCard } from '../../wailsjs/go/main/App';
+import { SaveQuoteCard } from '../../wailsjs/go/app/App';
 import { formatSceneTime } from '../utils/sceneSearch.js';
 import {
   QUOTE_CARD_TEMPLATES,

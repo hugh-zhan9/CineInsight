@@ -81,7 +81,7 @@
 // **不读榜单缓存**（ListMovieChart 等）：观影记录在缓存清空后仍要完整可用（D-MC05 快照列存在的全部理由）。
 import {
   ClearMovieChartMark, GetVideosByIDs, LinkMovieToVideo, ListWatchedMovies, SuggestLibraryMatchesBatch, UnlinkMovieVideo
-} from '../../wailsjs/go/main/App';
+} from '../../wailsjs/go/app/App';
 import EmptyState from './ui/EmptyState.vue';
 import PageHeader from './ui/PageHeader.vue';
 import SkeletonBlock from './ui/SkeletonBlock.vue';

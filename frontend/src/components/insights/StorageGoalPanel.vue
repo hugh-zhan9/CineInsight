@@ -38,7 +38,7 @@
   </section>
 </template>
 <script>
-import { GetStorageGoalPlan, GetStorageGoalVolumes } from '../../../wailsjs/go/main/App';
+import { GetStorageGoalPlan, GetStorageGoalVolumes } from '../../../wailsjs/go/app/App';
 import AppBanner from '../ui/AppBanner.vue';
 import { formatGoalBytes as formatBytes } from '../../utils/storageGoal.js';
 import { mediaProcessingError } from '../../utils/mediaProcessing.js';

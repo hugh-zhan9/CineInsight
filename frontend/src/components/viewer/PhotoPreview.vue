@@ -40,7 +40,7 @@
 <script>
 import PhotoLightboxCore, { photoFolderName } from './PhotoLightbox.vue';
 import AppBanner from '../ui/AppBanner.vue';
-import { SearchImagePage } from '../../../wailsjs/go/main/App';
+import { SearchImagePage } from '../../../wailsjs/go/app/App';
 
 // Host keeps its original list/selection. This local directory excursion never
 // inserts siblings into that list or into an exploration scene.

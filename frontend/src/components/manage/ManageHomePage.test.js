@@ -9,7 +9,7 @@ const api = vi.hoisted(() => ({
   GetAllDirectories: vi.fn(),
   GetLibraryWatcherStatus: vi.fn()
 }));
-vi.mock('../../../wailsjs/go/main/App', () => api);
+vi.mock('../../../wailsjs/go/app/App', () => api);
 import ManageHomePage, { offlineDisks, volumeOf } from './ManageHomePage.vue';
 import { recordDownloadDuplicate, recordScanSummary, resetSessionChanges } from '../../utils/sessionChanges.js';
 

@@ -212,7 +212,7 @@
 import {
   DeleteStagedSources, ForceRemoveTrashRecords, GetTrashUsage, ListHiddenImages, ListStagedSources, ListTrashEntries,
   PurgeTrashEntries, RecheckImages, RemoveGoneTrashEntries, RestoreTrashEntries, TrashStagedSources
-} from '../../wailsjs/go/main/App';
+} from '../../wailsjs/go/app/App';
 import { formatBytes } from '../utils/mediaDetails.js';
 import { deletionActor } from '../utils/deletionActor.js';
 import { confirmAction, confirmTextMatches, feedbackState } from '../utils/feedback.js';

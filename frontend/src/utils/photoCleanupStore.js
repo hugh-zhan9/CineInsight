@@ -1,5 +1,5 @@
 import { reactive, shallowRef } from 'vue';
-import { GetImageCleanupStatus } from '../../wailsjs/go/main/App';
+import { GetImageCleanupStatus } from '../../wailsjs/go/app/App';
 
 // 图片清理审阅的共享状态：由图片库页持有，清理面板只读写它。
 // 这样关闭面板不会中断跟踪，后端分析继续在后台跑，工具栏徽标仍可见进度，

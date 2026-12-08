@@ -100,7 +100,7 @@
 </template>
 
 <script>
-import { GetIdleSchedulerStatus, RunGatedTaskNow } from '../../../wailsjs/go/main/App';
+import { GetIdleSchedulerStatus, RunGatedTaskNow } from '../../../wailsjs/go/app/App';
 import { notifyError } from '../../utils/feedback.js';
 import { backgroundTaskLabel, idleWaitReasonLabel, isIdleGateNotWaitingError } from '../../utils/idleScheduling.js';
 

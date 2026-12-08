@@ -35,7 +35,7 @@
 </template>
 
 <script>
-import { SyncScanDirectories } from '../../../wailsjs/go/main/App';
+import { SyncScanDirectories } from '../../../wailsjs/go/app/App';
 import AppBanner from '../ui/AppBanner.vue';
 import AppIcon from '../ui/AppIcon.vue';
 import ProgressBar from '../ui/ProgressBar.vue';

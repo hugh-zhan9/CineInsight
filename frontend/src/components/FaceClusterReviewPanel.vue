@@ -379,7 +379,7 @@ import {
   ConfirmFaceClusterAppend, ConfirmFaceClusterAppendObservations, DismissFaceClusterAppend, GetFaceClusterObservations,
   IgnoreFaceCluster, LinkFaceCluster, ListFaceClusterPage, ListIgnoredFaceClusters, ListPeople, NameFaceCluster,
   PreviewFaceClusterUnlink, ReassignFaceCluster, RestoreFaceCluster, UnlinkFaceCluster
-} from '../../wailsjs/go/main/App';
+} from '../../wailsjs/go/app/App';
 import { confirmAction, notify, notifyUndoable } from '../utils/feedback.js';
 
 // 后端错误码到人话的映射。STALE_CODES 说明这一簇已经被别处处理过了，除了报错还要顺手

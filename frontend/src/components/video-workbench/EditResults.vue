@@ -51,7 +51,7 @@
 </template>
 
 <script>
-import { AddVersionMembers, CreateVersionGroup, GetVersionGroup, GetVideosByIDs } from '../../../wailsjs/go/main/App';
+import { AddVersionMembers, CreateVersionGroup, GetVersionGroup, GetVideosByIDs } from '../../../wailsjs/go/app/App';
 import { confirmAction, notify, notifyError, notifySuccess } from '../../utils/feedback.js';
 import { parseVersionMemberConflict, versionGroupErrorText } from '../../utils/versionGroups.js';
 import { EDIT_ITEM_ERROR_LABELS, EDIT_PHASE_LABELS, editStatusLabel } from '../../utils/videoEdit.js';

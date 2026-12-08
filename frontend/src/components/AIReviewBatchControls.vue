@@ -14,7 +14,7 @@
 </template>
 
 <script>
-import { PreviewAIReviewApproval, StartAIReviewApproval, GetAIReviewApproval, CancelAIReviewApproval } from '../../wailsjs/go/main/App';
+import { PreviewAIReviewApproval, StartAIReviewApproval, GetAIReviewApproval, CancelAIReviewApproval } from '../../wailsjs/go/app/App';
 import { confirmAction } from '../utils/feedback.js';
 
 export default {

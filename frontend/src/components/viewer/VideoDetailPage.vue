@@ -197,7 +197,7 @@
 </template>
 
 <script>
-import { GetVerifiedPreviewSession } from '../../../wailsjs/go/main/App';
+import { GetVerifiedPreviewSession } from '../../../wailsjs/go/app/App';
 import PlaybackEndScreen from '../player/PlaybackEndScreen.vue';
 import MediaRail from '../ui/MediaRail.vue';
 import DetailTagPicker from './DetailTagPicker.vue';
@@ -211,7 +211,7 @@ import { playVideoAfterProgress as PlayVideo, saveVideoWatchProgress as UpdateVi
 // 返回、推荐、标签、人物与作品集都只发事件，页面切换与返回栈归 App（D-UI-07、D-UI-10）。
 import {
   GetCollectionDetail, GetPersonDetail, GetPlaybackSession, GetSubtitleSegments, GetVideoDetails, GetVideoRecommendations,
-  PreviewExternally, SearchLibraryVideoPage, SetVideoFavorite, SetVideoWatched, UpdateVideoRating, } from '../../../wailsjs/go/main/App';
+  PreviewExternally, SearchLibraryVideoPage, SetVideoFavorite, SetVideoWatched, UpdateVideoRating, } from '../../../wailsjs/go/app/App';
 import ChapterPanel from '../ChapterPanel.vue';
 import BookmarkPanel from '../BookmarkPanel.vue';
 import QueueActionButton from '../QueueActionButton.vue';

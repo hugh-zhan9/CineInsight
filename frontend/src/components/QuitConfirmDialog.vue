@@ -22,7 +22,7 @@
 </template>
 
 <script>
-import { ConfirmQuit } from '../../wailsjs/go/main/App';
+import { ConfirmQuit } from '../../wailsjs/go/app/App';
 import DialogShell from './ui/DialogShell.vue';
 import { runtimeEventsMixin } from './video-list/runtimeEvents.js';
 import { backgroundTaskLabel } from '../utils/idleScheduling.js';

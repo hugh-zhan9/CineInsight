@@ -13,7 +13,7 @@
   </div>
 </template>
 <script>
-import { GetWallpaperPreflight, SetWallpaper } from '../../wailsjs/go/main/App';
+import { GetWallpaperPreflight, SetWallpaper } from '../../wailsjs/go/app/App';
 export default {
   name: 'WallpaperButton',
   props: { kind: { type: String, required: true }, mediaId: { type: Number, required: true } },

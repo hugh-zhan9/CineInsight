@@ -1,7 +1,7 @@
 import { mount, flushPromises } from '@vue/test-utils';
 import { afterEach, expect, it, vi } from 'vitest';
 const finish = vi.hoisted(() => vi.fn(async () => {}));
-vi.mock('../../wailsjs/go/main/App', () => ({ FinishMediaExplorationClose: finish }));
+vi.mock('../../wailsjs/go/app/App', () => ({ FinishMediaExplorationClose: finish }));
 import ExplorationQuitDialog from './ExplorationQuitDialog.vue';
 const wrappers = [];
 afterEach(() => { for (const wrapper of wrappers.splice(0)) wrapper.unmount(); delete window.runtime; vi.clearAllMocks(); });

@@ -24,7 +24,7 @@ const api = vi.hoisted(() => new Proxy({}, {
   }
 }));
 
-vi.mock('../../../wailsjs/go/main/App', () => api);
+vi.mock('../../../wailsjs/go/app/App', () => api);
 
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';

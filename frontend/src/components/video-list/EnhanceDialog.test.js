@@ -11,7 +11,7 @@ const api = vi.hoisted(() => new Proxy({}, {
   }
 }));
 
-vi.mock('../../../wailsjs/go/main/App', () => api);
+vi.mock('../../../wailsjs/go/app/App', () => api);
 
 // 「放弃保留的进度」先走应用内确认框：默认答「确定」，需要「取消」的用例单独覆盖。
 const feedback = vi.hoisted(() => ({

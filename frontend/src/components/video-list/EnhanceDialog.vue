@@ -72,7 +72,7 @@
 </template>
 
 <script>
-import { GetEnhancementCapability, GetEnhancementVideoPreflight, CreateEnhancementTask, ListEnhancementTasks, CancelEnhancementTask, RetryEnhancementTask, DiscardEnhancementProgress, OpenDirectory } from '../../../wailsjs/go/main/App';
+import { GetEnhancementCapability, GetEnhancementVideoPreflight, CreateEnhancementTask, ListEnhancementTasks, CancelEnhancementTask, RetryEnhancementTask, DiscardEnhancementProgress, OpenDirectory } from '../../../wailsjs/go/app/App';
 import DialogShell from '../ui/DialogShell.vue';
 import SegmentedControl from '../ui/SegmentedControl.vue';
 import VideoEnhancementPreview from '../VideoEnhancementPreview.vue';

@@ -1,4 +1,4 @@
-import { GetMediaProcessing, ReleaseMediaProcessing, StartMediaProcessing } from '../../wailsjs/go/main/App';
+import { GetMediaProcessing, ReleaseMediaProcessing, StartMediaProcessing } from '../../wailsjs/go/app/App';
 
 export function mediaProcessingError(error) { return String(error?.message || error || '').replace(/^Error:\s*/, '').replace(/^(?:processing|compression|storage_plan)_[a-z_]+:\s*/i, ''); }
 

@@ -37,7 +37,7 @@ function okDeleteResult(ids, batchID = 'batch-1') {
   return { batch_id: batchID, requested: ids.length, succeeded: ids.length, failed: 0, cancelled: 0, items: ids.map(id => ({ id, code: 'ok' })) };
 }
 
-vi.mock('../../wailsjs/go/main/App', () => api);
+vi.mock('../../wailsjs/go/app/App', () => api);
 
 import PhotoLibraryPage, { PHOTO_DISPLAY_MODES, normalizePhotoDisplayMode } from './PhotoLibraryPage.vue';
 import { photoCleanupStore, resetPhotoCleanupReview, stopPhotoCleanupPolling } from '../utils/photoCleanupStore.js';

@@ -16,7 +16,7 @@ const api = vi.hoisted(() => ({
   CancelCollectionSuggestionAnalysis: vi.fn(),
   LogFrontend: vi.fn()
 }));
-vi.mock('../../../wailsjs/go/main/App', () => api);
+vi.mock('../../../wailsjs/go/app/App', () => api);
 
 import PendingWorkPage, {
   buildLocalRows, LOCAL_BATCH_LIMIT, LOCAL_METADATA_FILTER, PENDING_SECTIONS, planLocalMetadataApply, summarizeLocalMetadataPlans

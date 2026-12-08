@@ -76,7 +76,7 @@
 </template>
 
 <script>
-import { ApplyLocalMetadataBatch, PreviewLocalMetadataBatch } from '../../wailsjs/go/main/App';
+import { ApplyLocalMetadataBatch, PreviewLocalMetadataBatch } from '../../wailsjs/go/app/App';
 import DialogShell from './ui/DialogShell.vue';
 
 export default {

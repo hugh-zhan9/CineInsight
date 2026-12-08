@@ -8,7 +8,7 @@
   </div>
 </template>
 <script>
-import { GetWallpaperStatus, StopVideoWallpaper } from '../../wailsjs/go/main/App';
+import { GetWallpaperStatus, StopVideoWallpaper } from '../../wailsjs/go/app/App';
 export default {
   name: 'WallpaperStatusBar',
   data: () => ({ status: null, error: '', busy: false, request: 0 }),

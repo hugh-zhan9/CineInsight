@@ -1,4 +1,4 @@
-import { EditPlaybackQueue, GetPlaybackQueue, PlayPlaybackQueue } from '../../wailsjs/go/main/App';
+import { EditPlaybackQueue, GetPlaybackQueue, PlayPlaybackQueue } from '../../wailsjs/go/app/App';
 import { confirmAction } from '../utils/feedback.js';
 import { findCommand } from './commandRegistry.js';
 

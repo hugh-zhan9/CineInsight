@@ -8,7 +8,7 @@
   </AppBanner>
 </template>
 <script>
-import { CountLibraryVideos } from '../../wailsjs/go/main/App';
+import { CountLibraryVideos } from '../../wailsjs/go/app/App';
 import AppBanner from './ui/AppBanner.vue';
 const KEY = 'cineinsight-setup-dismissed';
 export default {

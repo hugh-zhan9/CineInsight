@@ -6,7 +6,7 @@ const api = vi.hoisted(() => ({
   PermanentlyDeleteVideos: vi.fn(), PermanentlyDeleteImages: vi.fn(),
   RestoreTrashBatch: vi.fn(), CancelBatchDelete: vi.fn(), GetSettings: vi.fn(), RememberDeleteFileChoice: vi.fn()
 }));
-vi.mock('../../wailsjs/go/main/App', () => api);
+vi.mock('../../wailsjs/go/app/App', () => api);
 vi.mock('../utils/feedback.js', async (importOriginal) => ({ ...(await importOriginal()), notify: vi.fn(), notifyError: vi.fn() }));
 vi.mock('./TrashCenterDialog.vue', async (importOriginal) => ({ ...(await importOriginal()), default: { name: 'TrashCenterDialog', template: '<div />' } }));
 import PersonMediaDeleteDialog from './PersonMediaDeleteDialog.vue';

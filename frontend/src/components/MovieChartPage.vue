@@ -109,7 +109,7 @@
 import {
   CancelMovieChartRefresh, ClearMovieChartMark, ListMovieChart, ListMovieChartYears,
   MarkMovieChartEntry, OpenMovieChartYear, RefreshMovieChart
-} from '../../wailsjs/go/main/App';
+} from '../../wailsjs/go/app/App';
 import EmptyState from './ui/EmptyState.vue';
 import PageHeader from './ui/PageHeader.vue';
 import SegmentedControl from './ui/SegmentedControl.vue';

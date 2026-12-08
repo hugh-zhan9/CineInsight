@@ -1,7 +1,7 @@
 import { mount, flushPromises } from '@vue/test-utils';
 import { beforeEach, afterEach, describe, it, expect, vi } from 'vitest';
 const api = vi.hoisted(() => ({ PreviewCleanupConsolidation: vi.fn(), StartCleanupConsolidation: vi.fn(), GetCleanupConsolidationStatus: vi.fn(), CancelCleanupConsolidation: vi.fn(), SelectMigrationDestinationDirectory: vi.fn(), GetBackgroundTasks: vi.fn() }));
-vi.mock('../../../wailsjs/go/main/App', () => api);
+vi.mock('../../../wailsjs/go/app/App', () => api);
 import Dialog from './CleanupConsolidationDialog.vue';
 const request = { groups: [{ kind: 'near', member_ids: [1, 2], keeper_id: 1, selected_ids: [2], keeper_pinned: true }], protections: [] };
 const item = id => ({ video_id: id, source_path: `/old/${id}.mp4`, destination_path: `/target/${id}（保留版）.mp4`, files: [{ kind: 'subtitle', source: { path: `/old/${id}.zh.srt` }, destination: `/target/${id}（保留版）.zh.srt`, copy_only: true }] });

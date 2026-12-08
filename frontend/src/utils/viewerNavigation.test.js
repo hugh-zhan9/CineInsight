@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-vi.mock('../../wailsjs/go/main/App', () => ({}));
+vi.mock('../../wailsjs/go/app/App', () => ({}));
 
 import {
   DETAIL_RETURN_LIMIT, opensVideoDetail, popDetailReturn, pushDetailReturn, restoreScrollWhenReachable, SCROLL_RESTORE_TIMEOUT_MS

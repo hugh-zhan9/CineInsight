@@ -182,7 +182,7 @@ import {
   GetImagePerceptualHashBackfillStatus, GetImageSemanticIndexStatus,
   RunGatedTaskNow, StartImageAITagging, StartImageEXIFBackfill,
   StartImagePerceptualHashBackfill, StartImageSemanticIndex
-} from '../../wailsjs/go/main/App';
+} from '../../wailsjs/go/app/App';
 import ProgressBar from './ui/ProgressBar.vue';
 import TaskFailureList from './video-list/TaskFailureList.vue';
 import { idleGateWaitingText, isIdleGateNotWaitingError } from '../utils/idleScheduling.js';

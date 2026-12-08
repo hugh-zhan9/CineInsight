@@ -29,7 +29,7 @@
 </template>
 
 <script>
-import { ExportSystemHealthReport, GetSystemHealthSection } from '../../wailsjs/go/main/App';
+import { ExportSystemHealthReport, GetSystemHealthSection } from '../../wailsjs/go/app/App';
 import { formatBytes } from '../utils/mediaDetails.js';
 
 const SECTIONS = [

@@ -310,7 +310,7 @@ import MediaRail from '../ui/MediaRail.vue';
 import {
   GetCollectionDetail, GetPersonDetail, GetPersonImages, ListCollectionProgress, ListCollections, ListPeople, ListPeopleByCount,
   SearchLibraryVideoPage
-} from '../../../wailsjs/go/main/App';
+} from '../../../wailsjs/go/app/App';
 import QueueActionButton from '../QueueActionButton.vue';
 import RecapBackdrop from '../recap/RecapBackdrop.vue';
 import RecapMediaCard from '../recap/RecapMediaCard.vue';

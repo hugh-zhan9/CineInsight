@@ -45,7 +45,7 @@
 </template>
 
 <script>
-import { ApplyLostPurge, CancelLostMediaTask, PreviewLostPurge } from '../../../wailsjs/go/main/App';
+import { ApplyLostPurge, CancelLostMediaTask, PreviewLostPurge } from '../../../wailsjs/go/app/App';
 import { confirmAction } from '../../utils/feedback.js';
 import { formatBytes } from '../../utils/mediaDetails.js';
 import { LOST_PURGE_CONFIRM_TEXT, LOST_SKIP_LABELS, lostMediaErrorText, lostPurgeConfirmOptions, skippedSummary } from '../../utils/lostMedia.js';

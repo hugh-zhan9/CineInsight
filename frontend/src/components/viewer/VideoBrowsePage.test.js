@@ -16,7 +16,7 @@ const api = vi.hoisted(() => ({
   SearchLibraryVideoPage: vi.fn(),
   SuggestTonightVideos: vi.fn()
 }));
-vi.mock('../../../wailsjs/go/main/App', async importOriginal => ({ ...(await importOriginal()), ...api }));
+vi.mock('../../../wailsjs/go/app/App', async importOriginal => ({ ...(await importOriginal()), ...api }));
 vi.mock('../../utils/feedback.js', async importOriginal => ({ ...(await importOriginal()), notify: vi.fn(), notifyError: vi.fn() }));
 
 import VideoBrowsePage, {

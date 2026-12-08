@@ -164,7 +164,7 @@ import {
   ApplyWatchlistCandidate, CreateWatchlistEntry, DeleteWatchlistEntry, LinkWatchlistEntryVideo, ListWatchlist,
   ListWatchlistCandidates, ListWatchlistLibraryState, RetryWatchlistEnrichment, SuggestLibraryMatchesBatch,
   UnlinkWatchlistEntryVideo, UpdateWatchlistEntry
-} from '../../wailsjs/go/main/App';
+} from '../../wailsjs/go/app/App';
 import AppBadge from './ui/AppBadge.vue';
 import AppBanner from './ui/AppBanner.vue';
 import EmptyState from './ui/EmptyState.vue';

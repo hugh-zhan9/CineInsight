@@ -13,7 +13,7 @@
 </template>
 
 <script>
-import { FinishMediaExplorationClose } from '../../wailsjs/go/main/App';
+import { FinishMediaExplorationClose } from '../../wailsjs/go/app/App';
 import DialogShell from './ui/DialogShell.vue';
 export default {
   name: 'ExplorationQuitDialog', components: { DialogShell },

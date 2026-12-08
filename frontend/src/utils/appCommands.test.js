@@ -13,7 +13,7 @@ const api = vi.hoisted(() => Object.fromEntries([
   'StartFrameHashBackfill', 'CancelFrameHashBackfill', 'SyncImageDirectories'
 ].map(name => [name, vi.fn()])));
 
-vi.mock('../../wailsjs/go/main/App', () => api);
+vi.mock('../../wailsjs/go/app/App', () => api);
 
 import {
   ACTION_COMMAND_PAGES, appCommandsMixin, cleanupParamsChangePage, COMMAND_HOST_PAGES, COMMAND_PALETTE_PAGES, COMMAND_PALETTE_SMART_VIEWS,

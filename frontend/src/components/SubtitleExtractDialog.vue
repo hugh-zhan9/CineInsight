@@ -17,7 +17,7 @@
   </div>
 </template>
 <script>
-import { ListExtractableSubtitleTracks, PreviewSubtitleExtraction, ConfirmSubtitleExtraction, CancelSubtitleExtraction, GetSubtitleOverwriteInfo } from '../../wailsjs/go/main/App';
+import { ListExtractableSubtitleTracks, PreviewSubtitleExtraction, ConfirmSubtitleExtraction, CancelSubtitleExtraction, GetSubtitleOverwriteInfo } from '../../wailsjs/go/app/App';
 export default {
   name: 'SubtitleExtractDialog', props: { videoId: { type: Number, required: true } }, emits: ['close', 'saved'],
   data: () => ({ tracks: [], source: '', track: -1, busy: false, error: '', preview: null, overwrite: null, retired: false }),

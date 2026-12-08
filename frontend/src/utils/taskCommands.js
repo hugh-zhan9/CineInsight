@@ -14,7 +14,7 @@ import {
   StartImageAITagging, StartImageCleanupAnalysis, StartImageEXIFBackfill,
   StartImagePerceptualHashBackfill, StartImageSemanticIndex,
   StartFrameHashBackfill, StartLocalMetadataBackfill, StartPerceptualHashBackfill, StartTechnicalBackfill, TriggerAITagging
-} from '../../wailsjs/go/main/App';
+} from '../../wailsjs/go/app/App';
 import {chapterAPI} from './chapters.js';
 import { backgroundTaskLabel, BACKGROUND_TASK_LABELS, idleWaitReasonLabel, isIdleGateNotWaitingError } from './idleScheduling.js';
 

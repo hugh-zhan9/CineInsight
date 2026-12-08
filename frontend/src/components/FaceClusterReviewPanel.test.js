@@ -8,7 +8,7 @@ const api = vi.hoisted(() => Object.fromEntries([
   'IgnoreFaceCluster', 'LinkFaceCluster', 'ListFaceClusterPage', 'ListIgnoredFaceClusters', 'ListPeople', 'NameFaceCluster',
   'PreviewFaceClusterUnlink', 'ReassignFaceCluster', 'RestoreFaceCluster', 'UnlinkFaceCluster',
 ].map(name => [name, vi.fn()])));
-vi.mock('../../wailsjs/go/main/App', () => api);
+vi.mock('../../wailsjs/go/app/App', () => api);
 // 忽略、解除关联这类动作走应用内确认框：默认答「确定」，需要「取消」的用例单独设置。
 const feedback = vi.hoisted(() => ({ confirmAction: vi.fn(() => Promise.resolve(true)) }));
 vi.mock('../utils/feedback.js', async (importOriginal) => ({ ...(await importOriginal()), ...feedback }));

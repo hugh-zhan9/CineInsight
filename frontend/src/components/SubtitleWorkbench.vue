@@ -269,7 +269,7 @@ import {
   RestoreSubtitleBackup,
   RetranslateSubtitleEntries,
   SaveSubtitleEditDocument
-} from '../../wailsjs/go/main/App';
+} from '../../wailsjs/go/app/App';
 import { confirmAction } from '../utils/feedback.js';
 import { isTextEntryTarget } from '../utils/keyboardShortcuts.js';
 import AppIcon from './ui/AppIcon.vue';

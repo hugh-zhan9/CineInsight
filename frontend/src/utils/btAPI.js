@@ -1,4 +1,4 @@
-import { GetBTConnection, ConfigureBTConnection, TestBTConnection, ListBTIndexers, SearchBTResources, GetBTResourceDetail, PreviewBTResource, SubmitBTDownload, ListBTTasks, GetBTTask, ControlBTTask } from '../../wailsjs/go/main/App';
+import { GetBTConnection, ConfigureBTConnection, TestBTConnection, ListBTIndexers, SearchBTResources, GetBTResourceDetail, PreviewBTResource, SubmitBTDownload, ListBTTasks, GetBTTask, ControlBTTask } from '../../wailsjs/go/app/App';
 
 // Only this adapter knows the Wails list shape. All other DTOs remain unchanged.
 export const btAPI = {

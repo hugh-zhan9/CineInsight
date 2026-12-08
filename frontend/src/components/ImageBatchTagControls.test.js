@@ -1,7 +1,7 @@
 import { mount, flushPromises } from '@vue/test-utils';
 import { describe, it, expect, vi } from 'vitest';
 const api = vi.hoisted(() => ({ GetAllTags: vi.fn(), BatchAddTagToImages: vi.fn() }));
-vi.mock('../../wailsjs/go/main/App', () => api);
+vi.mock('../../wailsjs/go/app/App', () => api);
 import ImageBatchTagControls from './ImageBatchTagControls.vue';
 it('adds tags only to selected images and retains failed selections for retry', async () => {
  api.GetAllTags.mockResolvedValue([{ id: 7, name: '旅行' }, { id: 8, name: '自动', automatic_kind: 'short_video' }]);

@@ -523,7 +523,7 @@ import {
   RevealImage,
   StartImagePerceptualHashBackfill,
   GetImagePerceptualHashBackfillStatus
-} from '../../wailsjs/go/main/App';
+} from '../../wailsjs/go/app/App';
 import AppBanner from './ui/AppBanner.vue';
 import AppIcon from './ui/AppIcon.vue';
 import DialogShell from './ui/DialogShell.vue';

@@ -1,7 +1,7 @@
 import { mount, flushPromises } from '@vue/test-utils';
 import { beforeEach, afterEach, expect, it, vi } from 'vitest';
 const api=vi.hoisted(()=>({ListTaskFailureRuns:vi.fn(),ListTaskFailures:vi.fn(),PreviewTaskFailureRetry:vi.fn(),ConfirmTaskFailureRetry:vi.fn(),GetTaskFailureRetryResults:vi.fn(),CancelTaskFailureRetry:vi.fn()}));
-vi.mock('../../wailsjs/go/main/App',()=>api);
+vi.mock('../../wailsjs/go/app/App',()=>api);
 import TaskFailureDetails from './TaskFailureDetails.vue';
 let wrapper;
 beforeEach(()=>{vi.clearAllMocks();api.ListTaskFailureRuns.mockResolvedValue({runs:[{id:1,state:'completed',started_at:'2026-01-01T00:00:00Z'}],warning:''});api.ListTaskFailures.mockImplementation(({cursor_id})=>Promise.resolve({items:Array.from({length:cursor_id?23:50},(_,i)=>({id:i+1+(cursor_id?50:0),media_id:i+1+(cursor_id?50:0),error_summary:'失败',failed_at:'2026-01-01T00:00:00Z'})),total:73,next_cursor:cursor_id?0:50,records_complete:true}));api.PreviewTaskFailureRetry.mockResolvedValue({token:'frozen',eligible_count:1,skipped_count:0});api.ConfirmTaskFailureRetry.mockResolvedValue('operation');api.GetTaskFailureRetryResults.mockResolvedValue({state:'completed',accepted:1,skipped:0,failed:0,total:1,items:[],next_offset:0});});

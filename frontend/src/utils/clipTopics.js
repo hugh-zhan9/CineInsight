@@ -1,4 +1,4 @@
-import { ListClipTopics, SaveClipTopic, ListClipTopicMembers, EditClipTopic, DeleteClipTopic, SaveClipBookmark, GetBookmarkTopicReferences, PreviewClipQueue, AppendClipQueue, DiscardClipQueuePreview, GetPlaybackQueue } from '../../wailsjs/go/main/App';
+import { ListClipTopics, SaveClipTopic, ListClipTopicMembers, EditClipTopic, DeleteClipTopic, SaveClipBookmark, GetBookmarkTopicReferences, PreviewClipQueue, AppendClipQueue, DiscardClipQueuePreview, GetPlaybackQueue } from '../../wailsjs/go/app/App';
 import { experienceData } from './experienceResult.js';
 export const clipTopicAPI = {
   list: async request => experienceData(await ListClipTopics(request)),

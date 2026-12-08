@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-vi.mock('../../wailsjs/go/main/App', () => ({ OpenMediaExploration: vi.fn(), GetMediaExplorationItems: vi.fn(), UpdateMediaExploration: vi.fn() }));
+vi.mock('../../wailsjs/go/app/App', () => ({ OpenMediaExploration: vi.fn(), GetMediaExplorationItems: vi.fn(), UpdateMediaExploration: vi.fn() }));
 import { createExplorationController, createExplorationImageLoader, explorationAssetURL } from './mediaExploration';
 
 function fixture() {

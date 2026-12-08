@@ -1,4 +1,4 @@
-import { DescribeEpisodeCandidates, PrepareEpisodeResourceSearch, SubmitEpisodeDownload, ListEpisodeAcquisitions, PreviewEpisodeAssociation, ConfirmEpisodeAssociation } from '../../wailsjs/go/main/App';
+import { DescribeEpisodeCandidates, PrepareEpisodeResourceSearch, SubmitEpisodeDownload, ListEpisodeAcquisitions, PreviewEpisodeAssociation, ConfirmEpisodeAssociation } from '../../wailsjs/go/app/App';
 import { experienceData } from './experienceResult.js';
 export const episodeAPI = {
   candidates: async request => experienceData(await DescribeEpisodeCandidates(request)),

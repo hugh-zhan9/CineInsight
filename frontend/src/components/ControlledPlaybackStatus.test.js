@@ -1,7 +1,7 @@
 import { mount, flushPromises } from '@vue/test-utils';
 import { expect, it, vi } from 'vitest';
 const api=vi.hoisted(()=>({GetControlledPlaybackState:vi.fn(),StopControlledPlayback:vi.fn()}));
-vi.mock('../../wailsjs/go/main/App',()=>api);
+vi.mock('../../wailsjs/go/app/App',()=>api);
 import ControlledPlaybackStatus from './ControlledPlaybackStatus.vue';
 it('keeps event state when initial and stop refreshes return late',async()=>{
  let event,resolve;window.runtime={EventsOn:vi.fn((name,handler)=>{event=handler;return ()=>{}})};

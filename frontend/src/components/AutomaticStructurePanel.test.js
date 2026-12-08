@@ -1,8 +1,8 @@
 import { mount, flushPromises, enableAutoUnmount } from '@vue/test-utils';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import Panel from './AutomaticStructurePanel.vue';
-import { GetVideoStructure, ResolveVideoStructure, RetryVideoStructure } from '../../wailsjs/go/main/App';
-vi.mock('../../wailsjs/go/main/App', () => ({ GetVideoStructure: vi.fn(), ResolveVideoStructure: vi.fn(), RetryVideoStructure: vi.fn() }));
+import { GetVideoStructure, ResolveVideoStructure, RetryVideoStructure } from '../../wailsjs/go/app/App';
+vi.mock('../../wailsjs/go/app/App', () => ({ GetVideoStructure: vi.fn(), ResolveVideoStructure: vi.fn(), RetryVideoStructure: vi.fn() }));
 enableAutoUnmount(afterEach);
 const view = { video_id: 1, revision: 2, generation: 3, source_version: 'source', source_status: 'ready', status: 'ready', segments: [{position:0,start_ms:0,end_ms:10000,representative_ms:3000,title:'片段01'}] };
 beforeEach(() => { vi.resetAllMocks(); GetVideoStructure.mockResolvedValue(view); });

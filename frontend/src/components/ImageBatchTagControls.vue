@@ -16,7 +16,7 @@
   </div>
 </template>
 <script>
-import { GetAllTags, BatchAddTagToImages } from '../../wailsjs/go/main/App';
+import { GetAllTags, BatchAddTagToImages } from '../../wailsjs/go/app/App';
 import { selectAllMatchingLabel } from './ui/SelectionBar.vue';
 // 「全选当前结果（N）」（D-UD-10 实施修订）：这里没有结果总数，当前结果就是列出来的 imageIDs，N 是它们的张数。
 export default {

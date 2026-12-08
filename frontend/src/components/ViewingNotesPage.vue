@@ -57,7 +57,7 @@
   </main>
 </template>
 <script>
-import { ListViewingDiary, DeleteViewingDiary, GetViewingYearReview, ListUnconfirmedPlaybackHistory } from '../../wailsjs/go/main/App';
+import { ListViewingDiary, DeleteViewingDiary, GetViewingYearReview, ListUnconfirmedPlaybackHistory } from '../../wailsjs/go/app/App';
 import ChapterLibraryPanel from './ChapterLibraryPanel.vue';
 import ClipTopicsPanel from './ClipTopicsPanel.vue';
 import BookmarkPanel from './BookmarkPanel.vue';

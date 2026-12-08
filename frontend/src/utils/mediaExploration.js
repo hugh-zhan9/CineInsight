@@ -1,5 +1,5 @@
 import { newRequestID } from './requestID.js';
-import { OpenMediaExploration, GetMediaExplorationItems, UpdateMediaExploration } from '../../wailsjs/go/main/App';
+import { OpenMediaExploration, GetMediaExplorationItems, UpdateMediaExploration } from '../../wailsjs/go/app/App';
 
 function unwrap(result) {
   if (result?.status === 'ok' && result.data) return result.data;

@@ -125,7 +125,7 @@
 
 <script>
 import AppIcon from './ui/AppIcon.vue';
-import { PreviewTagPersonConversion, ConvertTagToPerson } from '../../wailsjs/go/main/App';
+import { PreviewTagPersonConversion, ConvertTagToPerson } from '../../wailsjs/go/app/App';
 
 export default {
   name: 'TagBatchPersonConversionPanel',

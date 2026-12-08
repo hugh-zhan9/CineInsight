@@ -6,7 +6,7 @@ const api = vi.hoisted(() => Object.fromEntries([
   'ResetIOSPairing', 'SetShortFeedEnabled', 'SetShortFeedPIN', 'UnlockShortFeedLogin'
 ].map(name => [name, vi.fn()])));
 const feedback = vi.hoisted(() => ({ confirmAction: vi.fn() }));
-vi.mock('../../../wailsjs/go/main/App', () => api);
+vi.mock('../../../wailsjs/go/app/App', () => api);
 vi.mock('../../utils/feedback.js', () => feedback);
 
 import MobileSection, { SHORT_FEED_PIN_BANNER_KEY, shortFeedPINLengthProblem, shortFeedPINProblem } from './MobileSection.vue';

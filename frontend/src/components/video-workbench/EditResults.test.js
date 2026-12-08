@@ -8,7 +8,7 @@ const api = vi.hoisted(() => new Proxy({}, {
     return target[prop];
   }
 }));
-vi.mock('../../../wailsjs/go/main/App', () => api);
+vi.mock('../../../wailsjs/go/app/App', () => api);
 
 import EditResults from './EditResults.vue';
 import { feedbackState, resetFeedback, resolveConfirm } from '../../utils/feedback.js';

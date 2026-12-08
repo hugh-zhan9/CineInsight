@@ -1,13 +1,13 @@
 import { flushPromises, shallowMount } from '@vue/test-utils';
 import { describe, expect, it, vi } from 'vitest';
 
-vi.mock('../../wailsjs/go/main/App', () => ({
+vi.mock('../../wailsjs/go/app/App', () => ({
   GetLibraryInsights: vi.fn(() => Promise.resolve(null)),
   GetImageInsights: vi.fn(() => Promise.resolve(null))
 }));
 
 import InsightsPage from './InsightsPage.vue';
-import { GetLibraryInsights } from '../../wailsjs/go/main/App';
+import { GetLibraryInsights } from '../../wailsjs/go/app/App';
 
 function mountWith(stats, directories = []) {
   // 页头不桩掉：页签（AppTabs）在 PageHeader 的 below 插槽里，刷新按钮在 actions 插槽里。

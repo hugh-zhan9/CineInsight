@@ -22,7 +22,7 @@ const api = vi.hoisted(() => new Proxy({}, {
   }
 }));
 
-vi.mock('../../../wailsjs/go/main/App', () => api);
+vi.mock('../../../wailsjs/go/app/App', () => api);
 
 import SubtitleTranslateDialog from './SubtitleTranslateDialog.vue';
 

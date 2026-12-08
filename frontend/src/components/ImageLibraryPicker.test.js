@@ -1,7 +1,7 @@
 import { mount, flushPromises } from '@vue/test-utils';
 import { beforeEach, expect, it, vi } from 'vitest';
 const api = vi.hoisted(() => ({ SearchImagePage: vi.fn() }));
-vi.mock('../../wailsjs/go/main/App', () => api);
+vi.mock('../../wailsjs/go/app/App', () => api);
 import ImageLibraryPicker from './ImageLibraryPicker.vue';
 beforeEach(() => vi.clearAllMocks());
 const mountPicker = () => mount(ImageLibraryPicker, { global: { stubs: { teleport: true } } });

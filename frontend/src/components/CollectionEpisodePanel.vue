@@ -35,7 +35,7 @@
 </template>
 <script setup>
 import { ref, watch, onBeforeUnmount } from 'vue';
-import { GetCollectionEpisodeReport, SetCollectionEpisodeAssignments, SetCollectionSeasonExpectation } from '../../wailsjs/go/main/App';
+import { GetCollectionEpisodeReport, SetCollectionEpisodeAssignments, SetCollectionSeasonExpectation } from '../../wailsjs/go/app/App';
 import EpisodeAcquisitionPanel from './EpisodeAcquisitionPanel.vue';
 import DialogShell from './ui/DialogShell.vue';
 import { episodeAPI, episodeNumbers, episodeError } from '../utils/episodeAcquisition.js';

@@ -58,7 +58,7 @@
 </template>
 
 <script>
-import { ApplyLostRelink, CancelLostMediaTask } from '../../../wailsjs/go/main/App';
+import { ApplyLostRelink, CancelLostMediaTask } from '../../../wailsjs/go/app/App';
 import { LOST_MATCH_LABELS, lostMediaErrorText, skippedSummary } from '../../utils/lostMedia.js';
 import AppBanner from '../ui/AppBanner.vue';
 import DialogShell from '../ui/DialogShell.vue';

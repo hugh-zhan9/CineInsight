@@ -5,7 +5,7 @@ const api = vi.hoisted(() => Object.fromEntries([
   'CancelSubtitleEnginePreparation', 'GetSubtitleEngineStatuses', 'PrepareSubtitleEngine',
   'PrepareAppleSubtitleLanguage'
 ].map(name => [name, vi.fn()])));
-vi.mock('../../../wailsjs/go/main/App', () => api);
+vi.mock('../../../wailsjs/go/app/App', () => api);
 
 import SubtitleSection from './SubtitleSection.vue';
 

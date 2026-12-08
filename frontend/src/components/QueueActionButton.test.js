@@ -2,7 +2,7 @@ import { flushPromises, mount } from '@vue/test-utils';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const api = vi.hoisted(() => Object.fromEntries(['GetPlaybackQueue', 'EditPlaybackQueue', 'PlayPlaybackQueue'].map(name => [name, vi.fn()])));
-vi.mock('../../wailsjs/go/main/App', () => api);
+vi.mock('../../wailsjs/go/app/App', () => api);
 
 import QueueActionButton from './QueueActionButton.vue';
 

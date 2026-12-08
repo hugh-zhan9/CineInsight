@@ -1,7 +1,7 @@
 import { mount, flushPromises } from '@vue/test-utils';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 const api = vi.hoisted(() => ({ GetFaceClusterObservations: vi.fn(), RemoveFaceClusterObservation: vi.fn(), PreviewExternally: vi.fn(), RevealImage: vi.fn() }));
-vi.mock('../../wailsjs/go/main/App', () => api);
+vi.mock('../../wailsjs/go/app/App', () => api);
 vi.mock('./PreviewDrawer.vue', () => ({ default: { name: 'PreviewDrawer', props: ['initialEntity', 'startTimeMs'], template: '<aside />' } }));
 import FaceClusterDetailDialog from './FaceClusterDetailDialog.vue';
 import PreviewDrawer from './PreviewDrawer.vue';

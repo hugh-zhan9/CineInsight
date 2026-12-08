@@ -56,7 +56,7 @@
 </template>
 
 <script>
-import { CreateVersionGroup, DismissVersionGroupSuggestion, ListVersionGroupSuggestions, ListVersionGroups } from '../../wailsjs/go/main/App';
+import { CreateVersionGroup, DismissVersionGroupSuggestion, ListVersionGroupSuggestions, ListVersionGroups } from '../../wailsjs/go/app/App';
 import AppBadge from './ui/AppBadge.vue';
 import AppTabs from './ui/AppTabs.vue';
 import DialogShell from './ui/DialogShell.vue';

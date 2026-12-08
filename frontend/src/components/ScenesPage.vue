@@ -149,7 +149,7 @@ import {
   SearchScenes,
   SearchScenesByImage,
   StartSceneIndex
-} from '../../wailsjs/go/main/App';
+} from '../../wailsjs/go/app/App';
 import { confirmAction, notifyError, notifySuccess } from '../utils/feedback.js';
 import {
   SCENE_MODES,

@@ -44,7 +44,7 @@
 // 回顾「查看全部」：页面上的数字（新发现 137 部、看过的视频 N 部……）比展示出来的样本 / 排行多时，
 // 这里按同一口径、同一顺序分页列出全部（ListRecapItems，每页 60）。已不在库中的项灰显、标「已不在库中」、不可点。
 // 点一项交给回顾页原有的打开方式（pick → 页面关掉对话框再打开）。请求带代次，晚到的旧响应直接丢弃。
-import { ListRecapItems } from '../../../wailsjs/go/main/App';
+import { ListRecapItems } from '../../../wailsjs/go/app/App';
 import AppBanner from '../ui/AppBanner.vue';
 import AppSpinner from '../ui/AppSpinner.vue';
 import DialogShell from '../ui/DialogShell.vue';

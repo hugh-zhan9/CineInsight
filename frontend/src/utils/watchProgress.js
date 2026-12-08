@@ -1,6 +1,6 @@
 // 保存顺序跨组件实例保留，避免关闭详情后立刻重开时读到旧断点。
 // 只留进行中/失败的请求，成功即释放；视频行仍是唯一进度来源。
-import { PlayVideo, UpdateVideoWatchProgress } from '../../wailsjs/go/main/App';
+import { PlayVideo, UpdateVideoWatchProgress } from '../../wailsjs/go/app/App';
 
 const pending = new Map();
 

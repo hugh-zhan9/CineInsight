@@ -1,7 +1,7 @@
 import { mount, flushPromises } from '@vue/test-utils';
 import { beforeEach, expect, it, vi } from 'vitest';
 const api=vi.hoisted(()=>({SetRecommendationTagPreference:vi.fn(),SetRecommendationFeedback:vi.fn(),ListRecommendationFeedback:vi.fn(),RevokeRecommendationFeedback:vi.fn()}));
-vi.mock('../../wailsjs/go/main/App',()=>api);
+vi.mock('../../wailsjs/go/app/App',()=>api);
 import RecommendationFeedback from './RecommendationFeedback.vue';
 beforeEach(()=>{vi.clearAllMocks();api.SetRecommendationTagPreference.mockResolvedValue({status:'ok',data:{preference:null}});api.SetRecommendationFeedback.mockResolvedValue({});api.ListRecommendationFeedback.mockResolvedValue([]);api.RevokeRecommendationFeedback.mockResolvedValue();});
 it('only downweights the explicitly selected tag and renews the reviewed row/revision',async()=>{

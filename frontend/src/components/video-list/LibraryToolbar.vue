@@ -291,7 +291,7 @@
 </template>
 
 <script>
-import { CountLibraryVideos, ListPeople } from '../../../wailsjs/go/main/App';
+import { CountLibraryVideos, ListPeople } from '../../../wailsjs/go/app/App';
 import AppBadge from '../ui/AppBadge.vue';
 import AppIcon from '../ui/AppIcon.vue';
 import BaseMenu from '../ui/BaseMenu.vue';
@@ -300,7 +300,7 @@ import FilterChip from '../ui/FilterChip.vue';
 import SegmentedControl from '../ui/SegmentedControl.vue';
 import { selectAllMatchingLabel } from '../ui/SelectionBar.vue';
 import CollectionSuggestionPanel from '../CollectionSuggestionPanel.vue';
-import { GetCollectionSuggestionStatus } from '../../../wailsjs/go/main/App';
+import { GetCollectionSuggestionStatus } from '../../../wailsjs/go/app/App';
 import { runtimeEventsMixin } from './runtimeEvents.js';
 import { logFrontend } from '../../utils/frontendLog.js';
 import { registerCommands, unregisterCommands } from '../../utils/commandRegistry.js';

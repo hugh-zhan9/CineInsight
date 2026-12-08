@@ -23,7 +23,7 @@
 </template>
 
 <script>
-import { SearchLibraryVideoPage } from '../../../wailsjs/go/main/App';
+import { SearchLibraryVideoPage } from '../../../wailsjs/go/app/App';
 import DialogShell from '../ui/DialogShell.vue';
 import { formatEditTime } from '../../utils/videoEdit.js';
 

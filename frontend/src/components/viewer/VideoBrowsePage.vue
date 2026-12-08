@@ -325,7 +325,7 @@ import { playVideoAfterProgress as PlayVideo } from '../../utils/watchProgress.j
 // 事件：open-video(id) 进整页详情（App 按 from='videos' 分流）；navigate(key) 去别的页面（空片库的「去添加扫描目录」）。
 import {
   CountLibraryVideos, ListCollectionProgress, ListCollectionProgressPage, ListPeople, ListRecentlyPlayedWithFilter, SearchLibraryVideoPage
-} from '../../../wailsjs/go/main/App';
+} from '../../../wailsjs/go/app/App';
 import RecapMediaCard from '../recap/RecapMediaCard.vue';
 import TonightPickerDialog from '../TonightPickerDialog.vue';
 import RandomPickBanner from '../video-list/RandomPickBanner.vue';

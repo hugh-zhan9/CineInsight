@@ -122,7 +122,7 @@ import {
   CancelSubtitle, CancelSubtitleEnginePreparation, CancelSubtitleTask, DiscardPendingSubtitle, DismissInterruptedSubtitleJobs,
   ForceGenerateSubtitle, GenerateSubtitle, GetInterruptedSubtitleJobs, GetSubtitleEngineStatuses, GetSubtitleOverwriteInfo,
   GetSubtitleQueueState, PrepareSubtitleEngine, RequeueInterruptedSubtitleJobs, DetectSubtitleLanguage, PrepareAppleSubtitleLanguage
-} from '../../../wailsjs/go/main/App';
+} from '../../../wailsjs/go/app/App';
 import AppBanner from '../ui/AppBanner.vue';
 import DialogShell from '../ui/DialogShell.vue';
 import ProgressBar from '../ui/ProgressBar.vue';

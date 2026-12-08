@@ -333,7 +333,7 @@
 import MediaRail from './ui/MediaRail.vue';
 // 观看回顾页（D-RECAP-UI）：实时 / 月度 / 年度三个分段，月度与年度可前后翻期。数据全部来自 GetRecap
 // 的只读事实；请求带代次，晚到的旧响应直接丢弃。实时分段在页面可见时随 recap-activity 刷新，另每 60 秒兜底。
-import { GetRecap } from '../../wailsjs/go/main/App';
+import { GetRecap } from '../../wailsjs/go/app/App';
 import { runtimeEventsMixin } from './video-list/runtimeEvents.js';
 import RecapBackdrop from './recap/RecapBackdrop.vue';
 import RecapCalendar from './recap/RecapCalendar.vue';

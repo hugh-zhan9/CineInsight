@@ -1,7 +1,7 @@
 import { mount, flushPromises } from '@vue/test-utils';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 const api = vi.hoisted(() => ({ GetPlaybackSubtitle: vi.fn(), GetVideoDetails: vi.fn() }));
-vi.mock('../../../wailsjs/go/main/App', () => api);
+vi.mock('../../../wailsjs/go/app/App', () => api);
 import PlaybackSubtitleControls from './PlaybackSubtitleControls.vue';
 import { SUBTITLE_PREFERENCES_KEY } from '../../utils/playbackSubtitles.js';
 import { SUBTITLE_TOOL_REQUEST } from '../../utils/subtitleNavigation.js';

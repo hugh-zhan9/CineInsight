@@ -103,7 +103,7 @@
 </template>
 
 <script>
-import { UpdateSettings, TriggerAITagging, GetLibraryWatcherStatus } from '../../wailsjs/go/main/App';
+import { UpdateSettings, TriggerAITagging, GetLibraryWatcherStatus } from '../../wailsjs/go/app/App';
 import { normalizeIdleThresholdMinutes, normalizeIdleWindowBound } from '../utils/idleScheduling.js';
 import { normalizeProxyCacheLimitBytes } from '../utils/playbackProxy.js';
 import { registerCommands, unregisterCommands } from '../utils/commandRegistry.js';

@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const api = vi.hoisted(() => ({ StartMediaProcessing: vi.fn(), GetMediaProcessing: vi.fn(), ReleaseMediaProcessing: vi.fn() }));
-vi.mock('../../wailsjs/go/main/App', () => api);
+vi.mock('../../wailsjs/go/app/App', () => api);
 import { createMediaProcessingController } from './mediaProcessing.js';
 beforeEach(() => { vi.useFakeTimers(); api.StartMediaProcessing.mockReset(); api.GetMediaProcessing.mockReset(); api.ReleaseMediaProcessing.mockReset().mockResolvedValue(undefined); });
 afterEach(() => vi.useRealTimers());

@@ -3,7 +3,7 @@ import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils';
 import { reactive } from 'vue';
 const api = vi.hoisted(() => ({ GetStorageGoalVolumes: vi.fn(), GetStorageGoalPlan: vi.fn() }));
 const review = vi.hoisted(() => ({ readCleanupReview: vi.fn(), handoffCleanupReview: vi.fn() }));
-vi.mock('../../../wailsjs/go/main/App', () => api);
+vi.mock('../../../wailsjs/go/app/App', () => api);
 vi.mock('../../utils/cleanupReviewAccess.js', () => review);
 import StorageGoalPanel from './StorageGoalPanel.vue';
 enableAutoUnmount(afterEach);

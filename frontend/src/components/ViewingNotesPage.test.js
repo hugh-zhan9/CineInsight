@@ -1,7 +1,7 @@
 import { flushPromises, shallowMount, enableAutoUnmount } from '@vue/test-utils';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const api = vi.hoisted(() => ({ ListViewingDiary: vi.fn(), DeleteViewingDiary: vi.fn(), GetViewingYearReview: vi.fn(), ListUnconfirmedPlaybackHistory: vi.fn() }));
-vi.mock('../../wailsjs/go/main/App', () => api);
+vi.mock('../../wailsjs/go/app/App', () => api);
 vi.mock('../utils/feedback.js', () => ({ confirmAction: vi.fn().mockResolvedValue(true) }));
 import ViewingNotesPage from './ViewingNotesPage.vue';
 import DiaryEditor from './DiaryEditor.vue';

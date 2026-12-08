@@ -1,7 +1,7 @@
 import { flushPromises, mount, enableAutoUnmount } from '@vue/test-utils';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const api = vi.hoisted(() => ({ SuggestTonightVideos: vi.fn() }));
-vi.mock('../../wailsjs/go/main/App', () => api);
+vi.mock('../../wailsjs/go/app/App', () => api);
 import TonightPickerDialog from './TonightPickerDialog.vue';
 import RelatedVideoItem from './RelatedVideoItem.vue';
 enableAutoUnmount(afterEach);

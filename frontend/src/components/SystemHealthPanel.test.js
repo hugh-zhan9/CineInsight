@@ -2,7 +2,7 @@ import { flushPromises, mount } from '@vue/test-utils';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const api = vi.hoisted(() => ({ GetSystemHealthSection: vi.fn(), ExportSystemHealthReport: vi.fn() }));
-vi.mock('../../wailsjs/go/main/App', () => api);
+vi.mock('../../wailsjs/go/app/App', () => api);
 import SystemHealthPanel from './SystemHealthPanel.vue';
 
 const snapshot = (key, detail = key) => ({ key, checked_at: '2026-10-10T06:00:00Z', items: [{ key, label: key, state: 'unknown', detail, metrics: [] }] });

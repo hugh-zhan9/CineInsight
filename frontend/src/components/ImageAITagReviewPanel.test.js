@@ -6,7 +6,7 @@ const api = vi.hoisted(() => Object.fromEntries([
   'ApproveImageAITagCandidate', 'ListImageAITagCandidatePage', 'SearchImageAITagCandidatePage',
   'RejectImageAITagCandidate', 'RejectImageAITagCandidatesByImage',
 ].map(name => [name, vi.fn()])));
-vi.mock('../../wailsjs/go/main/App', () => api);
+vi.mock('../../wailsjs/go/app/App', () => api);
 vi.mock('./FaceClusterReviewPanel.vue', () => ({ default: { template: '<div data-test="face-panel-stub">face panel</div>' } }));
 
 import ImageAITagReviewPanel from './ImageAITagReviewPanel.vue';

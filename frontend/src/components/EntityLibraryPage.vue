@@ -219,7 +219,7 @@ import { playVideoAfterProgress as PlayVideo, saveVideoWatchProgress as UpdateVi
 import {
   CreateCollection, CreatePerson, DeletePerson, GetCollectionDetail, GetPersonDeletionImpact, GetPersonDetail, GetPersonImages, ListCollections, ListPeople,
   MergePeople, OpenDirectory, PreviewExternally, RevealImage, RemovePersonImage
-} from '../../wailsjs/go/main/App';
+} from '../../wailsjs/go/app/App';
 import FaceClusterReviewPanel from './FaceClusterReviewPanel.vue';
 import PreviewDrawer from './PreviewDrawer.vue';
 import ImageSourceDialog from './ImageSourceDialog.vue';

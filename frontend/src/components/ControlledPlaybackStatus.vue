@@ -8,7 +8,7 @@
   </div>
 </template>
 <script>
-import { GetControlledPlaybackState, StopControlledPlayback } from '../../wailsjs/go/main/App';
+import { GetControlledPlaybackState, StopControlledPlayback } from '../../wailsjs/go/app/App';
 export default {
   name: 'ControlledPlaybackStatus',
   data: () => ({

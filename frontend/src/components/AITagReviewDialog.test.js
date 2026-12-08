@@ -7,7 +7,7 @@ const api = vi.hoisted(() => Object.fromEntries([
   'MarkSameSourceRelationRead', 'PreviewExternally', 'RejectAITagCandidate', 'RejectAITagCandidatesByVideo',
   'RejectSameSourceRelation', 'RenameVideo', 'RetryAITagging', 'SearchAITagCandidatePage',
 ].map(name => [name, vi.fn()])));
-vi.mock('../../wailsjs/go/main/App', () => api);
+vi.mock('../../wailsjs/go/app/App', () => api);
 // 批量批准走应用内确认框：默认答「确定」，需要「取消」的用例单独设置。
 const feedback = vi.hoisted(() => ({ confirmAction: vi.fn(() => Promise.resolve(true)) }));
 vi.mock('../utils/feedback.js', async (importOriginal) => ({ ...(await importOriginal()), ...feedback }));

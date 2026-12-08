@@ -18,7 +18,7 @@
 import {
   CreateDatabaseBackup, GetBackgroundTasks, GetIdleSchedulerStatus, ListCollections, ListPeople, ListSavedLibraryViews,
   SyncImageDirectories
-} from '../../wailsjs/go/main/App';
+} from '../../wailsjs/go/app/App';
 import { SETTINGS_SECTIONS, settingsSection } from './settingsSections.js';
 import { findCommand, isCommandEnabled, registerCommands, unregisterCommands } from './commandRegistry.js';
 import { feedbackState, notifyError } from '../utils/feedback.js';

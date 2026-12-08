@@ -167,7 +167,7 @@
 </template>
 
 <script>
-import { TestWatchlistMetadataConnection } from '../../../wailsjs/go/main/App';
+import { TestWatchlistMetadataConnection } from '../../../wailsjs/go/app/App';
 
 // 在线资料源分区：出网代理、三家凭证，以及每个源一个连接探测按钮。
 //

@@ -1,7 +1,7 @@
 import { mount, flushPromises } from '@vue/test-utils';
 import { beforeEach, expect, it, vi } from 'vitest';
 const api = vi.hoisted(() => ({ListExtractableSubtitleTracks:vi.fn(),PreviewSubtitleExtraction:vi.fn(),ConfirmSubtitleExtraction:vi.fn(),CancelSubtitleExtraction:vi.fn(),GetSubtitleOverwriteInfo:vi.fn()}));
-vi.mock('../../wailsjs/go/main/App',()=>api);
+vi.mock('../../wailsjs/go/app/App',()=>api);
 import SubtitleExtractDialog from './SubtitleExtractDialog.vue';
 beforeEach(()=>{
  vi.clearAllMocks();

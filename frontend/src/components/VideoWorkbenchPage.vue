@@ -126,7 +126,7 @@
 import {
   RetryEditReplacementRecovery, GetEditCropSource, NavigateEditFrame, AnalyzeEditProject, CancelEditAnalysis, CancelEditProject, DeleteEditProject, DuplicateEditProject, GetEditProject, GetVideoEditStatus, GetVideosByIDs,
   ListEditProjects, ListEditProjectsBefore, PreflightEditProject, QueueEditProject, RequeueEditProject, UpdateEditRecipe
-} from '../../wailsjs/go/main/App';
+} from '../../wailsjs/go/app/App';
 import EditExportPanel from './video-workbench/EditExportPanel.vue';
 import EditProjectList, { editProjectStatusTone } from './video-workbench/EditProjectList.vue';
 import EditResults from './video-workbench/EditResults.vue';

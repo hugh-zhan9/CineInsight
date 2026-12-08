@@ -7,7 +7,7 @@ const api = vi.hoisted(() => ({
   SearchScenes: vi.fn(),
   SearchScenesByImage: vi.fn()
 }));
-vi.mock('../../wailsjs/go/main/App', () => api);
+vi.mock('../../wailsjs/go/app/App', () => api);
 
 import {
   TEXT_GROUP_KEYS,

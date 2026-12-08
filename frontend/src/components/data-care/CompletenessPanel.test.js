@@ -5,7 +5,7 @@ const api = vi.hoisted(() => ({
   GetMetadataCompleteness: vi.fn(), GetMetadataCompletenessByDirectory: vi.fn(), LogFrontend: vi.fn(),
   ListMetadataBatchEdits: vi.fn(), UndoMetadataBatchEdit: vi.fn()
 }));
-vi.mock('../../../wailsjs/go/main/App', () => api);
+vi.mock('../../../wailsjs/go/app/App', () => api);
 
 import CompletenessPanel from './CompletenessPanel.vue';
 

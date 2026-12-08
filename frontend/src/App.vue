@@ -467,7 +467,7 @@ import { defineAsyncComponent } from 'vue';
 import { selectPlaybackEnding } from './utils/playbackEndingNavigation.js';
 import { createDiscoverySession, resetDiscoverySession } from './utils/discoverySession.js';
 const DiscoverPage = defineAsyncComponent(() => import('./components/viewer/DiscoverPage.vue'));
-import { ResolveVisibleVideoForPlayback, GetSettings, GetAllTags, GetAllDirectories, GetStartupError, SyncScanDirectories, SyncImageDirectories, GetLibraryCounts, SetWindowForeground, GetVideosByIDs, GetDatabaseBackendStatus, GetDatabaseSwitchStatus, ListDownloadTasks, RelaunchApp, GetPendingWorkSummary, GetStartupBackendGuard, AcceptSQLiteAfterFallbackBlock } from '../wailsjs/go/main/App';
+import { ResolveVisibleVideoForPlayback, GetSettings, GetAllTags, GetAllDirectories, GetStartupError, SyncScanDirectories, SyncImageDirectories, GetLibraryCounts, SetWindowForeground, GetVideosByIDs, GetDatabaseBackendStatus, GetDatabaseSwitchStatus, ListDownloadTasks, RelaunchApp, GetPendingWorkSummary, GetStartupBackendGuard, AcceptSQLiteAfterFallbackBlock } from '../wailsjs/go/app/App';
 const ExplorePage = defineAsyncComponent(() => import('./components/viewer/ExplorePage.vue'));
 import ExplorationQuitDialog from './components/ExplorationQuitDialog.vue';
 import VideoListPage from './components/VideoListPage.vue';
@@ -513,7 +513,7 @@ import { SUBTITLE_TOOL_REQUEST } from './utils/subtitleNavigation.js';
 import { runtimeEventsMixin } from './components/video-list/runtimeEvents.js';
 import { logFrontend } from './utils/frontendLog.js';
 import { observeMediaLoad } from './utils/mediaPerf.js';
-import { LogFrontend } from '../wailsjs/go/main/App';
+import { LogFrontend } from '../wailsjs/go/app/App';
 import { DEFAULT_DISCOVER_VIDEO_COUNT, normalizeDiscoverVideoCount } from './utils/discoverSettings.js';
 import { confirmAction, notify, notifyError } from './utils/feedback.js';
 import {

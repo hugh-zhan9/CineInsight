@@ -53,7 +53,7 @@
   </section>
 </template>
 <script>
-import { ListVideoBookmarks, SaveVideoBookmark, DeleteVideoBookmark, ResolveVideoBookmark } from '../../wailsjs/go/main/App';
+import { ListVideoBookmarks, SaveVideoBookmark, DeleteVideoBookmark, ResolveVideoBookmark } from '../../wailsjs/go/app/App';
 import ClipTopicSelect from './ClipTopicSelect.vue';
 import ClipTopicAddDialog from './ClipTopicAddDialog.vue';
 import { clipTopicAPI } from '../utils/clipTopics.js';

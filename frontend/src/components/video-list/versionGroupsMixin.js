@@ -1,4 +1,4 @@
-import { AddVersionMembers, CreateVersionGroup, GetVersionGroup, GetVideosByIDs, RemoveVersionMember, ReorderVersionMembers } from '../../../wailsjs/go/main/App';
+import { AddVersionMembers, CreateVersionGroup, GetVersionGroup, GetVideosByIDs, RemoveVersionMember, ReorderVersionMembers } from '../../../wailsjs/go/app/App';
 import { confirmAction, notify, notifyError, notifySuccess } from '../../utils/feedback.js';
 import {
   VERSION_GROUP_MAX_MEMBERS, isVersionGroupConflict, isVersionGroupNotFound, loadCollapseVersions, parseVersionMemberConflict,

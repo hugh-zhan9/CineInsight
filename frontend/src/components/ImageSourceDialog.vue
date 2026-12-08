@@ -20,7 +20,7 @@
 <script>
 import DialogShell from './ui/DialogShell.vue';
 import WallpaperButton from './WallpaperButton.vue';
-import { RevealImage } from '../../wailsjs/go/main/App';
+import { RevealImage } from '../../wailsjs/go/app/App';
 import { formatBytes } from '../utils/mediaDetails.js';
 // 原图预览（人物页、详情抽屉、人脸来源共用）。Esc 与右上角 × 由 DialogShell 处理：只关最上面一层，
 // 叠在上面的确认框或删除对话框先收到 Esc。「删除图片…」交给宿主弹删除对话框，在那里选移到废纸篓还是从图片库移除。

@@ -57,7 +57,7 @@
 </template>
 
 <script>
-import { AddVersionMembers, DissolveVersionGroup, GetVersionGroup, ListVersionGroups, RemoveVersionMember, ReorderVersionMembers, UpdateVersionGroup } from '../../wailsjs/go/main/App';
+import { AddVersionMembers, DissolveVersionGroup, GetVersionGroup, ListVersionGroups, RemoveVersionMember, ReorderVersionMembers, UpdateVersionGroup } from '../../wailsjs/go/app/App';
 import AppBadge from './ui/AppBadge.vue';
 import AppIcon from './ui/AppIcon.vue';
 import DialogShell from './ui/DialogShell.vue';

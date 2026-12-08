@@ -32,7 +32,7 @@ import { ref, onBeforeUnmount, watch } from 'vue';
 import {
   ListTaskFailureRuns, ListTaskFailures, PreviewTaskFailureRetry,
   ConfirmTaskFailureRetry, GetTaskFailureRetryResults, CancelTaskFailureRetry
-} from '../../wailsjs/go/main/App';
+} from '../../wailsjs/go/app/App';
 import AppBanner from './ui/AppBanner.vue';
 import { functionalPolishError } from '../utils/functionalPolishErrors.js';
 

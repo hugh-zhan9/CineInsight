@@ -13,7 +13,7 @@ const api = vi.hoisted(() => Object.fromEntries([
   'GetStartupBackendGuard', 'AcceptSQLiteAfterFallbackBlock'
 ].map(name => [name, vi.fn()])));
 
-vi.mock('../wailsjs/go/main/App', () => api);
+vi.mock('../wailsjs/go/app/App', () => api);
 
 import App from './App.vue';
 

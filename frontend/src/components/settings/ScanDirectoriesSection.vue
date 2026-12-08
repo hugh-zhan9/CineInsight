@@ -136,7 +136,7 @@
 </template>
 
 <script>
-import { SelectDirectory, GetAllDirectories, AddDirectory, UpdateDirectoryWithMode, ValidateScanDirectory, DeleteDirectory, RetryLibraryWatcherRoot, GetAllImageDirectories, AddImageDirectory, UpdateImageDirectory, DeleteImageDirectory } from '../../../wailsjs/go/main/App';
+import { SelectDirectory, GetAllDirectories, AddDirectory, UpdateDirectoryWithMode, ValidateScanDirectory, DeleteDirectory, RetryLibraryWatcherRoot, GetAllImageDirectories, AddImageDirectory, UpdateImageDirectory, DeleteImageDirectory } from '../../../wailsjs/go/app/App';
 import DialogShell from '../ui/DialogShell.vue';
 import EmptyState from '../ui/EmptyState.vue';
 import { confirmAction, notify, translateBackendError } from '../../utils/feedback.js';

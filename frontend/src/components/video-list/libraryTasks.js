@@ -11,7 +11,7 @@
 import {
   ExportLocalMetadataNFO, GetLocalMetadataBackfillStatus, GetLocalMetadataExportStatus, GetPerceptualHashBackfillStatus,
   GetTechnicalBackfillStatus, StartLocalMetadataBackfill, StartLocalMetadataExport, StartPerceptualHashBackfill, StartTechnicalBackfill
-} from '../../../wailsjs/go/main/App';
+} from '../../../wailsjs/go/app/App';
 import { confirmAction, notify, notifyError } from '../../utils/feedback.js';
 import { logFrontend } from '../../utils/frontendLog.js';
 

@@ -1,4 +1,4 @@
-import { CreateEditProject } from '../../../wailsjs/go/main/App';
+import { CreateEditProject } from '../../../wailsjs/go/app/App';
 import { notifyError } from '../../utils/feedback.js';
 import { editErrorText } from '../../utils/videoEdit.js';
 

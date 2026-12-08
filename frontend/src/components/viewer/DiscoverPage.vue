@@ -19,7 +19,7 @@
   </section>
 </template>
 <script>
-import { SuggestTonightVideos } from '../../../wailsjs/go/main/App';
+import { SuggestTonightVideos } from '../../../wailsjs/go/app/App';
 import PageHeader from '../ui/PageHeader.vue';
 import RecapMediaCard from '../recap/RecapMediaCard.vue';
 import { createDiscoverySession, resetDiscoverySession, fetchDiscoveryBatch, observeDiscoveryExposure } from '../../utils/discoverySession.js';

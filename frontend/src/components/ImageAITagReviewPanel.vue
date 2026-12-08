@@ -130,7 +130,7 @@
 import {
   GetAIReviewCandidates, ApproveImageAITagCandidate, ListImageAITagCandidatePage, SearchImageAITagCandidatePage,
   RejectImageAITagCandidate, RejectImageAITagCandidatesByImage
-} from '../../wailsjs/go/main/App';
+} from '../../wailsjs/go/app/App';
 import AppIcon from './ui/AppIcon.vue';
 import AppTabs from './ui/AppTabs.vue';
 import DialogShell from './ui/DialogShell.vue';

@@ -15,7 +15,7 @@
   </BasePopover>
 </template>
 <script>
-import { AddTagToVideo, CreateTag, GetAllTags } from '../../../wailsjs/go/main/App';
+import { AddTagToVideo, CreateTag, GetAllTags } from '../../../wailsjs/go/app/App';
 import BasePopover from '../ui/BasePopover.vue';
 import AppIcon from '../ui/AppIcon.vue';
 import TagPill from '../ui/TagPill.vue';

@@ -115,7 +115,7 @@
 </template>
 
 <script>
-import { ApplyMetadataBatchEdit, ListCollections, ListPeople, PreviewMetadataBatchEdit, UndoMetadataBatchEdit } from '../../wailsjs/go/main/App';
+import { ApplyMetadataBatchEdit, ListCollections, ListPeople, PreviewMetadataBatchEdit, UndoMetadataBatchEdit } from '../../wailsjs/go/app/App';
 import { logFrontend } from '../utils/frontendLog.js';
 import {
   BATCH_EDIT_FIELDS, BATCH_RATING_OPTIONS, batchActionOptions, batchEditErrorMessage, batchFieldIsScalar, batchFieldLabel,

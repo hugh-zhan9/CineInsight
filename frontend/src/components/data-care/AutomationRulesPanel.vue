@@ -110,7 +110,7 @@
 import {
   CancelAutomationRuleRun, DeleteAutomationRule, GetAllTags, GetAutomationRuleRunStatus, ListAutomationRules, ListCollections,
   PreviewAutomationRule, ReorderAutomationRules, RunAutomationRules, SaveAutomationRule, SetAutomationRuleEnabled
-} from '../../../wailsjs/go/main/App';
+} from '../../../wailsjs/go/app/App';
 import AutomationRuleEditor from './AutomationRuleEditor.vue';
 import DialogShell from '../ui/DialogShell.vue';
 import EmptyState from '../ui/EmptyState.vue';

@@ -147,7 +147,7 @@
 </template>
 
 <script>
-import { GetLostMediaReport, ListLostMediaItems, PreviewLostRelinkMove, PreviewLostRelinkSearch, SelectDirectory } from '../../../wailsjs/go/main/App';
+import { GetLostMediaReport, ListLostMediaItems, PreviewLostRelinkMove, PreviewLostRelinkSearch, SelectDirectory } from '../../../wailsjs/go/app/App';
 import { formatBytes } from '../../utils/mediaDetails.js';
 import { collectLostItems, LOST_REASON_LABELS, lostMediaErrorText, reasonChips } from '../../utils/lostMedia.js';
 import AppBanner from '../ui/AppBanner.vue';

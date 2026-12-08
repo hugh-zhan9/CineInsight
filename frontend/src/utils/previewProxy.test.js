@@ -2,7 +2,7 @@ import { flushPromises } from '@vue/test-utils';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const api = vi.hoisted(() => ({ RequestPreviewProxy: vi.fn(), CancelPreviewProxy: vi.fn(), CreatePlaybackProxy: vi.fn() }));
-vi.mock('../../wailsjs/go/main/App', () => api);
+vi.mock('../../wailsjs/go/app/App', () => api);
 
 import { createPreviewProxyFollower } from './previewProxy.js';
 

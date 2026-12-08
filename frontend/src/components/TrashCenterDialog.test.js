@@ -17,7 +17,7 @@ const api = vi.hoisted(() => Object.fromEntries([
   'ListTrashEntries', 'GetTrashUsage', 'RestoreTrashEntries', 'PurgeTrashEntries', 'RemoveGoneTrashEntries',
   'ForceRemoveTrashRecords', 'ListHiddenImages', 'RecheckImages', 'ListStagedSources', 'TrashStagedSources', 'DeleteStagedSources'
 ].map(name => [name, vi.fn()])));
-vi.mock('../../wailsjs/go/main/App', () => api);
+vi.mock('../../wailsjs/go/app/App', () => api);
 
 import TrashCenterDialog, { cleanTrashMessage, trashResultText } from './TrashCenterDialog.vue';
 

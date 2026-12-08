@@ -814,7 +814,7 @@ import {
   DeleteImagesInDirectoryWithResult,
   ListImageFolderGroups, ListImageTimelineBuckets, RemoveTagFromImage, SearchImagePage,
   SearchImagesSemantic, SetImageFavorite, SetImageRating, SyncImageDirectories, RecordImageView
-} from '../../wailsjs/go/main/App';
+} from '../../wailsjs/go/app/App';
 import AppBadge from './ui/AppBadge.vue';
 import AppBanner from './ui/AppBanner.vue';
 import AppIcon from './ui/AppIcon.vue';

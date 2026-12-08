@@ -49,7 +49,7 @@
 </template>
 
 <script>
-import { SelectDirectory, SyncDirectoryWithProgress, AddDirectory, ValidateScanDirectory } from '../../wailsjs/go/main/App';
+import { SelectDirectory, SyncDirectoryWithProgress, AddDirectory, ValidateScanDirectory } from '../../wailsjs/go/app/App';
 import DialogShell from './ui/DialogShell.vue';
 import ProgressBar from './ui/ProgressBar.vue';
 import TaskFailureList from './video-list/TaskFailureList.vue';

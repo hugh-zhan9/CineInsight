@@ -144,7 +144,7 @@ import AppSpinner from '../ui/AppSpinner.vue';
 import PlaybackSubtitleControls from './PlaybackSubtitleControls.vue';
 import PlaybackControls from './PlaybackControls.vue';
 import { markRaw } from 'vue';
-import { CancelPreviewProxy, CreatePlaybackProxy, DeletePlaybackProxy, GetPlaybackProxy, GetPlaybackProxyStatus, GetPlaybackSession, RecordViewEvent, RequestPreviewProxy } from '../../../wailsjs/go/main/App';
+import { CancelPreviewProxy, CreatePlaybackProxy, DeletePlaybackProxy, GetPlaybackProxy, GetPlaybackProxyStatus, GetPlaybackSession, RecordViewEvent, RequestPreviewProxy } from '../../../wailsjs/go/app/App';
 import { detailPlaybackOrigin, detailPlaybackStartMs, formatDuration } from '../../utils/mediaDetails.js';
 import { isWatchCompleted } from '../../utils/watchState.js';
 import { createPlaybackAccumulator, newViewSessionID, viewThreshold } from '../../utils/viewThreshold.js';

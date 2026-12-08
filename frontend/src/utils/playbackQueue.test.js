@@ -1,7 +1,7 @@
 import { beforeEach, expect, it, vi } from 'vitest';
 const api = vi.hoisted(() => ({ GetPlaybackQueue: vi.fn(), EditPlaybackQueue: vi.fn(), PlayPlaybackQueue: vi.fn() }));
 const confirm = vi.hoisted(() => vi.fn());
-vi.mock('../../wailsjs/go/main/App', () => api);
+vi.mock('../../wailsjs/go/app/App', () => api);
 vi.mock('./feedback.js', () => ({ confirmAction: confirm }));
 import { addToPlaybackQueue } from './playbackQueue.js';
 beforeEach(() => { vi.clearAllMocks(); confirm.mockResolvedValue(true); api.GetPlaybackQueue.mockResolvedValue({ state: { revision: 8 }, total: 5, items: [{ id: 101 }] }); });

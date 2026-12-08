@@ -1,7 +1,7 @@
 import { mount, flushPromises } from '@vue/test-utils';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 const api = vi.hoisted(() => ({ SearchImagePage: vi.fn() }));
-vi.mock('../../../wailsjs/go/main/App', async original => ({ ...await original(), ...api }));
+vi.mock('../../../wailsjs/go/app/App', async original => ({ ...await original(), ...api }));
 import Preview from './PhotoPreview.vue';
 import Core from './PhotoLightbox.vue';
 const Stub = { props: Core.props, emits: Core.emits, template: '<div><slot name="related" /></div>' };

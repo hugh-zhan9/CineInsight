@@ -92,7 +92,7 @@ import {
   EnforcePlaybackProxyLimit,
   GetPlaybackProxyStatus,
   GetPlaybackProxyUsage
-} from '../../../wailsjs/go/main/App';
+} from '../../../wailsjs/go/app/App';
 import { confirmAction, notifyError } from '../../utils/feedback.js';
 import { formatBytes } from '../../utils/mediaDetails.js';
 import { PLAYBACK_PROXY_CODE_LABELS } from '../../utils/playbackProxy.js';

@@ -1,7 +1,7 @@
 import { mount, flushPromises } from '@vue/test-utils';
 import { describe, it, expect, vi } from 'vitest';
 const api = vi.hoisted(() => ({ RevealImage: vi.fn() }));
-vi.mock('../../wailsjs/go/main/App', () => api);
+vi.mock('../../wailsjs/go/app/App', () => api);
 import ImageSourceDialog from './ImageSourceDialog.vue';
 import AppFeedback from './AppFeedback.vue';
 import { confirmAction, feedbackState } from '../utils/feedback.js';

@@ -1,7 +1,7 @@
 import { flushPromises, mount, enableAutoUnmount } from '@vue/test-utils';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const api = vi.hoisted(() => ({ SaveViewingDiary: vi.fn(), SearchLibraryVideoPage: vi.fn() }));
-vi.mock('../../wailsjs/go/main/App', () => api);
+vi.mock('../../wailsjs/go/app/App', () => api);
 import DiaryEditor from './DiaryEditor.vue';
 enableAutoUnmount(afterEach);
 beforeEach(() => { Object.values(api).forEach(mock => mock.mockReset()); api.SaveViewingDiary.mockResolvedValue({ id: 1, watched_on: '2024-02-29' }); api.SearchLibraryVideoPage.mockResolvedValue({ videos: [{ id: 9, name: '片库视频' }] }); });

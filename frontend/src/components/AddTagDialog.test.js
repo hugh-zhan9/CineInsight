@@ -6,7 +6,7 @@ const api = vi.hoisted(() => ({
   BatchAddTagToVideos: vi.fn(), BatchRemoveTagFromVideos: vi.fn(),
   GetVideoAutomaticTagOverrides: vi.fn(), ClearVideoAutomaticTagOverride: vi.fn()
 }));
-vi.mock('../../wailsjs/go/main/App', () => api);
+vi.mock('../../wailsjs/go/app/App', () => api);
 import AddTagDialog from './AddTagDialog.vue';
 
 const tags = [{ id: 1, name: '旅行' }, { id: 2, name: '动作' }];

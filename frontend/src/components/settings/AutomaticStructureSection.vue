@@ -12,7 +12,7 @@
 </template>
 <script>
 import { idleWaitReasonLabel } from '../../utils/idleScheduling.js';
-import { GetVideoStructureStatus } from '../../../wailsjs/go/main/App';
+import { GetVideoStructureStatus } from '../../../wailsjs/go/app/App';
 import { runtimeEventsMixin } from '../video-list/runtimeEvents.js';
 export default {
   name: 'AutomaticStructureSection', mixins: [runtimeEventsMixin], props: { form: { type: Object, required: true } },

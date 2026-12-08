@@ -172,7 +172,7 @@
 import {
   ClearShortFeedPIN, GetIOSPairingInfo, GetShortFeedAccessStatus, GetShortFeedQRCode, GetShortFeedServerStatus,
   ResetIOSPairing, SetShortFeedEnabled, SetShortFeedPIN, UnlockShortFeedLogin
-} from '../../../wailsjs/go/main/App';
+} from '../../../wailsjs/go/app/App';
 import { confirmAction } from '../../utils/feedback.js';
 import AppBanner from '../ui/AppBanner.vue';
 

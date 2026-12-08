@@ -14,7 +14,7 @@ vi.mock('../utils/feedback.js', async (importOriginal) => ({ ...(await importOri
 const api = vi.hoisted(() => Object.fromEntries([
   'ListVersionGroupSuggestions', 'ListVersionGroups', 'CreateVersionGroup', 'DismissVersionGroupSuggestion', 'GetVersionGroup'
 ].map(name => [name, vi.fn()])));
-vi.mock('../../wailsjs/go/main/App', () => api);
+vi.mock('../../wailsjs/go/app/App', () => api);
 
 import VersionGroupPanel from './VersionGroupPanel.vue';
 

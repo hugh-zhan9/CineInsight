@@ -1,7 +1,7 @@
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const api=vi.hoisted(()=>({SuggestTonightVideos:vi.fn()}));
-vi.mock('../../../wailsjs/go/main/App',()=>api);
+vi.mock('../../../wailsjs/go/app/App',()=>api);
 import PlaybackEndScreen from './PlaybackEndScreen.vue';
 enableAutoUnmount(afterEach);
 const ending={videoID:1,sourceVersion:'v1',viewSessionID:'session',cycle:1};

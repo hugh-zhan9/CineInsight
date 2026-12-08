@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
 const calls = vi.hoisted(() => ({ ListBTTasks: vi.fn(), ConfigureBTConnection: vi.fn() }));
-vi.mock('../../wailsjs/go/main/App', () => calls);
+vi.mock('../../wailsjs/go/app/App', () => calls);
 import { btAPI, btConnectionError } from './btAPI.js';
 describe('BT Wails adapter', () => {
   it('preserves cursor and bounded page size without inventing an extra cursor', async () => {

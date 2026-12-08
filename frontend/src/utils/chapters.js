@@ -1,4 +1,4 @@
-import { GetVideoChapterSets, ListChapterSets, SaveVideoChapters, ResolveChapter, PrepareChapterDraft, StartChapterDraft, ListChapterDraftJobs, GetChapterDraft, CancelChapterDraft, DiscardChapterDraft, PreviewChapterApplication, ApplyChapterDraft, DiscardChapterApplication, CancelAllChapterDrafts, RefreshVideoTechnicalMetadata } from '../../wailsjs/go/main/App';
+import { GetVideoChapterSets, ListChapterSets, SaveVideoChapters, ResolveChapter, PrepareChapterDraft, StartChapterDraft, ListChapterDraftJobs, GetChapterDraft, CancelChapterDraft, DiscardChapterDraft, PreviewChapterApplication, ApplyChapterDraft, DiscardChapterApplication, CancelAllChapterDrafts, RefreshVideoTechnicalMetadata } from '../../wailsjs/go/app/App';
 import { experienceData } from './experienceResult.js';
 export const chapterAPI = {
   sets: async id => experienceData(await GetVideoChapterSets(id)),

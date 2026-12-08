@@ -14,7 +14,7 @@ const api = vi.hoisted(() => ({
   EditPlaybackQueue: vi.fn(),
   PlayPlaybackQueue: vi.fn()
 }));
-vi.mock('../../../wailsjs/go/main/App', () => api);
+vi.mock('../../../wailsjs/go/app/App', () => api);
 
 import EntityBrowsePage, {
   collectionProgressText, collectionWorkRows, ENTITY_PAGE_SIZE, nextWorkKey, playNextRequest, SEARCH_DEBOUNCE_MS, watchStateOf

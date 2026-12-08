@@ -1,4 +1,4 @@
-import { LogFrontend } from '../../wailsjs/go/main/App';
+import { LogFrontend } from '../../wailsjs/go/app/App';
 
 const MAX_LOG_LENGTH = 8000;
 

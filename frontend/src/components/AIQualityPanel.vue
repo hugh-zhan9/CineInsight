@@ -133,7 +133,7 @@
 </template>
 
 <script>
-import { GetAIQualityReport } from '../../wailsjs/go/main/App';
+import { GetAIQualityReport } from '../../wailsjs/go/app/App';
 
 export default {
   name: 'AIQualityPanel',

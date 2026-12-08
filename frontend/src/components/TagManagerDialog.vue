@@ -416,7 +416,7 @@
 </template>
 
 <script>
-import { CreateTagWithCategory, MergeTags, PreviewTagMergePreferences, MergeTagsFromPreferencePreview, UpdateTagWithCategory, TriggerAITagging, CreateTagCategory, RenameTagCategory, DeleteTagCategory, GetTagUsageCounts, ListTagPersonConversions, UndoTagPersonConversion } from '../../wailsjs/go/main/App';
+import { CreateTagWithCategory, MergeTags, PreviewTagMergePreferences, MergeTagsFromPreferencePreview, UpdateTagWithCategory, TriggerAITagging, CreateTagCategory, RenameTagCategory, DeleteTagCategory, GetTagUsageCounts, ListTagPersonConversions, UndoTagPersonConversion } from '../../wailsjs/go/app/App';
 import AppIcon from './ui/AppIcon.vue';
 import DialogShell from './ui/DialogShell.vue';
 import TagBatchPersonConversionPanel from './TagBatchPersonConversionPanel.vue';

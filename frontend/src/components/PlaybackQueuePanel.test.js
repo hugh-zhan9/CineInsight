@@ -2,7 +2,7 @@ import { flushPromises, mount } from '@vue/test-utils';
 import { beforeEach, afterEach, expect, it, vi } from 'vitest';
 const api = vi.hoisted(() => Object.fromEntries(['SuggestTonightVideos', 'GetPlaybackQueue', 'EditPlaybackQueue', 'PlayPlaybackQueue', 'NextPlaybackQueue', 'StopPlaybackQueue', 'ControlPlaybackQueue'].map(name => [name, vi.fn()])));
 const confirm = vi.hoisted(() => vi.fn());
-vi.mock('../../wailsjs/go/main/App', () => api);
+vi.mock('../../wailsjs/go/app/App', () => api);
 vi.mock('../utils/feedback.js', () => ({ confirmAction: confirm, translateBackendError: value => String(value) }));
 import { selectPlaybackEnding } from '../utils/playbackEndingNavigation.js';
 import Panel from './PlaybackQueuePanel.vue';

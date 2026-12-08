@@ -101,7 +101,7 @@
 </template>
 
 <script>
-import { GetPreviewSession, GetVideoDetails } from '../../wailsjs/go/main/App';
+import { GetPreviewSession, GetVideoDetails } from '../../wailsjs/go/app/App';
 import AppIcon from './ui/AppIcon.vue';
 import SegmentedControl from './ui/SegmentedControl.vue';
 import { closeModalLayer, isTopModalLayer, openModalLayer } from './ui/modalSignals.js';

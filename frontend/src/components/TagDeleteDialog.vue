@@ -20,7 +20,7 @@
 </template>
 
 <script>
-import { GetTagUsageCounts } from '../../wailsjs/go/main/App';
+import { GetTagUsageCounts } from '../../wailsjs/go/app/App';
 import AppIcon from './ui/AppIcon.vue';
 import DialogShell from './ui/DialogShell.vue';
 

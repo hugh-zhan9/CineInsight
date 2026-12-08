@@ -44,7 +44,7 @@
 </template>
 
 <script>
-import { GetOrphanFileReport, ReclaimOrphanFiles } from '../../../wailsjs/go/main/App';
+import { GetOrphanFileReport, ReclaimOrphanFiles } from '../../../wailsjs/go/app/App';
 import { formatBytes } from '../../utils/mediaDetails.js';
 import { lostMediaErrorText } from '../../utils/lostMedia.js';
 import AppBanner from '../ui/AppBanner.vue';

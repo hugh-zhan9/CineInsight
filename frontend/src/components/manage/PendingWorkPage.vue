@@ -174,7 +174,7 @@
 import {
   ApplyLocalMetadataBatch, CountLibraryVideos, GetPendingWorkSummary, ListCollectionSuggestions, PreviewLocalMetadataBatch,
   SearchLibraryVideoPage
-} from '../../../wailsjs/go/main/App';
+} from '../../../wailsjs/go/app/App';
 import CollectionSuggestionPanel from '../CollectionSuggestionPanel.vue';
 import FaceClusterReviewPanel from '../FaceClusterReviewPanel.vue';
 import LocalMetadataDialog from '../LocalMetadataDialog.vue';

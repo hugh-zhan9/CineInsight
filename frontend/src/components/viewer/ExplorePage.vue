@@ -59,7 +59,7 @@
 
 <script>
 import { markRaw } from 'vue';
-import { GetPreviewSession } from '../../../wailsjs/go/main/App';
+import { GetPreviewSession } from '../../../wailsjs/go/app/App';
 import SegmentedControl from '../ui/SegmentedControl.vue';
 import PageHeader from '../ui/PageHeader.vue';
 import AppBanner from '../ui/AppBanner.vue';

@@ -1,7 +1,7 @@
 import { mount, flushPromises } from '@vue/test-utils';
 import { expect,it,vi } from 'vitest';
 const api=vi.hoisted(()=>({ListImageAnniversaries:vi.fn()}));
-vi.mock('../../../wailsjs/go/main/App',()=>api);
+vi.mock('../../../wailsjs/go/app/App',()=>api);
 vi.mock('./PhotoPreview.vue',()=>({default:{name:'PhotoPreview',inheritAttrs:false,props:['image'],template:'<div>{{image.name}}</div>'}}));
 import PhotoAnniversaries from './PhotoAnniversaries.vue';
 it('discards stale filter response and only reads EXIF memories',async()=>{let resolveOld;api.ListImageAnniversaries.mockImplementationOnce(()=>new Promise(resolve=>{resolveOld=resolve;})).mockResolvedValue({items:[{id:2,name:'new.jpg',taken_at:'2020-10-22'}],total:1});const wrapper=mount(PhotoAnniversaries,{props:{personIds:[1]}});await wrapper.setProps({personIds:[2]});await flushPromises();resolveOld({items:[{id:1,name:'old.jpg'}],total:1});await flushPromises();expect(wrapper.text()).toContain('new.jpg');expect(wrapper.text()).not.toContain('old.jpg');expect(api.ListImageAnniversaries.mock.lastCall[0].person_ids).toEqual([2]);wrapper.unmount();});

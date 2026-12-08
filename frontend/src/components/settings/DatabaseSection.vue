@@ -306,7 +306,7 @@ import {
   ClearMigrationTarget, CreateDatabaseBackup, GetBackupStatus, GetDatabaseBackendStatus, GetDatabaseSwitchStatus,
   ListDatabaseBackups, ListDownloadTasks, PreflightDatabaseSwitch, RelaunchApp, RestoreDatabaseBackup, RevealBackupDirectory,
   SelectDirectory, StartDatabaseSwitch, SwitchBackendConfigOnly, VerifyDatabaseBackup, DiscardInterruptedFilesRestore
-} from '../../../wailsjs/go/main/App';
+} from '../../../wailsjs/go/app/App';
 import AppBadge from '../ui/AppBadge.vue';
 import AppBanner from '../ui/AppBanner.vue';
 import DialogShell from '../ui/DialogShell.vue';

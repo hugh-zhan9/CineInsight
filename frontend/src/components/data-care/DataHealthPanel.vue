@@ -62,7 +62,7 @@
 <script>
 import {
   CancelDataHealthCheck, GetLatestDataHealthReport, RepairDataHealth, RunDataHealthCheck
-} from '../../../wailsjs/go/main/App';
+} from '../../../wailsjs/go/app/App';
 import { confirmAction } from '../../utils/feedback.js';
 import { formatBytes } from '../../utils/mediaDetails.js';
 import EmptyState from '../ui/EmptyState.vue';

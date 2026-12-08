@@ -29,7 +29,7 @@ const api = vi.hoisted(() => ({
   GetPersonDeletionImpact: vi.fn()
 }));
 
-vi.mock('../../wailsjs/go/main/App', () => api);
+vi.mock('../../wailsjs/go/app/App', () => api);
 // 合并、删除人物走应用内确认框：默认答「确定」，需要「取消」的用例单独设置。
 const feedback = vi.hoisted(() => ({
   confirmAction: vi.fn(() => Promise.resolve(true)),

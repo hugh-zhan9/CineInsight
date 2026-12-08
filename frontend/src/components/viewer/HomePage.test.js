@@ -15,7 +15,7 @@ const api = vi.hoisted(() => ({
   SearchLibraryVideoPage: vi.fn(),
   SuggestTonightVideos: vi.fn()
 }));
-vi.mock('../../../wailsjs/go/main/App', () => api);
+vi.mock('../../../wailsjs/go/app/App', () => api);
 import HomePage, {
   HOME_CONTINUE_LIMIT, HOME_PEOPLE_LIMIT, HOME_PROGRESS_LIMIT, HOME_RECENT_LIMIT, HOME_WATCHLIST_LIMIT, homeProgressText, pickHomeHero
 } from './HomePage.vue';

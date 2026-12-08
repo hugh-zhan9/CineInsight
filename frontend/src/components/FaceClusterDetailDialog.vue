@@ -38,7 +38,7 @@
 import DialogShell from './ui/DialogShell.vue';
 import PreviewDrawer from './PreviewDrawer.vue';
 import ImageSourceDialog from './ImageSourceDialog.vue';
-import { GetFaceClusterObservations, RemoveFaceClusterObservation, PreviewExternally } from '../../wailsjs/go/main/App';
+import { GetFaceClusterObservations, RemoveFaceClusterObservation, PreviewExternally } from '../../wailsjs/go/app/App';
 import { formatBytes } from '../utils/mediaDetails.js';
 import { closeModalLayer, isTopModalLayer, openModalLayer } from './ui/modalSignals.js';
 // 移除来源的错误码（META-04）：已忽略的簇不能移除来源，要先恢复；来源已不在簇里说明别处刚处理过。

@@ -40,7 +40,7 @@
 </template>
 
 <script>
-import { GetEnhancementCapability, GetEnhancementModelStatus, StartEnhancementModelDownload, CancelEnhancementModelDownload } from '../../../wailsjs/go/main/App';
+import { GetEnhancementCapability, GetEnhancementModelStatus, StartEnhancementModelDownload, CancelEnhancementModelDownload } from '../../../wailsjs/go/app/App';
 import { notifyError } from '../../utils/feedback.js';
 import ProgressBar from '../ui/ProgressBar.vue';
 

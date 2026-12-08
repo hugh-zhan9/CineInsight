@@ -1,4 +1,4 @@
-// G-5 绑定守卫（P-040）：前端从 wailsjs/go/main/App 取用的每个名字都必须是 App.d.ts 里真实导出的函数，
+// G-5 绑定守卫（P-040）：前端从 wailsjs/go/app/App 取用的每个名字都必须是 App.d.ts 里真实导出的函数，
 // 反过来 App.d.ts 的每个导出也必须至少被前端非测试代码用到一次——不留死绑定。
 // 识别的写法：import { A, B as C }、import * as ns 之后的 ns.X、const { X } = await import(...)。
 // 测试文件（*.test.*，含 vi.mock）不算使用。出现其他写法时直接失败，免得守卫被新写法悄悄绕过。
@@ -8,7 +8,7 @@ import { join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const frontendDir = fileURLToPath(new URL('..', import.meta.url));
-const declarations = readFileSync(join(frontendDir, 'wailsjs/go/main/App.d.ts'), 'utf8');
+const declarations = readFileSync(join(frontendDir, 'wailsjs/go/app/App.d.ts'), 'utf8');
 const exported = new Set([...declarations.matchAll(/^export function (\w+)\(/gm)].map(m => m[1]));
 assert.ok(exported.size > 0, 'App.d.ts should export bindings');
 
@@ -31,11 +31,11 @@ function collectSources(dir) {
   return found;
 }
 
-const APP_MODULE = String.raw`['"][^'"]*wailsjs\/go\/main\/App['"]`;
+const APP_MODULE = String.raw`['"][^'"]*wailsjs\/go\/app\/App['"]`;
 const namedImport = new RegExp(String.raw`import\s*\{([^}]*)\}\s*from\s*` + APP_MODULE, 'g');
 const namespaceImport = new RegExp(String.raw`import\s*\*\s*as\s+(\w+)\s+from\s*` + APP_MODULE, 'g');
 const dynamicImport = new RegExp(String.raw`const\s*\{([^}]*)\}\s*=\s*await\s+import\(\s*` + APP_MODULE + String.raw`\s*\)`, 'g');
-const anyMention = /wailsjs\/go\/main\/App['"]/g;
+const anyMention = /wailsjs\/go\/app\/App['"]/g;
 
 const used = new Map(); // name -> [file]
 function record(name, file) {

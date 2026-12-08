@@ -81,7 +81,7 @@
 </template>
 
 <script>
-import { SelectDirectory } from '../../../wailsjs/go/main/App';
+import { SelectDirectory } from '../../../wailsjs/go/app/App';
 import { blankAction, blankCondition, CONDITION_TYPES, conditionTypesFor, fieldRow, formToInput, parseRuleError, ruleToForm } from '../../utils/automationRules.js';
 import { notifyError } from '../../utils/feedback.js';
 import DialogShell from '../ui/DialogShell.vue';

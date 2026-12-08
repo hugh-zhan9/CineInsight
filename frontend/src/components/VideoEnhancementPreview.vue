@@ -20,7 +20,7 @@
   </Teleport>
 </template>
 <script>
-import { GetMediaProcessing } from '../../wailsjs/go/main/App';
+import { GetMediaProcessing } from '../../wailsjs/go/app/App';
 import DialogShell from './ui/DialogShell.vue';
 import AppBanner from './ui/AppBanner.vue';
 import { createMediaProcessingController, mediaProcessingError } from '../utils/mediaProcessing.js';

@@ -38,7 +38,7 @@ const api = vi.hoisted(() => Object.fromEntries([
   'GetIdleSchedulerStatus', 'RunGatedTaskNow', 'GetPlaybackProxyUsage', 'GetPlaybackProxyStatus'
 ].map(name => [name, vi.fn()])));
 
-vi.mock('../../wailsjs/go/main/App', () => api);
+vi.mock('../../wailsjs/go/app/App', () => api);
 
 import SettingsPage, { buildSettingsPayload, normalizeSettingsForm } from './SettingsPage.vue';
 import { SETTINGS_CATEGORIES, SETTINGS_SECTIONS } from '../utils/settingsSections.js';

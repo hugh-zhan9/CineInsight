@@ -24,7 +24,7 @@ import { handlePlaybackKey, isPlaybackKeyboardControl } from '../utils/playbackK
 import AppSpinner from './ui/AppSpinner.vue';
 import PlaybackSubtitleControls from './player/PlaybackSubtitleControls.vue';
 import PlaybackControls from './player/PlaybackControls.vue';
-import { GetPlaybackQueue, ReportInlineQueuePlayback } from '../../wailsjs/go/main/App';
+import { GetPlaybackQueue, ReportInlineQueuePlayback } from '../../wailsjs/go/app/App';
 import '../utils/nativeMedia.js';
 import { installPlaybackBarrier, claimActivePlayer, releaseActivePlayer } from '../utils/activePlayer.js';
 const DESYNC_MESSAGE = '播放状态与待播队列不同步，已暂停。请停止队列后重新播放此项。';

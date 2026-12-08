@@ -11,7 +11,7 @@ const api = vi.hoisted(() => Object.fromEntries([
   'ClearMovieChartMark', 'GetVideosByIDs', 'LinkMovieToVideo', 'SuggestLibraryMatchesBatch', 'UnlinkMovieVideo'
 ].map(name => [name, vi.fn()])));
 const feedback = vi.hoisted(() => ({ confirmAction: vi.fn(), notifySuccess: vi.fn() }));
-vi.mock('../../wailsjs/go/main/App', () => api);
+vi.mock('../../wailsjs/go/app/App', () => api);
 vi.mock('../utils/feedback.js', () => feedback);
 
 import WatchedMoviesPage from './WatchedMoviesPage.vue';
@@ -75,7 +75,7 @@ describe('只显示榜单标记，不掺主片库的已看', () => {
   // D-PC52（用户 R8 裁决）推翻了 D-MC11 的「两边互不影响」：观影记录可以关联片库视频并双向同步已看，
   // 所以本页多了撤销、关联、建议与按 ID 取视频四个绑定。仍然不许碰榜单缓存（D-MC05）。
   it('APP-05 绑定只有观影记录、撤销、关联与建议、取视频这几个，不读榜单缓存，且不接受任何数据 props', () => {
-    const imported = [...SOURCE.matchAll(/import\s*\{([^}]*)\}\s*from\s*'[^']*wailsjs\/go\/main\/App'/g)]
+    const imported = [...SOURCE.matchAll(/import\s*\{([^}]*)\}\s*from\s*'[^']*wailsjs\/go\/app\/App'/g)]
       .flatMap(match => match[1].split(',').map(name => name.trim()).filter(Boolean));
 
     expect([...imported].sort()).toEqual([

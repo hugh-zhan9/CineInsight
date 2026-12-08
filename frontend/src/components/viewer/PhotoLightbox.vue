@@ -133,7 +133,7 @@
 //   patch（改本页那一张：收藏、评分先改后存，失败改回原值；详情与查看次数读到后并进去）、changed（存成功的改动，宿主转给图片管理）。
 // - 显示满 VIEW_RECORD_DELAY_MS 才记一次查看（与图片管理同口径），原图打不开不算；失败只记日志。
 // 事件：close、prev、next、patch(fields)、changed(fields)、open-person({ id, name })、open-in-manage(image)。
-import { GetImageDetail, RecordImageView, SetImageFavorite, SetImageRating } from '../../../wailsjs/go/main/App';
+import { GetImageDetail, RecordImageView, SetImageFavorite, SetImageRating } from '../../../wailsjs/go/app/App';
 import { VIEW_RECORD_DELAY_MS } from '../PhotoLibraryPage.vue';
 import WallpaperButton from '../WallpaperButton.vue';
 import AppBanner from '../ui/AppBanner.vue';

@@ -201,8 +201,8 @@
 </template>
 
 <script>
-import { GetCropDetectionStatus, StopControlledPlayback } from '../../../wailsjs/go/main/App';
-import { SelectDirectory } from '../../../wailsjs/go/main/App';
+import { GetCropDetectionStatus, StopControlledPlayback } from '../../../wailsjs/go/app/App';
+import { SelectDirectory } from '../../../wailsjs/go/app/App';
 
 // 自动化与扫描分区。两份扫描黑名单以换行分隔存在设置字段里，这里带着它们的
 // 增删逻辑一起搬过来；选目录失败的提示交回页面顶部的保存状态栏。

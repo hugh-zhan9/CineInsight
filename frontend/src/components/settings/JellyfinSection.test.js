@@ -4,7 +4,7 @@ import JellyfinSection from './JellyfinSection.vue';
 
 const api = vi.hoisted(() => ({ GetJellyfinStatus: vi.fn(), ConfigureJellyfin: vi.fn(), GetJellyfinDiagnostics: vi.fn() }));
 const feedback = vi.hoisted(() => ({ confirmAction: vi.fn() }));
-vi.mock('../../../wailsjs/go/main/App', () => api);
+vi.mock('../../../wailsjs/go/app/App', () => api);
 vi.mock('../../utils/feedback.js', () => feedback);
 const disabled = { enabled: false, running: false, username: '', port: 8096, password_set: false, lan_urls: [] };
 beforeEach(() => {

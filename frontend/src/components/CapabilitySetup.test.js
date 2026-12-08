@@ -1,7 +1,7 @@
 import { mount, flushPromises } from '@vue/test-utils';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 const api = vi.hoisted(() => ({ GetSystemHealthSection: vi.fn(), CountLibraryVideos: vi.fn(), GetPendingWorkSummary: vi.fn(), GetSubtitleEngineStatuses: vi.fn(), GetSceneRuntimeStatus: vi.fn() }));
-vi.mock('../../wailsjs/go/main/App', () => api);
+vi.mock('../../wailsjs/go/app/App', () => api);
 import CapabilitySetup from './CapabilitySetup.vue';
 import CapabilitySetupPrompt from './CapabilitySetupPrompt.vue';
 import { registerCommands, unregisterCommands } from '../utils/commandRegistry.js';

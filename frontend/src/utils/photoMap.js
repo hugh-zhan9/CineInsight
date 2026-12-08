@@ -1,4 +1,4 @@
-import {QueryPhotoMap,ListPhotoMapCluster,ListPhotoRecapImages,SavePhotoRecap,ListPhotoRecaps,DeletePhotoRecap,GetMapTileStatus,SetMapTilesEnabled,ClearMapTileCache} from '../../wailsjs/go/main/App';
+import {QueryPhotoMap,ListPhotoMapCluster,ListPhotoRecapImages,SavePhotoRecap,ListPhotoRecaps,DeletePhotoRecap,GetMapTileStatus,SetMapTilesEnabled,ClearMapTileCache} from '../../wailsjs/go/app/App';
 import {experienceData} from './experienceResult.js';
 export const photoMapAPI={
  query:async request=>experienceData(await QueryPhotoMap(request)),

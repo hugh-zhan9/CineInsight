@@ -146,7 +146,7 @@ import {
   GetCollectionSuggestionStatus,
   ListCollectionSuggestions,
   StartCollectionSuggestionAnalysis
-} from '../../wailsjs/go/main/App';
+} from '../../wailsjs/go/app/App';
 import AppBadge from './ui/AppBadge.vue';
 import DialogShell from './ui/DialogShell.vue';
 import EmptyState from './ui/EmptyState.vue';

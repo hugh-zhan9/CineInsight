@@ -85,7 +85,7 @@
 </template>
 
 <script>
-import { TranslateSubtitle, CancelSubtitleTranslation, ConvertSubtitleToUTF8, GetSubtitleSegments } from '../../../wailsjs/go/main/App';
+import { TranslateSubtitle, CancelSubtitleTranslation, ConvertSubtitleToUTF8, GetSubtitleSegments } from '../../../wailsjs/go/app/App';
 import DialogShell from '../ui/DialogShell.vue';
 import ProgressBar from '../ui/ProgressBar.vue';
 import { notify, notifyError } from '../../utils/feedback.js';

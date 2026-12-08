@@ -1,7 +1,7 @@
 import { mount, flushPromises } from '@vue/test-utils';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 const api = vi.hoisted(() => ({ ReportInlineQueuePlayback: vi.fn(), GetPlaybackQueue: vi.fn() }));
-vi.mock('../../wailsjs/go/main/App', () => api);
+vi.mock('../../wailsjs/go/app/App', () => api);
 import Player from './QueueInlinePlayer.vue';
 import { claimActivePlayer, currentActivePlayer, releaseActivePlayer } from '../utils/activePlayer.js';
 let wrapper;

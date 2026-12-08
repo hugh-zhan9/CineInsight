@@ -5,7 +5,7 @@ const api = vi.hoisted(() => Object.fromEntries([
   'CancelDataHealthCheck', 'GetLatestDataHealthReport', 'RepairDataHealth', 'RunDataHealthCheck'
 ].map(name => [name, vi.fn()])));
 const feedback = vi.hoisted(() => ({ confirmAction: vi.fn() }));
-vi.mock('../../../wailsjs/go/main/App', () => api);
+vi.mock('../../../wailsjs/go/app/App', () => api);
 vi.mock('../../utils/feedback.js', () => feedback);
 
 import DataHealthPanel, { DATA_HEALTH_CHECKS } from './DataHealthPanel.vue';

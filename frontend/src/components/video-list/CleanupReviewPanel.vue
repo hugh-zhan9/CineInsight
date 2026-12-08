@@ -607,7 +607,7 @@ import {
   GetCleanupStatus, StartCleanupAnalysisFromSettings, CancelCleanupAnalysis,
   DismissNearDuplicateGroup, DismissNearDuplicateMember, DismissClipCandidate, DismissCleanupVideo, RejectSameSourceRelation,
   ListCleanupDismissals, UndoCleanupDismissals, MergeMediaMetadata, PreviewExternally, GetCleanupConsolidationReview
-} from '../../../wailsjs/go/main/App';
+} from '../../../wailsjs/go/app/App';
 import AppBanner from '../ui/AppBanner.vue';
 import DialogShell from '../ui/DialogShell.vue';
 import EmptyState from '../ui/EmptyState.vue';

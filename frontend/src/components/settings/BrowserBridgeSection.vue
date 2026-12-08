@@ -107,7 +107,7 @@ import {
   RegenerateBrowserBridgeToken,
   SelectBrowserDownloadDirectory,
   ValidateScanDirectory
-} from '../../../wailsjs/go/main/App';
+} from '../../../wailsjs/go/app/App';
 
 // ValidateScanDirectory 的结果 → 一句提示。与已配置的根相同或在其内＝在扫描范围里。
 export function downloadDirectoryCheckText(validation) {

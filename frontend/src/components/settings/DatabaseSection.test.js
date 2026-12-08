@@ -7,7 +7,7 @@ const api = vi.hoisted(() => Object.fromEntries([
   'SelectDirectory', 'StartDatabaseSwitch', 'SwitchBackendConfigOnly', 'VerifyDatabaseBackup', 'DiscardInterruptedFilesRestore'
 ].map(name => [name, vi.fn()])));
 const feedback = vi.hoisted(() => ({ confirmAction: vi.fn() }));
-vi.mock('../../../wailsjs/go/main/App', () => api);
+vi.mock('../../../wailsjs/go/app/App', () => api);
 // 只替换 confirmAction；不可逆确认的输入比对（confirmTextMatches）用真实实现，与全局确认框同一条规则。
 vi.mock('../../utils/feedback.js', async (importOriginal) => ({ ...(await importOriginal()), ...feedback }));
 

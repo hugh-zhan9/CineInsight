@@ -233,7 +233,7 @@
 
 <script>
 import { markRaw } from 'vue';
-import { GetCleanupStatus, GetImageCleanupStatus, GetStorageReport, OpenDirectory, StartTechnicalBackfill } from '../../../wailsjs/go/main/App';
+import { GetCleanupStatus, GetImageCleanupStatus, GetStorageReport, OpenDirectory, StartTechnicalBackfill } from '../../../wailsjs/go/app/App';
 import BucketChart from './BucketChart.vue';
 import StorageGoalPanel from './StorageGoalPanel.vue';
 import AppBanner from '../ui/AppBanner.vue';

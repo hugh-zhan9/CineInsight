@@ -31,7 +31,7 @@ const api = vi.hoisted(() => ({
   UndoTagPersonConversion: vi.fn()
 }));
 
-vi.mock('../../wailsjs/go/main/App', () => api);
+vi.mock('../../wailsjs/go/app/App', () => api);
 
 import TagManagerDialog from './TagManagerDialog.vue';
 import { clearToasts, feedbackState, runToastAction } from '../utils/feedback.js';

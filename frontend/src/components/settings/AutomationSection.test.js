@@ -2,7 +2,7 @@ import { mount } from '@vue/test-utils';
 import { describe, expect, it, vi } from 'vitest';
 import { reactive } from 'vue';
 
-vi.mock('../../../wailsjs/go/main/App', () => ({ SelectDirectory: vi.fn(), GetCropDetectionStatus: vi.fn(async()=>({running:false,processed:3,failed:1})) }));
+vi.mock('../../../wailsjs/go/app/App', () => ({ SelectDirectory: vi.fn(), GetCropDetectionStatus: vi.fn(async()=>({running:false,processed:3,failed:1})) }));
 
 import AutomationSection from './AutomationSection.vue';
 

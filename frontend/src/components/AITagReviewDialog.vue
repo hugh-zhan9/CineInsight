@@ -285,7 +285,7 @@
 </template>
 
 <script>
-import { ApproveAITagCandidate, ConfirmSameSourceRelation, GetAIReviewCandidates, GetAITaggingStatusSummary, ListAITagCandidatePage, SearchAITagCandidatePage, ListSameSourceRelations, MarkSameSourceRelationRead, PreviewExternally, RejectAITagCandidate, RejectAITagCandidatesByVideo, RejectSameSourceRelation, RenameVideo, RetryAITagging } from '../../wailsjs/go/main/App';
+import { ApproveAITagCandidate, ConfirmSameSourceRelation, GetAIReviewCandidates, GetAITaggingStatusSummary, ListAITagCandidatePage, SearchAITagCandidatePage, ListSameSourceRelations, MarkSameSourceRelationRead, PreviewExternally, RejectAITagCandidate, RejectAITagCandidatesByVideo, RejectSameSourceRelation, RenameVideo, RetryAITagging } from '../../wailsjs/go/app/App';
 import AddTagDialog from './AddTagDialog.vue';
 import AIReviewBatchControls from './AIReviewBatchControls.vue';
 import ReviewCandidateWindow from './ReviewCandidateWindow.vue';

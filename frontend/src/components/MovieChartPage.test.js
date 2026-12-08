@@ -6,7 +6,7 @@ const api = vi.hoisted(() => Object.fromEntries([
   'CancelMovieChartRefresh', 'MarkMovieChartEntry', 'ClearMovieChartMark'
 ].map(name => [name, vi.fn()])));
 const feedback = vi.hoisted(() => ({ notifySuccess: vi.fn(), confirmAction: vi.fn() }));
-vi.mock('../../wailsjs/go/main/App', () => api);
+vi.mock('../../wailsjs/go/app/App', () => api);
 vi.mock('../utils/feedback.js', () => feedback);
 
 import MovieChartPage from './MovieChartPage.vue';

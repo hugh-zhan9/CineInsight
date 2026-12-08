@@ -11,7 +11,7 @@ const api = vi.hoisted(() => Object.fromEntries([
   'StartFrameHashBackfill', 'CancelFrameHashBackfill'
 ].map(name => [name, vi.fn()])));
 
-vi.mock('../../wailsjs/go/main/App', () => api);
+vi.mock('../../wailsjs/go/app/App', () => api);
 // 以图的读图（解码、画布缩放）在 jsdom 里跑不了：替换成桩，其余照用真实实现。
 vi.mock('../utils/unifiedSearch.js', async importOriginal => {
   const actual = await importOriginal();

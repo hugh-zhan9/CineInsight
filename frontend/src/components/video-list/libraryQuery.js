@@ -1,6 +1,6 @@
 // Owns list rows, cursor, query counts and reload lifecycle. The page supplies filters,
 // row projections and UI refs; no global state. Selection remains in librarySelection.
-import { SearchLibraryVideoPage, CountLibraryVideos, SearchSemanticVideos, FindSimilarVideos } from '../../../wailsjs/go/main/App';
+import { SearchLibraryVideoPage, CountLibraryVideos, SearchSemanticVideos, FindSimilarVideos } from '../../../wailsjs/go/app/App';
 import { notifyError } from '../../utils/feedback.js';
 export const IN_PLACE_REFRESH_PAGE_LIMIT = 100;
 const EMPTY_PAGING_CURSOR = Object.freeze({

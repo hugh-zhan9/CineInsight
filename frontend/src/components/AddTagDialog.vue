@@ -120,7 +120,7 @@
 </template>
 
 <script>
-import { CreateTag, AddTagToVideo, BatchAddTagToVideos, BatchRemoveTagFromVideos, ClearVideoAutomaticTagOverride, GetVideoAutomaticTagOverrides } from '../../wailsjs/go/main/App';
+import { CreateTag, AddTagToVideo, BatchAddTagToVideos, BatchRemoveTagFromVideos, ClearVideoAutomaticTagOverride, GetVideoAutomaticTagOverrides } from '../../wailsjs/go/app/App';
 import { selectedTagsFromIds, toggleSelectedTagId, uniqueTagsById } from '../utils/addTagSelection.js';
 import AppIcon from './ui/AppIcon.vue';
 import DialogShell from './ui/DialogShell.vue';

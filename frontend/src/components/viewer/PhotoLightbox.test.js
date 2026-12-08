@@ -10,7 +10,7 @@ const api = vi.hoisted(() => ({
   SetImageRating: vi.fn(),
   SetWallpaper: vi.fn()
 }));
-vi.mock('../../../wailsjs/go/main/App', async importOriginal => ({ ...(await importOriginal()), ...api }));
+vi.mock('../../../wailsjs/go/app/App', async importOriginal => ({ ...(await importOriginal()), ...api }));
 
 import PhotoLightbox, { photoFolderName, photoLightboxFacts, photoOriginalURL } from './PhotoLightbox.vue';
 import { VIEW_RECORD_DELAY_MS } from '../PhotoLibraryPage.vue';

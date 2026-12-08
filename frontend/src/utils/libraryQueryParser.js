@@ -1,4 +1,4 @@
-import { CancelLibraryQuery, GetTextAIStatus, ParseLibraryQuery, SearchParsedLibraryQuery } from '../../wailsjs/go/main/App';
+import { CancelLibraryQuery, GetTextAIStatus, ParseLibraryQuery, SearchParsedLibraryQuery } from '../../wailsjs/go/app/App';
 import { experienceData } from './experienceResult.js';
 export const libraryQueryAPI = {
   cancel: async requestID => experienceData(await CancelLibraryQuery(requestID)),

@@ -72,7 +72,7 @@ const api = vi.hoisted(() => ({
   GetSubtitleSegments: vi.fn()
 }));
 
-vi.mock('../../wailsjs/go/main/App', () => ({...api,GetPlaybackSession:api.GetPreviewSession}));
+vi.mock('../../wailsjs/go/app/App', () => ({...api,GetPlaybackSession:api.GetPreviewSession}));
 
 import PreviewDrawer from './PreviewDrawer.vue';
 

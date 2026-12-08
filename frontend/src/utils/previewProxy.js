@@ -1,7 +1,7 @@
 // 预览自动代理的请求方（2026-10-13「直接播 + 自动代理」评审修订）。
 // 后端按 owner 记账：同一部视频可以有多个宿主在等，最后一个 owner 撤销了才取消；同时在等的最多 2 部。
 // 内嵌播放器自己跟踪（它还要管手动生成），会话读者（字幕工作台、版本对比的每一侧）用这里的跟随器。
-import { CancelPreviewProxy, CreatePlaybackProxy, RequestPreviewProxy } from '../../wailsjs/go/main/App';
+import { CancelPreviewProxy, CreatePlaybackProxy, RequestPreviewProxy } from '../../wailsjs/go/app/App';
 import { PLAYBACK_PROXY_CODE_LABELS, advanceProxyTracking, playbackProxyItemStateText, proxyRequestErrorText } from './playbackProxy.js';
 
 let ownerSeq = 0;

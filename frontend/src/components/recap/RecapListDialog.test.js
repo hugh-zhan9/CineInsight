@@ -2,7 +2,7 @@ import { flushPromises, mount, enableAutoUnmount } from '@vue/test-utils';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const api = vi.hoisted(() => ({ ListRecapItems: vi.fn() }));
-vi.mock('../../../wailsjs/go/main/App', () => api);
+vi.mock('../../../wailsjs/go/app/App', () => api);
 import RecapListDialog, { RECAP_LIST_PAGE } from './RecapListDialog.vue';
 
 enableAutoUnmount(afterEach);

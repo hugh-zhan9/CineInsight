@@ -42,7 +42,7 @@
 </template>
 
 <script>
-import { SaveLibraryView, UpdateSavedLibraryView } from '../../../wailsjs/go/main/App';
+import { SaveLibraryView, UpdateSavedLibraryView } from '../../../wailsjs/go/app/App';
 import DialogShell from '../ui/DialogShell.vue';
 import SegmentedControl from '../ui/SegmentedControl.vue';
 

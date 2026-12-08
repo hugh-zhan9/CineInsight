@@ -9,7 +9,7 @@ const api = vi.hoisted(() => ({
   ListCollections: vi.fn(),
   LogFrontend: vi.fn()
 }));
-vi.mock('../../wailsjs/go/main/App', () => api);
+vi.mock('../../wailsjs/go/app/App', () => api);
 
 import MetadataBatchEditDialog from './MetadataBatchEditDialog.vue';
 import { feedbackState, resetFeedback, runToastAction } from '../utils/feedback.js';
