@@ -1029,8 +1029,8 @@ export namespace models {
 	    short_feed_feedback_sync_enabled: boolean;
 	    theme: string;
 	    log_enabled: boolean;
-	    perf_log_enabled: boolean;
 	    discover_video_count: number;
+	    perf_log_enabled?: boolean;
 	    bilingual_enabled: boolean;
 	    bilingual_lang: string;
 	    query_parse_enabled: boolean;
@@ -1113,8 +1113,8 @@ export namespace models {
 	        this.short_feed_feedback_sync_enabled = source["short_feed_feedback_sync_enabled"];
 	        this.theme = source["theme"];
 	        this.log_enabled = source["log_enabled"];
-	        this.perf_log_enabled = source["perf_log_enabled"];
 	        this.discover_video_count = source["discover_video_count"];
+	        this.perf_log_enabled = source["perf_log_enabled"];
 	        this.bilingual_enabled = source["bilingual_enabled"];
 	        this.bilingual_lang = source["bilingual_lang"];
 	        this.query_parse_enabled = source["query_parse_enabled"];
@@ -3995,11 +3995,11 @@ export namespace services {
 	    representative_ms: number;
 	    title: string;
 	    basis: string;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new VideoStructureSegmentView(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.position = source["position"];
@@ -4022,11 +4022,11 @@ export namespace services {
 	    duration_ms: number;
 	    error_code: string;
 	    segments: VideoStructureSegmentView[];
-
+	
 	    static createFrom(source: any = {}) {
 	        return new VideoStructureView(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.video_id = source["video_id"];
@@ -4041,7 +4041,7 @@ export namespace services {
 	        this.error_code = source["error_code"];
 	        this.segments = this.convertValues(source["segments"], VideoStructureSegmentView);
 	    }
-
+	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
 		    if (!a) {
 		        return a;
@@ -10039,6 +10039,38 @@ export namespace services {
 	        this.last_error = source["last_error"];
 	    }
 	}
+	export class IOSPairingInfo {
+	    enabled: boolean;
+	    running: boolean;
+	    port: number;
+	    host: string;
+	    lan_hosts: string[];
+	    server_name: string;
+	    fingerprint: string;
+	    pairing_uri: string;
+	    qr_code: string;
+	    pin_set: boolean;
+	    error?: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new IOSPairingInfo(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.enabled = source["enabled"];
+	        this.running = source["running"];
+	        this.port = source["port"];
+	        this.host = source["host"];
+	        this.lan_hosts = source["lan_hosts"];
+	        this.server_name = source["server_name"];
+	        this.fingerprint = source["fingerprint"];
+	        this.pairing_uri = source["pairing_uri"];
+	        this.qr_code = source["qr_code"];
+	        this.pin_set = source["pin_set"];
+	        this.error = source["error"];
+	    }
+	}
 	export class IdleWaitingTask {
 	    task_key: string;
 	    reason: string;
@@ -11988,6 +12020,7 @@ export namespace services {
 	    skipped: number;
 	    skip_breakdown: SkipBreakdown;
 	    error_count: number;
+	    stale_video_ids?: number[];
 	
 	    static createFrom(source: any = {}) {
 	        return new LibraryReconcileSummary(source);
@@ -12004,6 +12037,7 @@ export namespace services {
 	        this.skipped = source["skipped"];
 	        this.skip_breakdown = this.convertValues(source["skip_breakdown"], SkipBreakdown);
 	        this.error_count = source["error_count"];
+	        this.stale_video_ids = source["stale_video_ids"];
 	    }
 	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
@@ -14198,11 +14232,11 @@ export namespace services {
 	export class NativeOwner {
 	    owner_id: string;
 	    owner_token: string;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new NativeOwner(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.owner_id = source["owner_id"];
@@ -14212,11 +14246,11 @@ export namespace services {
 	export class NativeOwnerRequest {
 	    window_epoch: number;
 	    component_nonce: string;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new NativeOwnerRequest(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.window_epoch = source["window_epoch"];
@@ -14226,11 +14260,11 @@ export namespace services {
 	export class NativeOwnerRequestRef {
 	    owner_id: string;
 	    owner_token: string;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new NativeOwnerRequestRef(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.owner_id = source["owner_id"];
@@ -14245,11 +14279,11 @@ export namespace services {
 	    platform: string;
 	    reason_code: string;
 	    reason_message: string;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new NativePlaybackCapability(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.window_epoch = source["window_epoch"];
@@ -14266,11 +14300,11 @@ export namespace services {
 	    owner_token: string;
 	    session_id: string;
 	    reason: string;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new NativePlaybackCloseRequest(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.owner_id = source["owner_id"];
@@ -14286,11 +14320,11 @@ export namespace services {
 	    seq: number;
 	    kind: string;
 	    value?: any;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new NativePlaybackCommand(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.owner_id = source["owner_id"];
@@ -14303,11 +14337,11 @@ export namespace services {
 	}
 	export class NativePlaybackCommandResult {
 	    accepted_seq: number;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new NativePlaybackCommandResult(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.accepted_seq = source["accepted_seq"];
@@ -14324,11 +14358,11 @@ export namespace services {
 	    paused: boolean;
 	    muted?: boolean;
 	    volume?: number;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new NativePlaybackOpenRequest(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.request_id = source["request_id"];
@@ -14347,11 +14381,11 @@ export namespace services {
 	    owner_id: string;
 	    owner_token: string;
 	    session_id: string;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new NativePlaybackRef(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.owner_id = source["owner_id"];
@@ -14361,11 +14395,11 @@ export namespace services {
 	}
 	export class NativePlaybackRevision {
 	    applied_revision: number;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new NativePlaybackRevision(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.applied_revision = source["applied_revision"];
@@ -14374,11 +14408,11 @@ export namespace services {
 	export class NativePlaybackSource {
 	    video_id: number;
 	    source_version: string;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new NativePlaybackSource(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.video_id = source["video_id"];
@@ -14393,6 +14427,10 @@ export namespace services {
 	    state: string;
 	    position_ms: number;
 	    duration_ms: number;
+	    buffered_start_ms?: number;
+	    buffered_end_ms?: number;
+	    buffering?: boolean;
+	    buffering_percent?: number;
 	    video_width: number;
 	    video_height: number;
 	    paused: boolean;
@@ -14402,11 +14440,11 @@ export namespace services {
 	    seekable: boolean;
 	    error_code?: string;
 	    error_message?: string;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new NativePlaybackState(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.session_id = source["session_id"];
@@ -14416,6 +14454,10 @@ export namespace services {
 	        this.state = source["state"];
 	        this.position_ms = source["position_ms"];
 	        this.duration_ms = source["duration_ms"];
+	        this.buffered_start_ms = source["buffered_start_ms"];
+	        this.buffered_end_ms = source["buffered_end_ms"];
+	        this.buffering = source["buffering"];
+	        this.buffering_percent = source["buffering_percent"];
 	        this.video_width = source["video_width"];
 	        this.video_height = source["video_height"];
 	        this.paused = source["paused"];
@@ -14431,11 +14473,11 @@ export namespace services {
 	    applied_revision: number;
 	    status: string;
 	    subtitle_fingerprint: string;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new NativePlaybackSubtitleResult(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.applied_revision = source["applied_revision"];
@@ -14447,11 +14489,11 @@ export namespace services {
 	    size: string;
 	    background: string;
 	    position: string;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new NativeSubtitlePreferences(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.size = source["size"];
@@ -14468,11 +14510,11 @@ export namespace services {
 	    enabled: boolean;
 	    offset_ms: number;
 	    preferences: NativeSubtitlePreferences;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new NativePlaybackSubtitles(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.owner_id = source["owner_id"];
@@ -14484,7 +14526,7 @@ export namespace services {
 	        this.offset_ms = source["offset_ms"];
 	        this.preferences = this.convertValues(source["preferences"], NativeSubtitlePreferences);
 	    }
-
+	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
 		    if (!a) {
 		        return a;
@@ -14514,11 +14556,11 @@ export namespace services {
 	    height: number;
 	    visible: boolean;
 	    occluded: boolean;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new NativePlaybackViewport(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.owner_id = source["owner_id"];
@@ -14533,7 +14575,7 @@ export namespace services {
 	        this.occluded = source["occluded"];
 	    }
 	}
-
+	
 	export class OrphanFileLocation {
 	    key: string;
 	    label: string;
@@ -16025,11 +16067,11 @@ export namespace services {
 	    video_id: number;
 	    source_version: string;
 	    reason: string;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new QueueEnding(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.token = source["token"];
@@ -16132,7 +16174,7 @@ export namespace services {
 	        this.desired_paused = source["desired_paused"];
 	        this.control_sequence = source["control_sequence"];
 	    }
-
+	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
 		    if (!a) {
 		        return a;
@@ -17803,6 +17845,7 @@ export namespace services {
 	    skip_breakdown: SkipBreakdown;
 	    errors: ScanSyncError[];
 	    added_video_ids: number[];
+	    stale_video_ids?: number[];
 	
 	    static createFrom(source: any = {}) {
 	        return new ScanSyncResult(source);
@@ -17822,6 +17865,7 @@ export namespace services {
 	        this.skip_breakdown = this.convertValues(source["skip_breakdown"], SkipBreakdown);
 	        this.errors = this.convertValues(source["errors"], ScanSyncError);
 	        this.added_video_ids = source["added_video_ids"];
+	        this.stale_video_ids = source["stale_video_ids"];
 	    }
 	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
@@ -20829,7 +20873,7 @@ export namespace services {
 		    return a;
 		}
 	}
-
+	
 	export class VideoStructureStatus {
 	    running: boolean;
 	    waiting_idle: boolean;
@@ -20840,11 +20884,11 @@ export namespace services {
 	    failed: number;
 	    unavailable: number;
 	    error: string;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new VideoStructureStatus(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.running = source["running"];
@@ -20858,7 +20902,7 @@ export namespace services {
 	        this.error = source["error"];
 	    }
 	}
-
+	
 	export class ViewingYearReview {
 	    year: number;
 	    total: number;
@@ -20910,11 +20954,11 @@ export namespace services {
 	export class VisiblePlaybackSource {
 	    video_id: number;
 	    source_version: string;
-
+	
 	    static createFrom(source: any = {}) {
 	        return new VisiblePlaybackSource(source);
 	    }
-
+	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.video_id = source["video_id"];

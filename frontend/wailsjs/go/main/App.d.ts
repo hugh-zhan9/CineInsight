@@ -404,6 +404,8 @@ export function GetFrameHashBackfillStatus():Promise<services.FrameHashStatus>;
 
 export function GetIINASyncStatus():Promise<services.IINASyncStatus>;
 
+export function GetIOSPairingInfo():Promise<services.IOSPairingInfo>;
+
 export function GetIdleSchedulerStatus():Promise<services.IdleSchedulerStatus>;
 
 export function GetImageAITaggingStatus():Promise<services.ImageAITaggingStatus>;
@@ -891,6 +893,8 @@ export function RequeueEditProject(arg1:services.EditQueueRequest):Promise<servi
 export function RequeueInterruptedSubtitleJobs():Promise<number>;
 
 export function RerollRandom(arg1:string):Promise<services.PlaybackAttemptResult>;
+
+export function ResetIOSPairing():Promise<services.IOSPairingInfo>;
 
 export function ResolveChapter(arg1:services.ResolveChapterRequest):Promise<services.ChapterResolutionResult>;
 

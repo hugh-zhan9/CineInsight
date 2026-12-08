@@ -1,0 +1,95 @@
+import SwiftUI
+
+@main
+struct CineInsightApp: App {
+    @State private var api: APIClient
+    @State private var proxy: LocalMediaProxy
+    @State private var sse: SSEService
+    @State private var router: AppRouter
+
+    init() {
+        let apiClient = APIClient()
+        _api = State(initialValue: apiClient)
+        _proxy = State(initialValue: LocalMediaProxy(apiClient: apiClient))
+        _sse = State(initialValue: SSEService(apiClient: apiClient))
+        _router = State(initialValue: AppRouter())
+    }
+
+    var body: some Scene {
+        WindowGroup {
+            Group {
+                if api.pairing == nil {
+                    PairingView()
+                } else {
+                    MainTabView()
+                }
+            }
+            .environment(api)
+            .environment(proxy)
+            .environment(sse)
+            .environment(router)
+            .preferredColorScheme(.dark)
+            .tint(CinemaTheme.amber)
+            .task {
+                configureSSEHandler()
+                syncServicesForPairing()
+                if api.pairing != nil {
+                    _ = try? await api.ping()
+                }
+            }
+            .onChange(of: api.pairing) { _, _ in
+                syncServicesForPairing()
+            }
+            .onOpenURL { url in
+                handleIncomingURL(url)
+            }
+        }
+    }
+
+    private func configureSSEHandler() {
+        sse.onEvent = { [weak router] event in
+            if case .mediaState = event {
+                Task { @MainActor in
+                    router?.libraryRefreshToken += 1
+                }
+            }
+        }
+    }
+
+    private func syncServicesForPairing() {
+        if api.pairing != nil {
+            if !proxy.isRunning {
+                proxy.start()
+            }
+            sse.start()
+        } else {
+            sse.stop()
+            proxy.stop()
+        }
+    }
+
+    private func handleIncomingURL(_ url: URL) {
+        let raw = url.absoluteString
+        guard url.scheme?.lowercased() == "cineinsight-ios" else { return }
+
+        Task { @MainActor in
+            let previousPairing = api.pairing
+            do {
+                let config = try PairingConfig.parse(uri: raw)
+                try api.setPairing(config)
+                _ = try await api.ping()
+                syncServicesForPairing()
+                router.showPairingSheet = false
+                router.libraryRefreshToken += 1
+                router.showToast("已配对连接 \(config.serverName)")
+            } catch {
+                if let previousPairing {
+                    try? api.setPairing(previousPairing)
+                } else {
+                    api.clearPairing()
+                }
+                router.showToast(error.localizedDescription, isError: true)
+            }
+        }
+    }
+}

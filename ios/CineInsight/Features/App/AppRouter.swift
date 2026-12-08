@@ -1,0 +1,167 @@
+import SwiftUI
+
+enum CinemaTab: Int, CaseIterable, Identifiable {
+    case home = 0
+    case library = 1
+    case explore = 2
+    case lists = 3
+    case console = 4
+
+    var id: Int { rawValue }
+
+    var title: String {
+        switch self {
+        case .home: return "放映"
+        case .library: return "片库"
+        case .explore: return "探索"
+        case .lists: return "片单"
+        case .console: return "控制台"
+        }
+    }
+
+    var icon: String {
+        switch self {
+        case .home: return "film.stack"
+        case .library: return "square.grid.2x2"
+        case .explore: return "sparkles"
+        case .lists: return "bookmark"
+        case .console: return "desktopcomputer"
+        }
+    }
+}
+
+enum CinemaRoute: Hashable {
+    case videoDetail(Int)
+    case personDetail(Int)
+    case collectionDetail(Int)
+}
+
+struct PlayerLaunchRequest: Identifiable, Equatable {
+    let id = UUID()
+    let videoID: Int
+    let title: String
+    let sourceVersion: String
+    let startPosition: Double
+    let duration: Double
+    let queueVideoIDs: [Int]
+
+    init(
+        videoID: Int,
+        title: String,
+        sourceVersion: String = "",
+        startPosition: Double = 0,
+        duration: Double = 0,
+        queueVideoIDs: [Int] = []
+    ) {
+        self.videoID = videoID
+        self.title = title
+        self.sourceVersion = sourceVersion
+        self.startPosition = startPosition
+        self.duration = duration
+        self.queueVideoIDs = queueVideoIDs
+    }
+}
+
+struct ToastMessage: Identifiable, Equatable {
+    let id = UUID()
+    let text: String
+    let isError: Bool
+}
+
+/// Central navigation, player presentation, and live state coordinator shared across all tabs.
+@MainActor
+@Observable
+final class AppRouter {
+    var selectedTab: CinemaTab = .home
+    var showSearchSheet: Bool = false
+    var showPairingSheet: Bool = false
+    var activePlayer: PlayerLaunchRequest?
+    var toast: ToastMessage?
+
+    // Cross-tab deep-filter requests (e.g. tapping a tag in Detail -> Library)
+    var pendingLibraryTagID: Int?
+    var pendingLibrarySmartView: String?
+    var pendingLibrarySegment: Int?
+
+    // Shared navigation paths per tab
+    var homePath = NavigationPath()
+    var libraryPath = NavigationPath()
+    var explorePath = NavigationPath()
+    var listsPath = NavigationPath()
+    var consolePath = NavigationPath()
+
+    // Bumped on SSE media state changes so active views can refresh subtly
+    var libraryRefreshToken: Int = 0
+
+    func openVideo(_ videoID: Int) {
+        push(.videoDetail(videoID))
+    }
+
+    func openPerson(_ personID: Int) {
+        push(.personDetail(personID))
+    }
+
+    func openCollection(_ collectionID: Int) {
+        push(.collectionDetail(collectionID))
+    }
+
+    func push(_ route: CinemaRoute) {
+        switch selectedTab {
+        case .home: homePath.append(route)
+        case .library: libraryPath.append(route)
+        case .explore: explorePath.append(route)
+        case .lists: listsPath.append(route)
+        case .console: consolePath.append(route)
+        }
+    }
+
+    func openLibraryFiltered(tagID: Int? = nil, smartView: String? = nil, segment: Int? = 0) {
+        pendingLibraryTagID = tagID
+        pendingLibrarySmartView = smartView
+        pendingLibrarySegment = segment
+        selectedTab = .library
+    }
+
+    func playVideo(
+        id: Int,
+        title: String,
+        sourceVersion: String = "",
+        startPosition: Double = 0,
+        duration: Double = 0,
+        queueVideoIDs: [Int] = []
+    ) {
+        activePlayer = PlayerLaunchRequest(
+            videoID: id,
+            title: title,
+            sourceVersion: sourceVersion,
+            startPosition: startPosition,
+            duration: duration,
+            queueVideoIDs: queueVideoIDs
+        )
+    }
+
+    func playVideo(_ card: VideoCard, startPosition: Double? = nil, queueVideoIDs: [Int] = []) {
+        let pos = startPosition ?? (card.isWatched ? 0 : card.position)
+        playVideo(
+            id: card.id,
+            title: card.effectiveTitle,
+            sourceVersion: card.sourceVersion,
+            startPosition: pos,
+            duration: card.duration,
+            queueVideoIDs: queueVideoIDs
+        )
+    }
+
+    func showToast(_ text: String, isError: Bool = false) {
+        let item = ToastMessage(text: text, isError: isError)
+        toast = item
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(2.6))
+            if self?.toast?.id == item.id {
+                withAnimation(.easeOut(duration: 0.2)) {
+                    self?.toast = nil
+                }
+            }
+        }
+    }
+}

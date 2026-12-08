@@ -798,6 +798,10 @@ export function GetIINASyncStatus() {
   return window['go']['main']['App']['GetIINASyncStatus']();
 }
 
+export function GetIOSPairingInfo() {
+  return window['go']['main']['App']['GetIOSPairingInfo']();
+}
+
 export function GetIdleSchedulerStatus() {
   return window['go']['main']['App']['GetIdleSchedulerStatus']();
 }
@@ -1772,6 +1776,10 @@ export function RequeueInterruptedSubtitleJobs() {
 
 export function RerollRandom(arg1) {
   return window['go']['main']['App']['RerollRandom'](arg1);
+}
+
+export function ResetIOSPairing() {
+  return window['go']['main']['App']['ResetIOSPairing']();
 }
 
 export function ResolveChapter(arg1) {

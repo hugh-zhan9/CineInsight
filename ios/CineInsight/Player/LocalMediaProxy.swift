@@ -1,0 +1,1050 @@
+import Foundation
+import Network
+import Observation
+import Security
+
+private struct UpstreamSnapshot: Sendable {
+    let session: URLSession
+    let url: URL
+    let headers: [String: String]
+}
+
+private struct MediaFileMetadata: Sendable {
+    let totalSize: Int64
+    let contentType: String
+    let etag: String
+}
+
+private struct ChunkFetchResult: Sendable {
+    let data: Data
+    let fromCache: Bool
+    let elapsedSeconds: Double
+}
+
+private enum ProxyError: Error {
+    case notConfigured
+    case upstreamStatus(Int)
+    case invalidUpstreamMetadata
+    case invalidRange
+    case connectionClosed
+    case ioFailure
+}
+
+// MARK: - Background Proxy Engine Actor
+
+private actor MediaProxyEngine {
+    static let chunkSize: Int64 = 4 * 1024 * 1024 // 4 MiB
+    static let maxCacheBytes: Int64 = 6 * 1024 * 1024 * 1024 // 6 GiB
+    static let minFreeDiskBytes: Int64 = 1 * 1024 * 1024 * 1024 // 1 GiB
+
+    let cacheRoot: URL
+    private var metadataCache: [String: MediaFileMetadata] = [:]
+    private var inFlightChunks: [String: Task<ChunkFetchResult, Error>] = [:]
+    private var prefetchTasks: [String: Task<Void, Never>] = [:]
+    private var lastEvictionAt: Date = .distantPast
+    private var activeProtectedFolder: String?
+
+    init(cacheRoot: URL) {
+        self.cacheRoot = cacheRoot
+        try? FileManager.default.createDirectory(at: cacheRoot, withIntermediateDirectories: true)
+    }
+
+    // MARK: - Path Helpers
+
+    nonisolated static func sanitizedVersion(_ version: String) -> String {
+        let filtered = version.unicodeScalars.filter { CharacterSet.alphanumerics.contains($0) || $0 == "_" || $0 == "-" }
+        let value = String(String.UnicodeScalarView(filtered))
+        return value.isEmpty ? "v0" : String(value.prefix(64))
+    }
+
+    nonisolated static func folderName(videoID: Int, version: String) -> String {
+        "\(videoID)_\(sanitizedVersion(version))"
+    }
+
+    nonisolated func videoDirectory(videoID: Int, version: String) -> URL {
+        cacheRoot.appendingPathComponent(Self.folderName(videoID: videoID, version: version), isDirectory: true)
+    }
+
+    nonisolated func chunkFileURL(videoID: Int, version: String, chunkIndex: Int) -> URL {
+        videoDirectory(videoID: videoID, version: version)
+            .appendingPathComponent("chunk_\(chunkIndex).bin", isDirectory: false)
+    }
+
+    func setActiveProtectedVideo(videoID: Int, version: String) {
+        activeProtectedFolder = Self.folderName(videoID: videoID, version: version)
+    }
+
+    // MARK: - Metadata Probe
+
+    func resolveMetadata(videoID: Int, version: String, upstream: UpstreamSnapshot) async throws -> MediaFileMetadata {
+        let key = Self.folderName(videoID: videoID, version: version)
+        if let cached = metadataCache[key] {
+            return cached
+        }
+
+        // Try HEAD first
+        var headReq = URLRequest(url: upstream.url)
+        headReq.httpMethod = "HEAD"
+        for (header, value) in upstream.headers {
+            headReq.setValue(value, forHTTPHeaderField: header)
+        }
+
+        if let (_, response) = try? await upstream.session.data(for: headReq),
+           let http = response as? HTTPURLResponse {
+            if (200...299).contains(http.statusCode) {
+                let length = parseContentLength(http)
+                let contentType = http.value(forHTTPHeaderField: "Content-Type") ?? "video/mp4"
+                let etag = http.value(forHTTPHeaderField: "ETag") ?? "\"\(key)\""
+                if length > 0 {
+                    let meta = MediaFileMetadata(totalSize: length, contentType: contentType, etag: etag)
+                    metadataCache[key] = meta
+                    return meta
+                }
+            } else if http.statusCode == 401 || http.statusCode == 403 || http.statusCode == 404 {
+                throw ProxyError.upstreamStatus(http.statusCode)
+            }
+        }
+
+        // Fallback: 1-byte Range GET to obtain total length from Content-Range
+        var probeReq = URLRequest(url: upstream.url)
+        probeReq.httpMethod = "GET"
+        probeReq.setValue("bytes=0-0", forHTTPHeaderField: "Range")
+        for (header, value) in upstream.headers {
+            probeReq.setValue(value, forHTTPHeaderField: header)
+        }
+
+        let (_, response) = try await upstream.session.data(for: probeReq)
+        guard let http = response as? HTTPURLResponse else {
+            throw ProxyError.invalidUpstreamMetadata
+        }
+        guard (200...299).contains(http.statusCode) else {
+            throw ProxyError.upstreamStatus(http.statusCode)
+        }
+
+        let total = parseTotalSizeFromContentRange(http.value(forHTTPHeaderField: "Content-Range"))
+            ?? parseContentLength(http)
+        guard total > 0 else {
+            throw ProxyError.invalidUpstreamMetadata
+        }
+        let contentType = http.value(forHTTPHeaderField: "Content-Type") ?? "video/mp4"
+        let etag = http.value(forHTTPHeaderField: "ETag") ?? "\"\(key)\""
+        let meta = MediaFileMetadata(totalSize: total, contentType: contentType, etag: etag)
+        metadataCache[key] = meta
+        return meta
+    }
+
+    private func parseContentLength(_ http: HTTPURLResponse) -> Int64 {
+        if let raw = http.value(forHTTPHeaderField: "Content-Length"), let val = Int64(raw), val > 0 {
+            return val
+        }
+        return http.expectedContentLength > 0 ? http.expectedContentLength : 0
+    }
+
+    private func parseTotalSizeFromContentRange(_ header: String?) -> Int64? {
+        guard let header, let slash = header.lastIndex(of: "/") else { return nil }
+        let suffix = header[header.index(after: slash)...].trimmingCharacters(in: .whitespaces)
+        return Int64(suffix)
+    }
+
+    // MARK: - Chunk Fetching & Caching
+
+    func fetchChunk(
+        videoID: Int,
+        version: String,
+        chunkIndex: Int,
+        totalSize: Int64,
+        upstream: UpstreamSnapshot
+    ) async throws -> ChunkFetchResult {
+        let chunkStart = Int64(chunkIndex) * Self.chunkSize
+        guard chunkStart < totalSize else { throw ProxyError.invalidRange }
+        let chunkEnd = min(totalSize - 1, chunkStart + Self.chunkSize - 1)
+        let expectedLen = Int(chunkEnd - chunkStart + 1)
+
+        let fileURL = chunkFileURL(videoID: videoID, version: version, chunkIndex: chunkIndex)
+        if let diskData = readCachedChunk(at: fileURL, expectedLength: expectedLen) {
+            return ChunkFetchResult(data: diskData, fromCache: true, elapsedSeconds: 0)
+        }
+
+        let chunkKey = "\(Self.folderName(videoID: videoID, version: version)):\(chunkIndex)"
+        if let existing = inFlightChunks[chunkKey] {
+            return try await existing.value
+        }
+
+        let dirURL = videoDirectory(videoID: videoID, version: version)
+        let task = Task<ChunkFetchResult, Error> {
+            var request = URLRequest(url: upstream.url)
+            request.httpMethod = "GET"
+            request.setValue("bytes=\(chunkStart)-\(chunkEnd)", forHTTPHeaderField: "Range")
+            for (header, value) in upstream.headers {
+                request.setValue(value, forHTTPHeaderField: header)
+            }
+
+            let start = CFAbsoluteTimeGetCurrent()
+            let (data, response) = try await upstream.session.data(for: request)
+            let elapsed = max(0.001, CFAbsoluteTimeGetCurrent() - start)
+
+            guard let http = response as? HTTPURLResponse else {
+                throw ProxyError.invalidUpstreamMetadata
+            }
+            guard http.statusCode == 206 || http.statusCode == 200 else {
+                throw ProxyError.upstreamStatus(http.statusCode)
+            }
+
+            let chunkBytes: Data
+            if http.statusCode == 200 && Int64(data.count) > Int64(expectedLen) {
+                let s = Int(chunkStart)
+                let e = min(data.count, s + expectedLen)
+                chunkBytes = data.subdata(in: s..<e)
+            } else {
+                chunkBytes = data
+            }
+
+            guard chunkBytes.count == expectedLen else {
+                throw ProxyError.ioFailure
+            }
+
+            Self.writeChunkAtomically(data: chunkBytes, to: fileURL, directory: dirURL)
+            return ChunkFetchResult(data: chunkBytes, fromCache: false, elapsedSeconds: elapsed)
+        }
+
+        inFlightChunks[chunkKey] = task
+        do {
+            let result = try await task.value
+            inFlightChunks.removeValue(forKey: chunkKey)
+            evictIfNeeded(force: false)
+            return result
+        } catch {
+            inFlightChunks.removeValue(forKey: chunkKey)
+            throw error
+        }
+    }
+
+    func scheduleLookahead(
+        videoID: Int,
+        version: String,
+        afterChunkIndex: Int,
+        totalSize: Int64,
+        upstream: UpstreamSnapshot
+    ) {
+        let totalChunks = Int((totalSize + Self.chunkSize - 1) / Self.chunkSize)
+        for offset in 1...2 {
+            let nextIdx = afterChunkIndex + offset
+            guard nextIdx < totalChunks else { break }
+
+            let chunkStart = Int64(nextIdx) * Self.chunkSize
+            let expectedLen = Int(min(totalSize - 1, chunkStart + Self.chunkSize - 1) - chunkStart + 1)
+            let fileURL = chunkFileURL(videoID: videoID, version: version, chunkIndex: nextIdx)
+            if Self.chunkExistsWithSize(at: fileURL, expectedLength: expectedLen) {
+                continue
+            }
+
+            let key = "\(Self.folderName(videoID: videoID, version: version)):\(nextIdx)"
+            if inFlightChunks[key] != nil || prefetchTasks[key] != nil {
+                continue
+            }
+
+            // Cap concurrent lookahead tasks to avoid saturating Wi-Fi.
+            if prefetchTasks.count >= 4 {
+                break
+            }
+
+            prefetchTasks[key] = Task(priority: .utility) { [weak self] in
+                guard let self else { return }
+                _ = try? await self.fetchChunk(
+                    videoID: videoID,
+                    version: version,
+                    chunkIndex: nextIdx,
+                    totalSize: totalSize,
+                    upstream: upstream
+                )
+                await self.finishPrefetch(key: key)
+            }
+        }
+    }
+
+    private func finishPrefetch(key: String) {
+        prefetchTasks.removeValue(forKey: key)
+    }
+
+    // MARK: - Cache Disk Operations & LRU Eviction
+
+    private func readCachedChunk(at url: URL, expectedLength: Int) -> Data? {
+        guard Self.chunkExistsWithSize(at: url, expectedLength: expectedLength),
+              let data = try? Data(contentsOf: url, options: [.mappedIfSafe]),
+              data.count == expectedLength
+        else {
+            return nil
+        }
+        try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: url.path)
+        return data
+    }
+
+    nonisolated static func chunkExistsWithSize(at url: URL, expectedLength: Int) -> Bool {
+        guard let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
+              values.isRegularFile == true,
+              values.fileSize == expectedLength
+        else {
+            return false
+        }
+        return true
+    }
+
+    private nonisolated static func writeChunkAtomically(data: Data, to targetURL: URL, directory: URL) {
+        let fm = FileManager.default
+        try? fm.createDirectory(at: directory, withIntermediateDirectories: true)
+        let tmpURL = directory.appendingPathComponent(".\(targetURL.lastPathComponent).\(UUID().uuidString).tmp")
+        do {
+            try data.write(to: tmpURL, options: [])
+            if fm.fileExists(atPath: targetURL.path) {
+                try? fm.removeItem(at: targetURL)
+            }
+            try fm.moveItem(at: tmpURL, to: targetURL)
+        } catch {
+            try? fm.removeItem(at: tmpURL)
+        }
+    }
+
+    func evictIfNeeded(force: Bool) {
+        let now = Date()
+        if !force && now.timeIntervalSince(lastEvictionAt) < 8.0 {
+            return
+        }
+        lastEvictionAt = now
+
+        let fm = FileManager.default
+        let availableBytes = Self.availableDiskSpace(at: cacheRoot)
+        let neededForFreeSpace: Int64 = availableBytes < Self.minFreeDiskBytes
+            ? (Self.minFreeDiskBytes - availableBytes) + (128 * 1024 * 1024)
+            : 0
+
+        let files = Self.enumerateCachedChunks(root: cacheRoot)
+        var totalBytes = files.reduce(Int64(0)) { $0 + $1.size }
+        let excessOverLimit = max(Int64(0), totalBytes - Self.maxCacheBytes)
+        var bytesToFree = max(excessOverLimit, neededForFreeSpace)
+        guard bytesToFree > 0 else { return }
+
+        // Sort oldest-modified first; defer active video's folder unless disk space is critically low.
+        let protected = activeProtectedFolder
+        let sorted = files.sorted { lhs, rhs in
+            let lhsProtected = lhs.folder == protected
+            let rhsProtected = rhs.folder == protected
+            if lhsProtected != rhsProtected {
+                return !lhsProtected
+            }
+            return lhs.modified < rhs.modified
+        }
+
+        for entry in sorted where bytesToFree > 0 {
+            if entry.folder == protected && neededForFreeSpace == 0 {
+                continue
+            }
+            if (try? fm.removeItem(at: entry.url)) != nil {
+                totalBytes -= entry.size
+                bytesToFree -= entry.size
+            }
+        }
+
+        // Clean empty subdirectories
+        if let folders = try? fm.contentsOfDirectory(at: cacheRoot, includingPropertiesForKeys: nil) {
+            for folder in folders {
+                if let contents = try? fm.contentsOfDirectory(atPath: folder.path), contents.isEmpty {
+                    try? fm.removeItem(at: folder)
+                }
+            }
+        }
+    }
+
+    func clearVideoCache(videoID: Int) {
+        let prefix = "\(videoID)_"
+        metadataCache = metadataCache.filter { !$0.key.hasPrefix(prefix) }
+        for (key, task) in prefetchTasks where key.hasPrefix(prefix) {
+            task.cancel()
+            prefetchTasks.removeValue(forKey: key)
+        }
+        let fm = FileManager.default
+        if let entries = try? fm.contentsOfDirectory(at: cacheRoot, includingPropertiesForKeys: nil) {
+            for url in entries where url.lastPathComponent.hasPrefix(prefix) {
+                try? fm.removeItem(at: url)
+            }
+        }
+    }
+
+    func clearAll() {
+        metadataCache.removeAll()
+        for task in prefetchTasks.values { task.cancel() }
+        prefetchTasks.removeAll()
+        let fm = FileManager.default
+        try? fm.removeItem(at: cacheRoot)
+        try? fm.createDirectory(at: cacheRoot, withIntermediateDirectories: true)
+    }
+
+    nonisolated static func enumerateCachedChunks(root: URL) -> [(url: URL, folder: String, size: Int64, modified: Date)] {
+        let fm = FileManager.default
+        let keys: [URLResourceKey] = [.isRegularFileKey, .fileSizeKey, .contentModificationDateKey]
+        guard let enumerator = fm.enumerator(at: root, includingPropertiesForKeys: keys, options: [.skipsHiddenFiles]) else {
+            return []
+        }
+        var results: [(url: URL, folder: String, size: Int64, modified: Date)] = []
+        for case let fileURL as URL in enumerator {
+            guard fileURL.pathExtension == "bin",
+                  let values = try? fileURL.resourceValues(forKeys: Set(keys)),
+                  values.isRegularFile == true
+            else {
+                continue
+            }
+            let size = Int64(values.fileSize ?? 0)
+            let modified = values.contentModificationDate ?? .distantPast
+            let folder = fileURL.deletingLastPathComponent().lastPathComponent
+            results.append((fileURL, folder, size, modified))
+        }
+        return results
+    }
+
+    nonisolated static func availableDiskSpace(at url: URL) -> Int64 {
+        let values = try? url.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey, .volumeAvailableCapacityKey])
+        if let important = values?.volumeAvailableCapacityForImportantUsage, important > 0 {
+            return important
+        }
+        if let normal = values?.volumeAvailableCapacity, normal > 0 {
+            return Int64(normal)
+        }
+        return Int64.max
+    }
+}
+
+// MARK: - LocalMediaProxy
+
+@MainActor
+@Observable
+public final class LocalMediaProxy {
+    public private(set) var networkMbps: Double = 0
+    public private(set) var cachedHitBytes: Int64 = 0
+    public private(set) var totalServedBytes: Int64 = 0
+    public private(set) var activeFullCaches: [Int: Double] = [:]
+    public private(set) var listeningPort: UInt16 = 0
+    public private(set) var isRunning: Bool = false
+
+    @ObservationIgnored private weak var apiClient: APIClient?
+    @ObservationIgnored private let nonce: String
+    @ObservationIgnored private let nonceBytes: [UInt8]
+    @ObservationIgnored private let cacheRoot: URL
+    @ObservationIgnored private let engine: MediaProxyEngine
+    @ObservationIgnored private let listenerQueue = DispatchQueue(label: "com.cineinsight.ios.mediaproxy.listener", qos: .userInitiated)
+    @ObservationIgnored private let stateLock = NSLock()
+    @ObservationIgnored private nonisolated(unsafe) var listener: NWListener?
+    @ObservationIgnored private nonisolated(unsafe) var syncedPort: UInt16 = 0
+    @ObservationIgnored private nonisolated(unsafe) var readyGroup: DispatchGroup?
+    @ObservationIgnored private nonisolated(unsafe) var readyGroupLeft: Bool = false
+    @ObservationIgnored private var fullCacheTasks: [Int: Task<Void, Never>] = [:]
+
+    public init(apiClient: APIClient) {
+        self.apiClient = apiClient
+
+        var randomBytes = [UInt8](repeating: 0, count: 32)
+        _ = SecRandomCopyBytes(kSecRandomDefault, randomBytes.count, &randomBytes)
+        let hexNonce = randomBytes.map { String(format: "%02x", $0) }.joined()
+        self.nonce = hexNonce
+        self.nonceBytes = Array(hexNonce.utf8)
+
+        let cachesDir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
+            ?? URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
+        self.cacheRoot = cachesDir.appendingPathComponent("CineInsightMediaCache", isDirectory: true)
+        self.engine = MediaProxyEngine(cacheRoot: cacheRoot)
+
+        start()
+    }
+
+    deinit {
+        listener?.cancel()
+    }
+
+    // MARK: - Listener Lifecycle
+
+    public func start() {
+        stateLock.lock()
+        if listener != nil {
+            stateLock.unlock()
+            return
+        }
+
+        let params = NWParameters.tcp
+        params.allowLocalEndpointReuse = true
+        params.requiredLocalEndpoint = .hostPort(host: .ipv4(.loopback), port: .any)
+
+        guard let newListener = try? NWListener(using: params) else {
+            stateLock.unlock()
+            return
+        }
+
+        let group = DispatchGroup()
+        group.enter()
+        self.readyGroup = group
+        self.readyGroupLeft = false
+        self.listener = newListener
+        stateLock.unlock()
+
+        newListener.stateUpdateHandler = { [weak self] state in
+            guard let self else { return }
+            switch state {
+            case .ready:
+                let port = newListener.port?.rawValue ?? 0
+                self.stateLock.lock()
+                self.syncedPort = port
+                if !self.readyGroupLeft {
+                    self.readyGroupLeft = true
+                    group.leave()
+                }
+                self.stateLock.unlock()
+                Task { @MainActor [weak self] in
+                    self?.listeningPort = port
+                    self?.isRunning = port > 0
+                }
+            case .failed, .cancelled:
+                self.stateLock.lock()
+                if self.listener === newListener {
+                    self.listener = nil
+                    self.syncedPort = 0
+                }
+                if !self.readyGroupLeft {
+                    self.readyGroupLeft = true
+                    group.leave()
+                }
+                self.stateLock.unlock()
+                Task { @MainActor [weak self] in
+                    self?.listeningPort = 0
+                    self?.isRunning = false
+                }
+            default:
+                break
+            }
+        }
+
+        newListener.newConnectionHandler = { [weak self] connection in
+            self?.handleIncomingConnection(connection)
+        }
+
+        newListener.start(queue: listenerQueue)
+    }
+
+    public func stop() {
+        cancelAllFullCaches()
+        stateLock.lock()
+        let activeListener = listener
+        listener = nil
+        syncedPort = 0
+        stateLock.unlock()
+        activeListener?.cancel()
+        listeningPort = 0
+        isRunning = false
+    }
+
+    public func proxyURL(forVideoID id: Int, sourceVersion: String) -> URL? {
+        guard id > 0 else { return nil }
+        let port = ensureListeningPort()
+        guard port > 0 else { return nil }
+
+        let safeVer = MediaProxyEngine.sanitizedVersion(sourceVersion)
+        var components = URLComponents()
+        components.scheme = "http"
+        components.host = "127.0.0.1"
+        components.port = Int(port)
+        components.path = "/v1/\(nonce)/video/\(id)"
+        components.queryItems = [URLQueryItem(name: "v", value: safeVer)]
+        return components.url
+    }
+
+    private func ensureListeningPort() -> UInt16 {
+        stateLock.lock()
+        let existing = syncedPort
+        let group = readyGroup
+        let hasListener = listener != nil
+        stateLock.unlock()
+
+        if existing > 0 { return existing }
+        if !hasListener {
+            start()
+        }
+
+        stateLock.lock()
+        let waitGroup = readyGroup ?? group
+        stateLock.unlock()
+        _ = waitGroup?.wait(timeout: .now() + 2.0)
+
+        stateLock.lock()
+        let resolved = syncedPort
+        stateLock.unlock()
+        if resolved > 0 && listeningPort != resolved {
+            listeningPort = resolved
+            isRunning = true
+        }
+        return resolved
+    }
+
+    // MARK: - Explicit Full-Video Pre-Cache ("先缓存整片")
+
+    public func startFullCache(videoID: Int, version: String, totalSize: Int64) {
+        guard videoID > 0 else { return }
+        fullCacheTasks[videoID]?.cancel()
+        activeFullCaches[videoID] = 0.0
+
+        let safeVersion = MediaProxyEngine.sanitizedVersion(version)
+        let upstream = makeUpstreamSnapshot(videoID: videoID)
+
+        fullCacheTasks[videoID] = Task(priority: .utility) { [weak self] in
+            guard let self, let upstream else {
+                await MainActor.run {
+                    self?.activeFullCaches.removeValue(forKey: videoID)
+                    self?.fullCacheTasks.removeValue(forKey: videoID)
+                }
+                return
+            }
+
+            do {
+                let resolvedSize: Int64
+                if totalSize > 0 {
+                    resolvedSize = totalSize
+                } else {
+                    let meta = try await self.engine.resolveMetadata(videoID: videoID, version: safeVersion, upstream: upstream)
+                    resolvedSize = meta.totalSize
+                }
+
+                guard resolvedSize > 0 else {
+                    await MainActor.run {
+                        self.activeFullCaches.removeValue(forKey: videoID)
+                        self.fullCacheTasks.removeValue(forKey: videoID)
+                    }
+                    return
+                }
+
+                await self.engine.setActiveProtectedVideo(videoID: videoID, version: safeVersion)
+                let totalChunks = Int((resolvedSize + MediaProxyEngine.chunkSize - 1) / MediaProxyEngine.chunkSize)
+                var completedChunks = 0
+
+                // Count already cached chunks first for accurate initial progress.
+                var pendingIndices: [Int] = []
+                pendingIndices.reserveCapacity(totalChunks)
+                for idx in 0..<totalChunks {
+                    let chunkStart = Int64(idx) * MediaProxyEngine.chunkSize
+                    let expectedLen = Int(min(resolvedSize - 1, chunkStart + MediaProxyEngine.chunkSize - 1) - chunkStart + 1)
+                    let fileURL = self.engine.chunkFileURL(videoID: videoID, version: safeVersion, chunkIndex: idx)
+                    if MediaProxyEngine.chunkExistsWithSize(at: fileURL, expectedLength: expectedLen) {
+                        completedChunks += 1
+                    } else {
+                        pendingIndices.append(idx)
+                    }
+                }
+
+                await MainActor.run {
+                    self.activeFullCaches[videoID] = totalChunks > 0 ? Double(completedChunks) / Double(totalChunks) : 1.0
+                }
+
+                // Download missing chunks with bounded concurrency (2 concurrent workers).
+                var nextPos = 0
+                try await withThrowingTaskGroup(of: ChunkFetchResult.self) { group in
+                    let maxConcurrent = 2
+                    while nextPos < pendingIndices.count && nextPos < maxConcurrent {
+                        let idx = pendingIndices[nextPos]
+                        nextPos += 1
+                        group.addTask {
+                            try await self.engine.fetchChunk(
+                                videoID: videoID,
+                                version: safeVersion,
+                                chunkIndex: idx,
+                                totalSize: resolvedSize,
+                                upstream: upstream
+                            )
+                        }
+                    }
+
+                    while let result = try await group.next() {
+                        try Task.checkCancellation()
+                        completedChunks += 1
+                        let progress = Double(completedChunks) / Double(totalChunks)
+                        await MainActor.run {
+                            self.recordTelemetry(bytes: Int64(result.data.count), fromCache: result.fromCache, elapsedSeconds: result.elapsedSeconds)
+                            self.activeFullCaches[videoID] = min(1.0, progress)
+                        }
+
+                        if nextPos < pendingIndices.count {
+                            let idx = pendingIndices[nextPos]
+                            nextPos += 1
+                            group.addTask {
+                                try await self.engine.fetchChunk(
+                                    videoID: videoID,
+                                    version: safeVersion,
+                                    chunkIndex: idx,
+                                    totalSize: resolvedSize,
+                                    upstream: upstream
+                                )
+                            }
+                        }
+                    }
+                }
+
+                await self.engine.evictIfNeeded(force: true)
+                await MainActor.run {
+                    self.activeFullCaches[videoID] = 1.0
+                    self.fullCacheTasks.removeValue(forKey: videoID)
+                }
+            } catch {
+                await MainActor.run {
+                    self.activeFullCaches.removeValue(forKey: videoID)
+                    self.fullCacheTasks.removeValue(forKey: videoID)
+                }
+            }
+        }
+    }
+
+    public func cancelFullCache(videoID: Int) {
+        fullCacheTasks[videoID]?.cancel()
+        fullCacheTasks.removeValue(forKey: videoID)
+        activeFullCaches.removeValue(forKey: videoID)
+    }
+
+    private func cancelAllFullCaches() {
+        for task in fullCacheTasks.values {
+            task.cancel()
+        }
+        fullCacheTasks.removeAll()
+        activeFullCaches.removeAll()
+    }
+
+    public func fullCacheProgress(videoID: Int) -> Double? {
+        activeFullCaches[videoID]
+    }
+
+    public func isFullyCached(videoID: Int, version: String, totalSize: Int64) -> Bool {
+        guard videoID > 0, totalSize > 0 else { return false }
+        let safeVersion = MediaProxyEngine.sanitizedVersion(version)
+        let totalChunks = Int((totalSize + MediaProxyEngine.chunkSize - 1) / MediaProxyEngine.chunkSize)
+        guard totalChunks > 0 else { return false }
+
+        for idx in 0..<totalChunks {
+            let chunkStart = Int64(idx) * MediaProxyEngine.chunkSize
+            let expectedLen = Int(min(totalSize - 1, chunkStart + MediaProxyEngine.chunkSize - 1) - chunkStart + 1)
+            let url = engine.chunkFileURL(videoID: videoID, version: safeVersion, chunkIndex: idx)
+            if !MediaProxyEngine.chunkExistsWithSize(at: url, expectedLength: expectedLen) {
+                return false
+            }
+        }
+        return true
+    }
+
+    public func clearCache(videoID: Int) {
+        cancelFullCache(videoID: videoID)
+        Task {
+            await engine.clearVideoCache(videoID: videoID)
+        }
+    }
+
+    public func clearAllCache() {
+        cancelAllFullCaches()
+        cachedHitBytes = 0
+        totalServedBytes = 0
+        networkMbps = 0
+        Task {
+            await engine.clearAll()
+        }
+    }
+
+    public func totalCacheBytes() -> Int64 {
+        MediaProxyEngine.enumerateCachedChunks(root: cacheRoot).reduce(Int64(0)) { $0 + $1.size }
+    }
+
+    // MARK: - Telemetry & Upstream Snapshot
+
+    private func makeUpstreamSnapshot(videoID: Int) -> UpstreamSnapshot? {
+        guard let client = apiClient,
+              let session = client.urlSessionForProxy(),
+              let url = client.endpointURL(path: "/api/ios/v1/media/video/\(videoID)")
+        else {
+            return nil
+        }
+        return UpstreamSnapshot(session: session, url: url, headers: client.authHeaders())
+    }
+
+    private func recordTelemetry(bytes: Int64, fromCache: Bool, elapsedSeconds: Double) {
+        totalServedBytes += bytes
+        if fromCache {
+            cachedHitBytes += bytes
+        } else if elapsedSeconds > 0 {
+            let instantMbps = (Double(bytes) * 8.0) / (elapsedSeconds * 1_000_000.0)
+            if networkMbps <= 0 {
+                networkMbps = instantMbps
+            } else {
+                networkMbps = networkMbps * 0.65 + instantMbps * 0.35
+            }
+        }
+    }
+
+    // MARK: - Loopback HTTP Connection Handling
+
+    private nonisolated func handleIncomingConnection(_ connection: NWConnection) {
+        connection.start(queue: listenerQueue)
+        Task.detached(priority: .userInitiated) { [weak self] in
+            guard let self else {
+                connection.cancel()
+                return
+            }
+            await self.serveConnection(connection)
+        }
+    }
+
+    private nonisolated func serveConnection(_ connection: NWConnection) async {
+        defer { connection.cancel() }
+
+        guard let headerData = await readHTTPHeaders(from: connection),
+              let request = parseHTTPRequest(headerData)
+        else {
+            await sendSimpleResponse(connection, status: "400 Bad Request")
+            return
+        }
+
+        guard request.method == "GET" || request.method == "HEAD" else {
+            await sendSimpleResponse(connection, status: "405 Method Not Allowed")
+            return
+        }
+
+        guard let target = parseProxyTarget(pathAndQuery: request.target) else {
+            await sendSimpleResponse(connection, status: "403 Forbidden")
+            return
+        }
+
+        let upstream = await MainActor.run { self.makeUpstreamSnapshot(videoID: target.videoID) }
+        guard let upstream else {
+            await sendSimpleResponse(connection, status: "503 Service Unavailable")
+            return
+        }
+
+        await engine.setActiveProtectedVideo(videoID: target.videoID, version: target.version)
+
+        let metadata: MediaFileMetadata
+        do {
+            metadata = try await engine.resolveMetadata(videoID: target.videoID, version: target.version, upstream: upstream)
+        } catch ProxyError.upstreamStatus(let code) {
+            await sendSimpleResponse(connection, status: "\(code) Upstream Error")
+            return
+        } catch {
+            await sendSimpleResponse(connection, status: "502 Bad Gateway")
+            return
+        }
+
+        let totalSize = metadata.totalSize
+        let rangeResult = parseByteRange(header: request.headers["range"], totalSize: totalSize)
+        guard let (rangeStart, rangeEnd, isPartial) = rangeResult else {
+            let extra = "Content-Range: bytes */\(totalSize)\r\n"
+            await sendSimpleResponse(connection, status: "416 Range Not Satisfiable", extraHeaders: extra)
+            return
+        }
+
+        let contentLength = rangeEnd - rangeStart + 1
+        var headerLines = isPartial
+            ? "HTTP/1.1 206 Partial Content\r\n"
+            : "HTTP/1.1 200 OK\r\n"
+        headerLines += "Content-Type: \(metadata.contentType)\r\n"
+        headerLines += "Accept-Ranges: bytes\r\n"
+        headerLines += "Content-Length: \(contentLength)\r\n"
+        if isPartial {
+            headerLines += "Content-Range: bytes \(rangeStart)-\(rangeEnd)/\(totalSize)\r\n"
+        }
+        if !metadata.etag.isEmpty {
+            headerLines += "ETag: \(metadata.etag)\r\n"
+        }
+        headerLines += "Cache-Control: no-store\r\n"
+        headerLines += "Connection: close\r\n\r\n"
+
+        guard await sendData(Data(headerLines.utf8), on: connection) else {
+            return
+        }
+
+        if request.method == "HEAD" {
+            return
+        }
+
+        let chunkSize = MediaProxyEngine.chunkSize
+        let firstChunk = Int(rangeStart / chunkSize)
+        let lastChunk = Int(rangeEnd / chunkSize)
+
+        for chunkIdx in firstChunk...lastChunk {
+            if Task.isCancelled { break }
+            do {
+                let chunkResult = try await engine.fetchChunk(
+                    videoID: target.videoID,
+                    version: target.version,
+                    chunkIndex: chunkIdx,
+                    totalSize: totalSize,
+                    upstream: upstream
+                )
+
+                await engine.scheduleLookahead(
+                    videoID: target.videoID,
+                    version: target.version,
+                    afterChunkIndex: chunkIdx,
+                    totalSize: totalSize,
+                    upstream: upstream
+                )
+
+                let chunkStart = Int64(chunkIdx) * chunkSize
+                let sliceStart = max(0, Int(rangeStart - chunkStart))
+                let sliceEndExclusive = min(chunkResult.data.count, Int(rangeEnd - chunkStart) + 1)
+                guard sliceEndExclusive > sliceStart else { continue }
+
+                let slice = chunkResult.data.subdata(in: sliceStart..<sliceEndExclusive)
+                await MainActor.run {
+                    self.recordTelemetry(
+                        bytes: Int64(slice.count),
+                        fromCache: chunkResult.fromCache,
+                        elapsedSeconds: chunkResult.elapsedSeconds
+                    )
+                }
+
+                // Stream in 256 KiB slices for responsive seek cancellation.
+                let step = 256 * 1024
+                var offset = 0
+                while offset < slice.count {
+                    let end = min(slice.count, offset + step)
+                    let part = slice.subdata(in: offset..<end)
+                    let ok = await sendData(part, on: connection)
+                    if !ok { return }
+                    offset = end
+                }
+            } catch {
+                return
+            }
+        }
+    }
+
+    // MARK: - HTTP Wire Parsing & Writing
+
+    private struct ParsedRequest {
+        let method: String
+        let target: String
+        let headers: [String: String]
+    }
+
+    private struct ProxyTarget {
+        let videoID: Int
+        let version: String
+    }
+
+    private nonisolated func parseProxyTarget(pathAndQuery: String) -> ProxyTarget? {
+        guard let components = URLComponents(string: "http://127.0.0.1" + pathAndQuery) else {
+            return nil
+        }
+        let parts = components.path.split(separator: "/").map(String.init)
+        // Expected: /v1/<nonce>/video/<id>
+        guard parts.count == 4,
+              parts[0] == "v1",
+              parts[2] == "video",
+              let videoID = Int(parts[3]),
+              videoID > 0
+        else {
+            return nil
+        }
+
+        let providedNonce = Array(parts[1].utf8)
+        guard TLSPinningDelegate.constantTimeEquals(providedNonce, nonceBytes) else {
+            return nil
+        }
+
+        let version = components.queryItems?.first(where: { $0.name == "v" })?.value ?? "v0"
+        return ProxyTarget(videoID: videoID, version: MediaProxyEngine.sanitizedVersion(version))
+    }
+
+    private nonisolated func parseHTTPRequest(_ data: Data) -> ParsedRequest? {
+        guard let raw = String(data: data, encoding: .utf8) else { return nil }
+        let lines = raw.components(separatedBy: "\r\n")
+        guard let requestLine = lines.first else { return nil }
+        let parts = requestLine.split(separator: " ", maxSplits: 2).map(String.init)
+        guard parts.count >= 2 else { return nil }
+
+        var headers: [String: String] = [:]
+        for line in lines.dropFirst() {
+            if line.isEmpty { break }
+            if let colon = line.firstIndex(of: ":") {
+                let name = String(line[..<colon]).trimmingCharacters(in: .whitespaces).lowercased()
+                let value = String(line[line.index(after: colon)...]).trimmingCharacters(in: .whitespaces)
+                headers[name] = value
+            }
+        }
+        return ParsedRequest(method: parts[0].uppercased(), target: parts[1], headers: headers)
+    }
+
+    private nonisolated func parseByteRange(header: String?, totalSize: Int64) -> (Int64, Int64, Bool)? {
+        guard totalSize > 0 else { return nil }
+        guard let header, !header.isEmpty else {
+            return (0, totalSize - 1, false)
+        }
+        let trimmed = header.trimmingCharacters(in: .whitespaces)
+        guard trimmed.lowercased().hasPrefix("bytes=") else {
+            return (0, totalSize - 1, false)
+        }
+
+        let spec = String(trimmed.dropFirst(6)).split(separator: ",").first.map(String.init)?.trimmingCharacters(in: .whitespaces) ?? ""
+        guard let dashIdx = spec.firstIndex(of: "-") else { return nil }
+        let startPart = String(spec[..<dashIdx]).trimmingCharacters(in: .whitespaces)
+        let endPart = String(spec[spec.index(after: dashIdx)...]).trimmingCharacters(in: .whitespaces)
+
+        if startPart.isEmpty {
+            // Suffix range: bytes=-N
+            guard let suffix = Int64(endPart), suffix > 0 else { return nil }
+            let start = max(0, totalSize - suffix)
+            return (start, totalSize - 1, true)
+        }
+
+        guard let start = Int64(startPart), start >= 0, start < totalSize else {
+            return nil
+        }
+
+        let end: Int64
+        if endPart.isEmpty {
+            end = totalSize - 1
+        } else if let parsedEnd = Int64(endPart), parsedEnd >= start {
+            end = min(totalSize - 1, parsedEnd)
+        } else {
+            return nil
+        }
+        return (start, end, true)
+    }
+
+    private nonisolated func readHTTPHeaders(from connection: NWConnection) async -> Data? {
+        var buffer = Data()
+        let terminator = Data([0x0D, 0x0A, 0x0D, 0x0A])
+        let maxHeaderSize = 16 * 1024
+
+        while buffer.count < maxHeaderSize {
+            let chunk: Data? = await withCheckedContinuation { continuation in
+                connection.receive(minimumIncompleteLength: 1, maximumLength: 4096) { data, _, isComplete, error in
+                    if error != nil {
+                        continuation.resume(returning: nil)
+                    } else if let data, !data.isEmpty {
+                        continuation.resume(returning: data)
+                    } else if isComplete {
+                        continuation.resume(returning: Data())
+                    } else {
+                        continuation.resume(returning: nil)
+                    }
+                }
+            }
+            guard let chunk, !chunk.isEmpty else { return nil }
+            buffer.append(chunk)
+            if let range = buffer.range(of: terminator) {
+                return buffer.subdata(in: 0..<range.upperBound)
+            }
+        }
+        return nil
+    }
+
+    private nonisolated func sendSimpleResponse(_ connection: NWConnection, status: String, extraHeaders: String = "") async {
+        let response = "HTTP/1.1 \(status)\r\n\(extraHeaders)Content-Length: 0\r\nConnection: close\r\n\r\n"
+        _ = await sendData(Data(response.utf8), on: connection)
+    }
+
+    private nonisolated func sendData(_ data: Data, on connection: NWConnection) async -> Bool {
+        await withCheckedContinuation { continuation in
+            connection.send(content: data, completion: .contentProcessed { error in
+                continuation.resume(returning: error == nil)
+            })
+        }
+    }
+}

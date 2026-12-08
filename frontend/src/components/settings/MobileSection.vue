@@ -70,6 +70,41 @@
       </div>
     </div>
 
+    <!-- iOS 原生客户端独立 HTTPS 配对（固定证书 TLS 端口 18445） -->
+    <div class="setting-item ios-pairing-block" data-test="ios-pairing-section">
+      <div class="ios-pairing-header">
+        <div>
+          <label>iOS 客户端配对（固定证书 HTTPS）</label>
+          <p class="help-text" data-test="ios-pairing-status">{{ iosPairingStatusText }}</p>
+        </div>
+        <div class="ios-pairing-actions">
+          <button
+            v-if="iosPairing?.pairing_uri"
+            type="button"
+            class="btn btn--secondary btn--sm"
+            data-test="ios-pairing-copy"
+            @click="copyIOSPairingURI"
+          >复制配对链接</button>
+          <button
+            type="button"
+            class="btn btn--danger btn--sm"
+            :disabled="iosPairingBusy || !shortFeedEnabled"
+            data-test="ios-pairing-reset"
+            @click="resetIOSPairing"
+          >重置配对</button>
+        </div>
+      </div>
+      <div v-if="iosPairing?.running && iosPairing?.qr_code" class="short-feed-qr ios-pairing-qr" data-test="ios-pairing-qr">
+        <img :src="iosPairing.qr_code" alt="iOS 客户端扫码配对二维码" />
+        <div class="ios-pairing-meta">
+          <span>在 iPhone 端「析微影策」打开扫码配对，无需数据线即可建立局域网固定证书连接。</span>
+          <span v-if="iosPairing.host" class="ios-pairing-code">地址：https://{{ iosPairing.host }}:{{ iosPairing.port }}</span>
+          <span v-if="iosPairing.fingerprint" class="ios-pairing-code">证书指纹：{{ iosPairing.fingerprint.slice(0, 16) }}…</span>
+        </div>
+      </div>
+      <p v-if="iosPairingMessage" :class="['help-text', { 'settings-error': iosPairingMessageIsError }]" data-test="ios-pairing-message">{{ iosPairingMessage }}</p>
+    </div>
+
     <!-- 访问 PIN（D-PC45）：6–32 个字符；设置、修改、清除都会让已登录的手机重新输入。
          输入框不设 maxlength（m6）：粘贴超长的 PIN 会被静默截断，用户以为设的是整串，实际存的是前 32 个字符；
          超长靠下面的提示与保存时的校验挡住。 -->
@@ -135,8 +170,8 @@
 
 <script>
 import {
-  ClearShortFeedPIN, GetShortFeedAccessStatus, GetShortFeedQRCode, GetShortFeedServerStatus,
-  SetShortFeedEnabled, SetShortFeedPIN, UnlockShortFeedLogin
+  ClearShortFeedPIN, GetIOSPairingInfo, GetShortFeedAccessStatus, GetShortFeedQRCode, GetShortFeedServerStatus,
+  ResetIOSPairing, SetShortFeedEnabled, SetShortFeedPIN, UnlockShortFeedLogin
 } from '../../../wailsjs/go/main/App';
 import { confirmAction } from '../../utils/feedback.js';
 import AppBanner from '../ui/AppBanner.vue';
@@ -202,7 +237,11 @@ export default {
       pinBusy: false,
       pinMessage: '',
       pinMessageIsError: false,
-      bannerDismissed: readBannerDismissed()
+      bannerDismissed: readBannerDismissed(),
+      iosPairing: null,
+      iosPairingBusy: false,
+      iosPairingMessage: '',
+      iosPairingMessageIsError: false
     };
   },
   mounted() {
@@ -244,12 +283,67 @@ export default {
       const untilText = until && !Number.isNaN(until.getTime()) ? `，将于 ${until.toLocaleString('zh-CN')} 自动解除` : '';
       // 横幅标题已经写了「手机端的新登录已被锁定」，这里只说原因、何时解除与影响范围。
       return `PIN 输错次数过多${untilText}。已登录的手机不受影响。`;
+    },
+    iosPairingStatusText() {
+      if (!this.shortFeedEnabled) return '开启上方「开启手机端访问」后，将自动启动 iOS 独立 HTTPS 服务（端口 18445）。';
+      if (!this.iosPairing) return '正在读取 iOS 配对信息…';
+      if (this.iosPairing.error) return `iOS 服务启动异常：${this.iosPairing.error}`;
+      if (this.iosPairing.running) {
+        return this.iosPairing.host
+          ? `运行中（${this.iosPairing.host}:${this.iosPairing.port}），使用独立自签名证书固定配对，共享上方访问 PIN。`
+          : `运行中（端口 ${this.iosPairing.port}），未检测到局域网 IPv4 地址。`;
+      }
+      return 'iOS 独立 HTTPS 服务未运行。';
     }
   },
   methods: {
     async refreshAll() {
-      await Promise.all([this.loadShortFeedStatus(), this.loadAccessStatus()]);
+      await Promise.all([this.loadShortFeedStatus(), this.loadAccessStatus(), this.loadIOSPairing()]);
       await this.loadQRCode();
+    },
+    async loadIOSPairing() {
+      try {
+        this.iosPairing = await GetIOSPairingInfo();
+      } catch (err) {
+        this.iosPairing = { enabled: false, running: false, error: String(err) };
+      }
+    },
+    async copyIOSPairingURI() {
+      const uri = this.iosPairing?.pairing_uri;
+      if (!uri) return;
+      this.iosPairingMessageIsError = false;
+      try {
+        if (navigator.clipboard?.writeText) {
+          await navigator.clipboard.writeText(uri);
+          this.iosPairingMessage = '已复制 iOS 配对链接，可在 iPhone 端粘贴连接。';
+        } else {
+          this.iosPairingMessage = uri;
+        }
+      } catch (err) {
+        this.iosPairingMessage = `复制失败：${err}`;
+        this.iosPairingMessageIsError = true;
+      }
+    },
+    async resetIOSPairing() {
+      const confirmed = await confirmAction({
+        title: '重置 iOS 配对凭证',
+        message: '将重新生成新的自签名 TLS 证书与配对令牌，所有已配对的 iPhone 需要重新扫码。确认重置吗？',
+        confirmText: '重置配对',
+        danger: true
+      });
+      if (!confirmed) return;
+      this.iosPairingBusy = true;
+      this.iosPairingMessage = '';
+      this.iosPairingMessageIsError = false;
+      try {
+        this.iosPairing = await ResetIOSPairing();
+        this.iosPairingMessage = 'iOS 配对凭证已轮换，请使用新二维码重新扫码配对。';
+      } catch (err) {
+        this.iosPairingMessage = `重置 iOS 配对失败：${err}`;
+        this.iosPairingMessageIsError = true;
+      } finally {
+        this.iosPairingBusy = false;
+      }
     },
     async loadShortFeedStatus() {
       try {
@@ -425,5 +519,33 @@ export default {
 .short-feed-pin { margin-top: 18px; }
 .short-feed-pin-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .short-feed-pin-row .text-input { flex: 1; min-width: 160px; }
+
+.ios-pairing-block {
+  margin-top: 16px;
+  padding-top: 14px;
+  border-top: 1px solid var(--border-color);
+}
+.ios-pairing-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.ios-pairing-actions {
+  display: flex;
+  gap: 8px;
+  flex-shrink: 0;
+}
+.ios-pairing-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.ios-pairing-code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px;
+  color: var(--text-primary);
+}
 
 </style>

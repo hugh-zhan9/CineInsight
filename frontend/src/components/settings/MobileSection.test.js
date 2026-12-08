@@ -2,8 +2,8 @@ import { flushPromises, mount } from '@vue/test-utils';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const api = vi.hoisted(() => Object.fromEntries([
-  'ClearShortFeedPIN', 'GetShortFeedAccessStatus', 'GetShortFeedQRCode', 'GetShortFeedServerStatus',
-  'SetShortFeedEnabled', 'SetShortFeedPIN', 'UnlockShortFeedLogin'
+  'ClearShortFeedPIN', 'GetIOSPairingInfo', 'GetShortFeedAccessStatus', 'GetShortFeedQRCode', 'GetShortFeedServerStatus',
+  'ResetIOSPairing', 'SetShortFeedEnabled', 'SetShortFeedPIN', 'UnlockShortFeedLogin'
 ].map(name => [name, vi.fn()])));
 const feedback = vi.hoisted(() => ({ confirmAction: vi.fn() }));
 vi.mock('../../../wailsjs/go/main/App', () => api);
@@ -26,6 +26,30 @@ beforeEach(() => {
   api.GetShortFeedServerStatus.mockResolvedValue({ running: true, url: 'http://127.0.0.1:18088/short/', lan_urls: ['http://192.168.1.8:18088/short/'] });
   api.GetShortFeedAccessStatus.mockResolvedValue({ enabled: true, pin_set: false, listening: true, url: 'http://192.168.1.8:18088/short/', login_locked: false });
   api.GetShortFeedQRCode.mockResolvedValue(QR);
+  api.GetIOSPairingInfo.mockResolvedValue({
+    enabled: true,
+    running: true,
+    port: 18445,
+    host: '192.168.1.8',
+    lan_hosts: ['192.168.1.8'],
+    server_name: 'MacBook',
+    fingerprint: '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
+    pairing_uri: 'cineinsight-ios://pair?host=192.168.1.8&port=18445&token=aaa&fp=bbb&name=MacBook',
+    qr_code: QR,
+    pin_set: false
+  });
+  api.ResetIOSPairing.mockResolvedValue({
+    enabled: true,
+    running: true,
+    port: 18445,
+    host: '192.168.1.8',
+    lan_hosts: ['192.168.1.8'],
+    server_name: 'MacBook',
+    fingerprint: 'fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210',
+    pairing_uri: 'cineinsight-ios://pair?host=192.168.1.8&port=18445&token=new&fp=new&name=MacBook',
+    qr_code: QR,
+    pin_set: false
+  });
   feedback.confirmAction.mockResolvedValue(true);
 });
 
@@ -192,5 +216,23 @@ describe('手机访问地址的二维码（D-PC47）', () => {
     const none = await mountSection();
     expect(none.find('[data-test="short-feed-qr"]').exists()).toBe(false);
     expect(none.get('[data-test="short-feed-phone-url"]').text()).toBe('http://192.168.1.8:18088/short/');
+  });
+});
+
+describe('iOS 原生客户端配对（端口 18445）', () => {
+  it('显示 iOS 配对二维码与证书指纹，重置配对需二次确认并刷新凭证', async () => {
+    const wrapper = await mountSection();
+    expect(wrapper.get('[data-test="ios-pairing-qr"] img').attributes('src')).toBe(QR);
+    expect(wrapper.get('[data-test="ios-pairing-status"]').text()).toContain('192.168.1.8:18445');
+
+    feedback.confirmAction.mockResolvedValueOnce(false);
+    await wrapper.get('[data-test="ios-pairing-reset"]').trigger('click');
+    await flushPromises();
+    expect(api.ResetIOSPairing).not.toHaveBeenCalled();
+
+    await wrapper.get('[data-test="ios-pairing-reset"]').trigger('click');
+    await flushPromises();
+    expect(api.ResetIOSPairing).toHaveBeenCalledTimes(1);
+    expect(wrapper.get('[data-test="ios-pairing-message"]').text()).toContain('已轮换');
   });
 });

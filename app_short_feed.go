@@ -87,6 +87,7 @@ func (a *App) SetShortFeedEnabled(enabled bool) error {
 }
 
 func (a *App) stopShortFeedForSetting() error {
+	a.stopIOSServerLocked()
 	server := a.shortFeedServer
 	if server == nil {
 		return nil

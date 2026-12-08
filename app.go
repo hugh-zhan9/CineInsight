@@ -137,6 +137,8 @@ type App struct {
 	// 且只由用户的审阅动作驱动（D-019）。
 	faceReview            *services.FaceReviewService
 	shortFeedServer       *services.ShortFeedHTTPServer
+	iosServer             *iosHTTPServer
+	iosStartupError       string
 	jellyfinServer        *services.JellyfinServer
 	shortFeedStartupError string
 	// 浏览器插件桥接（D-B03、D-B04）。与手机端 feed 服务是两条互不相干的通道：
@@ -962,6 +964,7 @@ func (a *App) startShortFeedServer(ctx context.Context) {
 	}
 	a.shortFeedStartupError = ""
 	log.Printf("Short feed server running url=%s lan=%v", status.URL, status.LANURLs)
+	a.startIOSServerLocked(ctx)
 }
 
 func (a *App) setStartupError(err error) {
