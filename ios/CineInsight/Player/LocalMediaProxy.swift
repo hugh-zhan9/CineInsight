@@ -1,5 +1,5 @@
+import Darwin
 import Foundation
-import Network
 import Observation
 import Security
 import UIKit
@@ -505,11 +505,11 @@ public final class LocalMediaProxy {
     @ObservationIgnored private let cacheRoot: URL
     @ObservationIgnored private let engine: MediaProxyEngine
     @ObservationIgnored private let listenerQueue = DispatchQueue(label: "com.cineinsight.ios.mediaproxy.listener", qos: .userInitiated)
+    @ObservationIgnored private let clientIOQueue = DispatchQueue(label: "com.cineinsight.ios.mediaproxy.io", qos: .userInitiated, attributes: .concurrent)
     @ObservationIgnored private let stateLock = NSLock()
-    @ObservationIgnored private nonisolated(unsafe) var listener: NWListener?
+    @ObservationIgnored private nonisolated(unsafe) var listenSource: DispatchSourceRead?
+    @ObservationIgnored private nonisolated(unsafe) var listeningFD: Int32 = -1
     @ObservationIgnored private nonisolated(unsafe) var syncedPort: UInt16 = 0
-    @ObservationIgnored private nonisolated(unsafe) var readyGroup: DispatchGroup?
-    @ObservationIgnored private nonisolated(unsafe) var readyGroupLeft: Bool = false
     @ObservationIgnored private var fullCacheTasks: [Int: Task<Void, Never>] = [:]
     @ObservationIgnored private nonisolated(unsafe) var foregroundObserver: NSObjectProtocol?
 
@@ -534,9 +534,7 @@ public final class LocalMediaProxy {
         ) { [weak self] _ in
             Task { @MainActor [weak self] in
                 guard let self else { return }
-                if !self.isRunning || self.listeningPort == 0 {
-                    self.start()
-                }
+                _ = self.ensureListeningPort()
             }
         }
 
@@ -547,123 +545,124 @@ public final class LocalMediaProxy {
         if let observer = foregroundObserver {
             NotificationCenter.default.removeObserver(observer)
         }
-        listener?.cancel()
+        listenSource?.cancel()
     }
 
-    // MARK: - Listener Lifecycle
+    // MARK: - POSIX IPv4 Loopback Listener Lifecycle
 
     public func start() {
         stateLock.lock()
-        if listener != nil && syncedPort > 0 {
-            stateLock.unlock()
-            return
-        }
-        let staleListener = listener
-        listener = nil
-        syncedPort = 0
-
-        let params = NWParameters.tcp
-        params.allowLocalEndpointReuse = true
-        params.requiredLocalEndpoint = .hostPort(host: .ipv4(.loopback), port: .any)
-
-        guard let newListener = try? NWListener(using: params) else {
-            stateLock.unlock()
-            staleListener?.cancel()
-            return
-        }
-
-        let group = DispatchGroup()
-        group.enter()
-        self.readyGroup = group
-        self.readyGroupLeft = false
-        self.listener = newListener
+        let existingPort = syncedPort
+        let existingActive = listenSource != nil && listeningFD >= 0 && existingPort > 0
         stateLock.unlock()
-        staleListener?.cancel()
 
-        newListener.stateUpdateHandler = { [weak self] state in
-            guard let self else { return }
-            switch state {
-            case .ready:
-                let port = newListener.port?.rawValue ?? 0
-                self.stateLock.lock()
-                self.syncedPort = port
-                if !self.readyGroupLeft {
-                    self.readyGroupLeft = true
-                    group.leave()
-                }
-                self.stateLock.unlock()
-                Task { @MainActor [weak self] in
-                    self?.listeningPort = port
-                    self?.isRunning = port > 0
-                }
-            case .waiting(let err):
-                self.stateLock.lock()
-                if self.listener === newListener {
-                    self.listener = nil
-                    self.syncedPort = 0
-                }
-                if !self.readyGroupLeft {
-                    self.readyGroupLeft = true
-                    group.leave()
-                }
-                self.stateLock.unlock()
-                newListener.cancel()
-                Task { @MainActor [weak self] in
-                    self?.listeningPort = 0
-                    self?.isRunning = false
-                    self?.recordDiagnostic(videoID: 0, stage: "listener_waiting", detail: err.localizedDescription)
-                }
-            case .failed(let err):
-                self.stateLock.lock()
-                if self.listener === newListener {
-                    self.listener = nil
-                    self.syncedPort = 0
-                }
-                if !self.readyGroupLeft {
-                    self.readyGroupLeft = true
-                    group.leave()
-                }
-                self.stateLock.unlock()
-                Task { @MainActor [weak self] in
-                    self?.listeningPort = 0
-                    self?.isRunning = false
-                    self?.recordDiagnostic(videoID: 0, stage: "listener_failed", detail: err.localizedDescription)
-                }
-            case .cancelled:
-                self.stateLock.lock()
-                if self.listener === newListener {
-                    self.listener = nil
-                    self.syncedPort = 0
-                }
-                if !self.readyGroupLeft {
-                    self.readyGroupLeft = true
-                    group.leave()
-                }
-                self.stateLock.unlock()
-                Task { @MainActor [weak self] in
-                    self?.listeningPort = 0
-                    self?.isRunning = false
-                }
-            default:
-                break
+        if existingActive && Self.isLoopbackPortReachable(existingPort) {
+            if listeningPort != existingPort || !isRunning {
+                listeningPort = existingPort
+                isRunning = true
+            }
+            return
+        }
+
+        // Tear down any dead/reclaimed socket before binding a fresh IPv4 loopback port.
+        stateLock.lock()
+        let staleSource = listenSource
+        listenSource = nil
+        listeningFD = -1
+        syncedPort = 0
+        stateLock.unlock()
+        staleSource?.cancel()
+
+        let fd = Darwin.socket(AF_INET, SOCK_STREAM, 0)
+        guard fd >= 0 else {
+            let errNo = errno
+            listeningPort = 0
+            isRunning = false
+            recordDiagnostic(videoID: 0, stage: "listener_socket_failed", detail: "socket() errno=\(errNo)")
+            return
+        }
+
+        var yes: Int32 = 1
+        _ = Darwin.setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &yes, socklen_t(MemoryLayout<Int32>.size))
+        _ = Darwin.setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &yes, socklen_t(MemoryLayout<Int32>.size))
+        let flags = Darwin.fcntl(fd, F_GETFL, 0)
+        if flags >= 0 {
+            _ = Darwin.fcntl(fd, F_SETFL, flags | O_NONBLOCK)
+        }
+
+        var addr = sockaddr_in()
+        addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        addr.sin_family = sa_family_t(AF_INET)
+        addr.sin_port = 0
+        addr.sin_addr = in_addr(s_addr: INADDR_LOOPBACK.bigEndian)
+
+        let bindResult = withUnsafePointer(to: &addr) { ptr in
+            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sockPtr in
+                Darwin.bind(fd, sockPtr, socklen_t(MemoryLayout<sockaddr_in>.size))
             }
         }
-
-        newListener.newConnectionHandler = { [weak self] connection in
-            self?.handleIncomingConnection(connection)
+        guard bindResult == 0 else {
+            let errNo = errno
+            Darwin.close(fd)
+            listeningPort = 0
+            isRunning = false
+            recordDiagnostic(videoID: 0, stage: "listener_bind_failed", detail: "bind(127.0.0.1:0) errno=\(errNo)")
+            return
         }
 
-        newListener.start(queue: listenerQueue)
+        guard Darwin.listen(fd, 64) == 0 else {
+            let errNo = errno
+            Darwin.close(fd)
+            listeningPort = 0
+            isRunning = false
+            recordDiagnostic(videoID: 0, stage: "listener_listen_failed", detail: "listen() errno=\(errNo)")
+            return
+        }
+
+        var boundAddr = sockaddr_in()
+        var boundLen = socklen_t(MemoryLayout<sockaddr_in>.size)
+        let nameResult = withUnsafeMutablePointer(to: &boundAddr) { ptr in
+            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sockPtr in
+                Darwin.getsockname(fd, sockPtr, &boundLen)
+            }
+        }
+        let port = nameResult == 0 ? UInt16(bigEndian: boundAddr.sin_port) : 0
+        guard port > 0 else {
+            Darwin.close(fd)
+            listeningPort = 0
+            isRunning = false
+            recordDiagnostic(videoID: 0, stage: "listener_port_failed", detail: "getsockname() returned port 0")
+            return
+        }
+
+        let source = DispatchSource.makeReadSource(fileDescriptor: fd, queue: listenerQueue)
+        source.setEventHandler { [weak self] in
+            self?.acceptPendingConnections(listenFD: fd, source: source)
+        }
+        source.setCancelHandler {
+            Darwin.close(fd)
+        }
+
+        stateLock.lock()
+        self.listenSource = source
+        self.listeningFD = fd
+        self.syncedPort = port
+        stateLock.unlock()
+
+        source.resume()
+        listeningPort = port
+        isRunning = true
     }
 
     public func stop() {
         cancelAllFullCaches()
         stateLock.lock()
-        let activeListener = listener
-        listener = nil
+        let activeSource = listenSource
+        listenSource = nil
+        listeningFD = -1
         syncedPort = 0
         stateLock.unlock()
-        activeListener?.cancel()
+        activeSource?.cancel()
         listeningPort = 0
         isRunning = false
     }
@@ -686,28 +685,94 @@ public final class LocalMediaProxy {
     private func ensureListeningPort() -> UInt16 {
         stateLock.lock()
         let existing = syncedPort
-        let group = readyGroup
-        let hasListener = listener != nil
+        let hasActive = listenSource != nil && listeningFD >= 0 && existing > 0
         stateLock.unlock()
 
-        if existing > 0 { return existing }
-        if !hasListener {
-            start()
+        if hasActive && Self.isLoopbackPortReachable(existing) {
+            if listeningPort != existing || !isRunning {
+                listeningPort = existing
+                isRunning = true
+            }
+            return existing
         }
 
-        stateLock.lock()
-        let waitGroup = readyGroup ?? group
-        stateLock.unlock()
-        _ = waitGroup?.wait(timeout: .now() + 2.0)
+        start()
 
         stateLock.lock()
         let resolved = syncedPort
         stateLock.unlock()
-        if resolved > 0 && listeningPort != resolved {
+        if resolved > 0 && (listeningPort != resolved || !isRunning) {
             listeningPort = resolved
             isRunning = true
         }
         return resolved
+    }
+
+    private nonisolated static func isLoopbackPortReachable(_ port: UInt16) -> Bool {
+        guard port > 0 else { return false }
+        let fd = Darwin.socket(AF_INET, SOCK_STREAM, 0)
+        guard fd >= 0 else { return false }
+        defer { Darwin.close(fd) }
+
+        var yes: Int32 = 1
+        _ = Darwin.setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &yes, socklen_t(MemoryLayout<Int32>.size))
+        var tv = timeval(tv_sec: 0, tv_usec: 250_000)
+        _ = Darwin.setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
+
+        var addr = sockaddr_in()
+        addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        addr.sin_family = sa_family_t(AF_INET)
+        addr.sin_port = port.bigEndian
+        addr.sin_addr = in_addr(s_addr: INADDR_LOOPBACK.bigEndian)
+
+        let res = withUnsafePointer(to: &addr) { ptr in
+            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sockPtr in
+                Darwin.connect(fd, sockPtr, socklen_t(MemoryLayout<sockaddr_in>.size))
+            }
+        }
+        return res == 0
+    }
+
+    private nonisolated func acceptPendingConnections(listenFD: Int32, source: DispatchSourceRead) {
+        while true {
+            var clientAddr = sockaddr_in()
+            var clientLen = socklen_t(MemoryLayout<sockaddr_in>.size)
+            let clientFD = withUnsafeMutablePointer(to: &clientAddr) { ptr in
+                ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sockPtr in
+                    Darwin.accept(listenFD, sockPtr, &clientLen)
+                }
+            }
+
+            if clientFD >= 0 {
+                handleIncomingFD(clientFD)
+                continue
+            }
+
+            let errNo = errno
+            if errNo == EAGAIN || errNo == EWOULDBLOCK || errNo == EINTR || errNo == ECONNABORTED {
+                break
+            }
+
+            // Listening socket became invalid (e.g. reclaimed by iOS in background); clear so next play restarts cleanly.
+            stateLock.lock()
+            let matchesCurrent = (self.listeningFD == listenFD)
+            if matchesCurrent {
+                self.listenSource = nil
+                self.listeningFD = -1
+                self.syncedPort = 0
+            }
+            stateLock.unlock()
+
+            if matchesCurrent {
+                source.cancel()
+                Task { @MainActor [weak self] in
+                    self?.listeningPort = 0
+                    self?.isRunning = false
+                    self?.recordDiagnostic(videoID: 0, stage: "listener_reclaimed", detail: "accept() errno=\(errNo)")
+                }
+            }
+            break
+        }
     }
 
     public func primeMetadata(videoID: Int, version: String, totalSize: Int64, contentType: String = "video/mp4") async {
@@ -928,40 +993,54 @@ public final class LocalMediaProxy {
         }
     }
 
-    // MARK: - Loopback HTTP Connection Handling
+    // MARK: - Loopback HTTP Connection Handling (POSIX Sockets)
 
-    private nonisolated func handleIncomingConnection(_ connection: NWConnection) {
-        connection.start(queue: listenerQueue)
+    private nonisolated func handleIncomingFD(_ clientFD: Int32) {
+        var yes: Int32 = 1
+        _ = Darwin.setsockopt(clientFD, SOL_SOCKET, SO_NOSIGPIPE, &yes, socklen_t(MemoryLayout<Int32>.size))
+        _ = Darwin.setsockopt(clientFD, IPPROTO_TCP, TCP_NODELAY, &yes, socklen_t(MemoryLayout<Int32>.size))
+        let flags = Darwin.fcntl(clientFD, F_GETFL, 0)
+        if flags >= 0 {
+            _ = Darwin.fcntl(clientFD, F_SETFL, flags & ~O_NONBLOCK)
+        }
+        var recvTimeout = timeval(tv_sec: 15, tv_usec: 0)
+        var sendTimeout = timeval(tv_sec: 30, tv_usec: 0)
+        _ = Darwin.setsockopt(clientFD, SOL_SOCKET, SO_RCVTIMEO, &recvTimeout, socklen_t(MemoryLayout<timeval>.size))
+        _ = Darwin.setsockopt(clientFD, SOL_SOCKET, SO_SNDTIMEO, &sendTimeout, socklen_t(MemoryLayout<timeval>.size))
+
         Task.detached(priority: .userInitiated) { [weak self] in
             guard let self else {
-                connection.cancel()
+                Darwin.close(clientFD)
                 return
             }
-            await self.serveConnection(connection)
+            await self.serveClientFD(clientFD)
         }
     }
 
-    private nonisolated func serveConnection(_ connection: NWConnection) async {
-        var didGracefulFinish = false
+    private nonisolated func serveClientFD(_ fd: Int32) async {
         defer {
-            if !didGracefulFinish {
-                connection.cancel()
-            }
+            Darwin.close(fd)
         }
 
-        guard let headerData = await readHTTPHeaders(from: connection),
-              let request = parseHTTPRequest(headerData)
-        else {
-            await sendSimpleResponse(connection, status: "400 Bad Request")
-            await finishConnection(connection)
-            didGracefulFinish = true
+        let headerRead = await readHTTPHeaders(from: fd)
+        guard case .headers(let headerData) = headerRead else {
+            // Silent close on empty health-check probe or immediate peer EOF.
+            if case .malformed = headerRead {
+                await sendSimpleResponse(fd, status: "400 Bad Request")
+                await finishClientFD(fd)
+            }
+            return
+        }
+
+        guard let request = parseHTTPRequest(headerData) else {
+            await sendSimpleResponse(fd, status: "400 Bad Request")
+            await finishClientFD(fd)
             return
         }
 
         guard request.method == "GET" || request.method == "HEAD" else {
-            await sendSimpleResponse(connection, status: "405 Method Not Allowed")
-            await finishConnection(connection)
-            didGracefulFinish = true
+            await sendSimpleResponse(fd, status: "405 Method Not Allowed")
+            await finishClientFD(fd)
             return
         }
 
@@ -969,9 +1048,8 @@ public final class LocalMediaProxy {
             await MainActor.run {
                 self.recordDiagnostic(videoID: 0, stage: "proxy_403", detail: "本地代理请求路径或令牌无效：\(request.target)")
             }
-            await sendSimpleResponse(connection, status: "403 Forbidden")
-            await finishConnection(connection)
-            didGracefulFinish = true
+            await sendSimpleResponse(fd, status: "403 Forbidden")
+            await finishClientFD(fd)
             return
         }
 
@@ -980,9 +1058,8 @@ public final class LocalMediaProxy {
             await MainActor.run {
                 self.recordDiagnostic(videoID: target.videoID, stage: "proxy_503", detail: "未配对或上游连接不可用")
             }
-            await sendSimpleResponse(connection, status: "503 Service Unavailable")
-            await finishConnection(connection)
-            didGracefulFinish = true
+            await sendSimpleResponse(fd, status: "503 Service Unavailable")
+            await finishClientFD(fd)
             return
         }
 
@@ -1002,17 +1079,15 @@ public final class LocalMediaProxy {
             await MainActor.run {
                 self.recordDiagnostic(videoID: target.videoID, stage: "meta_http_\(code)", detail: "Mac 服务端返回 HTTP \(code)")
             }
-            await sendSimpleResponse(connection, status: "\(code) Upstream Error")
-            await finishConnection(connection)
-            didGracefulFinish = true
+            await sendSimpleResponse(fd, status: "\(code) Upstream Error")
+            await finishClientFD(fd)
             return
         } catch {
             await MainActor.run {
                 self.recordDiagnostic(videoID: target.videoID, stage: "meta_502", detail: "读取片源元数据失败：\(error.localizedDescription)")
             }
-            await sendSimpleResponse(connection, status: "502 Bad Gateway")
-            await finishConnection(connection)
-            didGracefulFinish = true
+            await sendSimpleResponse(fd, status: "502 Bad Gateway")
+            await finishClientFD(fd)
             return
         }
 
@@ -1020,9 +1095,8 @@ public final class LocalMediaProxy {
         let rangeResult = parseByteRange(header: request.headers["range"], totalSize: totalSize)
         guard let (rangeStart, rangeEnd, isPartial) = rangeResult else {
             let extra = "Content-Range: bytes */\(totalSize)\r\n"
-            await sendSimpleResponse(connection, status: "416 Range Not Satisfiable", extraHeaders: extra)
-            await finishConnection(connection)
-            didGracefulFinish = true
+            await sendSimpleResponse(fd, status: "416 Range Not Satisfiable", extraHeaders: extra)
+            await finishClientFD(fd)
             return
         }
 
@@ -1042,7 +1116,7 @@ public final class LocalMediaProxy {
         headerLines += "Cache-Control: no-store\r\n"
         headerLines += "Connection: close\r\n\r\n"
 
-        guard await sendData(Data(headerLines.utf8), on: connection) else {
+        guard await sendData(Data(headerLines.utf8), on: fd) else {
             return
         }
 
@@ -1054,8 +1128,7 @@ public final class LocalMediaProxy {
                     detail: "size=\(totalSize) type=\(metadata.contentType)"
                 )
             }
-            await finishConnection(connection)
-            didGracefulFinish = true
+            await finishClientFD(fd)
             return
         }
 
@@ -1103,7 +1176,7 @@ public final class LocalMediaProxy {
                 while offset < slice.count {
                     let end = min(slice.count, offset + step)
                     let part = slice.subdata(in: offset..<end)
-                    let ok = await sendData(part, on: connection)
+                    let ok = await sendData(part, on: fd)
                     if !ok { return }
                     bytesSentForRequest += Int64(part.count)
                     offset = end
@@ -1128,8 +1201,7 @@ public final class LocalMediaProxy {
                 detail: "sent=\(finalBytesSent)/\(contentLength) size=\(totalSize)"
             )
         }
-        await finishConnection(connection)
-        didGracefulFinish = true
+        await finishClientFD(fd)
     }
 
     // MARK: - HTTP Wire Parsing & Writing
@@ -1229,85 +1301,89 @@ public final class LocalMediaProxy {
         return (start, end, true)
     }
 
-    private nonisolated func readHTTPHeaders(from connection: NWConnection) async -> Data? {
-        var buffer = Data()
-        let terminator = Data([0x0D, 0x0A, 0x0D, 0x0A])
-        let maxHeaderSize = 16 * 1024
+    private enum HeaderReadResult: Sendable {
+        case headers(Data)
+        case emptyEOF
+        case malformed
+    }
 
-        while buffer.count < maxHeaderSize {
-            let chunk: Data? = await withCheckedContinuation { continuation in
-                connection.receive(minimumIncompleteLength: 1, maximumLength: 4096) { data, _, isComplete, error in
-                    if error != nil {
-                        continuation.resume(returning: nil)
-                    } else if let data, !data.isEmpty {
-                        continuation.resume(returning: data)
-                    } else if isComplete {
-                        continuation.resume(returning: Data())
+    private nonisolated func readHTTPHeaders(from fd: Int32) async -> HeaderReadResult {
+        await withCheckedContinuation { continuation in
+            clientIOQueue.async {
+                var buffer = Data()
+                let terminator = Data([0x0D, 0x0A, 0x0D, 0x0A])
+                let maxHeaderSize = 16 * 1024
+                var temp = [UInt8](repeating: 0, count: 4096)
+
+                while buffer.count < maxHeaderSize {
+                    let n = temp.withUnsafeMutableBytes { rawBuf in
+                        Darwin.recv(fd, rawBuf.baseAddress, rawBuf.count, 0)
+                    }
+                    if n > 0 {
+                        buffer.append(temp, count: n)
+                        if let range = buffer.range(of: terminator) {
+                            continuation.resume(returning: .headers(buffer.subdata(in: 0..<range.upperBound)))
+                            return
+                        }
+                    } else if n == 0 {
+                        continuation.resume(returning: buffer.isEmpty ? .emptyEOF : .malformed)
+                        return
                     } else {
-                        continuation.resume(returning: nil)
+                        if errno == EINTR { continue }
+                        continuation.resume(returning: buffer.isEmpty ? .emptyEOF : .malformed)
+                        return
                     }
                 }
-            }
-            guard let chunk, !chunk.isEmpty else { return nil }
-            buffer.append(chunk)
-            if let range = buffer.range(of: terminator) {
-                return buffer.subdata(in: 0..<range.upperBound)
+                continuation.resume(returning: .malformed)
             }
         }
-        return nil
     }
 
-    private nonisolated func sendSimpleResponse(_ connection: NWConnection, status: String, extraHeaders: String = "") async {
+    private nonisolated func sendSimpleResponse(_ fd: Int32, status: String, extraHeaders: String = "") async {
         let response = "HTTP/1.1 \(status)\r\n\(extraHeaders)Content-Length: 0\r\nConnection: close\r\n\r\n"
-        _ = await sendData(Data(response.utf8), on: connection)
+        _ = await sendData(Data(response.utf8), on: fd)
     }
 
-    private nonisolated func sendData(_ data: Data, on connection: NWConnection) async -> Bool {
-        await withCheckedContinuation { continuation in
-            connection.send(content: data, completion: .contentProcessed { error in
-                continuation.resume(returning: error == nil)
-            })
+    private nonisolated func sendData(_ data: Data, on fd: Int32) async -> Bool {
+        guard !data.isEmpty else { return true }
+        return await withCheckedContinuation { continuation in
+            clientIOQueue.async {
+                let ok = data.withUnsafeBytes { rawBuf -> Bool in
+                    guard let base = rawBuf.baseAddress else { return true }
+                    var sent = 0
+                    while sent < rawBuf.count {
+                        let written = Darwin.send(fd, base.advanced(by: sent), rawBuf.count - sent, 0)
+                        if written > 0 {
+                            sent += written
+                        } else if written < 0 && errno == EINTR {
+                            continue
+                        } else {
+                            return false
+                        }
+                    }
+                    return true
+                }
+                continuation.resume(returning: ok)
+            }
         }
     }
 
-    private final class FinishGate: @unchecked Sendable {
-        private let lock = NSLock()
-        private var done = false
-
-        func claim() -> Bool {
-            lock.lock()
-            defer { lock.unlock() }
-            if done { return false }
-            done = true
-            return true
-        }
-    }
-
-    /// Sends a clean TCP FIN (.finalMessage) and waits for the peer to drain and close
-    /// (with a short safety timeout) before cancelling, preventing ECONNRESET on iOS loopback.
-    private nonisolated func finishConnection(_ connection: NWConnection) async {
-        let queue = self.listenerQueue
+    /// Sends a clean kernel TCP FIN (SHUT_WR) and briefly waits for peer FIN so FFmpeg/libmpv
+    /// drains all buffered bytes cleanly without ever receiving ECONNRESET.
+    private nonisolated func finishClientFD(_ fd: Int32) async {
         await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-            let gate = FinishGate()
-            let completeOnce: @Sendable () -> Void = {
-                guard gate.claim() else { return }
-                connection.cancel()
+            clientIOQueue.async {
+                _ = Darwin.shutdown(fd, SHUT_WR)
+                var pfd = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
+                let ready = Darwin.poll(&pfd, 1, 1000)
+                if ready > 0 {
+                    var drain = [UInt8](repeating: 0, count: 64)
+                    _ = drain.withUnsafeMutableBytes { rawBuf in
+                        Darwin.recv(fd, rawBuf.baseAddress, rawBuf.count, 0)
+                    }
+                }
                 continuation.resume()
             }
-
-            connection.send(content: nil, contentContext: .finalMessage, isComplete: true, completion: .contentProcessed { error in
-                if error != nil {
-                    completeOnce()
-                    return
-                }
-                // Wait for peer FIN (client finished reading) or safety timeout.
-                queue.asyncAfter(deadline: .now() + 1.5) {
-                    completeOnce()
-                }
-                connection.receive(minimumIncompleteLength: 1, maximumLength: 64) { _, _, _, _ in
-                    completeOnce()
-                }
-            })
         }
     }
 }

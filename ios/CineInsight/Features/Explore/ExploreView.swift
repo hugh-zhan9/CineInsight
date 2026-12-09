@@ -281,61 +281,68 @@ struct ExploreView: View {
 
     private func shortFeedPage(_ item: ShortFeedItem) -> some View {
         ZStack {
+            // Constrained background canvas so landscape thumbnails with `.fill` never
+            // stretch the ZStack wider than the screen and push metadata/rail off-screen.
             Color.black
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .overlay {
+                    if item.kind == "image" {
+                        PinnedAsyncImage(path: item.effectiveMediaPath, contentMode: .fit) {
+                            CinemaShimmerBox()
+                        }
+                    } else {
+                        ZStack {
+                            // Subtle ambient backdrop so full-frame landscape videos never look cropped or stark.
+                            PinnedAsyncImage(path: item.effectiveThumbPath, contentMode: .fill) {
+                                CinemaTheme.surfaceElevated
+                            }
+                            .blur(radius: 26)
+                            .opacity(0.32)
 
-            if item.kind == "image" {
-                PinnedAsyncImage(path: item.effectiveMediaPath, contentMode: .fit) {
-                    CinemaShimmerBox()
-                }
-                .contentShape(Rectangle())
-                .onTapGesture {
-                    let card = ImageCard(
-                        id: item.itemID,
-                        title: item.title,
-                        name: item.title,
-                        width: item.width,
-                        height: item.height,
-                        isFavorite: item.isFavorite,
-                        isLiked: item.isLiked,
-                        thumbPath: item.thumbPath,
-                        mediaPath: item.mediaPath,
-                        tags: item.tags
-                    )
-                    photoViewerPresentation = PhotoViewerPresentation(images: [card], initialIndex: 0)
-                }
-            } else {
-                PinnedAsyncImage(path: item.effectiveThumbPath, contentMode: .fill) {
-                    CinemaTheme.surfaceElevated
-                }
-                .overlay(Color.black.opacity(0.28))
-
-                // Central Cinema Play Trigger
-                Button {
-                    router.playVideo(
-                        id: item.itemID,
-                        title: item.title,
-                        sourceVersion: item.sourceVersion,
-                        startPosition: item.position,
-                        duration: item.duration
-                    )
-                } label: {
-                    ZStack {
-                        Circle()
-                            .fill(.ultraThinMaterial)
-                            .frame(width: 74, height: 74)
-                            .overlay(Circle().stroke(CinemaTheme.amberGradient, lineWidth: 2))
-                            .shadow(color: CinemaTheme.amber.opacity(0.35), radius: 18)
-
-                        Image(systemName: "play.fill")
-                            .font(.system(size: 28, weight: .bold))
-                            .foregroundStyle(CinemaTheme.amberBright)
-                            .offset(x: 2)
+                            PinnedAsyncImage(path: item.effectiveThumbPath, contentMode: .fit) {
+                                CinemaTheme.surfaceElevated
+                            }
+                        }
+                        .overlay(Color.black.opacity(0.22))
                     }
                 }
-                .buttonStyle(.plain)
-            }
+                .clipped()
+                .contentShape(Rectangle())
+                .onTapGesture {
+                    if item.kind == "image" {
+                        let card = ImageCard(
+                            id: item.itemID,
+                            title: item.title,
+                            name: item.title,
+                            width: item.width,
+                            height: item.height,
+                            isFavorite: item.isFavorite,
+                            isLiked: item.isLiked,
+                            thumbPath: item.thumbPath,
+                            mediaPath: item.mediaPath,
+                            tags: item.tags
+                        )
+                        photoViewerPresentation = PhotoViewerPresentation(images: [card], initialIndex: 0)
+                    } else {
+                        router.playVideo(
+                            id: item.itemID,
+                            title: item.title,
+                            sourceVersion: item.sourceVersion,
+                            startPosition: item.position,
+                            duration: item.duration
+                        )
+                    }
+                }
 
-            // Bottom gradient + Metadata + Right action rail
+            // Bottom readability gradient strictly ignores touches so it never blocks the center play trigger.
+            VStack {
+                Spacer()
+                CinemaTheme.heroBottomGradient
+                    .frame(height: 300)
+            }
+            .allowsHitTesting(false)
+
+            // Metadata + Right action rail
             VStack {
                 Spacer()
                 HStack(alignment: .bottom, spacing: 12) {
@@ -468,8 +475,34 @@ struct ExploreView: View {
                 }
                 .padding(.horizontal, 16)
                 .padding(.bottom, 124)
-                .padding(.top, 48)
-                .background(CinemaTheme.heroBottomGradient)
+            }
+
+            // Central Cinema Play Trigger sits ABOVE background & gradient so it is always tappable.
+            if item.kind != "image" {
+                Button {
+                    router.playVideo(
+                        id: item.itemID,
+                        title: item.title,
+                        sourceVersion: item.sourceVersion,
+                        startPosition: item.position,
+                        duration: item.duration
+                    )
+                } label: {
+                    ZStack {
+                        Circle()
+                            .fill(.ultraThinMaterial)
+                            .frame(width: 74, height: 74)
+                            .overlay(Circle().stroke(CinemaTheme.amberGradient, lineWidth: 2))
+                            .shadow(color: CinemaTheme.amber.opacity(0.35), radius: 18)
+
+                        Image(systemName: "play.fill")
+                            .font(.system(size: 28, weight: .bold))
+                            .foregroundStyle(CinemaTheme.amberBright)
+                            .offset(x: 2)
+                    }
+                    .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
             }
         }
     }
@@ -583,13 +616,25 @@ struct ExploreView: View {
 
     private func gallerySpotlightCard(_ card: ExploreCard) -> some View {
         ZStack(alignment: .bottomLeading) {
-            PinnedAsyncImage(path: card.effectiveThumbPath, contentMode: .fill) {
-                CinemaShimmerBox()
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .clipped()
+            Color.black
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .overlay {
+                    ZStack {
+                        PinnedAsyncImage(path: card.effectiveThumbPath, contentMode: .fill) {
+                            CinemaShimmerBox()
+                        }
+                        .blur(radius: 24)
+                        .opacity(0.32)
+
+                        PinnedAsyncImage(path: card.effectiveThumbPath, contentMode: .fit) {
+                            CinemaShimmerBox()
+                        }
+                    }
+                }
+                .clipped()
 
             CinemaTheme.heroBottomGradient
+                .allowsHitTesting(false)
 
             VStack(alignment: .leading, spacing: 10) {
                 HStack(spacing: 8) {

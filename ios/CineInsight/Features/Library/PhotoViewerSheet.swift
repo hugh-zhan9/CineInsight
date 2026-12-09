@@ -15,6 +15,7 @@ struct PhotoViewerSheet: View {
     @State private var currentIndex: Int
     @State private var showHUD: Bool = true
     @State private var isZoomed: Bool = false
+    @State private var rotationsByImageID: [Int: Int] = [:]
 
     @State private var detail: ImageDetailResponse?
     @State private var isLoadingDetail: Bool = false
@@ -61,6 +62,7 @@ struct PhotoViewerSheet: View {
                         ZoomableCinemaPhotoPage(
                             path: img.effectiveMediaPath,
                             isActive: index == currentIndex,
+                            rotationDegrees: rotationsByImageID[img.id] ?? 0,
                             onSingleTap: {
                                 withAnimation(.easeInOut(duration: 0.22)) {
                                     showHUD.toggle()
@@ -191,6 +193,29 @@ struct PhotoViewerSheet: View {
                 if img.rating > 0 {
                     CinemaRatingBadge(rating: img.rating)
                 }
+
+                let angle = rotationsByImageID[img.id] ?? 0
+                Button {
+                    withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
+                        rotationsByImageID[img.id] = (angle + 90) % 360
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "rotate.right")
+                            .font(.system(size: 14, weight: .semibold))
+                        if angle > 0 {
+                            Text("\(angle)°")
+                                .font(CinemaTheme.metadata(11))
+                        }
+                    }
+                    .foregroundStyle(angle > 0 ? CinemaTheme.amberBright : CinemaTheme.inkPrimary)
+                    .padding(.horizontal, angle > 0 ? 10 : 0)
+                    .frame(minWidth: 36, minHeight: 36)
+                    .background(.ultraThinMaterial)
+                    .clipShape(Capsule())
+                    .overlay(Capsule().stroke(angle > 0 ? CinemaTheme.amber.opacity(0.6) : CinemaTheme.hairlineBright, lineWidth: 1))
+                }
+                .buttonStyle(.plain)
             }
             .padding(.horizontal, 16)
             .padding(.top, 12)
@@ -441,6 +466,7 @@ struct PhotoViewerSheet: View {
 private struct ZoomableCinemaPhotoPage: View {
     let path: String
     let isActive: Bool
+    let rotationDegrees: Int
     let onSingleTap: () -> Void
     let onZoomStateChanged: (Bool) -> Void
 
@@ -451,6 +477,10 @@ private struct ZoomableCinemaPhotoPage: View {
 
     var body: some View {
         GeometryReader { geo in
+            let isQuarterTurn = (rotationDegrees % 180) != 0
+            let fittedWidth = isQuarterTurn ? geo.size.height : geo.size.width
+            let fittedHeight = isQuarterTurn ? geo.size.width : geo.size.height
+
             ZStack {
                 Color.black
                 PinnedAsyncImage(path: path, contentMode: .fit) {
@@ -462,6 +492,8 @@ private struct ZoomableCinemaPhotoPage: View {
                             .foregroundStyle(CinemaTheme.inkSecondary)
                     }
                 }
+                .frame(width: fittedWidth, height: fittedHeight)
+                .rotationEffect(.degrees(Double(rotationDegrees)))
                 .frame(width: geo.size.width, height: geo.size.height)
                 .scaleEffect(scale)
                 .offset(offset)
@@ -516,6 +548,11 @@ private struct ZoomableCinemaPhotoPage: View {
         }
         .onChange(of: isActive) { _, active in
             if !active && scale != 1.0 {
+                resetZoom()
+            }
+        }
+        .onChange(of: rotationDegrees) { _, _ in
+            if scale != 1.0 || offset != .zero {
                 resetZoom()
             }
         }

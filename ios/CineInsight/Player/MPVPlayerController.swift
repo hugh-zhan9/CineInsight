@@ -138,6 +138,7 @@ private final class MPVCoreBox: @unchecked Sendable {
                 ("gpu-api", "vulkan"),
                 ("gpu-context", "moltenvk"),
                 ("hwdec", "videotoolbox"),
+                ("keepaspect", "yes"),
                 ("subs-match-os-language", "yes"),
                 ("subs-fallback", "yes"),
                 ("sub-auto", "no"),
