@@ -123,6 +123,14 @@ struct PersonDetailView: View {
         .task(id: personID) {
             await load()
         }
+        .onChange(of: router.libraryRefreshToken) { _, _ in
+            if var current = detail {
+                current.videos.removeAll { router.deletedVideoIDs.contains($0.id) }
+                current.images.removeAll { router.deletedImageIDs.contains($0.id) }
+                detail = current
+            }
+            Task { await load() }
+        }
         .refreshable {
             await load()
         }
@@ -312,6 +320,13 @@ struct CollectionDetailView: View {
         .navigationBarTitleDisplayMode(.inline)
         .task(id: collectionID) {
             await load()
+        }
+        .onChange(of: router.libraryRefreshToken) { _, _ in
+            if var current = detail {
+                current.videos.removeAll { router.deletedVideoIDs.contains($0.id) }
+                detail = current
+            }
+            Task { await load() }
         }
         .refreshable {
             await load()

@@ -591,9 +591,9 @@ struct VideoDetailView: View {
             } else {
                 CinemaFlowLayout(spacing: 8, lineSpacing: 8) {
                     ForEach(detail.tags) { tag in
-                        CinemaTagChip(tag: tag) {
+                        CinemaTagChip(tag: tag, onTap: {
                             router.openLibraryFiltered(tagID: tag.id)
-                        }
+                        })
                     }
                 }
             }
@@ -1307,7 +1307,7 @@ struct VideoDetailView: View {
             defer { isMutating = false }
             do {
                 try await api.trashVideo(id: detail.id, deleteFile: deleteFile, sourceVersion: detail.sourceVersion)
-                router.libraryRefreshToken += 1
+                router.markVideoDeleted(detail.id)
                 router.showToast(deleteFile ? "已将原文件移入 Mac 废纸篓" : "已从片库移入回收站")
                 dismiss()
             } catch {
@@ -1404,7 +1404,9 @@ private struct TagManagerSheet: View {
     private let colorPalette = ["#E5A93C", "#D97742", "#4CC28C", "#E2545D", "#5B9BD5", "#A78BFA"]
 
     private var filteredTags: [MediaTag] {
-        let q = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let search = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let draft = newTagName.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let q = search.isEmpty ? draft : search
         if q.isEmpty { return allTags }
         return allTags.filter { $0.name.lowercased().contains(q) }
     }
@@ -1412,8 +1414,9 @@ private struct TagManagerSheet: View {
     var body: some View {
         NavigationStack {
             List {
-                Section("新建标签") {
-                    TextField("输入新标签名称", text: $newTagName)
+                Section("搜索或新建标签") {
+                    TextField("输入关键词过滤或新建标签", text: $newTagName)
+                        .autocorrectionDisabled()
                     HStack(spacing: 10) {
                         ForEach(colorPalette, id: \.self) { hex in
                             Circle()

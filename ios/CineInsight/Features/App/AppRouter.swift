@@ -90,8 +90,29 @@ final class AppRouter {
     var listsPath = NavigationPath()
     var consolePath = NavigationPath()
 
-    // Bumped on SSE media state changes so active views can refresh subtly
+    // Bumped on SSE media state changes and local mutations so active views refresh immediately
     var libraryRefreshToken: Int = 0
+    var deletedVideoIDs: Set<Int> = []
+    var deletedImageIDs: Set<Int> = []
+
+    func markVideoDeleted(_ id: Int) {
+        deletedVideoIDs.insert(id)
+        libraryRefreshToken += 1
+    }
+
+    func markImageDeleted(_ id: Int) {
+        deletedImageIDs.insert(id)
+        libraryRefreshToken += 1
+    }
+
+    func markRestored(kind: String, ids: [Int]) {
+        if kind == "image" {
+            deletedImageIDs.subtract(ids)
+        } else {
+            deletedVideoIDs.subtract(ids)
+        }
+        libraryRefreshToken += 1
+    }
 
     func openVideo(_ videoID: Int) {
         push(.videoDetail(videoID))

@@ -2,6 +2,7 @@ import Foundation
 import Network
 import Observation
 import Security
+import UIKit
 
 private struct UpstreamSnapshot: Sendable {
     let session: URLSession
@@ -9,10 +10,17 @@ private struct UpstreamSnapshot: Sendable {
     let headers: [String: String]
 }
 
-private struct MediaFileMetadata: Sendable {
+private struct MediaFileMetadata: Codable, Sendable {
     let totalSize: Int64
     let contentType: String
     let etag: String
+}
+
+public struct ProxyDiagnosticSnapshot: Sendable {
+    public let videoID: Int
+    public let stage: String
+    public let detail: String
+    public let timestamp: Date
 }
 
 private struct ChunkFetchResult: Sendable {
@@ -70,6 +78,48 @@ private actor MediaProxyEngine {
             .appendingPathComponent("chunk_\(chunkIndex).bin", isDirectory: false)
     }
 
+    nonisolated func metadataFileURL(videoID: Int, version: String) -> URL {
+        videoDirectory(videoID: videoID, version: version)
+            .appendingPathComponent("meta.json", isDirectory: false)
+    }
+
+    private nonisolated static func readPersistedMetadata(at url: URL) -> MediaFileMetadata? {
+        guard let data = try? Data(contentsOf: url),
+              let meta = try? JSONDecoder().decode(MediaFileMetadata.self, from: data),
+              meta.totalSize > 0
+        else {
+            return nil
+        }
+        return meta
+    }
+
+    private nonisolated static func writePersistedMetadata(_ meta: MediaFileMetadata, to url: URL, directory: URL) {
+        guard let data = try? JSONEncoder().encode(meta) else { return }
+        writeChunkAtomically(data: data, to: url, directory: directory)
+    }
+
+    func primeMetadata(videoID: Int, version: String, totalSize: Int64, contentType: String = "video/mp4") {
+        guard videoID > 0, totalSize > 0 else { return }
+        let key = Self.folderName(videoID: videoID, version: version)
+        if let existing = metadataCache[key], existing.totalSize == totalSize {
+            return
+        }
+        let ct = contentType.isEmpty ? "video/mp4" : contentType
+        let meta = MediaFileMetadata(totalSize: totalSize, contentType: ct, etag: "\"\(key)\"")
+        metadataCache[key] = meta
+        Self.writePersistedMetadata(
+            meta,
+            to: metadataFileURL(videoID: videoID, version: version),
+            directory: videoDirectory(videoID: videoID, version: version)
+        )
+    }
+
+    func invalidateMetadata(videoID: Int, version: String) {
+        let key = Self.folderName(videoID: videoID, version: version)
+        metadataCache.removeValue(forKey: key)
+        try? FileManager.default.removeItem(at: metadataFileURL(videoID: videoID, version: version))
+    }
+
     func setActiveProtectedVideo(videoID: Int, version: String) {
         activeProtectedFolder = Self.folderName(videoID: videoID, version: version)
     }
@@ -80,6 +130,12 @@ private actor MediaProxyEngine {
         let key = Self.folderName(videoID: videoID, version: version)
         if let cached = metadataCache[key] {
             return cached
+        }
+
+        let metaURL = metadataFileURL(videoID: videoID, version: version)
+        if let persisted = Self.readPersistedMetadata(at: metaURL) {
+            metadataCache[key] = persisted
+            return persisted
         }
 
         // Try HEAD first
@@ -98,6 +154,7 @@ private actor MediaProxyEngine {
                 if length > 0 {
                     let meta = MediaFileMetadata(totalSize: length, contentType: contentType, etag: etag)
                     metadataCache[key] = meta
+                    Self.writePersistedMetadata(meta, to: metaURL, directory: videoDirectory(videoID: videoID, version: version))
                     return meta
                 }
             } else if http.statusCode == 401 || http.statusCode == 403 || http.statusCode == 404 {
@@ -130,6 +187,7 @@ private actor MediaProxyEngine {
         let etag = http.value(forHTTPHeaderField: "ETag") ?? "\"\(key)\""
         let meta = MediaFileMetadata(totalSize: total, contentType: contentType, etag: etag)
         metadataCache[key] = meta
+        Self.writePersistedMetadata(meta, to: metaURL, directory: videoDirectory(videoID: videoID, version: version))
         return meta
     }
 
@@ -179,32 +237,48 @@ private actor MediaProxyEngine {
                 request.setValue(value, forHTTPHeaderField: header)
             }
 
-            let start = CFAbsoluteTimeGetCurrent()
-            let (data, response) = try await upstream.session.data(for: request)
-            let elapsed = max(0.001, CFAbsoluteTimeGetCurrent() - start)
+            var lastErr: Error?
+            for attempt in 0..<2 {
+                do {
+                    let start = CFAbsoluteTimeGetCurrent()
+                    let (data, response) = try await upstream.session.data(for: request)
+                    let elapsed = max(0.001, CFAbsoluteTimeGetCurrent() - start)
 
-            guard let http = response as? HTTPURLResponse else {
-                throw ProxyError.invalidUpstreamMetadata
-            }
-            guard http.statusCode == 206 || http.statusCode == 200 else {
-                throw ProxyError.upstreamStatus(http.statusCode)
-            }
+                    guard let http = response as? HTTPURLResponse else {
+                        throw ProxyError.invalidUpstreamMetadata
+                    }
+                    guard http.statusCode == 206 || http.statusCode == 200 else {
+                        if http.statusCode == 416 {
+                            self.invalidateMetadata(videoID: videoID, version: version)
+                        }
+                        throw ProxyError.upstreamStatus(http.statusCode)
+                    }
 
-            let chunkBytes: Data
-            if http.statusCode == 200 && Int64(data.count) > Int64(expectedLen) {
-                let s = Int(chunkStart)
-                let e = min(data.count, s + expectedLen)
-                chunkBytes = data.subdata(in: s..<e)
-            } else {
-                chunkBytes = data
-            }
+                    let chunkBytes: Data
+                    if http.statusCode == 200 && Int64(data.count) > Int64(expectedLen) {
+                        let s = Int(chunkStart)
+                        let e = min(data.count, s + expectedLen)
+                        chunkBytes = data.subdata(in: s..<e)
+                    } else {
+                        chunkBytes = data
+                    }
 
-            guard chunkBytes.count == expectedLen else {
-                throw ProxyError.ioFailure
-            }
+                    guard chunkBytes.count == expectedLen else {
+                        self.invalidateMetadata(videoID: videoID, version: version)
+                        throw ProxyError.ioFailure
+                    }
 
-            Self.writeChunkAtomically(data: chunkBytes, to: fileURL, directory: dirURL)
-            return ChunkFetchResult(data: chunkBytes, fromCache: false, elapsedSeconds: elapsed)
+                    Self.writeChunkAtomically(data: chunkBytes, to: fileURL, directory: dirURL)
+                    return ChunkFetchResult(data: chunkBytes, fromCache: false, elapsedSeconds: elapsed)
+                } catch let urlErr as URLError where attempt == 0 && !Task.isCancelled {
+                    lastErr = urlErr
+                    try? await Task.sleep(for: .milliseconds(250))
+                    continue
+                } catch {
+                    throw error
+                }
+            }
+            throw lastErr ?? ProxyError.ioFailure
         }
 
         inFlightChunks[chunkKey] = task
@@ -423,6 +497,7 @@ public final class LocalMediaProxy {
     public private(set) var activeFullCaches: [Int: Double] = [:]
     public private(set) var listeningPort: UInt16 = 0
     public private(set) var isRunning: Bool = false
+    public private(set) var lastDiagnostic: ProxyDiagnosticSnapshot?
 
     @ObservationIgnored private weak var apiClient: APIClient?
     @ObservationIgnored private let nonce: String
@@ -436,6 +511,7 @@ public final class LocalMediaProxy {
     @ObservationIgnored private nonisolated(unsafe) var readyGroup: DispatchGroup?
     @ObservationIgnored private nonisolated(unsafe) var readyGroupLeft: Bool = false
     @ObservationIgnored private var fullCacheTasks: [Int: Task<Void, Never>] = [:]
+    @ObservationIgnored private nonisolated(unsafe) var foregroundObserver: NSObjectProtocol?
 
     public init(apiClient: APIClient) {
         self.apiClient = apiClient
@@ -451,10 +527,26 @@ public final class LocalMediaProxy {
         self.cacheRoot = cachesDir.appendingPathComponent("CineInsightMediaCache", isDirectory: true)
         self.engine = MediaProxyEngine(cacheRoot: cacheRoot)
 
+        self.foregroundObserver = NotificationCenter.default.addObserver(
+            forName: UIApplication.willEnterForegroundNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                if !self.isRunning || self.listeningPort == 0 {
+                    self.start()
+                }
+            }
+        }
+
         start()
     }
 
     deinit {
+        if let observer = foregroundObserver {
+            NotificationCenter.default.removeObserver(observer)
+        }
         listener?.cancel()
     }
 
@@ -462,10 +554,13 @@ public final class LocalMediaProxy {
 
     public func start() {
         stateLock.lock()
-        if listener != nil {
+        if listener != nil && syncedPort > 0 {
             stateLock.unlock()
             return
         }
+        let staleListener = listener
+        listener = nil
+        syncedPort = 0
 
         let params = NWParameters.tcp
         params.allowLocalEndpointReuse = true
@@ -473,6 +568,7 @@ public final class LocalMediaProxy {
 
         guard let newListener = try? NWListener(using: params) else {
             stateLock.unlock()
+            staleListener?.cancel()
             return
         }
 
@@ -482,6 +578,7 @@ public final class LocalMediaProxy {
         self.readyGroupLeft = false
         self.listener = newListener
         stateLock.unlock()
+        staleListener?.cancel()
 
         newListener.stateUpdateHandler = { [weak self] state in
             guard let self else { return }
@@ -499,7 +596,40 @@ public final class LocalMediaProxy {
                     self?.listeningPort = port
                     self?.isRunning = port > 0
                 }
-            case .failed, .cancelled:
+            case .waiting(let err):
+                self.stateLock.lock()
+                if self.listener === newListener {
+                    self.listener = nil
+                    self.syncedPort = 0
+                }
+                if !self.readyGroupLeft {
+                    self.readyGroupLeft = true
+                    group.leave()
+                }
+                self.stateLock.unlock()
+                newListener.cancel()
+                Task { @MainActor [weak self] in
+                    self?.listeningPort = 0
+                    self?.isRunning = false
+                    self?.recordDiagnostic(videoID: 0, stage: "listener_waiting", detail: err.localizedDescription)
+                }
+            case .failed(let err):
+                self.stateLock.lock()
+                if self.listener === newListener {
+                    self.listener = nil
+                    self.syncedPort = 0
+                }
+                if !self.readyGroupLeft {
+                    self.readyGroupLeft = true
+                    group.leave()
+                }
+                self.stateLock.unlock()
+                Task { @MainActor [weak self] in
+                    self?.listeningPort = 0
+                    self?.isRunning = false
+                    self?.recordDiagnostic(videoID: 0, stage: "listener_failed", detail: err.localizedDescription)
+                }
+            case .cancelled:
                 self.stateLock.lock()
                 if self.listener === newListener {
                     self.listener = nil
@@ -580,6 +710,26 @@ public final class LocalMediaProxy {
         return resolved
     }
 
+    public func primeMetadata(videoID: Int, version: String, totalSize: Int64, contentType: String = "video/mp4") async {
+        guard videoID > 0, totalSize > 0 else { return }
+        let safeVersion = MediaProxyEngine.sanitizedVersion(version)
+        await engine.primeMetadata(videoID: videoID, version: safeVersion, totalSize: totalSize, contentType: contentType)
+    }
+
+    public func diagnosticSummary(forVideoID videoID: Int) -> String? {
+        if let diag = lastDiagnostic {
+            let isRelevant = diag.videoID == 0 || diag.videoID == videoID
+            if isRelevant && Date().timeIntervalSince(diag.timestamp) < 60 {
+                return "[\(diag.stage)] \(diag.detail)"
+            }
+        }
+        return "[no_proxy_request] port=\(listeningPort) running=\(isRunning)"
+    }
+
+    private func recordDiagnostic(videoID: Int, stage: String, detail: String) {
+        lastDiagnostic = ProxyDiagnosticSnapshot(videoID: videoID, stage: stage, detail: detail, timestamp: Date())
+    }
+
     // MARK: - Explicit Full-Video Pre-Cache ("先缓存整片")
 
     public func startFullCache(videoID: Int, version: String, totalSize: Int64) {
@@ -603,6 +753,7 @@ public final class LocalMediaProxy {
                 let resolvedSize: Int64
                 if totalSize > 0 {
                     resolvedSize = totalSize
+                    await self.engine.primeMetadata(videoID: videoID, version: safeVersion, totalSize: totalSize)
                 } else {
                     let meta = try await self.engine.resolveMetadata(videoID: videoID, version: safeVersion, upstream: upstream)
                     resolvedSize = meta.totalSize
@@ -791,41 +942,77 @@ public final class LocalMediaProxy {
     }
 
     private nonisolated func serveConnection(_ connection: NWConnection) async {
-        defer { connection.cancel() }
+        var didGracefulFinish = false
+        defer {
+            if !didGracefulFinish {
+                connection.cancel()
+            }
+        }
 
         guard let headerData = await readHTTPHeaders(from: connection),
               let request = parseHTTPRequest(headerData)
         else {
             await sendSimpleResponse(connection, status: "400 Bad Request")
+            await finishConnection(connection)
+            didGracefulFinish = true
             return
         }
 
         guard request.method == "GET" || request.method == "HEAD" else {
             await sendSimpleResponse(connection, status: "405 Method Not Allowed")
+            await finishConnection(connection)
+            didGracefulFinish = true
             return
         }
 
         guard let target = parseProxyTarget(pathAndQuery: request.target) else {
+            await MainActor.run {
+                self.recordDiagnostic(videoID: 0, stage: "proxy_403", detail: "本地代理请求路径或令牌无效：\(request.target)")
+            }
             await sendSimpleResponse(connection, status: "403 Forbidden")
+            await finishConnection(connection)
+            didGracefulFinish = true
             return
         }
 
         let upstream = await MainActor.run { self.makeUpstreamSnapshot(videoID: target.videoID) }
         guard let upstream else {
+            await MainActor.run {
+                self.recordDiagnostic(videoID: target.videoID, stage: "proxy_503", detail: "未配对或上游连接不可用")
+            }
             await sendSimpleResponse(connection, status: "503 Service Unavailable")
+            await finishConnection(connection)
+            didGracefulFinish = true
             return
         }
 
         await engine.setActiveProtectedVideo(videoID: target.videoID, version: target.version)
+        await MainActor.run {
+            self.recordDiagnostic(
+                videoID: target.videoID,
+                stage: "req_\(request.method.lowercased())",
+                detail: "range=\(request.headers["range"] ?? "none")"
+            )
+        }
 
         let metadata: MediaFileMetadata
         do {
             metadata = try await engine.resolveMetadata(videoID: target.videoID, version: target.version, upstream: upstream)
         } catch ProxyError.upstreamStatus(let code) {
+            await MainActor.run {
+                self.recordDiagnostic(videoID: target.videoID, stage: "meta_http_\(code)", detail: "Mac 服务端返回 HTTP \(code)")
+            }
             await sendSimpleResponse(connection, status: "\(code) Upstream Error")
+            await finishConnection(connection)
+            didGracefulFinish = true
             return
         } catch {
+            await MainActor.run {
+                self.recordDiagnostic(videoID: target.videoID, stage: "meta_502", detail: "读取片源元数据失败：\(error.localizedDescription)")
+            }
             await sendSimpleResponse(connection, status: "502 Bad Gateway")
+            await finishConnection(connection)
+            didGracefulFinish = true
             return
         }
 
@@ -834,6 +1021,8 @@ public final class LocalMediaProxy {
         guard let (rangeStart, rangeEnd, isPartial) = rangeResult else {
             let extra = "Content-Range: bytes */\(totalSize)\r\n"
             await sendSimpleResponse(connection, status: "416 Range Not Satisfiable", extraHeaders: extra)
+            await finishConnection(connection)
+            didGracefulFinish = true
             return
         }
 
@@ -858,12 +1047,22 @@ public final class LocalMediaProxy {
         }
 
         if request.method == "HEAD" {
+            await MainActor.run {
+                self.recordDiagnostic(
+                    videoID: target.videoID,
+                    stage: "head_ok",
+                    detail: "size=\(totalSize) type=\(metadata.contentType)"
+                )
+            }
+            await finishConnection(connection)
+            didGracefulFinish = true
             return
         }
 
         let chunkSize = MediaProxyEngine.chunkSize
         let firstChunk = Int(rangeStart / chunkSize)
         let lastChunk = Int(rangeEnd / chunkSize)
+        var bytesSentForRequest: Int64 = 0
 
         for chunkIdx in firstChunk...lastChunk {
             if Task.isCancelled { break }
@@ -906,12 +1105,31 @@ public final class LocalMediaProxy {
                     let part = slice.subdata(in: offset..<end)
                     let ok = await sendData(part, on: connection)
                     if !ok { return }
+                    bytesSentForRequest += Int64(part.count)
                     offset = end
                 }
             } catch {
+                await MainActor.run {
+                    self.recordDiagnostic(
+                        videoID: target.videoID,
+                        stage: "chunk_\(chunkIdx)_failed",
+                        detail: "分块 #\(chunkIdx) 读取失败：\(error.localizedDescription)"
+                    )
+                }
                 return
             }
         }
+
+        let finalBytesSent = bytesSentForRequest
+        await MainActor.run {
+            self.recordDiagnostic(
+                videoID: target.videoID,
+                stage: "stream_ok",
+                detail: "sent=\(finalBytesSent)/\(contentLength) size=\(totalSize)"
+            )
+        }
+        await finishConnection(connection)
+        didGracefulFinish = true
     }
 
     // MARK: - HTTP Wire Parsing & Writing
@@ -928,7 +1146,11 @@ public final class LocalMediaProxy {
     }
 
     private nonisolated func parseProxyTarget(pathAndQuery: String) -> ProxyTarget? {
-        guard let components = URLComponents(string: "http://127.0.0.1" + pathAndQuery) else {
+        let lower = pathAndQuery.lowercased()
+        let fullURLString = (lower.hasPrefix("http://") || lower.hasPrefix("https://"))
+            ? pathAndQuery
+            : "http://127.0.0.1" + pathAndQuery
+        guard let components = URLComponents(string: fullURLString) else {
             return nil
         }
         let parts = components.path.split(separator: "/").map(String.init)
@@ -1044,6 +1266,47 @@ public final class LocalMediaProxy {
         await withCheckedContinuation { continuation in
             connection.send(content: data, completion: .contentProcessed { error in
                 continuation.resume(returning: error == nil)
+            })
+        }
+    }
+
+    private final class FinishGate: @unchecked Sendable {
+        private let lock = NSLock()
+        private var done = false
+
+        func claim() -> Bool {
+            lock.lock()
+            defer { lock.unlock() }
+            if done { return false }
+            done = true
+            return true
+        }
+    }
+
+    /// Sends a clean TCP FIN (.finalMessage) and waits for the peer to drain and close
+    /// (with a short safety timeout) before cancelling, preventing ECONNRESET on iOS loopback.
+    private nonisolated func finishConnection(_ connection: NWConnection) async {
+        let queue = self.listenerQueue
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            let gate = FinishGate()
+            let completeOnce: @Sendable () -> Void = {
+                guard gate.claim() else { return }
+                connection.cancel()
+                continuation.resume()
+            }
+
+            connection.send(content: nil, contentContext: .finalMessage, isComplete: true, completion: .contentProcessed { error in
+                if error != nil {
+                    completeOnce()
+                    return
+                }
+                // Wait for peer FIN (client finished reading) or safety timeout.
+                queue.asyncAfter(deadline: .now() + 1.5) {
+                    completeOnce()
+                }
+                connection.receive(minimumIncompleteLength: 1, maximumLength: 64) { _, _, _, _ in
+                    completeOnce()
+                }
             })
         }
     }

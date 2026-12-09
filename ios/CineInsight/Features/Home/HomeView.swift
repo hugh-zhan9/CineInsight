@@ -122,6 +122,14 @@ struct HomeView: View {
             }
         }
         .onChange(of: router.libraryRefreshToken) { _, _ in
+            if var current = home {
+                current.continueWatching.removeAll { router.deletedVideoIDs.contains($0.id) }
+                current.tonightPicks.removeAll { router.deletedVideoIDs.contains($0.id) }
+                current.recentlyAdded.removeAll { router.deletedVideoIDs.contains($0.id) }
+                current.favorites.removeAll { router.deletedVideoIDs.contains($0.id) }
+                current.watchlistReady.removeAll { router.deletedVideoIDs.contains($0.id) }
+                home = current
+            }
             Task {
                 await loadHome(silent: true)
             }

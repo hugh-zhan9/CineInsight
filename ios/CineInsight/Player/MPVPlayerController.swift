@@ -96,6 +96,7 @@ private enum MPVCoreEvent: Sendable {
     case selectedSubtitleChanged(Int)
     case tracksUpdated(audio: [MPVTrack], subtitle: [MPVTrack], selectedAudio: Int, selectedSubtitle: Int)
     case fileLoaded
+    case logMessage(String)
     case errorOccurred(String)
 }
 
@@ -106,6 +107,7 @@ private final class MPVCoreBox: @unchecked Sendable {
     private var isInitialized = false
     private var pendingStartPosition: Double = 0
     private var pendingTempSRTPath: String?
+    private var recentErrorLogs: [String] = []
     private var onEvents: @Sendable ([MPVCoreEvent]) -> Void
 
     init(onEvents: @escaping @Sendable ([MPVCoreEvent]) -> Void) {
@@ -144,6 +146,9 @@ private final class MPVCoreBox: @unchecked Sendable {
                 ("demuxer-max-bytes", "64MiB"),
                 ("demuxer-max-back-bytes", "32MiB"),
                 ("demuxer-readahead-secs", "20"),
+                ("network-timeout", "15"),
+                ("http-proxy", ""),
+                ("stream-lavf-o", "reconnect=1,reconnect_streamed=1,reconnect_at_eof=0,reconnect_delay_max=2"),
                 ("video-sync", "audio"),
                 ("audio-client-name", "CineInsight"),
                 ("terminal", "no"),
@@ -154,6 +159,7 @@ private final class MPVCoreBox: @unchecked Sendable {
             for (key, value) in options {
                 mpv_set_option_string(mpv, key, value)
             }
+            mpv_request_log_messages(mpv, "warn")
 
             let status = mpv_initialize(mpv)
             guard status >= 0 else {
@@ -193,6 +199,7 @@ private final class MPVCoreBox: @unchecked Sendable {
             guard !isDestroyed, let mpv = handle else { return }
             self.pendingStartPosition = max(0, startPosition)
             self.pendingTempSRTPath = tempSRTPath
+            self.recentErrorLogs.removeAll()
 
             var pauseFlag: Int32 = 0
             mpv_set_property(mpv, "pause", MPV_FORMAT_FLAG, &pauseFlag)
@@ -294,11 +301,30 @@ private final class MPVCoreBox: @unchecked Sendable {
                 }
                 shouldReloadTracks = true
 
+            case MPV_EVENT_LOG_MESSAGE:
+                if let dataPtr = event.data {
+                    let msg = dataPtr.assumingMemoryBound(to: mpv_event_log_message.self).pointee
+                    let prefix = msg.prefix.map { String(cString: $0) } ?? "mpv"
+                    let level = msg.level.map { String(cString: $0) } ?? ""
+                    let text = (msg.text.map { String(cString: $0) } ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !text.isEmpty {
+                        let line = "[\(prefix)/\(level)] \(text)"
+                        recentErrorLogs.append(line)
+                        if recentErrorLogs.count > 12 {
+                            recentErrorLogs.removeFirst(recentErrorLogs.count - 12)
+                        }
+                        batch.append(.logMessage(line))
+                    }
+                }
+
             case MPV_EVENT_END_FILE:
                 if let dataPtr = event.data {
                     let endFile = dataPtr.assumingMemoryBound(to: mpv_event_end_file.self).pointee
                     if endFile.reason == MPV_END_FILE_REASON_ERROR {
-                        batch.append(.errorOccurred("播放出错：\(Self.errorString(endFile.error))"))
+                        let base = "播放出错：\(Self.errorString(endFile.error))"
+                        let detail = recentErrorLogs.suffix(3).joined(separator: "\n")
+                        let full = detail.isEmpty ? base : "\(base)\n\(detail)"
+                        batch.append(.errorOccurred(full))
                     }
                 }
 
@@ -484,7 +510,9 @@ public final class MPVPlayerController {
     public private(set) var useExternalOverlay: Bool = false
     public private(set) var activeSubtitleText: String? = nil
     public private(set) var eofReached: Bool = false
+    public private(set) var recentLogs: [String] = []
     public var errorMessage: String? = nil
+    @ObservationIgnored public var proxyDiagnosticProvider: (() -> String?)?
 
     @ObservationIgnored private nonisolated(unsafe) var core: MPVCoreBox?
     @ObservationIgnored private weak var attachedLayer: MetalLayer?
@@ -613,6 +641,7 @@ public final class MPVPlayerController {
         self.externalSubtitleCues = externalCues.sorted { $0.startMs < $1.startMs }
         self.activeSubtitleText = nil
         self.eofReached = false
+        self.recentLogs = []
         self.errorMessage = nil
         self.timePos = max(0, startPosition)
         self.duration = 0
@@ -834,10 +863,19 @@ public final class MPVPlayerController {
                 isBuffering = false
                 errorMessage = nil
                 applyRotationAndAspectToCore()
+            case .logMessage(let line):
+                recentLogs.append(line)
+                if recentLogs.count > 20 {
+                    recentLogs.removeFirst(recentLogs.count - 20)
+                }
             case .errorOccurred(let message):
                 isBuffering = false
                 isPlaying = false
-                errorMessage = message
+                if let proxyDiag = proxyDiagnosticProvider?(), !proxyDiag.isEmpty {
+                    errorMessage = "\(message)\n代理诊断：\(proxyDiag)"
+                } else {
+                    errorMessage = message
+                }
                 updateIdleTimer()
             }
         }

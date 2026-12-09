@@ -199,7 +199,7 @@ struct LibraryView: View {
             if segment == .videos {
                 luckyFloatingPill
                     .padding(.trailing, 18)
-                    .padding(.bottom, 18)
+                    .padding(.bottom, 92)
             }
         }
         .navigationTitle("片库")
@@ -231,6 +231,8 @@ struct LibraryView: View {
             consumePendingFilters()
         }
         .onChange(of: router.libraryRefreshToken) { _, _ in
+            videos.removeAll { router.deletedVideoIDs.contains($0.id) }
+            photos.removeAll { router.deletedImageIDs.contains($0.id) }
             Task { await refreshActiveSegment() }
         }
         .onChange(of: segment) { _, newSeg in
@@ -505,7 +507,7 @@ struct LibraryView: View {
                             .padding(.vertical, 16)
                         }
                     }
-                    .padding(.bottom, 90)
+                    .padding(.bottom, 152)
                 }
             }
             .refreshable {

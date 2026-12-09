@@ -306,36 +306,45 @@ struct CinemaFlowLayout: Layout {
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
         let maxWidth = proposal.width ?? .infinity
+        let itemProposal = ProposedViewSize(width: maxWidth.isFinite ? maxWidth : nil, height: nil)
         var x: CGFloat = 0
         var y: CGFloat = 0
         var lineHeight: CGFloat = 0
+        var usedWidth: CGFloat = 0
 
         for subview in subviews {
-            let size = subview.sizeThatFits(.unspecified)
-            if x + size.width > maxWidth && x > 0 {
+            let size = subview.sizeThatFits(itemProposal)
+            if x > 0 && x + size.width > maxWidth {
                 x = 0
                 y += lineHeight + lineSpacing
                 lineHeight = 0
             }
-            x += size.width + spacing
+            let itemEnd = x + size.width
+            usedWidth = max(usedWidth, itemEnd)
+            x = itemEnd + spacing
             lineHeight = max(lineHeight, size.height)
         }
-        return CGSize(width: min(maxWidth, x), height: y + lineHeight)
+        let finalWidth = maxWidth.isFinite ? maxWidth : usedWidth
+        return CGSize(width: finalWidth, height: y + lineHeight)
     }
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let itemProposal = ProposedViewSize(width: bounds.width, height: nil)
         var x = bounds.minX
         var y = bounds.minY
         var lineHeight: CGFloat = 0
 
         for subview in subviews {
-            let size = subview.sizeThatFits(.unspecified)
-            if x + size.width > bounds.maxX && x > bounds.minX {
+            let size = subview.sizeThatFits(itemProposal)
+            if x > bounds.minX && (x - bounds.minX) + size.width > bounds.width + 0.5 {
                 x = bounds.minX
                 y += lineHeight + lineSpacing
                 lineHeight = 0
             }
-            subview.place(at: CGPoint(x: x, y: y), proposal: ProposedViewSize(size))
+            subview.place(
+                at: CGPoint(x: x, y: y),
+                proposal: ProposedViewSize(width: min(size.width, bounds.width), height: size.height)
+            )
             x += size.width + spacing
             lineHeight = max(lineHeight, size.height)
         }

@@ -87,6 +87,9 @@ struct ExploreView: View {
                 Task { await openExploreSession(scope: exploreScope) }
             }
         }
+        .onChange(of: router.libraryRefreshToken) { _, _ in
+            pruneDeletedExploreItems()
+        }
         .sheet(isPresented: $showFeedScopeSheet) {
             ShortFeedScopeSheet(
                 scopes: feedScopes,
@@ -464,7 +467,7 @@ struct ExploreView: View {
                     )
                 }
                 .padding(.horizontal, 16)
-                .padding(.bottom, 26)
+                .padding(.bottom, 124)
                 .padding(.top, 48)
                 .background(CinemaTheme.heroBottomGradient)
             }
@@ -573,7 +576,7 @@ struct ExploreView: View {
                     .buttonStyle(.plain)
                 }
                 .padding(.horizontal, 16)
-                .padding(.bottom, 16)
+                .padding(.bottom, 92)
             }
         }
     }
@@ -766,7 +769,8 @@ struct ExploreView: View {
                         .clipShape(Capsule())
                     }
                     .buttonStyle(.plain)
-                    .padding(.vertical, 20)
+                    .padding(.top, 20)
+                    .padding(.bottom, 120)
                 }
             }
             .refreshable {
@@ -887,18 +891,56 @@ struct ExploreView: View {
         do {
             if item.kind == "image" {
                 try await api.trashImage(id: item.itemID, deleteFile: deleteFile)
+                router.markImageDeleted(item.itemID)
             } else {
                 try await api.trashVideo(id: item.itemID, deleteFile: deleteFile, sourceVersion: item.sourceVersion)
+                router.markVideoDeleted(item.itemID)
             }
             feedItems.removeAll { $0.id == item.id }
+            exploreCards.removeAll { $0.kind == item.kind && $0.itemID == item.itemID }
             activeFeedID = feedItems.first?.id
-            router.libraryRefreshToken += 1
             router.showToast(deleteFile ? "已移入 Mac 废纸篓" : "已从片库移除")
             if feedItems.count < 2 {
                 await appendNextFeedItems(count: 2)
             }
         } catch {
             router.showToast(error.localizedDescription, isError: true)
+        }
+    }
+
+    private func pruneDeletedExploreItems() {
+        let removedFeed = feedItems.contains { item in
+            item.kind == "image"
+                ? router.deletedImageIDs.contains(item.itemID)
+                : router.deletedVideoIDs.contains(item.itemID)
+        }
+        if removedFeed {
+            feedItems.removeAll { item in
+                item.kind == "image"
+                    ? router.deletedImageIDs.contains(item.itemID)
+                    : router.deletedVideoIDs.contains(item.itemID)
+            }
+            if activeFeedID == nil || !feedItems.contains(where: { $0.id == activeFeedID }) {
+                activeFeedID = feedItems.first?.id
+            }
+            if feedItems.count < 2 {
+                Task { await appendNextFeedItems(count: 2) }
+            }
+        }
+
+        let beforeExplore = exploreCards.count
+        exploreCards.removeAll { card in
+            card.kind == "image"
+                ? router.deletedImageIDs.contains(card.itemID)
+                : router.deletedVideoIDs.contains(card.itemID)
+        }
+        if exploreCards.count != beforeExplore {
+            if galleryIndex >= exploreCards.count {
+                galleryIndex = max(0, exploreCards.count - 1)
+            }
+            if exploreCards.isEmpty && (mode == .gallery || mode == .zoomWall) {
+                Task { await openExploreSession(scope: exploreScope) }
+            }
         }
     }
 

@@ -48,9 +48,32 @@ struct CineInsightApp: App {
 
     private func configureSSEHandler() {
         sse.onEvent = { [weak router] event in
-            if case .mediaState = event {
+            if case .mediaState(let state) = event {
                 Task { @MainActor in
-                    router?.libraryRefreshToken += 1
+                    guard let router else { return }
+                    let removed = state.removedIDs
+                    let actionLower = state.action.lowercased()
+                    if !removed.isEmpty {
+                        if state.kind == "image" {
+                            router.deletedImageIDs.formUnion(removed)
+                        } else {
+                            router.deletedVideoIDs.formUnion(removed)
+                        }
+                    }
+                    if actionLower.contains("delete") || actionLower.contains("trash") || actionLower.contains("remove") {
+                        if state.kind == "image" {
+                            router.deletedImageIDs.formUnion(state.ids)
+                        } else {
+                            router.deletedVideoIDs.formUnion(state.ids)
+                        }
+                    } else if actionLower.contains("restore") {
+                        if state.kind == "image" {
+                            router.deletedImageIDs.subtract(state.ids)
+                        } else {
+                            router.deletedVideoIDs.subtract(state.ids)
+                        }
+                    }
+                    router.libraryRefreshToken += 1
                 }
             }
         }

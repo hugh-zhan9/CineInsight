@@ -94,6 +94,10 @@ struct PhotoMapView: View {
         .task {
             await fetchClusters(region: nil)
         }
+        .onChange(of: router.libraryRefreshToken) { _, _ in
+            clusterPhotos.removeAll { router.deletedImageIDs.contains($0.id) }
+            Task { await fetchClusters(region: lastRegion) }
+        }
         .sheet(item: $activeCluster) { cluster in
             clusterSheet(cluster)
                 .presentationDetents([.medium, .large])

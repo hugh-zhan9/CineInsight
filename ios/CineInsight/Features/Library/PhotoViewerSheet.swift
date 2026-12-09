@@ -423,7 +423,7 @@ struct PhotoViewerSheet: View {
             let removedIdx = currentIndex
             images.remove(at: removedIdx)
             onImagesChanged?(images)
-            router.libraryRefreshToken += 1
+            router.markImageDeleted(img.id)
             router.showToast(deleteFile ? "已移入 Mac 废纸篓" : "已从片库移除")
             if images.isEmpty {
                 dismiss()
@@ -603,6 +603,18 @@ private struct PhotoTagsEditorSheet: View {
         _assignedTags = State(initialValue: initialTags)
     }
 
+    private var filteredAllTags: [MediaTag] {
+        let q = newTagName.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if q.isEmpty { return allTags }
+        return allTags.filter { $0.name.lowercased().contains(q) }
+    }
+
+    private var exactTagMatch: MediaTag? {
+        let q = newTagName.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !q.isEmpty else { return nil }
+        return allTags.first { $0.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == q }
+    }
+
     var body: some View {
         NavigationStack {
             ScrollView {
@@ -628,24 +640,49 @@ private struct PhotoTagsEditorSheet: View {
                             }
                         }
                     }
+                    .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(14)
                     .cinemaCard()
 
                     HStack(spacing: 10) {
-                        TextField("新建标签名称…", text: $newTagName)
-                            .font(.system(size: 14))
-                            .foregroundStyle(CinemaTheme.inkPrimary)
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 10)
-                            .background(CinemaTheme.surfaceElevated)
-                            .clipShape(RoundedRectangle(cornerRadius: CinemaTheme.radiusSM, style: .continuous))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: CinemaTheme.radiusSM, style: .continuous)
-                                    .stroke(CinemaTheme.hairline, lineWidth: 1)
-                            )
+                        HStack(spacing: 6) {
+                            Image(systemName: "magnifyingglass")
+                                .font(.system(size: 13))
+                                .foregroundStyle(CinemaTheme.inkMuted)
+                            TextField("搜索或新建标签…", text: $newTagName)
+                                .font(.system(size: 14))
+                                .foregroundStyle(CinemaTheme.inkPrimary)
+                                .autocorrectionDisabled()
+                            if !newTagName.isEmpty {
+                                Button {
+                                    newTagName = ""
+                                } label: {
+                                    Image(systemName: "xmark.circle.fill")
+                                        .font(.system(size: 14))
+                                        .foregroundStyle(CinemaTheme.inkMuted)
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 10)
+                        .background(CinemaTheme.surfaceElevated)
+                        .clipShape(RoundedRectangle(cornerRadius: CinemaTheme.radiusSM, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: CinemaTheme.radiusSM, style: .continuous)
+                                .stroke(CinemaTheme.hairline, lineWidth: 1)
+                        )
 
-                        Button("创建并添加") {
-                            Task { await createAndAssignTag() }
+                        Button(exactTagMatch != nil ? "添加标签" : "创建并添加") {
+                            if let existing = exactTagMatch {
+                                let alreadyAssigned = assignedTags.contains(where: { $0.id == existing.id })
+                                if !alreadyAssigned {
+                                    Task { await toggleTag(existing) }
+                                }
+                                newTagName = ""
+                            } else {
+                                Task { await createAndAssignTag() }
+                            }
                         }
                         .font(.system(size: 13, weight: .semibold))
                         .foregroundStyle(CinemaTheme.canvas)
@@ -657,16 +694,30 @@ private struct PhotoTagsEditorSheet: View {
                     }
 
                     VStack(alignment: .leading, spacing: 10) {
-                        Text("全部标签")
-                            .font(CinemaTheme.cardTitle(14))
-                            .foregroundStyle(CinemaTheme.inkPrimary)
+                        HStack {
+                            Text(newTagName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "全部标签" : "匹配标签")
+                                .font(CinemaTheme.cardTitle(14))
+                                .foregroundStyle(CinemaTheme.inkPrimary)
+                            Text("\(filteredAllTags.count)")
+                                .font(CinemaTheme.caption(11))
+                                .foregroundStyle(CinemaTheme.inkSecondary)
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 2)
+                                .background(CinemaTheme.surfaceElevated)
+                                .clipShape(Capsule())
+                            Spacer()
+                        }
 
                         if isLoading && allTags.isEmpty {
                             ProgressView().tint(CinemaTheme.amber)
+                        } else if filteredAllTags.isEmpty {
+                            Text("没有匹配的已有标签，点击右侧「创建并添加」即可新建。")
+                                .font(CinemaTheme.caption(12))
+                                .foregroundStyle(CinemaTheme.inkSecondary)
                         } else {
                             let assignedIDs = Set(assignedTags.map(\.id))
                             CinemaFlowLayout(spacing: 8, lineSpacing: 8) {
-                                ForEach(allTags) { tag in
+                                ForEach(filteredAllTags) { tag in
                                     let active = assignedIDs.contains(tag.id)
                                     Button {
                                         Task { await toggleTag(tag) }
@@ -691,10 +742,12 @@ private struct PhotoTagsEditorSheet: View {
                             }
                         }
                     }
+                    .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(14)
                     .cinemaCard()
                 }
                 .padding(16)
+                .padding(.bottom, 40)
             }
             .background(CinemaTheme.canvas.ignoresSafeArea())
             .navigationTitle("图片标签")

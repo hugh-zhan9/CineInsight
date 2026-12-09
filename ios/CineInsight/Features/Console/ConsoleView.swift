@@ -67,7 +67,7 @@ struct ConsoleView: View {
                 trashCenterCard
             }
             .padding(16)
-            .padding(.bottom, 24)
+            .padding(.bottom, 104)
         }
         .background(CinemaTheme.canvas.ignoresSafeArea())
         .navigationTitle("Mac 控制台")
@@ -78,6 +78,9 @@ struct ConsoleView: View {
         .task {
             refreshCacheSize()
             await refreshAll()
+        }
+        .onChange(of: router.libraryRefreshToken) { _, _ in
+            Task { await loadTrash() }
         }
         .alert("修改 Mac 局域网 IP", isPresented: $showEditIPAlert) {
             TextField("例如 192.168.1.100", text: $editIPText)
@@ -1166,7 +1169,7 @@ struct ConsoleView: View {
         do {
             try await api.restoreTrash(kind: trashKind.rawValue, ids: ids)
             selectedTrashIDs.subtract(ids)
-            router.libraryRefreshToken += 1
+            router.markRestored(kind: trashKind.rawValue, ids: ids)
             router.showToast("已恢复 \(ids.count) 项到片库")
             await loadTrash()
         } catch {

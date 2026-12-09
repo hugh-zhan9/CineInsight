@@ -320,20 +320,42 @@ struct CinemaPlayerView: View {
                     .font(.system(size: 30))
                     .foregroundStyle(CinemaTheme.crimson)
                 Text(error)
-                    .font(.system(size: 14, weight: .medium))
+                    .font(.system(size: 13, weight: .medium))
                     .foregroundStyle(CinemaTheme.inkPrimary)
                     .multilineTextAlignment(.center)
-                Button("重试加载") {
-                    Task {
-                        await loadCurrentVideo(useRequestStartPosition: false)
+                    .lineLimit(8)
+                HStack(spacing: 10) {
+                    Button("重试加载") {
+                        Task {
+                            await loadCurrentVideo(useRequestStartPosition: false)
+                        }
                     }
+                    .font(.system(size: 13.5, weight: .bold))
+                    .foregroundStyle(CinemaTheme.canvas)
+                    .padding(.horizontal, 18)
+                    .padding(.vertical, 9)
+                    .background(CinemaTheme.amber)
+                    .clipShape(Capsule())
+
+                    Button("复制诊断") {
+                        let diag = [
+                            "video_id=\(currentVideoID)",
+                            "proxy_port=\(proxy.listeningPort)",
+                            proxy.diagnosticSummary(forVideoID: currentVideoID) ?? "proxy_diag=none",
+                            error,
+                            mpv.recentLogs.joined(separator: "\n")
+                        ].filter { !$0.isEmpty }.joined(separator: "\n")
+                        UIPasteboard.general.string = diag
+                        router.showToast("已复制播放诊断信息")
+                    }
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(CinemaTheme.inkPrimary)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 9)
+                    .background(CinemaTheme.surfaceElevated)
+                    .clipShape(Capsule())
+                    .overlay(Capsule().stroke(CinemaTheme.hairlineBright, lineWidth: 1))
                 }
-                .font(.system(size: 13.5, weight: .bold))
-                .foregroundStyle(CinemaTheme.canvas)
-                .padding(.horizontal, 18)
-                .padding(.vertical, 9)
-                .background(CinemaTheme.amber)
-                .clipShape(Capsule())
             }
             .padding(22)
             .cinemaCard(cornerRadius: CinemaTheme.radiusLG, elevated: true)
@@ -777,6 +799,10 @@ struct CinemaPlayerView: View {
         }
 
         let version = fetchedDetail?.sourceVersion ?? currentSourceVersion
+        if let fetchedDetail, fetchedDetail.size > 0,
+           proxy.isFullyCached(videoID: currentVideoID, version: version, totalSize: fetchedDetail.size) {
+            await proxy.primeMetadata(videoID: currentVideoID, version: version, totalSize: fetchedDetail.size)
+        }
         async let cuesTask = try? api.fetchSubtitleCues(videoID: currentVideoID, version: version)
         async let rawSRTTask = try? api.downloadRawSRT(videoID: currentVideoID, version: version)
 
@@ -785,8 +811,14 @@ struct CinemaPlayerView: View {
         let cues = cuesResponse?.cues ?? []
 
         guard let streamURL = proxy.proxyURL(forVideoID: currentVideoID, sourceVersion: version) else {
-            mpv.errorMessage = "本地媒体代理启动失败，无法构建播放流地址"
+            let diag = proxy.diagnosticSummary(forVideoID: currentVideoID) ?? "listener_port=0"
+            mpv.errorMessage = "本地媒体代理启动失败，无法构建播放流地址（\(diag)）"
             return
+        }
+
+        let targetVideoID = currentVideoID
+        mpv.proxyDiagnosticProvider = { [weak proxy] in
+            proxy?.diagnosticSummary(forVideoID: targetVideoID)
         }
 
         let startPos: Double
