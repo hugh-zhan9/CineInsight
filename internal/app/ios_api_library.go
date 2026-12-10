@@ -530,6 +530,9 @@ func (s *iosHTTPServer) handlePatchVideo(w http.ResponseWriter, r *http.Request,
 			writeIOSError(w, http.StatusBadRequest, "watched_failed", err.Error())
 			return
 		}
+		if s.app.shortFeedService != nil {
+			s.app.shortFeedService.InvalidateCandidates()
+		}
 		services.PublishMediaStateChange(services.MediaStateKindVideo, services.MediaStateActionWatched, services.MediaStateSourceIOS, []uint{videoID}, nil)
 	}
 
@@ -565,6 +568,9 @@ func (s *iosHTTPServer) handleVideoProgress(w http.ResponseWriter, r *http.Reque
 	if err != nil {
 		writeIOSError(w, http.StatusBadRequest, "progress_failed", err.Error())
 		return
+	}
+	if s.app.shortFeedService != nil {
+		s.app.shortFeedService.InvalidateCandidates()
 	}
 	services.PublishMediaStateChange(services.MediaStateKindVideo, services.MediaStateActionProgress, services.MediaStateSourceIOS, []uint{videoID}, nil)
 	cards := toIOSVideoCards(ctx, []models.Video{*updated}, nil)

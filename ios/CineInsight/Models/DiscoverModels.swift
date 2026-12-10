@@ -219,6 +219,7 @@ public struct SceneSearchResponse: Codable, Hashable, Sendable {
 
 public struct ExploreCard: Codable, Identifiable, Hashable, Sendable {
     public var id: String
+    public var entryID: Int
     public var itemKey: String
     public var itemID: Int
     public var kind: String
@@ -234,6 +235,7 @@ public struct ExploreCard: Codable, Identifiable, Hashable, Sendable {
 
     public init(
         id: String = "",
+        entryID: Int = 0,
         itemKey: String = "",
         itemID: Int,
         kind: String = "video",
@@ -249,6 +251,7 @@ public struct ExploreCard: Codable, Identifiable, Hashable, Sendable {
     ) {
         let resolvedKey = itemKey.isEmpty ? "\(kind):\(itemID)" : itemKey
         self.id = id.isEmpty ? resolvedKey : id
+        self.entryID = entryID
         self.itemKey = resolvedKey
         self.itemID = itemID
         self.kind = kind
@@ -277,6 +280,7 @@ public struct ExploreCard: Codable, Identifiable, Hashable, Sendable {
 
     enum CodingKeys: String, CodingKey {
         case id
+        case entryID = "entry_id"
         case itemKey = "item_key"
         case itemID = "item_id"
         case mediaID = "media_id"
@@ -297,6 +301,7 @@ public struct ExploreCard: Codable, Identifiable, Hashable, Sendable {
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         kind = c.decodeString(.kind, default: "video")
+        entryID = c.decodeInt(.entryID)
         let iid = c.decodeInt(.itemID)
         let mid = c.decodeInt(.mediaID)
         let numericID = c.decodeInt(.id)
@@ -327,6 +332,7 @@ public struct ExploreCard: Codable, Identifiable, Hashable, Sendable {
     public func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
         try c.encode(id, forKey: .id)
+        try c.encode(entryID, forKey: .entryID)
         try c.encode(itemKey, forKey: .itemKey)
         try c.encode(itemID, forKey: .itemID)
         try c.encode(kind, forKey: .kind)
@@ -441,6 +447,8 @@ public struct ExploreUpdateRequest: Codable, Hashable, Sendable {
     public var scope: String
     public var action: String
     public var itemKey: String?
+    public var itemKeys: [String]?
+    public var entryIDs: [Int]?
     public var itemID: Int?
     public var kind: String?
     public var sessionID: String?
@@ -449,6 +457,8 @@ public struct ExploreUpdateRequest: Codable, Hashable, Sendable {
         scope: String,
         action: String,
         itemKey: String? = nil,
+        itemKeys: [String]? = nil,
+        entryIDs: [Int]? = nil,
         itemID: Int? = nil,
         kind: String? = nil,
         sessionID: String? = nil
@@ -456,6 +466,8 @@ public struct ExploreUpdateRequest: Codable, Hashable, Sendable {
         self.scope = scope
         self.action = action
         self.itemKey = itemKey
+        self.itemKeys = itemKeys
+        self.entryIDs = entryIDs
         self.itemID = itemID
         self.kind = kind
         self.sessionID = sessionID
@@ -465,6 +477,8 @@ public struct ExploreUpdateRequest: Codable, Hashable, Sendable {
         case scope
         case action
         case itemKey = "item_key"
+        case itemKeys = "item_keys"
+        case entryIDs = "entry_ids"
         case itemID = "item_id"
         case kind
         case sessionID = "session_id"

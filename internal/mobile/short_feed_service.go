@@ -122,7 +122,7 @@ func NewShortFeedService(videoService *services.VideoService) *ShortFeedService 
 	}
 }
 
-// invalidateCandidates 让候选快照立即失效（删除等改变可选集合的操作后调用）。
+// invalidateCandidates 让候选快照立即失效（删除、标记已看等改变可选集合的操作后调用）。
 func (s *ShortFeedService) invalidateCandidates() {
 	s.candidateMu.Lock()
 	s.candidates = nil
@@ -130,6 +130,11 @@ func (s *ShortFeedService) invalidateCandidates() {
 	s.candidateUnplayable = nil
 	s.candidatesAt = time.Time{}
 	s.candidateMu.Unlock()
+}
+
+// InvalidateCandidates 供外部（如 iOS 观看进度/已看状态变更）立即刷新随心刷候选池。
+func (s *ShortFeedService) InvalidateCandidates() {
+	s.invalidateCandidates()
 }
 
 // SetImageThumbnailService 注入图片解码/缓存服务。app 层在构造完

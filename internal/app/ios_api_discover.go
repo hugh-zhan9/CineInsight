@@ -6,7 +6,9 @@ import (
 	"net/http"
 	"strings"
 	"time"
+	"video-master/database"
 	"video-master/internal/mobile"
+	"video-master/models"
 	"video-master/services"
 
 	"github.com/google/uuid"
@@ -264,17 +266,20 @@ func (s *iosHTTPServer) handleAnniversaries(w http.ResponseWriter, r *http.Reque
 }
 
 type iosExploreCard struct {
-	ID         string  `json:"id"`
-	EntryID    uint    `json:"entry_id"`
-	ItemKey    string  `json:"item_key"`
-	ItemID     uint    `json:"item_id"`
-	Kind       string  `json:"kind"`
-	Title      string  `json:"title"`
-	Duration   float64 `json:"duration"`
-	ThumbPath  string  `json:"thumb_path"`
-	MediaPath  string  `json:"media_path"`
-	Unavailable string `json:"unavailable_reason,omitempty"`
+	ID          string  `json:"id"`
+	EntryID     uint    `json:"entry_id"`
+	ItemKey     string  `json:"item_key"`
+	ItemID      uint    `json:"item_id"`
+	Kind        string  `json:"kind"`
+	Title       string  `json:"title"`
+	Duration    float64 `json:"duration"`
+	IsFavorite  bool    `json:"is_favorite"`
+	ThumbPath   string  `json:"thumb_path"`
+	MediaPath   string  `json:"media_path"`
+	Unavailable string  `json:"unavailable_reason,omitempty"`
 }
+
+const defaultIOSExploreBatchSize = 24
 
 func normalizeIOSExploreScope(scope string) string {
 	switch strings.TrimSpace(strings.ToLower(scope)) {
@@ -287,33 +292,120 @@ func normalizeIOSExploreScope(scope string) string {
 	}
 }
 
-func (s *iosHTTPServer) buildIOSExploreCards(snap *services.ExplorationSnapshot, limit int, excludeKeys map[string]struct{}) []iosExploreCard {
+func isIOSExploreFavoritesScope(scope string) bool {
+	return strings.EqualFold(strings.TrimSpace(scope), "favorites")
+}
+
+func iosWatchedVideoIDSet() map[uint]bool {
+	watched := map[uint]bool{}
+	if database.DB == nil {
+		return watched
+	}
+	var ids []uint
+	if err := database.DB.Model(&models.Video{}).
+		Where("videos.is_stale = ? AND (videos.is_watched OR videos.watch_position_seconds > 0)", false).
+		Pluck("videos.id", &ids).Error; err != nil || len(ids) == 0 {
+		return watched
+	}
+	for _, id := range ids {
+		watched[id] = true
+	}
+	var groupIDs []uint
+	if err := database.DB.Model(&models.VideoVersionMember{}).
+		Where("video_id IN ?", ids).
+		Distinct().
+		Pluck("group_id", &groupIDs).Error; err == nil && len(groupIDs) > 0 {
+		var siblingIDs []uint
+		if err := database.DB.Model(&models.VideoVersionMember{}).
+			Where("group_id IN ?", groupIDs).
+			Pluck("video_id", &siblingIDs).Error; err == nil {
+			for _, id := range siblingIDs {
+				watched[id] = true
+			}
+		}
+	}
+	return watched
+}
+
+func iosFavoriteMediaSets() (map[uint]bool, map[uint]bool) {
+	favVideos := map[uint]bool{}
+	favImages := map[uint]bool{}
+	if database.DB == nil {
+		return favVideos, favImages
+	}
+	var vIDs []uint
+	if err := database.DB.Model(&models.Video{}).
+		Where("videos.is_stale = ? AND videos.is_favorite = ?", false, true).
+		Pluck("videos.id", &vIDs).Error; err == nil {
+		for _, id := range vIDs {
+			favVideos[id] = true
+		}
+	}
+	var iIDs []uint
+	if err := database.DB.Model(&models.Image{}).
+		Where("images.is_favorite = ?", true).
+		Pluck("images.id", &iIDs).Error; err == nil {
+		for _, id := range iIDs {
+			favImages[id] = true
+		}
+	}
+	return favVideos, favImages
+}
+
+func (s *iosHTTPServer) buildIOSExploreCards(
+	snap *services.ExplorationSnapshot,
+	limit int,
+	excludeKeys map[string]struct{},
+	onlyFavorites bool,
+) ([]iosExploreCard, int) {
 	if snap == nil || len(snap.Entries) == 0 {
-		return []iosExploreCard{}
+		return []iosExploreCard{}, 0
 	}
 	if limit <= 0 || limit > 48 {
-		limit = 48
+		limit = defaultIOSExploreBatchSize
 	}
-	entryIDs := make([]uint, 0, len(snap.Entries))
+
+	watchedVideos := iosWatchedVideoIDSet()
+	favVideos, favImages := iosFavoriteMediaSets()
+
+	eligibleEntryIDs := make([]uint, 0, len(snap.Entries))
 	for _, e := range snap.Entries {
+		if e.Presented {
+			continue
+		}
+		if e.Kind == "video" && watchedVideos[e.MediaID] {
+			continue
+		}
+		if onlyFavorites {
+			if e.Kind == "video" && !favVideos[e.MediaID] {
+				continue
+			}
+			if e.Kind == "image" && !favImages[e.MediaID] {
+				continue
+			}
+		}
 		key := fmt.Sprintf("%s:%d", e.Kind, e.MediaID)
 		if _, skip := excludeKeys[key]; skip {
 			continue
 		}
-		entryIDs = append(entryIDs, e.EntryID)
-		if len(entryIDs) >= limit {
-			break
-		}
+		eligibleEntryIDs = append(eligibleEntryIDs, e.EntryID)
 	}
-	if len(entryIDs) == 0 {
-		return []iosExploreCard{}
+	eligibleTotal := len(eligibleEntryIDs)
+	if eligibleTotal == 0 {
+		return []iosExploreCard{}, 0
 	}
+
+	requestIDs := eligibleEntryIDs
+	if len(requestIDs) > limit {
+		requestIDs = requestIDs[:limit]
+	}
+
 	cardsRes := s.app.GetMediaExplorationItems(services.ExplorationItemsRequest{
 		ExplorationContext: snap.ExplorationContext,
-		EntryIDs:           entryIDs,
+		EntryIDs:           requestIDs,
 	})
 	if cardsRes.Status != "ok" || cardsRes.Data == nil {
-		return []iosExploreCard{}
+		return []iosExploreCard{}, eligibleTotal
 	}
 	out := make([]iosExploreCard, 0, len(cardsRes.Data.Items))
 	for _, c := range cardsRes.Data.Items {
@@ -325,32 +417,87 @@ func (s *iosHTTPServer) buildIOSExploreCards(snap *services.ExplorationSnapshot,
 			durSec = float64(*c.DurationMS) / 1000.0
 		}
 		key := fmt.Sprintf("%s:%d", c.Kind, c.MediaID)
+		isFav := (c.Kind == "video" && favVideos[c.MediaID]) || (c.Kind == "image" && favImages[c.MediaID])
 		out = append(out, iosExploreCard{
-			ID:        key,
-			EntryID:   c.EntryID,
-			ItemKey:   key,
-			ItemID:    c.MediaID,
-			Kind:      c.Kind,
-			Title:     c.Title,
-			Duration:  durSec,
-			ThumbPath: fmt.Sprintf("/api/ios/v1/thumb/%s/%d", c.Kind, c.MediaID),
-			MediaPath: fmt.Sprintf("/api/ios/v1/media/%s/%d", c.Kind, c.MediaID),
+			ID:         key,
+			EntryID:    c.EntryID,
+			ItemKey:    key,
+			ItemID:     c.MediaID,
+			Kind:       c.Kind,
+			Title:      c.Title,
+			Duration:   durSec,
+			IsFavorite: isFav,
+			ThumbPath:  fmt.Sprintf("/api/ios/v1/thumb/%s/%d", c.Kind, c.MediaID),
+			MediaPath:  fmt.Sprintf("/api/ios/v1/media/%s/%d", c.Kind, c.MediaID),
 		})
 	}
-	return out
+	return out, eligibleTotal
 }
 
-func (s *iosHTTPServer) writeIOSExploreResult(w http.ResponseWriter, res services.ExplorationResult) {
-	items := []iosExploreCard{}
+func (s *iosHTTPServer) runIOSExploreAction(snap *services.ExplorationSnapshot, action string, entryIDs []uint) services.ExplorationResult {
+	req := services.ExplorationRequest{
+		ExplorationContext: snap.ExplorationContext,
+		RoundID:            snap.RoundID,
+		ExpectedRevision:   snap.Revision,
+		RequestID:          fmt.Sprintf("%d:%s", snap.Revision, uuid.NewString()),
+		Action:             action,
+		EntryIDs:           entryIDs,
+	}
+	return s.app.UpdateMediaExploration(req)
+}
+
+func (s *iosHTTPServer) ensureFreshIOSExploreBatch(
+	res services.ExplorationResult,
+	limit int,
+	excludeKeys map[string]struct{},
+	onlyFavorites bool,
+) (services.ExplorationResult, []iosExploreCard) {
+	if res.Status != "ok" || res.Data == nil {
+		return res, []iosExploreCard{}
+	}
+	items, _ := s.buildIOSExploreCards(res.Data, limit, excludeKeys, onlyFavorites)
+	if len(items) > 0 || res.Data.AvailableCount == 0 {
+		return res, items
+	}
+
+	// Current scene has no remaining unpresented unwatched entries; advance to next scene.
+	nextRes := s.runIOSExploreAction(res.Data, "next", nil)
+	if nextRes.Status == "ok" && nextRes.Data != nil {
+		res = nextRes
+		items, _ = s.buildIOSExploreCards(res.Data, limit, excludeKeys, onlyFavorites)
+		if len(items) > 0 {
+			return res, items
+		}
+	}
+
+	// Entire round exhausted; start a fresh shuffled round automatically.
+	if res.Data != nil {
+		reshuffleRes := s.runIOSExploreAction(res.Data, "reshuffle", nil)
+		if reshuffleRes.Status == "ok" && reshuffleRes.Data != nil {
+			res = reshuffleRes
+			items, _ = s.buildIOSExploreCards(res.Data, limit, excludeKeys, onlyFavorites)
+		}
+	}
+	return res, items
+}
+
+func (s *iosHTTPServer) writeIOSExplorePayload(w http.ResponseWriter, res services.ExplorationResult, items []iosExploreCard, rawScope string) {
 	sessionID := ""
-	scope := "all"
+	scope := rawScope
+	if strings.TrimSpace(scope) == "" {
+		scope = "all"
+	}
 	var total, remaining int64
 	if res.Status == "ok" && res.Data != nil {
 		sessionID = res.Data.SceneID
-		scope = res.Data.Scope
+		if !isIOSExploreFavoritesScope(scope) {
+			scope = res.Data.Scope
+		}
 		total = res.Data.AvailableCount
 		remaining = res.Data.RemainingCount
-		items = s.buildIOSExploreCards(res.Data, 48, nil)
+	}
+	if items == nil {
+		items = []iosExploreCard{}
 	}
 	writeIOSJSON(w, http.StatusOK, map[string]any{
 		"status":     res.Status,
@@ -370,8 +517,13 @@ func (s *iosHTTPServer) handleExploreOpen(w http.ResponseWriter, r *http.Request
 		writeIOSError(w, http.StatusMethodNotAllowed, "method_not_allowed", "不支持的请求方法")
 		return
 	}
-	scope := normalizeIOSExploreScope(r.URL.Query().Get("scope"))
-	s.writeIOSExploreResult(w, s.app.OpenMediaExploration(scope))
+	rawScope := strings.TrimSpace(r.URL.Query().Get("scope"))
+	onlyFavorites := isIOSExploreFavoritesScope(rawScope)
+	scope := normalizeIOSExploreScope(rawScope)
+
+	opened := s.app.OpenMediaExploration(scope)
+	res, items := s.ensureFreshIOSExploreBatch(opened, defaultIOSExploreBatchSize, nil, onlyFavorites)
+	s.writeIOSExplorePayload(w, res, items, rawScope)
 }
 
 func (s *iosHTTPServer) handleExploreItems(w http.ResponseWriter, r *http.Request) {
@@ -391,6 +543,7 @@ func (s *iosHTTPServer) handleExploreItems(w http.ResponseWriter, r *http.Reques
 	if !decodeIOSJSON(w, r, &body) {
 		return
 	}
+	onlyFavorites := isIOSExploreFavoritesScope(body.Scope)
 	scope := normalizeIOSExploreScope(body.Scope)
 	if len(body.EntryIDs) > 0 && body.SceneID != "" {
 		res := s.app.GetMediaExplorationItems(services.ExplorationItemsRequest{
@@ -436,18 +589,60 @@ func (s *iosHTTPServer) handleExploreItems(w http.ResponseWriter, r *http.Reques
 	for _, k := range body.ExcludeKeys {
 		exclude[k] = struct{}{}
 	}
-	items := []iosExploreCard{}
+	limit := body.Count
+	if limit <= 0 {
+		limit = defaultIOSExploreBatchSize
+	}
+	res, items := s.ensureFreshIOSExploreBatch(opened, limit, exclude, onlyFavorites)
 	var remaining int64
-	if opened.Status == "ok" && opened.Data != nil {
-		remaining = opened.Data.RemainingCount
-		items = s.buildIOSExploreCards(opened.Data, body.Count, exclude)
+	if res.Status == "ok" && res.Data != nil {
+		remaining = res.Data.RemainingCount
 	}
 	writeIOSJSON(w, http.StatusOK, map[string]any{
-		"status":    opened.Status,
+		"status":    res.Status,
 		"items":     items,
 		"remaining": remaining,
-		"has_more":  remaining > 0,
+		"has_more":  remaining > int64(len(items)),
 	})
+}
+
+func resolveIOSSceneEntryIDs(snap *services.ExplorationSnapshot, requestedEntryIDs []uint, itemKeys []string, singleItemID uint, singleKind string) []uint {
+	if snap == nil || len(snap.Entries) == 0 {
+		return nil
+	}
+	validEntry := make(map[uint]bool, len(snap.Entries))
+	byKey := make(map[string]uint, len(snap.Entries))
+	for _, e := range snap.Entries {
+		validEntry[e.EntryID] = true
+		byKey[fmt.Sprintf("%s:%d", e.Kind, e.MediaID)] = e.EntryID
+	}
+
+	seen := map[uint]bool{}
+	out := make([]uint, 0, len(requestedEntryIDs)+len(itemKeys)+1)
+	addID := func(id uint) {
+		if id == 0 || !validEntry[id] || seen[id] {
+			return
+		}
+		seen[id] = true
+		out = append(out, id)
+	}
+	for _, id := range requestedEntryIDs {
+		addID(id)
+	}
+	for _, k := range itemKeys {
+		if id := byKey[strings.TrimSpace(k)]; id != 0 {
+			addID(id)
+		}
+	}
+	if len(out) == 0 && singleItemID > 0 {
+		for _, e := range snap.Entries {
+			if e.MediaID == singleItemID && (singleKind == "" || e.Kind == singleKind) {
+				addID(e.EntryID)
+				break
+			}
+		}
+	}
+	return out
 }
 
 func (s *iosHTTPServer) handleExploreUpdate(w http.ResponseWriter, r *http.Request) {
@@ -457,20 +652,67 @@ func (s *iosHTTPServer) handleExploreUpdate(w http.ResponseWriter, r *http.Reque
 	}
 	var body struct {
 		services.ExplorationRequest
-		ItemKey   string `json:"item_key"`
-		ItemID    uint   `json:"item_id"`
-		Kind      string `json:"kind"`
-		SessionID string `json:"session_id"`
+		ItemKey   string   `json:"item_key"`
+		ItemKeys  []string `json:"item_keys"`
+		ItemID    uint     `json:"item_id"`
+		Kind      string   `json:"kind"`
+		SessionID string   `json:"session_id"`
 	}
 	if !decodeIOSJSON(w, r, &body) {
 		return
 	}
 	req := body.ExplorationRequest
-	req.Scope = normalizeIOSExploreScope(req.Scope)
+	rawScope := strings.TrimSpace(req.Scope)
+	onlyFavorites := isIOSExploreFavoritesScope(rawScope)
+	req.Scope = normalizeIOSExploreScope(rawScope)
+
+	// Normalize iOS friendly action aliases ("advance" / "next_round").
+	switch strings.TrimSpace(strings.ToLower(req.Action)) {
+	case "advance":
+		opened := s.app.OpenMediaExploration(req.Scope)
+		if opened.Status != "ok" || opened.Data == nil {
+			s.writeIOSExplorePayload(w, opened, nil, rawScope)
+			return
+		}
+		current := opened
+		presentIDs := resolveIOSSceneEntryIDs(current.Data, req.EntryIDs, body.ItemKeys, body.ItemID, body.Kind)
+		if len(presentIDs) > 0 {
+			for start := 0; start < len(presentIDs); start += 100 {
+				end := start + 100
+				if end > len(presentIDs) {
+					end = len(presentIDs)
+				}
+				updated := s.runIOSExploreAction(current.Data, "present", presentIDs[start:end])
+				if updated.Status == "ok" && updated.Data != nil {
+					current = updated
+				}
+			}
+		} else {
+			nextRes := s.runIOSExploreAction(current.Data, "next", nil)
+			if nextRes.Status == "ok" && nextRes.Data != nil {
+				current = nextRes
+			}
+		}
+		res, items := s.ensureFreshIOSExploreBatch(current, defaultIOSExploreBatchSize, nil, onlyFavorites)
+		s.writeIOSExplorePayload(w, res, items, rawScope)
+		return
+
+	case "next_round", "reshuffle":
+		opened := s.app.OpenMediaExploration(req.Scope)
+		if opened.Status != "ok" || opened.Data == nil {
+			s.writeIOSExplorePayload(w, opened, nil, rawScope)
+			return
+		}
+		reshuffled := s.runIOSExploreAction(opened.Data, "reshuffle", nil)
+		res, items := s.ensureFreshIOSExploreBatch(reshuffled, defaultIOSExploreBatchSize, nil, onlyFavorites)
+		s.writeIOSExplorePayload(w, res, items, rawScope)
+		return
+	}
+
 	if req.DatabaseEpoch == "" || req.RequestID == "" || req.RoundID == "" || req.ExpectedRevision == 0 {
 		opened := s.app.OpenMediaExploration(req.Scope)
 		if opened.Status != "ok" || opened.Data == nil {
-			s.writeIOSExploreResult(w, opened)
+			s.writeIOSExplorePayload(w, opened, nil, rawScope)
 			return
 		}
 		snap := opened.Data
@@ -479,20 +721,18 @@ func (s *iosHTTPServer) handleExploreUpdate(w http.ResponseWriter, r *http.Reque
 		req.RoundID = snap.RoundID
 		req.ExpectedRevision = snap.Revision
 		req.RequestID = fmt.Sprintf("%d:%s", snap.Revision, uuid.NewString())
-		if req.Action == "present" && len(req.EntryIDs) == 0 && body.ItemID > 0 {
-			for _, e := range snap.Entries {
-				if e.MediaID == body.ItemID && (body.Kind == "" || e.Kind == body.Kind) {
-					req.EntryIDs = []uint{e.EntryID}
-					break
-				}
-			}
+		if req.Action == "present" {
+			req.EntryIDs = resolveIOSSceneEntryIDs(snap, req.EntryIDs, body.ItemKeys, body.ItemID, body.Kind)
 			if len(req.EntryIDs) == 0 {
-				s.writeIOSExploreResult(w, opened)
+				res, items := s.ensureFreshIOSExploreBatch(opened, defaultIOSExploreBatchSize, nil, onlyFavorites)
+				s.writeIOSExplorePayload(w, res, items, rawScope)
 				return
 			}
 		}
 	}
-	s.writeIOSExploreResult(w, s.app.UpdateMediaExploration(req))
+	updated := s.app.UpdateMediaExploration(req)
+	res, items := s.ensureFreshIOSExploreBatch(updated, defaultIOSExploreBatchSize, nil, onlyFavorites)
+	s.writeIOSExplorePayload(w, res, items, rawScope)
 }
 
 func (s *iosHTTPServer) handleShortFeedScopes(w http.ResponseWriter, r *http.Request) {

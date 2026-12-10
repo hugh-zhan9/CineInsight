@@ -95,6 +95,67 @@ final class AppRouter {
     var deletedVideoIDs: Set<Int> = []
     var deletedImageIDs: Set<Int> = []
 
+    // Persisted per-image viewer rotation angles (90 / 180 / 270 degrees clockwise)
+    private static let imageRotationsStorageKey = "com.cineinsight.ios.imageRotations.v1"
+    var imageRotations: [Int: Int] = [:]
+
+    // Rolling history of recently seen Short Feed item keys so reopening never repeats the same items
+    private static let shortFeedSeenStorageKey = "com.cineinsight.ios.shortFeedSeen.v1"
+    private static let maxShortFeedSeenKeys = 120
+    var recentShortFeedKeys: [String] = []
+
+    init() {
+        if let raw = UserDefaults.standard.dictionary(forKey: Self.imageRotationsStorageKey) {
+            var loaded: [Int: Int] = [:]
+            for (k, v) in raw {
+                if let id = Int(k), let deg = v as? Int {
+                    let normalized = ((deg % 360) + 360) % 360
+                    if normalized != 0 {
+                        loaded[id] = normalized
+                    }
+                }
+            }
+            self.imageRotations = loaded
+        }
+        if let savedSeen = UserDefaults.standard.stringArray(forKey: Self.shortFeedSeenStorageKey) {
+            self.recentShortFeedKeys = Array(savedSeen.suffix(Self.maxShortFeedSeenKeys))
+        }
+    }
+
+    func recordShortFeedSeen(_ itemKey: String) {
+        let trimmed = itemKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        if recentShortFeedKeys.last == trimmed { return }
+        recentShortFeedKeys.removeAll { $0 == trimmed }
+        recentShortFeedKeys.append(trimmed)
+        if recentShortFeedKeys.count > Self.maxShortFeedSeenKeys {
+            recentShortFeedKeys.removeFirst(recentShortFeedKeys.count - Self.maxShortFeedSeenKeys)
+        }
+        UserDefaults.standard.set(recentShortFeedKeys, forKey: Self.shortFeedSeenStorageKey)
+    }
+
+    func imageRotation(for imageID: Int) -> Int {
+        imageRotations[imageID] ?? 0
+    }
+
+    @discardableResult
+    func rotateImage90CW(_ imageID: Int) -> Int {
+        guard imageID > 0 else { return 0 }
+        let next = ((imageRotations[imageID] ?? 0) + 90) % 360
+        if next == 0 {
+            imageRotations.removeValue(forKey: imageID)
+        } else {
+            imageRotations[imageID] = next
+        }
+        var encoded: [String: Int] = [:]
+        encoded.reserveCapacity(imageRotations.count)
+        for (id, deg) in imageRotations {
+            encoded[String(id)] = deg
+        }
+        UserDefaults.standard.set(encoded, forKey: Self.imageRotationsStorageKey)
+        return next
+    }
+
     func markVideoDeleted(_ id: Int) {
         deletedVideoIDs.insert(id)
         libraryRefreshToken += 1

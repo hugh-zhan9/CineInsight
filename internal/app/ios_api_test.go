@@ -591,3 +591,130 @@ func TestIOSPairingInfoDisabledDoesNotStartServer(t *testing.T) {
 		t.Fatalf("expected iosServer to remain nil when disabled")
 	}
 }
+
+func TestIOSExploreSkipsWatchedAndAdvancesBatches(t *testing.T) {
+	h := newIOSTestHarness(t)
+
+	// Seed 28 unwatched videos + 2 watched/in-progress videos so there are > 1 batch (24 per batch).
+	watchedPath := filepath.Join(h.scanDir, "watched.mp4")
+	resumablePath := filepath.Join(h.scanDir, "resumable.mp4")
+	_ = os.WriteFile(watchedPath, []byte("mp4-watched"), 0644)
+	_ = os.WriteFile(resumablePath, []byte("mp4-resumable"), 0644)
+	watchedVid := models.Video{
+		Name:      "watched.mp4",
+		Path:      watchedPath,
+		Directory: h.scanDir,
+		Duration:  60,
+		IsWatched: true,
+	}
+	resumableVid := models.Video{
+		Name:                 "resumable.mp4",
+		Path:                 resumablePath,
+		Directory:            h.scanDir,
+		Duration:             60,
+		WatchPositionSeconds: 15,
+	}
+	if err := database.DB.Create(&watchedVid).Error; err != nil {
+		t.Fatalf("create watched video: %v", err)
+	}
+	if err := database.DB.Create(&resumableVid).Error; err != nil {
+		t.Fatalf("create resumable video: %v", err)
+	}
+	for i := 0; i < 28; i++ {
+		p := filepath.Join(h.scanDir, fmt.Sprintf("unwatched_%02d.mp4", i))
+		_ = os.WriteFile(p, []byte("mp4-data"), 0644)
+		v := models.Video{
+			Name:      fmt.Sprintf("unwatched_%02d.mp4", i),
+			Path:      p,
+			Directory: h.scanDir,
+			Duration:  60,
+		}
+		if err := database.DB.Create(&v).Error; err != nil {
+			t.Fatalf("create unwatched video %d: %v", i, err)
+		}
+	}
+
+	type exploreResp struct {
+		Status    string           `json:"status"`
+		SessionID string           `json:"session_id"`
+		Remaining int64            `json:"remaining"`
+		Items     []iosExploreCard `json:"items"`
+	}
+
+	// 1. Open video explore: must exclude watched & resumable videos and return first batch (24).
+	rec := h.do(http.MethodGet, "/api/ios/v1/explore/open?scope=video", nil, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("explore/open status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var batch1 exploreResp
+	decodeTestJSON(t, rec, &batch1)
+	if len(batch1.Items) != defaultIOSExploreBatchSize {
+		t.Fatalf("expected %d items in batch1, got %d", defaultIOSExploreBatchSize, len(batch1.Items))
+	}
+	seenBatch1 := map[uint]bool{}
+	entryIDs1 := make([]uint, 0, len(batch1.Items))
+	for _, item := range batch1.Items {
+		if item.ItemID == watchedVid.ID || item.ItemID == resumableVid.ID {
+			t.Fatalf("watched/resumable video leaked into explore batch1: id=%d", item.ItemID)
+		}
+		seenBatch1[item.ItemID] = true
+		entryIDs1 = append(entryIDs1, item.EntryID)
+	}
+
+	// 2. Advance batch1: marks batch1 presented and returns genuinely new non-overlapping items.
+	rec = h.do(http.MethodPost, "/api/ios/v1/explore/update", map[string]any{
+		"scope":      "video",
+		"action":     "advance",
+		"entry_ids":  entryIDs1,
+		"session_id": batch1.SessionID,
+	}, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("explore/update advance status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var batch2 exploreResp
+	decodeTestJSON(t, rec, &batch2)
+	if len(batch2.Items) == 0 {
+		t.Fatalf("expected non-empty batch2 after advancing")
+	}
+	for _, item := range batch2.Items {
+		if item.ItemID == watchedVid.ID || item.ItemID == resumableVid.ID {
+			t.Fatalf("watched/resumable video leaked into explore batch2: id=%d", item.ItemID)
+		}
+		if seenBatch1[item.ItemID] {
+			t.Fatalf("batch1 item %d repeated in batch2 after advance", item.ItemID)
+		}
+	}
+
+	// 3. Re-opening explore/open must NOT repeat already-presented batch1 items.
+	rec = h.do(http.MethodGet, "/api/ios/v1/explore/open?scope=video", nil, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("re-open status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var reopened exploreResp
+	decodeTestJSON(t, rec, &reopened)
+	for _, item := range reopened.Items {
+		if seenBatch1[item.ItemID] {
+			t.Fatalf("already-presented batch1 item %d reappeared on reopen", item.ItemID)
+		}
+	}
+
+	// 4. next_round reshuffles cleanly into a fresh round and still excludes watched videos.
+	rec = h.do(http.MethodPost, "/api/ios/v1/explore/update", map[string]any{
+		"scope":      "video",
+		"action":     "next_round",
+		"session_id": batch2.SessionID,
+	}, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("explore/update next_round status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var reshuffled exploreResp
+	decodeTestJSON(t, rec, &reshuffled)
+	if len(reshuffled.Items) != defaultIOSExploreBatchSize {
+		t.Fatalf("expected %d items after next_round reshuffle, got %d", defaultIOSExploreBatchSize, len(reshuffled.Items))
+	}
+	for _, item := range reshuffled.Items {
+		if item.ItemID == watchedVid.ID || item.ItemID == resumableVid.ID {
+			t.Fatalf("watched/resumable video leaked after next_round: id=%d", item.ItemID)
+		}
+	}
+}

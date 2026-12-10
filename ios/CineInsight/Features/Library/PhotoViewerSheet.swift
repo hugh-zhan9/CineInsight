@@ -6,6 +6,8 @@ struct PhotoViewerSheet: View {
     let initialImages: [ImageCard]
     let initialIndex: Int
     var onImagesChanged: (([ImageCard]) -> Void)? = nil
+    var onCurrentImageChanged: ((ImageCard) -> Void)? = nil
+    var onRequestMoreImages: (() async -> [ImageCard])? = nil
 
     @Environment(APIClient.self) private var api
     @Environment(AppRouter.self) private var router
@@ -15,7 +17,7 @@ struct PhotoViewerSheet: View {
     @State private var currentIndex: Int
     @State private var showHUD: Bool = true
     @State private var isZoomed: Bool = false
-    @State private var rotationsByImageID: [Int: Int] = [:]
+    @State private var isLoadingMoreImages: Bool = false
 
     @State private var detail: ImageDetailResponse?
     @State private var isLoadingDetail: Bool = false
@@ -28,12 +30,16 @@ struct PhotoViewerSheet: View {
     init(
         images: [ImageCard],
         initialIndex: Int = 0,
-        onImagesChanged: (([ImageCard]) -> Void)? = nil
+        onImagesChanged: (([ImageCard]) -> Void)? = nil,
+        onCurrentImageChanged: ((ImageCard) -> Void)? = nil,
+        onRequestMoreImages: (() async -> [ImageCard])? = nil
     ) {
         self.initialImages = images
         let clamped = images.isEmpty ? 0 : max(0, min(initialIndex, images.count - 1))
         self.initialIndex = clamped
         self.onImagesChanged = onImagesChanged
+        self.onCurrentImageChanged = onCurrentImageChanged
+        self.onRequestMoreImages = onRequestMoreImages
         _images = State(initialValue: images)
         _currentIndex = State(initialValue: clamped)
     }
@@ -62,7 +68,7 @@ struct PhotoViewerSheet: View {
                         ZoomableCinemaPhotoPage(
                             path: img.effectiveMediaPath,
                             isActive: index == currentIndex,
-                            rotationDegrees: rotationsByImageID[img.id] ?? 0,
+                            rotationDegrees: router.imageRotation(for: img.id),
                             onSingleTap: {
                                 withAnimation(.easeInOut(duration: 0.22)) {
                                     showHUD.toggle()
@@ -91,7 +97,11 @@ struct PhotoViewerSheet: View {
         .preferredColorScheme(.dark)
         .statusBarHidden(!showHUD)
         .task(id: currentImage?.id) {
+            if let img = currentImage {
+                onCurrentImageChanged?(img)
+            }
             await loadCurrentDetail()
+            await prefetchMoreImagesIfNeeded()
         }
         .sheet(isPresented: $showTagsSheet) {
             if let img = currentImage {
@@ -194,10 +204,10 @@ struct PhotoViewerSheet: View {
                     CinemaRatingBadge(rating: img.rating)
                 }
 
-                let angle = rotationsByImageID[img.id] ?? 0
+                let angle = router.imageRotation(for: img.id)
                 Button {
                     withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
-                        rotationsByImageID[img.id] = (angle + 90) % 360
+                        _ = router.rotateImage90CW(img.id)
                     }
                 } label: {
                     HStack(spacing: 4) {
@@ -382,6 +392,21 @@ struct PhotoViewerSheet: View {
         if let fetched = try? await api.fetchImageDetail(id: img.id) {
             detail = fetched
         }
+    }
+
+    private func prefetchMoreImagesIfNeeded() async {
+        guard let onRequestMoreImages, !isLoadingMoreImages else { return }
+        guard images.count - currentIndex <= 2 else { return }
+        isLoadingMoreImages = true
+        defer { isLoadingMoreImages = false }
+
+        let incoming = await onRequestMoreImages()
+        guard !incoming.isEmpty else { return }
+        let existingIDs = Set(images.map(\.id))
+        let fresh = incoming.filter { !existingIDs.contains($0.id) }
+        guard !fresh.isEmpty else { return }
+        images.append(contentsOf: fresh)
+        onImagesChanged?(images)
     }
 
     private func updateCurrentImage(_ transform: (inout ImageCard) -> Void) {
