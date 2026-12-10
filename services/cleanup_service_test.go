@@ -742,11 +742,11 @@ func TestCleanupNearDuplicateSkipsPairsRejectedAsSameSource(t *testing.T) {
 	}
 	a := makeVideo("near-a.mp4", "aaaa")
 	b := makeVideo("near-b.mp4", "bbbbbb")
-	hash := strings.Repeat("0", 16)
+	hash := "ec24b8a3907f651d"
 	seedPerceptualHashRow(t, a, hash)
 	seedPerceptualHashRow(t, b, hash)
 
-	result, err := (&CleanupService{}).AnalyzeCleanupCandidates(CleanupCriteria{})
+	result, err := newClipFixtureCleanupService().AnalyzeCleanupCandidates(CleanupCriteria{})
 	if err != nil {
 		t.Fatalf("分析失败: %v", err)
 	}
@@ -758,7 +758,7 @@ func TestCleanupNearDuplicateSkipsPairsRejectedAsSameSource(t *testing.T) {
 	if err := database.DB.Create(&relation).Error; err != nil {
 		t.Fatalf("创建已否认同源关系失败: %v", err)
 	}
-	result, err = (&CleanupService{}).AnalyzeCleanupCandidates(CleanupCriteria{})
+	result, err = newClipFixtureCleanupService().AnalyzeCleanupCandidates(CleanupCriteria{})
 	if err != nil {
 		t.Fatalf("再次分析失败: %v", err)
 	}

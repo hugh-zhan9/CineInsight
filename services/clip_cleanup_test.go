@@ -37,6 +37,9 @@ func seedFrameHashSequence(t *testing.T, video models.Video, hashes []uint64) {
 	if err != nil {
 		t.Fatalf("读取文件信息失败: %v", err)
 	}
+	if err := database.DB.Model(&video).Updates(map[string]any{"duration": float64(len(hashes)) * clipFrameIntervalSeconds(clipFrameIntervalMS), "resolution": "1920x1080"}).Error; err != nil {
+		t.Fatal(err)
+	}
 	row := models.VideoFrameHashSequence{
 		VideoID:         video.ID,
 		IntervalMS:      clipFrameIntervalMS,
@@ -60,7 +63,7 @@ func randomFrameHashes(seed int64, count int) []uint64 {
 	return hashes
 }
 
-// 截取片段成候选（AC-17）：完整片 40 帧（80 秒），片段是它第 10 帧起的 15 帧。
+// 截取片段成候选（AC-17）：完整片 40 帧（40 秒），片段是它第 10 帧起的 15 帧。
 func TestCleanupAnalysisReportsClipCandidate(t *testing.T) {
 	setupCleanupServiceTestDB(t)
 	root := t.TempDir()
@@ -85,8 +88,8 @@ func TestCleanupAnalysisReportsClipCandidate(t *testing.T) {
 	if group.Full.ID != full.ID || group.Clip.ID != clip.ID {
 		t.Fatalf("完整片与片段的角色不对: full=%d clip=%d", group.Full.ID, group.Clip.ID)
 	}
-	if group.OffsetSeconds != 20 {
-		t.Fatalf("偏移应为 20 秒（第 10 帧 × 2 秒），实际 %.1f", group.OffsetSeconds)
+	if group.OffsetSeconds != 10 {
+		t.Fatalf("偏移应为 10 秒（第 10 帧 × 1 秒），实际 %.1f", group.OffsetSeconds)
 	}
 	if group.MatchRate != 1 {
 		t.Fatalf("逐帧相同时命中率应为 1，实际 %.3f", group.MatchRate)
@@ -306,8 +309,8 @@ func TestCleanupAnalysisLegacyCategoriesSnapshot(t *testing.T) {
 	short := clipFixtureVideo(t, insideDir, "short.mp4", "short-content")
 	small := clipFixtureVideo(t, insideDir, "small.mp4", "small-content")
 
-	seedPerceptualHashRow(t, nearA, "0000000000000000")
-	seedPerceptualHashRow(t, nearB, "0000000000000001")
+	seedPerceptualHashRow(t, nearA, "ec24b8a3907f651d")
+	seedPerceptualHashRow(t, nearB, "ec24b8a3907f651c")
 	if err := database.DB.Create(&models.VideoSameSourceRelation{
 		VideoAID: sameA.ID, VideoBID: sameB.ID,
 		VideoAFingerprint: "fa", VideoBFingerprint: "fb",
@@ -441,7 +444,8 @@ func seedPerceptualHashRow(t *testing.T, video models.Video, hash string) {
 	}
 	row := models.VideoPerceptualHash{
 		VideoID: video.ID, SourceSize: info.Size(), SourceModTimeNS: info.ModTime().UnixNano(),
-		HashEarly: hash, HashMiddle: hash, HashLate: hash, ComputedAt: time.Now(),
+		AlgorithmVersion: perceptualHashAlgorithmVersion,
+		HashEarly:        hash, HashMiddle: hash, HashLate: hash, ComputedAt: time.Now(),
 	}
 	if err := database.DB.Create(&row).Error; err != nil {
 		t.Fatalf("写入感知哈希失败: %v", err)
@@ -516,7 +520,9 @@ func TestCleanupAnalysisSkipsClipVerificationErrors(t *testing.T) {
 			clip := clipFixtureVideo(t, root, "cut.mp4", "cut")
 			hashes := randomFrameHashes(71, 40)
 			seedFrameHashSequence(t, first, hashes)
-			seedFrameHashSequence(t, second, hashes)
+			secondHashes := randomFrameHashes(72, 40)
+			copy(secondHashes[10:25], hashes[10:25])
+			seedFrameHashSequence(t, second, secondHashes)
 			seedFrameHashSequence(t, clip, hashes[10:25])
 			svc := newClipFixtureCleanupService()
 			read := svc.clipFrame

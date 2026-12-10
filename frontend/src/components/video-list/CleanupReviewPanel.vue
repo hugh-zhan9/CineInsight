@@ -2224,7 +2224,8 @@ export default {
 }
 .cleanup-consolidation-scope label { display: inline-flex; align-items: center; gap: var(--space-1); cursor: pointer; }
 .cleanup-consolidation-scope input { accent-color: var(--accent-color); }
-.cleanup-member-list { display: grid; gap: 8px; list-style: none; padding: 0; margin: 0; }
+.cleanup-member-list { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; list-style: none; padding: 0; margin: 0; }
+.cleanup-member-list > li { min-width: 0; }
 .cleanup-select-row {
   display: flex;
   align-items: center;
@@ -2263,7 +2264,7 @@ export default {
 .cleanup-item-text { display: flex; flex-direction: column; flex: 1 1 auto; min-width: 0; gap: 3px; }
 .cleanup-item-main { min-width: 0; color: var(--text-primary); font-size: var(--fs-secondary); font-weight: var(--fw-semibold); overflow-wrap: anywhere; }
 .cleanup-item-path { font-family: var(--font-mono); font-size: var(--fs-caption); color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.cleanup-item-otherdir { display: block; font-size: var(--fs-caption); font-family: var(--font-mono); color: var(--danger-text); }
+.cleanup-item-otherdir { display: block; font-size: var(--fs-caption); font-family: var(--font-mono); color: var(--danger-text); overflow-wrap: anywhere; }
 .cleanup-item-locked { color: var(--warning-text); font-size: var(--fs-caption); }
 .cleanup-item-actions { display: flex; flex-wrap: wrap; gap: 6px; flex: 0 0 auto; align-items: center; }
 .cleanup-keeper-label {
@@ -2330,15 +2331,16 @@ export default {
 .cleanup-clip-side--selected .cleanup-clip-side__head { color: var(--danger-text); }
 
 /* 「已忽略」 */
-.cleanup-dismissed { display: grid; gap: 10px; }
+.cleanup-dismissed { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; }
 .cleanup-dismissed__kinds { display: flex; flex-wrap: wrap; gap: 8px; }
 .cleanup-dismissed__hint { margin: 0; color: var(--text-secondary); font-size: var(--fs-caption); }
 .cleanup-dismissed__loading { display: grid; gap: var(--space-2); }
-.cleanup-dismissed__list { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; }
+.cleanup-dismissed__list { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; margin: 0; padding: 0; list-style: none; }
 .cleanup-dismissed__item {
   display: flex;
   align-items: center;
   gap: var(--space-3);
+  min-width: 0;
   padding: 10px 14px;
   border: 1px solid var(--hairline);
   border-radius: var(--radius);

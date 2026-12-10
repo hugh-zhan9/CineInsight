@@ -32,7 +32,7 @@ func writeDownloadTestHash(video models.Video, hash [3]string) error {
 		return err
 	}
 	row := models.VideoPerceptualHash{VideoID: video.ID, SourceSize: info.Size(), SourceModTimeNS: info.ModTime().UnixNano(),
-		HashEarly: hash[0], HashMiddle: hash[1], HashLate: hash[2], ComputedAt: time.Now()}
+		AlgorithmVersion: perceptualHashAlgorithmVersion, HashEarly: hash[0], HashMiddle: hash[1], HashLate: hash[2], ComputedAt: time.Now()}
 	return database.DB.Save(&row).Error
 }
 
@@ -132,11 +132,15 @@ func TestDownloadDuplicateVersionsUseFingerprintsAndDismissals(t *testing.T) {
 	dismissed := downloadTestVideo(t, library, "dismissed.mp4", []byte("dismissed version bytes"), 1920, 1080, 6000)
 	otherFilm := downloadTestVideo(t, library, "other-film.mp4", []byte("other film"), 1920, 1080, 6000)
 	tooLong := downloadTestVideo(t, library, "director-cut.mp4", []byte("longer cut"), 1920, 1080, 7200)
+	legacy := downloadTestVideo(t, library, "legacy.mp4", []byte("legacy hash content"), 1920, 1080, 6000)
 	downloadTestVideo(t, library, "unhashed.mp4", []byte("never hashed"), 1920, 1080, 6000)
-	for _, video := range []models.Video{hd, sd, dismissed, tooLong} {
+	for _, video := range []models.Video{hd, sd, dismissed, tooLong, legacy} {
 		if err := writeDownloadTestHash(video, downloadHashA); err != nil {
 			t.Fatal(err)
 		}
+	}
+	if err := database.DB.Model(&models.VideoPerceptualHash{}).Where("video_id = ?", legacy.ID).Update("algorithm_version", 0).Error; err != nil {
+		t.Fatal(err)
 	}
 	if err := writeDownloadTestHash(otherFilm, downloadHashB); err != nil {
 		t.Fatal(err)
@@ -145,7 +149,7 @@ func TestDownloadDuplicateVersionsUseFingerprintsAndDismissals(t *testing.T) {
 		t.Fatal(err)
 	}
 	hasher := &fakeDownloadHasher{hashes: map[uint][3]string{fresh.ID: downloadHashA}}
-	result, err := (&DownloadDuplicateChecker{PerceptualHash: hasher}).Check(context.Background(), fresh.Path, fresh.ID)
+	result, err := (&DownloadDuplicateChecker{PerceptualHash: hasher, verifyPair: acceptFixtureNearPair}).Check(context.Background(), fresh.Path, fresh.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -163,8 +167,8 @@ func TestDownloadDuplicateVersionsUseFingerprintsAndDismissals(t *testing.T) {
 	if result.Status != DownloadDuplicateFound || len(got) != len(want) || got[hd.ID] != want[hd.ID] || got[sd.ID] != want[sd.ID] {
 		t.Fatalf("应找到 1080p（更清楚）与 480p（更模糊），排除已忽略、别的片与时长差太多的: %+v", result)
 	}
-	if result.UnhashedVideos != 1 {
-		t.Fatalf("还没算指纹的可见视频应计 1 部，实际 %d", result.UnhashedVideos)
+	if result.UnhashedVideos != 2 {
+		t.Fatalf("未回填与旧版指纹各 1 部，实际 %d", result.UnhashedVideos)
 	}
 
 	// 片库里的旧指纹对不上文件此刻的大小与修改时间（文件换过）：不算。
@@ -174,11 +178,51 @@ func TestDownloadDuplicateVersionsUseFingerprintsAndDismissals(t *testing.T) {
 	if err := os.Chtimes(hd.Path, time.Now().Add(time.Hour), time.Now().Add(time.Hour)); err != nil {
 		t.Fatal(err)
 	}
-	result, err = (&DownloadDuplicateChecker{PerceptualHash: hasher}).Check(context.Background(), fresh.Path, fresh.ID)
+	result, err = (&DownloadDuplicateChecker{PerceptualHash: hasher, verifyPair: acceptFixtureNearPair}).Check(context.Background(), fresh.Path, fresh.ID)
 	if err != nil || len(result.Matches) != 1 || result.Matches[0].VideoID != sd.ID {
 		t.Fatalf("文件换过的那份不应再算: %+v %v", result, err)
 	}
 
+}
+
+func TestDownloadDuplicateShortDurationWindow(t *testing.T) {
+	for _, tc := range []struct {
+		a, b float64
+		want bool
+	}{{4, 4.5, true}, {4, 4.51, false}, {7, 7.6, true}, {7, 7.7, false}, {12, 15, true}, {11.99, 15, false}, {16, 13, true}} {
+		if got := perceptualDurationsComparable(tc.a, tc.b); got != tc.want {
+			t.Fatalf("%g/%g comparable=%v, want %v", tc.a, tc.b, got, tc.want)
+		}
+		if tc.want {
+			for _, pair := range [][2]float64{{tc.a, tc.b}, {tc.b, tc.a}} {
+				low, high := downloadDurationWindow(pair[0])
+				if pair[1] < low || pair[1] > high {
+					t.Fatalf("SQL window [%g, %g] for %g excluded %g", low, high, pair[0], pair[1])
+				}
+			}
+		}
+	}
+}
+
+func TestDownloadDuplicatePixelFailureKeepsExactMatches(t *testing.T) {
+	setupVideoServiceTestDB(t)
+	dir := t.TempDir()
+	fresh := downloadTestVideo(t, dir, "fresh.mp4", []byte("same bytes"), 1280, 720, 7)
+	exact := downloadTestVideo(t, dir, "exact.mp4", []byte("same bytes"), 1280, 720, 7)
+	near := downloadTestVideo(t, dir, "near.mp4", []byte("different bytes"), 1280, 720, 7)
+	if err := writeDownloadTestHash(near, downloadHashA); err != nil {
+		t.Fatal(err)
+	}
+	c := &DownloadDuplicateChecker{
+		PerceptualHash: &fakeDownloadHasher{hashes: map[uint][3]string{fresh.ID: downloadHashA}},
+		verifyPair: func(context.Context, models.Video, models.Video, int64, int64, int64, int64, videoVerifyOptions) (bool, error) {
+			return false, errors.New("decode failed")
+		},
+	}
+	result, err := c.Check(context.Background(), fresh.Path, fresh.ID)
+	if err != nil || result.VersionError == "" || len(result.Matches) != 1 || result.Matches[0].VideoID != exact.ID {
+		t.Fatalf("pixel failure should keep the exact match: %+v err=%v", result, err)
+	}
 }
 
 // 「其他版本」那一步失败（例如纯音轨文件算不出视频指纹）：已经找到的相同文件照样报告，另记一句没做完的原因

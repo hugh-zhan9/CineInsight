@@ -11,11 +11,14 @@ import (
 	"video-master/models"
 )
 
+const frameNearDupMinDurationSeconds = 4
+
 const frameAlignedNearDuplicateReason = "帧序列对齐与画面结构复核接近，可能是同片不同剪辑或转码（不会默认选中）"
 
 type frameNearDupHit struct {
-	right int
-	delta int
+	right    int
+	delta    int
+	mirrored bool
 }
 
 type frameNearDupPool struct {
@@ -36,7 +39,8 @@ func (s *CleanupService) findFrameAlignedNearDuplicateGroups(ctx context.Context
 
 	eligible := make([]clipSequence, 0, len(sequences))
 	for _, seq := range sequences {
-		if seq.intervalMS <= 0 || len(seq.hashes) < clipMinFrames(seq.intervalMS) {
+		if seq.intervalMS <= 0 || (seq.video.Duration > 0 && seq.video.Duration < frameNearDupMinDurationSeconds) ||
+			(seq.video.Duration <= 0 && len(seq.hashes) < int(math.Ceil(frameNearDupMinDurationSeconds/clipFrameIntervalSeconds(seq.intervalMS)))) {
 			continue
 		}
 		eligible = append(eligible, seq)
@@ -81,7 +85,7 @@ func (s *CleanupService) findFrameAlignedNearDuplicateGroups(ctx context.Context
 
 	matchedPairs := make(map[[2]uint]struct{})
 	adjacency := make(map[int]map[int]struct{})
-	skippedVerification := 0
+	skipped := make(map[[2]uint]struct{})
 
 	for left := 0; left < len(eligible); left++ {
 		if err := ctx.Err(); err != nil {
@@ -97,36 +101,42 @@ func (s *CleanupService) findFrameAlignedNearDuplicateGroups(ctx context.Context
 			}
 			longer := eligible[left]
 			shorter := eligible[hit.right]
+			pair := cleanupVideoPairKey(longer.video.ID, shorter.video.ID)
+			if _, verified := matchedPairs[pair]; verified {
+				continue
+			}
 			delta := hit.delta
 			startLonger, startShorter := max(0, delta), max(0, -delta)
 			overlap := frameAlignedOverlap(len(longer.hashes), len(shorter.hashes), delta)
 			positions := clipVerificationPositions(
 				longer.hashes[startLonger:startLonger+overlap],
 				shorter.hashes[startShorter:startShorter+overlap],
-				0,
+				0, hit.mirrored,
 			)
 			if len(positions) < 3 {
 				continue
 			}
 			intervalSeconds := clipFrameIntervalSeconds(longer.intervalMS)
 			var verified bool
+			opts := videoVerifyOptions{Mirrored: hit.mirrored}
 			if delta >= 0 {
-				verified, _, err = s.verifyAlignedSequenceFrames(ctx, longer, shorter, positions, float64(delta)*intervalSeconds)
+				verified, _, err = s.verifyAlignedSequenceFramesWithOptions(ctx, longer, shorter, positions, float64(delta)*intervalSeconds, opts)
 			} else {
-				verified, _, err = s.verifyAlignedSequenceFrames(ctx, shorter, longer, positions, float64(-delta)*intervalSeconds)
+				verified, _, err = s.verifyAlignedSequenceFramesWithOptions(ctx, shorter, longer, positions, float64(-delta)*intervalSeconds, opts)
 			}
 			if err != nil {
 				if ctx.Err() != nil {
 					return nil, nil, 0, ctx.Err()
 				}
-				skippedVerification++
+				skipped[pair] = struct{}{}
 				log.Printf("[Cleanup] frame-aligned verification skipped left=%d right=%d: %v", longer.video.ID, shorter.video.ID, err)
 				continue
 			}
 			if !verified {
 				continue
 			}
-			matchedPairs[cleanupVideoPairKey(longer.video.ID, shorter.video.ID)] = struct{}{}
+			delete(skipped, pair)
+			matchedPairs[pair] = struct{}{}
 			if adjacency[left] == nil {
 				adjacency[left] = make(map[int]struct{})
 			}
@@ -145,7 +155,7 @@ func (s *CleanupService) findFrameAlignedNearDuplicateGroups(ctx context.Context
 	if err := attachCleanupGroupTags(ctx, groups); err != nil {
 		return nil, nil, 0, err
 	}
-	return groups, matchedPairs, skippedVerification, nil
+	return groups, matchedPairs, len(skipped), nil
 }
 
 // hydrateFrameNearDupGroupVideos 为成组的轻剪辑视频补齐完整视频字段（Width/Height/收藏等），
@@ -221,8 +231,9 @@ func matchFrameNearDupForLeft(ctx context.Context, eligible []clipSequence, left
 	}
 
 	longerLen := len(longer.hashes)
-	maxDelta := max(15, int(0.10*float64(longerLen)))
-	minFrames := clipMinFrames(longer.intervalMS)
+	intervalSeconds := clipFrameIntervalSeconds(longer.intervalMS)
+	maxDelta := max(int(math.Ceil(30/intervalSeconds)), int(0.10*float64(longerLen)))
+	minFrames := int(math.Ceil(frameNearDupMinDurationSeconds / intervalSeconds))
 	stamp := scratch.nextClipStamp()
 
 	for t, hash := range longer.hashes {
@@ -232,34 +243,43 @@ func matchFrameNearDupForLeft(ctx context.Context, eligible []clipSequence, left
 		if !clipHashInformative(hash) {
 			continue
 		}
-		idx.mih.Query(&scratch.mih, hash, clipHammingThreshold, func(_ int, _ uint64, _ int, ids []int) {
-			for _, entryID := range ids {
-				entry := idx.entries[entryID]
-				right := entry.clipIdx
-				if right <= left {
-					continue
+		for direction, queryHash := range [...]uint64{hash, mirrorVerticalDHash64(hash)} {
+			idx.mih.Query(&scratch.mih, queryHash, clipHammingThreshold, func(_ int, _ uint64, _ int, ids []int) {
+				for _, entryID := range ids {
+					entry := idx.entries[entryID]
+					right := entry.clipIdx
+					if right <= left {
+						continue
+					}
+					shorter := eligible[right]
+					shorterLen := len(shorter.hashes)
+					if longer.video.Duration > 0 && shorter.video.Duration > 0 {
+						shortDuration, longDuration := min(longer.video.Duration, shorter.video.Duration), max(longer.video.Duration, shorter.video.Duration)
+						if shortDuration <= clipMaxDurationRatio*longDuration || shortDuration < frameNearDupMinDurationSeconds {
+							continue
+						}
+					} else if float64(shorterLen) <= clipMaxDurationRatio*float64(longerLen) {
+						continue
+					}
+					delta := t - entry.probePos
+					if delta < -maxDelta || delta > maxDelta {
+						continue
+					}
+					overlap := frameAlignedOverlap(longerLen, shorterLen, delta)
+					minOverlap := max(minFrames, int(math.Ceil(clipSequenceMatchThreshold(shorterLen)*float64(shorterLen))))
+					if overlap < minOverlap {
+						continue
+					}
+					slot := right*2 + direction
+					if scratch.clipStamp[slot] != stamp {
+						scratch.clipStamp[slot] = stamp
+						scratch.offsetsByClip[slot] = scratch.offsetsByClip[slot][:0]
+						scratch.hitClips = append(scratch.hitClips, slot)
+					}
+					scratch.offsetsByClip[slot] = append(scratch.offsetsByClip[slot], delta)
 				}
-				shorterLen := len(eligible[right].hashes)
-				if float64(shorterLen) <= clipMaxDurationRatio*float64(longerLen) {
-					continue
-				}
-				delta := t - entry.probePos
-				if delta < -maxDelta || delta > maxDelta {
-					continue
-				}
-				overlap := frameAlignedOverlap(longerLen, shorterLen, delta)
-				minOverlap := max(minFrames, int(math.Ceil(clipMatchRateThreshold*float64(shorterLen))))
-				if overlap < minOverlap {
-					continue
-				}
-				if scratch.clipStamp[right] != stamp {
-					scratch.clipStamp[right] = stamp
-					scratch.offsetsByClip[right] = scratch.offsetsByClip[right][:0]
-					scratch.hitClips = append(scratch.hitClips, right)
-				}
-				scratch.offsetsByClip[right] = append(scratch.offsetsByClip[right], delta)
-			}
-		})
+			})
+		}
 	}
 	if len(scratch.hitClips) == 0 {
 		return nil, true
@@ -267,7 +287,8 @@ func matchFrameNearDupForLeft(ctx context.Context, eligible []clipSequence, left
 
 	sort.Ints(scratch.hitClips)
 	hits := make([]frameNearDupHit, 0, len(scratch.hitClips))
-	for _, right := range scratch.hitClips {
+	for _, slot := range scratch.hitClips {
+		right, mirrored := slot/2, slot%2 != 0
 		if ctx.Err() != nil {
 			return nil, false
 		}
@@ -278,7 +299,7 @@ func matchFrameNearDupForLeft(ctx context.Context, eligible []clipSequence, left
 		if _, skip := excluded[cleanupVideoPairKey(longer.video.ID, shorter.video.ID)]; skip {
 			continue
 		}
-		deltas := scratch.offsetsByClip[right]
+		deltas := scratch.offsetsByClip[slot]
 		sort.Ints(deltas)
 		bestRate := 0.0
 		bestDelta := 0
@@ -292,9 +313,9 @@ func matchFrameNearDupForLeft(ctx context.Context, eligible []clipSequence, left
 			rate := clipMatchRateAt(
 				longer.hashes[startLonger:startLonger+overlap],
 				shorter.hashes[startShorter:startShorter+overlap],
-				0,
+				0, mirrored, len(shorter.hashes) < 8,
 			)
-			if rate < clipMatchRateThreshold {
+			if rate < clipSequenceMatchThreshold(len(shorter.hashes)) {
 				continue
 			}
 			if !hasBest || rate > bestRate || (rate == bestRate && (absInt(delta) < absInt(bestDelta) || (absInt(delta) == absInt(bestDelta) && delta < bestDelta))) {
@@ -304,7 +325,7 @@ func matchFrameNearDupForLeft(ctx context.Context, eligible []clipSequence, left
 			}
 		}
 		if hasBest {
-			hits = append(hits, frameNearDupHit{right: right, delta: bestDelta})
+			hits = append(hits, frameNearDupHit{right: right, delta: bestDelta, mirrored: mirrored})
 		}
 	}
 	return hits, true

@@ -812,7 +812,7 @@ func startPausedPerceptualHashRun(t *testing.T) (*App, *steppedPauseHook) {
 		t.Fatal(err)
 	}
 	if err := database.DB.Create(&models.VideoPerceptualHash{VideoID: cached.ID, SourceSize: info.Size(), SourceModTimeNS: info.ModTime().UnixNano(),
-		HashEarly: "0f0f0f0f0f0f0f0f", HashMiddle: "0f0f0f0f0f0f0f0f", HashLate: "0f0f0f0f0f0f0f0f", ComputedAt: time.Now()}).Error; err != nil {
+		AlgorithmVersion: 2, HashEarly: "0f0f0f0f0f0f0f0f", HashMiddle: "0f0f0f0f0f0f0f0f", HashLate: "0f0f0f0f0f0f0f0f", ComputedAt: time.Now()}).Error; err != nil {
 		t.Fatal(err)
 	}
 

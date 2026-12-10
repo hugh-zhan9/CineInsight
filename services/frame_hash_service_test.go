@@ -15,23 +15,23 @@ import (
 	"video-master/models"
 )
 
-// ascendingGrayscaleFrame 每行都是从左到右递增：dHash 的每一位都是"左不亮于右" → 0。
+// ascendingGrayscaleFrame 每列都是从上到下递增：每一位都是 0。
 func ascendingGrayscaleFrame() []byte {
 	frame := make([]byte, frameHashGrayscaleBytes)
-	for row := 0; row < 8; row++ {
-		for column := 0; column < 9; column++ {
-			frame[row*9+column] = byte(column * 10)
+	for row := 0; row < 9; row++ {
+		for column := 0; column < 8; column++ {
+			frame[row*8+column] = byte(row * 10)
 		}
 	}
 	return frame
 }
 
-// descendingGrayscaleFrame 每行都是从左到右递减：每一位都是 1。
+// descendingGrayscaleFrame 每列都是从上到下递减：每一位都是 1。
 func descendingGrayscaleFrame() []byte {
 	frame := make([]byte, frameHashGrayscaleBytes)
-	for row := 0; row < 8; row++ {
-		for column := 0; column < 9; column++ {
-			frame[row*9+column] = byte((8 - column) * 10)
+	for row := 0; row < 9; row++ {
+		for column := 0; column < 8; column++ {
+			frame[row*8+column] = byte((8 - row) * 10)
 		}
 	}
 	return frame
@@ -41,8 +41,8 @@ func descendingGrayscaleFrame() []byte {
 // 这一帧钉住位序——行优先、第 0 行在高位。
 func topRowDescendingFrame() []byte {
 	frame := ascendingGrayscaleFrame()
-	for column := 0; column < 9; column++ {
-		frame[column] = byte((8 - column) * 10)
+	for column := 0; column < 8; column++ {
+		frame[column] = 20
 	}
 	return frame
 }
@@ -104,10 +104,10 @@ func frameHashSequenceRow(t *testing.T, videoID uint) models.VideoFrameHashSeque
 // dHash 的位序必须写死在测试里：序列一旦落库，改位序就等于让全库的序列失效。
 func TestFrameHashFromGrayscalePinsBitOrder(t *testing.T) {
 	if hash, err := frameHashFromGrayscale(ascendingGrayscaleFrame()); err != nil || hash != 0 {
-		t.Fatalf("每行递增应得全 0：hash=%#x err=%v", hash, err)
+		t.Fatalf("每列递增应得全 0：hash=%#x err=%v", hash, err)
 	}
 	if hash, err := frameHashFromGrayscale(descendingGrayscaleFrame()); err != nil || hash != 0xFFFFFFFFFFFFFFFF {
-		t.Fatalf("每行递减应得全 1：hash=%#x err=%v", hash, err)
+		t.Fatalf("每列递减应得全 1：hash=%#x err=%v", hash, err)
 	}
 	if hash, err := frameHashFromGrayscale(topRowDescendingFrame()); err != nil || hash != 0xFF00000000000000 {
 		t.Fatalf("只有第 0 行递减应得高 8 位为 1：hash=%#x err=%v", hash, err)
@@ -166,8 +166,8 @@ func TestFrameHashBackfillStoresSequence(t *testing.T) {
 	}
 
 	row := frameHashSequenceRow(t, video.ID)
-	if row.IntervalMS != 2000 {
-		t.Fatalf("采样间隔应写入 2000(%s)，实际 %d", dbtest.Backend(), row.IntervalMS)
+	if row.IntervalMS != 1000 {
+		t.Fatalf("采样间隔应写入 1000(%s)，实际 %d", dbtest.Backend(), row.IntervalMS)
 	}
 	if row.FrameCount != 3 {
 		t.Fatalf("帧数应为 3，实际 %d", row.FrameCount)

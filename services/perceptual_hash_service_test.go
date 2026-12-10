@@ -1,8 +1,11 @@
 package services
 
 import (
+	"bytes"
 	"context"
 	"fmt"
+	"image"
+	"image/png"
 	"math/rand/v2"
 	"os"
 	"os/exec"
@@ -23,7 +26,7 @@ type blockingPerceptualFrameRunner struct {
 	release chan struct{}
 }
 
-func (runner *blockingPerceptualFrameRunner) Frame(ctx context.Context, _ string, _ float64) ([]byte, error) {
+func (runner *blockingPerceptualFrameRunner) Frames(ctx context.Context, _ string, _ float64) ([3]perceptualFrame, error) {
 	select {
 	case <-runner.started:
 	default:
@@ -31,24 +34,28 @@ func (runner *blockingPerceptualFrameRunner) Frame(ctx context.Context, _ string
 	}
 	<-ctx.Done()
 	<-runner.release
-	return nil, ctx.Err()
+	return [3]perceptualFrame{}, ctx.Err()
 }
 
-func (runner *fakePerceptualFrameRunner) Frame(_ context.Context, _ string, _ float64) ([]byte, error) {
-	frame := runner.frames[runner.calls%len(runner.frames)]
-	runner.calls++
-	return append([]byte(nil), frame...), nil
+func (runner *fakePerceptualFrameRunner) Frames(_ context.Context, _ string, _ float64) ([3]perceptualFrame, error) {
+	var frames [3]perceptualFrame
+	for i := range frames {
+		gray := runner.frames[runner.calls%len(runner.frames)]
+		frames[i] = perceptualFrame{Gray: gray, Width: 8, Height: 9}
+		runner.calls++
+	}
+	return frames, nil
 }
 
 func gradientPerceptualFrame(reverse bool) []byte {
 	frame := make([]byte, 72)
-	for row := 0; row < 8; row++ {
-		for column := 0; column < 9; column++ {
-			value := column * 20
+	for row := 0; row < 9; row++ {
+		for column := 0; column < 8; column++ {
+			value := row * 20
 			if reverse {
-				value = (8 - column) * 20
+				value = (8 - row) * 20
 			}
-			frame[row*9+column] = byte(value)
+			frame[row*8+column] = byte(value)
 		}
 	}
 	return frame
@@ -70,11 +77,8 @@ func TestDifferenceHashAndDistance(t *testing.T) {
 	if distance != 64 {
 		t.Fatalf("opposite gradients distance=%d", distance)
 	}
-	if !perceptualRowsMatch(
-		models.VideoPerceptualHash{HashEarly: increasing, HashMiddle: increasing, HashLate: increasing},
-		models.VideoPerceptualHash{HashEarly: increasing, HashMiddle: increasing, HashLate: increasing},
-	) {
-		t.Fatal("identical multi-frame hashes must match")
+	if perceptualRowsMatchUint64([3]uint64{}, [3]uint64{}) {
+		t.Fatal("flat frames must not provide perceptual evidence")
 	}
 }
 
@@ -98,22 +102,30 @@ func TestPerceptualHashRealTranscodeFixture(t *testing.T) {
 	run("-v", "error", "-i", source, "-vf", "scale=320:180", "-c:v", "mpeg4", "-q:v", "8", transcode)
 	run("-v", "error", "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=8", "-t", "6", "-c:v", "mpeg4", "-q:v", "3", unrelated)
 
-	runner := ffmpegPerceptualFrameRunner{}
+	setupVideoServiceTestDB(t)
+	service := NewPerceptualHashService()
 	rowFor := func(path string) models.VideoPerceptualHash {
 		t.Helper()
-		hashes := make([]string, 0, 3)
-		for _, second := range perceptualSampleSeconds(6) {
-			frame, err := runner.Frame(context.Background(), path, second)
-			if err != nil {
-				t.Fatal(err)
-			}
-			hash, err := perceptualDifferenceHash(frame)
-			if err != nil {
-				t.Fatal(err)
-			}
-			hashes = append(hashes, hash)
+		video := models.Video{Name: filepath.Base(path), Path: path, Directory: root, Duration: 6}
+		if err := database.DB.Create(&video).Error; err != nil {
+			t.Fatal(err)
 		}
-		return models.VideoPerceptualHash{HashEarly: hashes[0], HashMiddle: hashes[1], HashLate: hashes[2]}
+		if err := service.Refresh(context.Background(), video); err != nil {
+			t.Fatal(err)
+		}
+		var row models.VideoPerceptualHash
+		if err := database.DB.First(&row, "video_id = ?", video.ID).Error; err != nil {
+			t.Fatal(err)
+		}
+		if !perceptualHashRowComplete(row) {
+			t.Fatalf("incomplete versioned row: %+v", row)
+		}
+		for _, hash := range []string{row.CenterHashEarly, row.CenterHashMiddle, row.CenterHashLate, row.PortraitHashEarly, row.PortraitHashMiddle, row.PortraitHashLate} {
+			if _, ok := parsePerceptualHashUint64(hash); !ok {
+				t.Fatalf("missing crop hash in %+v", row)
+			}
+		}
+		return row
 	}
 	sourceHash, transcodeHash, unrelatedHash := rowFor(source), rowFor(transcode), rowFor(unrelated)
 	if !perceptualRowsMatch(sourceHash, transcodeHash) {
@@ -128,22 +140,30 @@ func TestPerceptualHashFrameRetriesAtOriginalTimestamp(t *testing.T) {
 	bin := t.TempDir()
 	script := `#!/bin/sh
 case "$5 $6 $7 $8 $9 ${10}" in
-    "-ss 15.500 -i sample.mp4 -ss 5.000"|"-i sample.mp4 -ss 0.850 -frames:v 1")
-        head -c 72 /dev/zero
+    "-ss 15.500 -i sample.mp4 -ss 5.000"|"-i sample.mp4 -ss 0.850 -map 0:V:0")
+        cat "$PERCEPTUAL_TEST_PNG"
         ;;
 esac
 `
-	if err := os.WriteFile(filepath.Join(bin, "ffmpeg"), []byte(script), 0o755); err != nil {
+	ffmpeg := filepath.Join(bin, "ffmpeg")
+	if err := os.WriteFile(ffmpeg, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
-	runner := ffmpegPerceptualFrameRunner{}
+	var gray bytes.Buffer
+	if err := png.Encode(&gray, image.NewGray(image.Rect(0, 0, 8, 9))); err != nil {
+		t.Fatal(err)
+	}
+	framePath := filepath.Join(bin, "frame.png")
+	if err := os.WriteFile(framePath, gray.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PERCEPTUAL_TEST_PNG", framePath)
 	for _, second := range []float64{20.5, 0.85} {
-		if frame, err := runner.Frame(context.Background(), "sample.mp4", second); err != nil || len(frame) != 72 {
-			t.Fatalf("seek to %.3fs: got %d bytes, %v", second, len(frame), err)
+		if frame, err := extractPerceptualFrame(context.Background(), ffmpeg, "sample.mp4", "format=gray", second); err != nil || frame.Width != 8 || frame.Height != 9 || len(frame.Gray) != 72 {
+			t.Fatalf("seek to %.3fs: got %dx%d with %d bytes, %v", second, frame.Width, frame.Height, len(frame.Gray), err)
 		}
 	}
-	if _, err := runner.Frame(context.Background(), "sample.mp4", 99); err == nil {
+	if _, err := extractPerceptualFrame(context.Background(), ffmpeg, "sample.mp4", "format=gray", 99); err == nil {
 		t.Fatal("expected an error when both attempts returned no frame")
 	}
 }
@@ -171,6 +191,18 @@ func TestPerceptualHashRefreshPersistsAndSourceChangeInvalidates(t *testing.T) {
 	current, err := perceptualHashCurrent(video)
 	if err != nil || !current {
 		t.Fatalf("fresh hash current=%v err=%v", current, err)
+	}
+	if err := database.DB.Model(&models.VideoPerceptualHash{}).Where("video_id = ?", video.ID).Update("algorithm_version", 0).Error; err != nil {
+		t.Fatal(err)
+	}
+	if current, err := perceptualHashCurrent(video); err != nil || current {
+		t.Fatalf("legacy hash current=%v err=%v", current, err)
+	}
+	if err := service.Refresh(context.Background(), video); err != nil {
+		t.Fatal(err)
+	}
+	if current, err := perceptualHashCurrent(video); err != nil || !current {
+		t.Fatalf("upgraded hash current=%v err=%v", current, err)
 	}
 	if err := os.WriteFile(path, []byte("changed-source"), 0644); err != nil {
 		t.Fatal(err)
@@ -264,7 +296,7 @@ func TestPerceptualHashStopRejectsConcurrentStartAndDoesNotPersistCancellation(t
 	}
 }
 
-func TestCleanupIncludesOnlyCurrentNearDuplicateHashes(t *testing.T) {
+func TestCleanupCoverageIncludesOnlyCurrentNearDuplicateHashes(t *testing.T) {
 	setupCleanupServiceTestDB(t)
 	root := t.TempDir()
 	mockFFProbe(t, root)
@@ -282,25 +314,28 @@ func TestCleanupIncludesOnlyCurrentNearDuplicateHashes(t *testing.T) {
 	left := makeVideo("left.mp4", "left-content")
 	right := makeVideo("right.mp4", "different-right-content")
 	unrelated := makeVideo("unrelated.mp4", "unrelated")
-	matchingHash := "0000000000000000"
-	farHash := "ffffffffffffffff"
+	legacy := makeVideo("legacy.mp4", "legacy-content")
+	matchingHash := "fc01f800f800f800"
+	farHash := "00ff00ff00ff00ff"
 	for _, item := range []struct {
-		video models.Video
-		hash  string
-	}{{left, matchingHash}, {right, "0000000000000001"}, {unrelated, farHash}} {
+		video   models.Video
+		hash    string
+		version int
+	}{{left, matchingHash, 2}, {right, "fc01f800f800f801", 2}, {unrelated, farHash, 2}, {legacy, matchingHash, 0}} {
 		info, err := os.Stat(item.video.Path)
 		if err != nil {
 			t.Fatal(err)
 		}
 		row := models.VideoPerceptualHash{
 			VideoID: item.video.ID, SourceSize: info.Size(), SourceModTimeNS: info.ModTime().UnixNano(),
-			HashEarly: item.hash, HashMiddle: item.hash, HashLate: item.hash, ComputedAt: time.Now(),
+			AlgorithmVersion: item.version,
+			HashEarly:        item.hash, HashMiddle: item.hash, HashLate: item.hash, ComputedAt: time.Now(),
 		}
 		if err := database.DB.Create(&row).Error; err != nil {
 			t.Fatal(err)
 		}
 	}
-	result, err := (&CleanupService{}).AnalyzeCleanupCandidates(CleanupCriteria{})
+	result, err := newClipFixtureCleanupService().AnalyzeCleanupCandidates(CleanupCriteria{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -312,8 +347,11 @@ func TestCleanupIncludesOnlyCurrentNearDuplicateHashes(t *testing.T) {
 	for _, video := range members {
 		ids[video.ID] = true
 	}
-	if !ids[left.ID] || !ids[right.ID] || ids[unrelated.ID] {
+	if len(ids) != 2 || !ids[left.ID] || !ids[right.ID] {
 		t.Fatalf("near duplicate members=%#v", members)
+	}
+	if result.StaleHashCount != 1 || result.Coverage.PerceptualHash.Done != 3 || result.Coverage.PerceptualHash.Total != 4 {
+		t.Fatalf("legacy hash should count as stale and not covered: stale=%d, coverage=%+v", result.StaleHashCount, result.Coverage.PerceptualHash)
 	}
 }
 
@@ -336,18 +374,19 @@ func TestCleanupNearDuplicateGroupsDoNotApplyTransitiveMatches(t *testing.T) {
 		}
 		row := models.VideoPerceptualHash{
 			VideoID: video.ID, SourceSize: info.Size(), SourceModTimeNS: info.ModTime().UnixNano(),
-			HashEarly: hash, HashMiddle: hash, HashLate: hash, ComputedAt: time.Now(),
+			AlgorithmVersion: perceptualHashAlgorithmVersion,
+			HashEarly:        hash, HashMiddle: hash, HashLate: hash, ComputedAt: time.Now(),
 		}
 		if err := database.DB.Create(&row).Error; err != nil {
 			t.Fatal(err)
 		}
 		return video
 	}
-	first := makeVideo("first.mp4", "a", "0000000000000000")
-	middle := makeVideo("middle.mp4", "middle-source", "000000000000007f")
-	last := makeVideo("last.mp4", "last-source-longer", "00000000007f007f")
+	first := makeVideo("first.mp4", "a", "fc01f800f800f800")
+	middle := makeVideo("middle.mp4", "middle-source", "fc01f800f800f87f")
+	last := makeVideo("last.mp4", "last-source-longer", "fc01f800f87ff87f")
 
-	result, err := (&CleanupService{}).AnalyzeCleanupCandidates(CleanupCriteria{})
+	result, err := newClipFixtureCleanupService().AnalyzeCleanupCandidates(CleanupCriteria{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -368,6 +407,28 @@ func TestCleanupNearDuplicateGroupsDoNotApplyTransitiveMatches(t *testing.T) {
 	}
 	if !seenFirstMiddle {
 		t.Fatalf("expected a directly matching pair, got %#v", result.NearDuplicateGroups)
+	}
+}
+
+func TestPerceptualHashVerificationFailureDoesNotExcludePair(t *testing.T) {
+	setupCleanupServiceTestDB(t)
+	root := t.TempDir()
+	left := probedFixtureVideo(t, root, "left.mp4", "left-source")
+	right := probedFixtureVideo(t, root, "right.mp4", "right-source-longer")
+	seedPerceptualHashRow(t, left, "ec24b8a3907f651d")
+	seedPerceptualHashRow(t, right, "ec24b8a3907f651d")
+	if err := database.DB.Create(&models.VideoSameSourceRelation{
+		VideoAID: left.ID, VideoBID: right.ID, VideoAFingerprint: "left", VideoBFingerprint: "right",
+		Status: models.VideoSameSourceStatusDetected, Confidence: "high", DetectionVersion: "test",
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+	svc := &CleanupService{nearVerify: func(context.Context, models.Video, models.Video, int64, int64, int64, int64, videoVerifyOptions) (bool, error) {
+		return false, context.DeadlineExceeded
+	}}
+	result, err := svc.AnalyzeCleanupCandidates(CleanupCriteria{})
+	if err != nil || len(result.NearDuplicateGroups) != 0 || len(result.SameSourceGroups) != 1 || result.SkippedClipVerification != 1 {
+		t.Fatalf("failed verification must not claim the pair: %+v err=%v", result, err)
 	}
 }
 
@@ -392,13 +453,13 @@ func TestNearDuplicateMIHFindsPairAcross25000Distractors(t *testing.T) {
 	// the legacy buckets. The target pair differs by seven bits per frame.
 	distractor := func() string { return fmt.Sprintf("%016x", rng.Uint64()&^0xff) }
 	for i, video := range videos {
-		rows[i] = models.VideoPerceptualHash{VideoID: video.ID, SourceSize: 10, SourceModTimeNS: 1, ComputedAt: time.Now()}
+		rows[i] = models.VideoPerceptualHash{VideoID: video.ID, SourceSize: 10, SourceModTimeNS: 1, ComputedAt: time.Now(), AlgorithmVersion: perceptualHashAlgorithmVersion}
 		var early, middle, late string
 		switch i {
 		case 0:
-			early, middle, late = "0000000000000000", "0000000000000000", "0000000000000000"
+			early, middle, late = "fc02f800f800f800", "fc02f800f800f800", "fc02f800f800f800"
 		case count - 1:
-			early, middle, late = "0101010101010100", "0101010101010100", "0101010101010100"
+			early, middle, late = "fd03f901f901f900", "fd03f901f901f900", "fd03f901f901f900"
 		default:
 			early, middle, late = distractor(), distractor(), distractor()
 		}
@@ -410,7 +471,7 @@ func TestNearDuplicateMIHFindsPairAcross25000Distractors(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	groups, pairs, stale, err := loadCleanupNearDuplicateGroups(context.Background(), nil, present, files)
+	groups, pairs, stale, _, err := newClipFixtureCleanupService().loadCleanupNearDuplicateGroups(context.Background(), nil, present, files)
 	if err != nil {
 		t.Fatal(err)
 	}

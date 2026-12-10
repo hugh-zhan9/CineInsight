@@ -20,9 +20,7 @@ import (
 )
 
 const (
-	// frameHashGrayscaleBytes 是一帧灰度小图的字节数：9 列 × 8 行。
-	// dHash 比较的是同一行里相邻两列的亮度，所以宽度要比高度多一列。
-	frameHashGrayscaleBytes = 72
+	frameHashGrayscaleBytes = videoDedupDHashBytes
 	frameHashFailureLimit   = 50
 	// frameHashFailureWriteTimeout 给"记下失败原因"这一次写入单独留的窗口：
 	// 任务被取消时父 ctx 已经废了，失败原因仍然要落库，否则界面上只剩一个
@@ -477,23 +475,8 @@ func frameHashSequenceMatchesFile(path string, row models.VideoFrameHashSequence
 	return info.Size() == row.SourceSize && info.ModTime().UnixNano() == row.SourceModTimeNS
 }
 
-// frameHashFromGrayscale 把一帧 9×8 灰度小图算成 64 位 dHash：
-// 每行比较相邻两列的亮度，左亮于右记 1。位序与三点感知哈希一致（行优先、高位在前），
-// 但那边落库是十六进制字符串，这里要的是能直接做异或与 popcount 的 uint64。
 func frameHashFromGrayscale(grayscale []byte) (uint64, error) {
-	if len(grayscale) != frameHashGrayscaleBytes {
-		return 0, fmt.Errorf("灰度帧有 %d 字节，期望 %d", len(grayscale), frameHashGrayscaleBytes)
-	}
-	var value uint64
-	for row := 0; row < 8; row++ {
-		for column := 0; column < 8; column++ {
-			value <<= 1
-			if grayscale[row*9+column] > grayscale[row*9+column+1] {
-				value |= 1
-			}
-		}
-	}
-	return value, nil
+	return verticalDHashFromGrayscale(grayscale)
 }
 
 // ffmpegFrameHashRawFrames 单趟抽出整部片的灰度小图（D-026）。
@@ -501,6 +484,7 @@ func frameHashFromGrayscale(grayscale []byte) (uint64, error) {
 // 一次进程、一条管子读到底：按时间点逐帧 seek 的做法在两小时的片上要起 3600 次
 // ffmpeg，光进程与解码器初始化就把预算吃光了。
 func ffmpegFrameHashRawFrames(ctx context.Context, path string, consume func(frame []byte)) error {
+	crop := detectVideoContentCrop(ctx, path, 0)
 	ffmpegBin, err := findThumbnailFFmpeg()
 	if err != nil {
 		return err
@@ -511,7 +495,8 @@ func ffmpegFrameHashRawFrames(ctx context.Context, path string, consume func(fra
 		"-v", "warning",
 		"-fflags", "+discardcorrupt",
 		"-i", path,
-		"-vf", fmt.Sprintf("fps=1000/%d,scale=9:8:flags=area,format=gray", clipFrameIntervalMS),
+		"-map", "0:V:0",
+		"-vf", fmt.Sprintf("fps=1000/%d:round=up,", clipFrameIntervalMS)+crop.ffmpegSARCropPrefix()+"scale=8:9:flags=area,format=gray",
 		"-f", "rawvideo",
 		"pipe:1",
 	)

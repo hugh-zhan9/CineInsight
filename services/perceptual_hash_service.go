@@ -3,9 +3,10 @@ package services
 import (
 	"bytes"
 	"context"
-	"encoding/hex"
 	"errors"
 	"fmt"
+	"image"
+	"image/png"
 	"math/bits"
 	"os"
 	"os/exec"
@@ -20,6 +21,7 @@ import (
 )
 
 const perceptualHashDistanceThreshold = 7
+const perceptualHashAlgorithmVersion = 2
 
 const perceptualHashFailureWriteTimeout = 2 * time.Second
 
@@ -48,23 +50,57 @@ type PerceptualHashStatus struct {
 	Gate TaskGateState `json:"gate"`
 }
 
+type perceptualFrame struct {
+	Gray          []byte
+	Width, Height int
+}
+
 type perceptualFrameRunner interface {
-	Frame(context.Context, string, float64) ([]byte, error)
+	Frames(context.Context, string, float64) ([3]perceptualFrame, error)
 }
 
 type ffmpegPerceptualFrameRunner struct{}
 
-func (ffmpegPerceptualFrameRunner) Frame(ctx context.Context, path string, second float64) ([]byte, error) {
+func (ffmpegPerceptualFrameRunner) Frames(ctx context.Context, path string, duration float64) ([3]perceptualFrame, error) {
+	var frames [3]perceptualFrame
 	ffmpegBin, err := findThumbnailFFmpeg()
 	if err != nil {
-		return nil, err
+		return frames, err
 	}
+	crop := detectVideoContentCrop(ctx, path, duration)
+	// Use the decoded display aspect even if the optional probe failed.
+	// PNG carries the resulting dimensions alongside the grayscale pixels.
+	filter := crop.ffmpegSARCropPrefix() +
+		"scale=w='if(gte(dar,1),128,max(16,2*round(64*dar)))':h='if(gte(dar,1),max(18,2*round(64/dar)),128)':flags=area,setsar=1,format=gray"
+	for i, second := range perceptualSampleSeconds(duration) {
+		frame, err := extractPerceptualFrame(ctx, ffmpegBin, path, filter, second)
+		if err != nil {
+			return frames, err
+		}
+		frames[i] = frame
+	}
+	return frames, nil
+}
+
+func extractPerceptualFrame(ctx context.Context, ffmpegBin, path, filter string, second float64) (perceptualFrame, error) {
 	// -fflags +discardcorrupt 容忍损坏的 NAL 单元/数据包（老编码器或部分下载的文件常见），
 	// 让 ffmpeg 尽量从可解码的 GOP 中恢复出一帧，而不是直接报错退出。
+	extract := func(seekArgs ...string) ([]byte, string, error) {
+		args := append([]string{"-v", "warning", "-fflags", "+discardcorrupt"}, seekArgs...)
+		args = append(args, "-map", "0:V:0", "-frames:v", "1", "-vf", filter, "-c:v", "png", "-threads:v", "1", "-f", "image2pipe", "pipe:1")
+		command := exec.CommandContext(ctx, ffmpegBin, args...)
+		var stderr bytes.Buffer
+		command.Stderr = &stderr
+		frame, err := command.Output()
+		if err != nil {
+			return nil, "", fmt.Errorf("ffmpeg frame extraction failed: %w: %s", err, truncateLogSnippet(stderr.String(), 400))
+		}
+		return frame, stderr.String(), nil
+	}
 	ss := strconv.FormatFloat(second, 'f', 3, 64)
-	frame, stderrText, err := extractPerceptualFrame(ctx, ffmpegBin, []string{"-ss", ss, "-i", path})
+	frame, stderrText, err := extract("-ss", ss, "-i", path)
 	if err != nil {
-		return nil, err
+		return perceptualFrame{}, err
 	}
 	if len(frame) == 0 {
 		// 快速 seek 取不到帧时，从目标之前开始解码，但仍在原目标时点取帧。
@@ -74,28 +110,23 @@ func (ffmpegPerceptualFrameRunner) Frame(ctx context.Context, path string, secon
 			delta := second - pre
 			seekArgs = []string{"-ss", strconv.FormatFloat(pre, 'f', 3, 64), "-i", path, "-ss", strconv.FormatFloat(delta, 'f', 3, 64)}
 		}
-		frame, stderrText, err = extractPerceptualFrame(ctx, ffmpegBin, seekArgs)
+		frame, stderrText, err = extract(seekArgs...)
 		if err != nil {
-			return nil, err
+			return perceptualFrame{}, err
 		}
 	}
-	if len(frame) != 72 {
-		return nil, fmt.Errorf("ffmpeg returned %d grayscale bytes, want 72: %s", len(frame), truncateLogSnippet(stderrText, 400))
+	if len(frame) == 0 {
+		return perceptualFrame{}, fmt.Errorf("ffmpeg returned no grayscale frame: %s", truncateLogSnippet(stderrText, 400))
 	}
-	return frame, nil
-}
-
-func extractPerceptualFrame(ctx context.Context, ffmpegBin string, seekArgs []string) ([]byte, string, error) {
-	args := append([]string{"-v", "warning", "-fflags", "+discardcorrupt"}, seekArgs...)
-	args = append(args, "-frames:v", "1", "-vf", "scale=9:8:flags=lanczos,format=gray", "-f", "rawvideo", "pipe:1")
-	command := exec.CommandContext(ctx, ffmpegBin, args...)
-	var stdout, stderr bytes.Buffer
-	command.Stdout = &stdout
-	command.Stderr = &stderr
-	if err := command.Run(); err != nil {
-		return nil, stderr.String(), fmt.Errorf("ffmpeg frame extraction failed: %w: %s", err, truncateLogSnippet(stderr.String(), 400))
+	decoded, err := png.Decode(bytes.NewReader(frame))
+	if err != nil {
+		return perceptualFrame{}, fmt.Errorf("decode ffmpeg grayscale frame: %w", err)
 	}
-	return stdout.Bytes(), stderr.String(), nil
+	gray, ok := decoded.(*image.Gray)
+	if !ok {
+		return perceptualFrame{}, fmt.Errorf("ffmpeg frame is not 8-bit grayscale")
+	}
+	return perceptualFrame{Gray: gray.Pix, Width: gray.Rect.Dx(), Height: gray.Rect.Dy()}, nil
 }
 
 type PerceptualHashService struct {
@@ -286,7 +317,7 @@ func perceptualHashCurrent(video models.Video) (bool, error) {
 		}
 		return false, err
 	}
-	return row.SourceSize == info.Size() && row.SourceModTimeNS == info.ModTime().UnixNano() && row.HashEarly != "" && row.HashMiddle != "" && row.HashLate != "", nil
+	return row.SourceSize == info.Size() && row.SourceModTimeNS == info.ModTime().UnixNano() && perceptualHashRowComplete(row), nil
 }
 
 func (s *PerceptualHashService) Refresh(ctx context.Context, video models.Video) error {
@@ -297,27 +328,28 @@ func (s *PerceptualHashService) Refresh(ctx context.Context, video models.Video)
 	if !info.Mode().IsRegular() {
 		return errors.New("视频路径不是普通文件")
 	}
-	seconds := perceptualSampleSeconds(video.Duration)
-	hashes := make([]string, 0, len(seconds))
-	for _, second := range seconds {
-		frame, err := s.runner.Frame(ctx, video.Path, second)
+	frames, err := s.runner.Frames(ctx, video.Path, video.Duration)
+	if err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		s.recordFailure(ctx, video.ID, info, err)
+		return err
+	}
+	var full, center, portrait [3]string
+	for i, frame := range frames {
+		full[i], center[i], portrait[i], err = computePerceptualFrameHashes(frame.Gray, frame.Width, frame.Height)
 		if err != nil {
-			if ctx.Err() != nil {
-				return ctx.Err()
-			}
 			s.recordFailure(ctx, video.ID, info, err)
 			return err
 		}
-		hash, err := perceptualDifferenceHash(frame)
-		if err != nil {
-			s.recordFailure(ctx, video.ID, info, err)
-			return err
-		}
-		hashes = append(hashes, hash)
 	}
 	row := models.VideoPerceptualHash{
-		VideoID: video.ID, SourceSize: info.Size(), SourceModTimeNS: info.ModTime().UnixNano(),
-		HashEarly: hashes[0], HashMiddle: hashes[1], HashLate: hashes[2], ComputedAt: s.now(), LastError: "",
+		VideoID: video.ID, SourceSize: info.Size(), SourceModTimeNS: info.ModTime().UnixNano(), ComputedAt: s.now(),
+		AlgorithmVersion: perceptualHashAlgorithmVersion,
+		HashEarly:        full[0], HashMiddle: full[1], HashLate: full[2],
+		CenterHashEarly: center[0], CenterHashMiddle: center[1], CenterHashLate: center[2],
+		PortraitHashEarly: portrait[0], PortraitHashMiddle: portrait[1], PortraitHashLate: portrait[2],
 	}
 	return database.DB.WithContext(ctx).Clauses(clause.OnConflict{
 		Columns: []clause.Column{{Name: "video_id"}}, UpdateAll: true,
@@ -332,32 +364,19 @@ func (s *PerceptualHashService) recordFailure(parent context.Context, videoID ui
 	_ = database.DB.WithContext(ctx).Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "video_id"}}, UpdateAll: true}).Create(&row).Error
 }
 
-func perceptualSampleSeconds(duration float64) []float64 {
+func perceptualSampleSeconds(duration float64) [3]float64 {
 	if duration <= 0 {
-		return []float64{0, 1, 2}
+		return [3]float64{0, 1, 2}
 	}
-	return []float64{duration * 0.15, duration * 0.5, duration * 0.85}
+	return [3]float64{duration * 0.15, duration * 0.5, duration * 0.85}
 }
 
 func perceptualDifferenceHash(grayscale []byte) (string, error) {
-	if len(grayscale) != 72 {
-		return "", fmt.Errorf("grayscale frame has %d bytes, want 72", len(grayscale))
+	hash, err := verticalDHashFromGrayscale(grayscale)
+	if err != nil {
+		return "", err
 	}
-	var value uint64
-	for row := 0; row < 8; row++ {
-		for column := 0; column < 8; column++ {
-			value <<= 1
-			if grayscale[row*9+column] > grayscale[row*9+column+1] {
-				value |= 1
-			}
-		}
-	}
-	encoded := make([]byte, 8)
-	for index := 7; index >= 0; index-- {
-		encoded[index] = byte(value)
-		value >>= 8
-	}
-	return hex.EncodeToString(encoded), nil
+	return formatDHashHex(hash), nil
 }
 
 func parsePerceptualHashUint64(raw string) (uint64, bool) {
@@ -380,30 +399,91 @@ func perceptualHashDistance(left, right string) (int, error) {
 	return bits.OnesCount64(a ^ b), nil
 }
 
-func perceptualRowsMatch(left, right models.VideoPerceptualHash) bool {
-	var hashes [2][3]uint64
-	for index, row := range [...]models.VideoPerceptualHash{left, right} {
-		for frame, raw := range [...]string{row.HashEarly, row.HashMiddle, row.HashLate} {
+// Each geometry contains the early, middle, and late frame hashes.
+type perceptualProbes [3][3]uint64
+
+var perceptualProbePairs = [...]struct {
+	left, right int
+	crop        videoVerifyCropMode
+}{
+	{0, 0, videoVerifyCropNone},
+	{1, 0, videoVerifyCropLeftCenter80},
+	{0, 1, videoVerifyCropRightCenter80},
+	{2, 0, videoVerifyCropLeftPortrait916},
+	{0, 2, videoVerifyCropRightPortrait916},
+}
+
+func parsePerceptualProbes(row models.VideoPerceptualHash) (perceptualProbes, bool) {
+	var probes perceptualProbes
+	for geometry, hashes := range [...][3]string{
+		{row.HashEarly, row.HashMiddle, row.HashLate},
+		{row.CenterHashEarly, row.CenterHashMiddle, row.CenterHashLate},
+		{row.PortraitHashEarly, row.PortraitHashMiddle, row.PortraitHashLate},
+	} {
+		for frame, raw := range hashes {
 			hash, ok := parsePerceptualHashUint64(raw)
-			if !ok {
-				return false
+			if geometry == 0 && !ok {
+				return perceptualProbes{}, false
 			}
-			hashes[index][frame] = hash
+			probes[geometry][frame] = hash
 		}
 	}
-	return perceptualRowsMatchUint64(hashes[0], hashes[1])
+	return probes, true
+}
+
+func perceptualRowsMatch(left, right models.VideoPerceptualHash) bool {
+	a, ok := parsePerceptualProbes(left)
+	b, rightOK := parsePerceptualProbes(right)
+	return ok && rightOK && len(perceptualMatchOptions(a, b)) > 0
+}
+
+func perceptualMatchOptions(left, right perceptualProbes) []videoVerifyOptions {
+	var options []videoVerifyOptions
+	for _, pair := range perceptualProbePairs {
+		a, b := left[pair.left], right[pair.right]
+		for _, mirrored := range [...]bool{false, true} {
+			if mirrored {
+				for i, hash := range b {
+					b[i] = mirrorVerticalDHash64(hash)
+				}
+			}
+			if perceptualRowsMatchUint64(a, b) {
+				options = append(options, videoVerifyOptions{Mirrored: mirrored, CropMode: pair.crop})
+			}
+		}
+	}
+	return options
 }
 
 func perceptualRowsMatchUint64(a, b [3]uint64) bool {
-	total := 0
+	valid, total, largest := 0, 0, 0
 	for frame := range a {
-		distance := bits.OnesCount64(a[frame] ^ b[frame])
-		if distance > perceptualHashDistanceThreshold*2 {
-			return false
+		if !clipHashInformative(a[frame]) || !clipHashInformative(b[frame]) {
+			continue
 		}
+		distance := bits.OnesCount64(a[frame] ^ b[frame])
+		valid++
 		total += distance
+		largest = max(largest, distance)
 	}
-	return total <= perceptualHashDistanceThreshold*3
+	return valid == 3 && largest <= 14 && total <= 21 || valid == 2 && largest <= 9 && total <= 14
+}
+
+func verifyPerceptualMatchOptions(ctx context.Context, verify videoNearPairVerifier, left, right models.VideoPerceptualHash, options []videoVerifyOptions) (bool, error) {
+	var firstErr error
+	for _, opts := range options {
+		ok, err := verify(ctx, left.Video, right.Video, left.SourceSize, left.SourceModTimeNS, right.SourceSize, right.SourceModTimeNS, opts)
+		if ctx.Err() != nil {
+			return false, ctx.Err()
+		}
+		if err == nil && ok {
+			return true, nil
+		}
+		if firstErr == nil {
+			firstErr = err
+		}
+	}
+	return false, firstErr
 }
 
 func (s *PerceptualHashService) update(update func(*PerceptualHashStatus)) {

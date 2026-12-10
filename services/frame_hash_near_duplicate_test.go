@@ -29,7 +29,7 @@ func makeNearDupTestSequence(t *testing.T, root string, id uint, name string, ha
 			Size:     info.Size() + int64(id)*100,
 			Width:    1920,
 			Height:   1080,
-			Duration: float64(len(hashes)) * 2,
+			Duration: float64(len(hashes)) * clipFrameIntervalSeconds(clipFrameIntervalMS),
 		},
 		hashes:     hashes,
 		intervalMS: clipFrameIntervalMS,
@@ -54,8 +54,8 @@ func TestFrameAlignedNearDuplicateDetection(t *testing.T) {
 	t.Run("trimmed_outro_95_percent", func(t *testing.T) {
 		root := t.TempDir()
 		base := informativeFrameHashes(901, 300)
-		full := makeNearDupTestSequence(t, root, 1, "full_10m.mp4", base)
-		trimmed := makeNearDupTestSequence(t, root, 2, "trimmed_9m30s.mp4", base[:285])
+		full := makeNearDupTestSequence(t, root, 1, "full_5m.mp4", base)
+		trimmed := makeNearDupTestSequence(t, root, 2, "trimmed_4m45s.mp4", base[:285])
 
 		groups, pairs, skipped, err := newClipFixtureCleanupService().findFrameAlignedNearDuplicateGroups(context.Background(), []clipSequence{full, trimmed}, nil)
 		if err != nil {
@@ -76,7 +76,7 @@ func TestFrameAlignedNearDuplicateDetection(t *testing.T) {
 		}
 	})
 
-	t.Run("extra_intro_20s", func(t *testing.T) {
+	t.Run("extra_intro_10s", func(t *testing.T) {
 		root := t.TempDir()
 		base := informativeFrameHashes(902, 300)
 		intro := informativeFrameHashes(903, 10)
@@ -121,7 +121,7 @@ func TestFrameAlignedNearDuplicateDetection(t *testing.T) {
 			if path == seqB.video.Path {
 				return same, nil
 			}
-			if math.Abs((second-0.5)-math.Round((second-0.5)/2.0)*2.0) < 1e-6 {
+			if math.Abs((second-0.5)-math.Round(second-0.5)) < 1e-6 {
 				return same, nil
 			}
 			return different, nil

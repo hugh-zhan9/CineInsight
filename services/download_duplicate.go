@@ -117,6 +117,7 @@ type downloadPerceptualHasher interface {
 // DownloadDuplicateChecker 做一次查重。PerceptualHash 为空时只做精确比对。
 type DownloadDuplicateChecker struct {
 	PerceptualHash downloadPerceptualHasher
+	verifyPair     videoNearPairVerifier
 }
 
 // Check 比对 outputPath（这次下载的文件）与片库。videoID 是它入库后的记录，没入库时为 0，
@@ -146,6 +147,8 @@ func (c *DownloadDuplicateChecker) Check(ctx context.Context, outputPath string,
 		case err != nil:
 			// 「其他版本」没做完不连累已经找到的相同文件（2026-10-12 审查 I-4）。
 			result.VersionError = downloadDuplicateErrorText(err)
+			result.Matches = append(result.Matches, versions...)
+			result.UnhashedVideos = unhashed
 		default:
 			result.Matches = append(result.Matches, versions...)
 			result.UnhashedVideos = unhashed
@@ -225,6 +228,11 @@ func downloadExactDuplicates(ctx context.Context, path string, info os.FileInfo,
 // versionDuplicates 算出新片的视频指纹，与片库里已有指纹、时长可比的可见视频比对。
 // 返回匹配与「片库里还没有可用指纹的可见视频数」（这些没参与比对，界面要说明，D-DD-02）。
 func (c *DownloadDuplicateChecker) versionDuplicates(ctx context.Context, videoID uint, exact []DownloadDuplicateMatch) ([]DownloadDuplicateMatch, int64, error) {
+	ctx = context.WithValue(ctx, videoVerifyCropCacheKey{}, make(map[videoVerifyCropSource]videoContentCropRect))
+	verify := c.verifyPair
+	if verify == nil {
+		verify = verifyPerceptualNearDuplicatePair
+	}
 	var self models.Video
 	if err := database.DB.WithContext(ctx).First(&self, videoID).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -241,6 +249,11 @@ func (c *DownloadDuplicateChecker) versionDuplicates(ctx context.Context, videoI
 	}
 	if !perceptualHashRowComplete(selfHash) {
 		return nil, 0, &downloadDuplicateStageError{Stage: "计算视频指纹", Err: errors.New("指纹不完整")}
+	}
+	selfHash.Video = self
+	selfProbes, ok := parsePerceptualProbes(selfHash)
+	if !ok {
+		return nil, 0, &downloadDuplicateStageError{Stage: "计算视频指纹", Err: errors.New("指纹不可解析")}
 	}
 	query, err := visibleVideoQuery(database.DB.WithContext(ctx).Model(&models.Video{}))
 	if err != nil {
@@ -261,6 +274,7 @@ func (c *DownloadDuplicateChecker) versionDuplicates(ctx context.Context, videoI
 	if err := query.Select("video_perceptual_hashes.*, videos.duration, videos.width, videos.height, videos.size, videos.path").
 		Joins("JOIN video_perceptual_hashes ON video_perceptual_hashes.video_id = videos.id").
 		Where("videos.id <> ? AND video_perceptual_hashes.source_size = videos.size AND videos.duration BETWEEN ? AND ?", videoID, low, high).
+		Where("video_perceptual_hashes.algorithm_version = ?", perceptualHashAlgorithmVersion).
 		Scan(&rows).Error; err != nil {
 		return nil, 0, &downloadDuplicateStageError{Stage: "查询片库", Err: err}
 	}
@@ -273,11 +287,20 @@ func (c *DownloadDuplicateChecker) versionDuplicates(ctx context.Context, videoI
 		already[match.VideoID] = true
 	}
 	var hits []uint
+	optionsByID := make(map[uint][]videoVerifyOptions)
 	for _, row := range rows {
 		if !perceptualHashRowComplete(row.VideoPerceptualHash) {
 			continue
 		}
-		if already[row.VideoID] || !perceptualDurationsComparable(self.Duration, row.Duration) || !perceptualRowsMatch(selfHash, row.VideoPerceptualHash) {
+		if already[row.VideoID] || !perceptualDurationsComparable(self.Duration, row.Duration) {
+			continue
+		}
+		probes, ok := parsePerceptualProbes(row.VideoPerceptualHash)
+		if !ok {
+			continue
+		}
+		options := perceptualMatchOptions(selfProbes, probes)
+		if len(options) == 0 {
 			continue
 		}
 		info, err := os.Stat(row.Path)
@@ -285,6 +308,7 @@ func (c *DownloadDuplicateChecker) versionDuplicates(ctx context.Context, videoI
 			continue
 		}
 		hits = append(hits, row.VideoID)
+		optionsByID[row.VideoID] = options
 	}
 	if len(hits) == 0 {
 		return nil, unhashed, nil
@@ -298,29 +322,50 @@ func (c *DownloadDuplicateChecker) versionDuplicates(ctx context.Context, videoI
 		byID[row.VideoID] = index
 	}
 	matches := []DownloadDuplicateMatch{}
+	var firstErr error
 	for _, id := range hits {
 		if _, skip := dismissed[cleanupVideoPairKey(videoID, id)]; skip {
 			continue
 		}
 		row := rows[byID[id]]
+		row.Video = models.Video{ID: id, Path: row.Path, Duration: row.Duration}
+		ok, err := verifyPerceptualMatchOptions(ctx, verify, selfHash, row.VideoPerceptualHash, optionsByID[id])
+		if err != nil {
+			if ctx.Err() != nil {
+				return nil, 0, ctx.Err()
+			}
+			if firstErr == nil {
+				firstErr = &downloadDuplicateStageError{Stage: "复核其他版本画面", Err: err}
+			}
+			continue
+		}
+		if !ok {
+			continue
+		}
 		matches = append(matches, DownloadDuplicateMatch{
 			VideoID: id, Kind: DownloadDuplicateVersion,
 			Relation: downloadRelation(self.Width, self.Height, self.Size, row.Width, row.Height, row.Size),
 		})
 	}
-	return matches, unhashed, nil
+	return matches, unhashed, firstErr
 }
 
-// downloadDurationWindow 是时长可比（perceptualDurationsComparable：相差不超过 max(3 秒, 较长者的 2%)）
-// 的一个外包区间，供 SQL 预筛；精确判定仍由 perceptualDurationsComparable 做。
+// downloadDurationWindow encloses both duration rules at the 15s transition.
+// The final comparison still uses the longer of the two video durations.
 func downloadDurationWindow(duration float64) (float64, float64) {
-	low := math.Min(duration-3, duration*0.98)
+	low := duration - math.Max(3, duration*0.02)
 	high := math.Max(duration+3, duration/0.98)
-	return math.Max(0, low-1), high + 1
+	if duration < 15 {
+		low = duration - math.Max(0.5, duration*0.08)
+		if duration < 12 {
+			high = math.Max(duration+0.5, duration/0.92)
+		}
+	}
+	return math.Max(0, math.Nextafter(low, math.Inf(-1))), math.Nextafter(high, math.Inf(1))
 }
 
 // downloadUnhashedVisibleVideos 数片库里（除这次下载外）还没有可用指纹的可见视频：没有指纹行、
-// 指纹不完整或指纹记录的大小与视频记录对不上的。
+// 旧版指纹、指纹不完整或指纹记录的大小与视频记录对不上的。
 func downloadUnhashedVisibleVideos(ctx context.Context, selfID uint) (int64, error) {
 	query, err := visibleVideoQuery(database.DB.WithContext(ctx).Model(&models.Video{}))
 	if err != nil {
@@ -329,7 +374,7 @@ func downloadUnhashedVisibleVideos(ctx context.Context, selfID uint) (int64, err
 	var count int64
 	err = query.Where("videos.id <> ?", selfID).
 		Where(`NOT EXISTS (SELECT 1 FROM video_perceptual_hashes h WHERE h.video_id = videos.id AND h.source_size = videos.size
-			AND h.hash_early <> '' AND h.hash_middle <> '' AND h.hash_late <> '')`).
+			AND h.algorithm_version = ? AND h.hash_early <> '' AND h.hash_middle <> '' AND h.hash_late <> '')`, perceptualHashAlgorithmVersion).
 		Count(&count).Error
 	return count, err
 }

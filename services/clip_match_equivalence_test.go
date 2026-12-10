@@ -6,7 +6,7 @@ import (
 	"testing"
 )
 
-// 以下 legacy* 是 2026-10 性能优化之前的 MatchClip / 粗筛原样拷贝，作为参照实现：
+// 以下 legacy* 是不使用探针优化的参照实现，覆盖两种方向：
 // 新实现（探针预计算、提前退出、低信息探针整对跳过）必须在任何输入上给出完全相同的
 // 偏移、命中率与结论。
 func legacyMatchClip(full, clip []uint64, intervalMS int) (int, float64, bool) {
@@ -14,13 +14,22 @@ func legacyMatchClip(full, clip []uint64, intervalMS int) (int, float64, bool) {
 		return 0, 0, false
 	}
 	bestOffset, bestRate := 0, 0.0
-	for _, offset := range legacyClipCoarseOffsets(full, clip) {
-		rate := clipMatchRateAt(full, clip, offset)
-		if rate > bestRate {
-			bestOffset, bestRate = offset, rate
+	for _, mirror := range [...]bool{false, true} {
+		oriented := clip
+		if mirror {
+			oriented = make([]uint64, len(clip))
+			for i, hash := range clip {
+				oriented[i] = mirrorVerticalDHash64(hash)
+			}
+		}
+		for _, offset := range legacyClipCoarseOffsets(full, oriented) {
+			rate := clipMatchRateAt(full, oriented, offset, false, len(clip) < 8)
+			if rate > bestRate || (rate == bestRate && offset < bestOffset) {
+				bestOffset, bestRate = offset, rate
+			}
 		}
 	}
-	if bestRate < clipMatchRateThreshold {
+	if bestRate < clipSequenceMatchThreshold(len(clip)) {
 		return 0, 0, false
 	}
 	return bestOffset, bestRate, true
@@ -144,7 +153,7 @@ func TestMatchClipEquivalentToLegacyOnRandomizedSequences(t *testing.T) {
 		}
 		probe := newClipProbe(clip)
 		want := legacyClipCoarseOffsets(full, clip)
-		got := clipCoarseOffsets(full, clip, &probe)
+		got := clipCoarseOffsets(full, clip, &probe, false)
 		if len(got) != len(want) {
 			t.Fatalf("trial %d 粗筛偏移数不一致: got %v want %v", trial, got, want)
 		}

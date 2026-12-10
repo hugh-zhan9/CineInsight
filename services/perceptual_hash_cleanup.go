@@ -3,6 +3,7 @@ package services
 import (
 	"context"
 	"fmt"
+	"log"
 	"math"
 	"sort"
 	"time"
@@ -20,22 +21,22 @@ import (
 //
 // 不为整库预载标签：只有最终成组的视频才需要标签，成组后按成员分批读取（与原先
 // Preload 同口径：没有标签的成员是空切片而不是 nil）。
-func loadCleanupNearDuplicateGroups(ctx context.Context, excluded map[[2]uint]struct{}, presentVideoIDs map[uint]struct{}, files cleanupFileSnapshots) ([]CleanupDuplicateGroup, map[[2]uint]struct{}, int64, error) {
+func (s *CleanupService) loadCleanupNearDuplicateGroups(ctx context.Context, excluded map[[2]uint]struct{}, presentVideoIDs map[uint]struct{}, files cleanupFileSnapshots) ([]CleanupDuplicateGroup, map[[2]uint]struct{}, int64, int, error) {
 	var rows []models.VideoPerceptualHash
 	if err := database.DB.WithContext(ctx).Preload("Video").Order("video_id ASC").Find(&rows).Error; err != nil {
-		return nil, nil, 0, err
+		return nil, nil, 0, 0, err
 	}
 	scope, err := loadCleanupPathScope()
 	if err != nil {
-		return nil, nil, 0, err
+		return nil, nil, 0, 0, err
 	}
 	var staleCount int64
 	hashedVideoIDs := make(map[uint]struct{}, len(rows))
 	valid := rows[:0]
-	parsed := make([][3]uint64, 0, len(rows))
+	parsed := make([]perceptualProbes, 0, len(rows))
 	for _, row := range rows {
 		if err := ctx.Err(); err != nil {
-			return nil, nil, 0, err
+			return nil, nil, 0, 0, err
 		}
 		if !scope.contains(row.Video.Path) {
 			continue
@@ -46,19 +47,17 @@ func loadCleanupNearDuplicateGroups(ctx context.Context, excluded map[[2]uint]st
 			// 文件读不到是另一回事，由 SkippedUnavailable 负责报，不算指纹问题。
 			continue
 		}
-		if size != row.SourceSize || modTimeNS != row.SourceModTimeNS {
+		if row.AlgorithmVersion != perceptualHashAlgorithmVersion || size != row.SourceSize || modTimeNS != row.SourceModTimeNS {
 			staleCount++
 			continue
 		}
-		early, earlyOK := parsePerceptualHashUint64(row.HashEarly)
-		middle, middleOK := parsePerceptualHashUint64(row.HashMiddle)
-		late, lateOK := parsePerceptualHashUint64(row.HashLate)
-		if !earlyOK || !middleOK || !lateOK {
+		probes, ok := parsePerceptualProbes(row)
+		if !ok {
 			staleCount++
 			continue
 		}
 		valid = append(valid, row)
-		parsed = append(parsed, [3]uint64{early, middle, late})
+		parsed = append(parsed, probes)
 	}
 	// 从没回填过的视频在这张表里根本没有行，早先因此一个都不进计数：一个没跑过
 	// 补全的库会显示"感知哈希待重算 0"，提示与「重算感知哈希」按钮永不出现，而
@@ -70,53 +69,88 @@ func loadCleanupNearDuplicateGroups(ctx context.Context, excluded map[[2]uint]st
 		}
 	}
 	if len(valid) < 2 {
-		return []CleanupDuplicateGroup{}, map[[2]uint]struct{}{}, staleCount, nil
+		return []CleanupDuplicateGroup{}, map[[2]uint]struct{}{}, staleCount, 0, nil
 	}
 
-	indexes := [3]*mihIndex{newMIHIndex(len(valid)), newMIHIndex(len(valid)), newMIHIndex(len(valid))}
+	var indexes [3][3]*mihIndex
+	for geometry := range indexes {
+		for frame := range indexes[geometry] {
+			indexes[geometry][frame] = newMIHIndex(len(valid))
+		}
+	}
+	verify := s.nearVerify
+	if verify == nil {
+		verify = verifyPerceptualNearDuplicatePair
+	}
+	skipped := 0
 	var scratch mihQueryScratch
 	seen := make([]int, len(valid))
+	var candidates []int
 	adjacency := make(map[int]map[int]struct{})
 	matchedPairs := make(map[[2]uint]struct{})
 	for index, row := range valid {
 		if err := ctx.Err(); err != nil {
-			return nil, nil, 0, err
+			return nil, nil, 0, 0, err
 		}
-		// 三帧总距离不超过 21，则至少有一帧距离不超过 7。
-		for frame, hash := range parsed[index] {
-			mih := indexes[frame]
-			mih.Query(&scratch, hash, perceptualHashDistanceThreshold, func(_ int, _ uint64, _ int, ids []int) {
-				for _, other := range ids {
-					if ctx.Err() != nil {
-						return
-					}
-					if seen[other] == index+1 {
-						continue
-					}
-					seen[other] = index + 1
-					left := valid[other]
-					if !perceptualDurationsComparable(left.Video.Duration, row.Video.Duration) {
-						continue
-					}
-					videoPair := cleanupVideoPairKey(left.VideoID, row.VideoID)
-					if _, skip := excluded[videoPair]; skip || !perceptualRowsMatchUint64(parsed[other], parsed[index]) {
-						continue
-					}
-					matchedPairs[videoPair] = struct{}{}
-					if adjacency[other] == nil {
-						adjacency[other] = make(map[int]struct{})
-					}
-					if adjacency[index] == nil {
-						adjacency[index] = make(map[int]struct{})
-					}
-					adjacency[other][index] = struct{}{}
-					adjacency[index][other] = struct{}{}
+		candidates = candidates[:0]
+		// Both the two-frame and three-frame limits imply at least one
+		// informative frame within distance 7 in the same geometry and orientation.
+		for _, pair := range perceptualProbePairs {
+			for frame, hash := range parsed[index][pair.right] {
+				if !clipHashInformative(hash) {
+					continue
 				}
-			})
-			if err := ctx.Err(); err != nil {
-				return nil, nil, 0, err
+				for _, query := range [...]uint64{hash, mirrorVerticalDHash64(hash)} {
+					indexes[pair.left][frame].Query(&scratch, query, perceptualHashDistanceThreshold, func(_ int, _ uint64, _ int, ids []int) {
+						for _, other := range ids {
+							if seen[other] != index+1 {
+								seen[other] = index + 1
+								candidates = append(candidates, other)
+							}
+						}
+					})
+				}
 			}
-			mih.Add(hash, index)
+		}
+		sort.Ints(candidates)
+		for _, other := range candidates {
+			if err := ctx.Err(); err != nil {
+				return nil, nil, 0, 0, err
+			}
+			left := valid[other]
+			videoPair := cleanupVideoPairKey(left.VideoID, row.VideoID)
+			if _, skip := excluded[videoPair]; skip || !perceptualDurationsComparable(left.Video.Duration, row.Video.Duration) {
+				continue
+			}
+			options := perceptualMatchOptions(parsed[other], parsed[index])
+			ok, err := verifyPerceptualMatchOptions(ctx, verify, left, row, options)
+			if err != nil {
+				if ctx.Err() != nil {
+					return nil, nil, 0, 0, ctx.Err()
+				}
+				skipped++
+				log.Printf("[Cleanup] perceptual verification skipped left=%d right=%d: %v", left.VideoID, row.VideoID, err)
+				continue
+			}
+			if !ok {
+				continue
+			}
+			matchedPairs[videoPair] = struct{}{}
+			if adjacency[other] == nil {
+				adjacency[other] = make(map[int]struct{})
+			}
+			if adjacency[index] == nil {
+				adjacency[index] = make(map[int]struct{})
+			}
+			adjacency[other][index] = struct{}{}
+			adjacency[index][other] = struct{}{}
+		}
+		for geometry, hashes := range parsed[index] {
+			for frame, hash := range hashes {
+				if clipHashInformative(hash) {
+					indexes[geometry][frame].Add(hash, index)
+				}
+			}
 		}
 	}
 
@@ -198,9 +232,9 @@ func loadCleanupNearDuplicateGroups(ctx context.Context, excluded map[[2]uint]st
 	}
 	sort.Slice(groups, func(i, j int) bool { return groups[i].Original.ID < groups[j].Original.ID })
 	if err := attachCleanupGroupTags(ctx, groups); err != nil {
-		return nil, nil, 0, err
+		return nil, nil, 0, 0, err
 	}
-	return groups, matchedPairs, staleCount, nil
+	return groups, matchedPairs, staleCount, skipped, nil
 }
 
 // attachCleanupGroupTags 只为成组的成员读取标签。没有标签的成员是空切片而不是 nil，
@@ -233,9 +267,9 @@ func attachCleanupGroupTags(ctx context.Context, groups []CleanupDuplicateGroup)
 	return nil
 }
 
-// perceptualHashRowComplete 报告三帧哈希是否都已算出（回填失败的行三项为空）。
+// perceptualHashRowComplete 报告当前算法的三帧全幅哈希是否都已算出。
 func perceptualHashRowComplete(row models.VideoPerceptualHash) bool {
-	return row.HashEarly != "" && row.HashMiddle != "" && row.HashLate != ""
+	return row.AlgorithmVersion == perceptualHashAlgorithmVersion && row.HashEarly != "" && row.HashMiddle != "" && row.HashLate != ""
 }
 
 // loadActiveNearDuplicateDismissals 只返回仍然有效的近似重复忽略（D-PC31）：两侧记录的指纹
@@ -425,6 +459,10 @@ func perceptualDurationsComparable(left, right float64) bool {
 	if left <= 0 || right <= 0 {
 		return false
 	}
-	tolerance := math.Max(3, math.Max(left, right)*0.02)
+	longer := max(left, right)
+	tolerance := math.Max(3, longer*0.02)
+	if longer < 15 {
+		tolerance = math.Max(0.5, longer*0.08)
+	}
 	return math.Abs(left-right) <= tolerance
 }

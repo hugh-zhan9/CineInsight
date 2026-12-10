@@ -97,7 +97,7 @@ func seedSnapshotFingerprints(t *testing.T, rng *rand.Rand, video models.Video, 
 	switch roll := rng.IntN(20); {
 	case roll < 4: // 从没回填过
 	default:
-		row := models.VideoPerceptualHash{VideoID: video.ID, SourceSize: size, SourceModTimeNS: mod, ComputedAt: time.Now()}
+		row := models.VideoPerceptualHash{VideoID: video.ID, SourceSize: size, SourceModTimeNS: mod, ComputedAt: time.Now(), AlgorithmVersion: perceptualHashAlgorithmVersion}
 		row.HashEarly = frame()
 		row.HashMiddle, row.HashLate = row.HashEarly, row.HashEarly
 		if roll < 7 {
@@ -138,7 +138,7 @@ func TestNearDuplicateGroupsWithSnapshotEquivalentToLegacy(t *testing.T) {
 			t.Fatal(err)
 		}
 		for _, snapshot := range []cleanupFileSnapshots{files, nil} {
-			gotGroups, gotPairs, gotStale, err := loadCleanupNearDuplicateGroups(ctx, excluded, present, snapshot)
+			gotGroups, gotPairs, gotStale, _, err := newClipFixtureCleanupService().loadCleanupNearDuplicateGroups(ctx, excluded, present, snapshot)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -163,6 +163,9 @@ func TestNearDuplicateGroupsWithSnapshotEquivalentToLegacy(t *testing.T) {
 func TestClipGroupsWithSnapshotEquivalentToPerRowStat(t *testing.T) {
 	for _, seed := range []uint64{4, 5} {
 		present, files, _ := snapshotFixture(t, seed, 70)
+		if err := database.DB.Exec("UPDATE videos SET duration = (SELECT frame_count FROM video_frame_hash_sequences WHERE video_id = videos.id) WHERE id IN (SELECT video_id FROM video_frame_hash_sequences)").Error; err != nil {
+			t.Fatal(err)
+		}
 		svc := newClipFixtureCleanupService()
 		wantGroups, wantStale, wantSkipped, err := svc.loadCleanupClipGroups(context.Background(), nil, present, nil)
 		if err != nil {

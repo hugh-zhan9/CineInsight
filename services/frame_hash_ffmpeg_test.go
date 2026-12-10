@@ -27,10 +27,7 @@ func TestFrameHashRealFFmpegClipFixture(t *testing.T) {
 	fullPath := filepath.Join(root, "feature.mp4")
 	clipPath := filepath.Join(root, "excerpt.mp4")
 
-	// 片源用 mandelbrot 而不是 testsrc：testsrc 缩到 9×8 灰度之后 20 帧只剩 9 个
-	// 不同的 dHash，帧间汉明距离普遍小于容差，任何偏移都"命中"，偏移断言就成了
-	// 一句空话（实测：testsrc 在偏移 0 处命中率也是 1.000）。mandelbrot 逐帧缩放，
-	// 20 帧 20 个不同的哈希，才撑得起"对齐到第 10 秒"这条断言。
+	// 片源用逐帧缩放的 mandelbrot，避免 testsrc 的重复指纹掩盖偏移错误。
 	//
 	// -g 10（每秒一个关键帧）是为了让下面的 -c copy 能从第 10 秒精确切开：
 	// 默认关键帧间隔是 250 帧，在 10 fps 下就是 25 秒，无损截取只能从第 0 秒开始。
@@ -39,8 +36,8 @@ func TestFrameHashRealFFmpegClipFixture(t *testing.T) {
 		"-c:v", "libx264", "-g", "10", "-pix_fmt", "yuv420p", fullPath)
 	runFFmpeg(t, ffmpegBin, "-v", "error", "-ss", "10", "-t", "15", "-i", fullPath, "-c", "copy", clipPath)
 
-	full := registerFFmpegFixtureVideo(t, root, "feature.mp4", fullPath)
-	clip := registerFFmpegFixtureVideo(t, root, "excerpt.mp4", clipPath)
+	full := registerFFmpegFixtureVideo(t, root, "feature.mp4", fullPath, 40)
+	clip := registerFFmpegFixtureVideo(t, root, "excerpt.mp4", clipPath, 15)
 
 	service := NewFrameHashService(NewMediaWorkSlot())
 	startedAt := time.Now()
@@ -56,15 +53,15 @@ func TestFrameHashRealFFmpegClipFixture(t *testing.T) {
 
 	fullRow := frameHashSequenceRow(t, full.ID)
 	clipRow := frameHashSequenceRow(t, clip.ID)
-	if fullRow.IntervalMS != 2000 || clipRow.IntervalMS != 2000 {
-		t.Fatalf("采样间隔应为 2000: full=%d clip=%d", fullRow.IntervalMS, clipRow.IntervalMS)
+	if fullRow.IntervalMS != 1000 || clipRow.IntervalMS != 1000 {
+		t.Fatalf("采样间隔应为 1000: full=%d clip=%d", fullRow.IntervalMS, clipRow.IntervalMS)
 	}
-	// 40 秒按 2 秒一帧是 20 帧，15 秒是 7–8 帧（尾帧取决于容器时长）。
-	if fullRow.FrameCount < 19 || fullRow.FrameCount > 21 {
-		t.Fatalf("40 秒的片应抽出约 20 帧，实际 %d", fullRow.FrameCount)
+	// 每秒一帧，尾帧取决于容器时长。
+	if fullRow.FrameCount < 39 || fullRow.FrameCount > 41 {
+		t.Fatalf("40 秒的片应抽出约 40 帧，实际 %d", fullRow.FrameCount)
 	}
-	if clipRow.FrameCount < 7 || clipRow.FrameCount > 9 {
-		t.Fatalf("15 秒的片段应抽出约 8 帧，实际 %d", clipRow.FrameCount)
+	if clipRow.FrameCount < 14 || clipRow.FrameCount > 16 {
+		t.Fatalf("15 秒的片段应抽出约 15 帧，实际 %d", clipRow.FrameCount)
 	}
 
 	fullHashes := decodeFrameHashes(fullRow.Hashes)
@@ -104,7 +101,7 @@ func TestFrameHashRealFFmpegClipFixture(t *testing.T) {
 		t.Run(variant.name, func(t *testing.T) {
 			path := filepath.Join(root, variant.name+".mp4")
 			runFFmpeg(t, ffmpegBin, "-v", "error", "-i", clipPath, "-vf", variant.filter, "-c:v", "libx264", "-crf", "28", path)
-			video := registerFFmpegFixtureVideo(t, root, variant.name+".mp4", path)
+			video := registerFFmpegFixtureVideo(t, root, variant.name+".mp4", path, 15)
 			if err := service.Refresh(context.Background(), video); err != nil {
 				t.Fatal(err)
 			}
@@ -121,13 +118,13 @@ func runFFmpeg(t *testing.T, ffmpegBin string, args ...string) {
 	}
 }
 
-func registerFFmpegFixtureVideo(t *testing.T, root, name, path string) models.Video {
+func registerFFmpegFixtureVideo(t *testing.T, root, name, path string, duration float64) models.Video {
 	t.Helper()
 	info, err := os.Stat(path)
 	if err != nil {
 		t.Fatalf("读取 fixture 文件失败: %v", err)
 	}
-	video := models.Video{Name: name, Path: path, Directory: root, Size: info.Size(), Duration: 40}
+	video := models.Video{Name: name, Path: path, Directory: root, Size: info.Size(), Duration: duration}
 	if err := database.DB.Create(&video).Error; err != nil {
 		t.Fatalf("创建视频失败: %v", err)
 	}

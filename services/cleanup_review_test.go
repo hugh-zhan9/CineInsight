@@ -2,7 +2,6 @@ package services
 
 import (
 	"os"
-	"strings"
 	"testing"
 	"time"
 	"video-master/database"
@@ -79,11 +78,11 @@ func TestCleanupAnalysisHonorsDecisionSavedDuringMatching(t *testing.T) {
 	mockFFProbe(t, root)
 	full := clipFixtureVideo(t, root, "movie.mp4", "movie-content")
 	clip := clipFixtureVideo(t, root, "excerpt.mp4", "clip")
-	hashes := randomFrameHashes(84, 40)
+	hashes := randomFrameHashes(84, 20)
 	seedFrameHashSequence(t, full, hashes)
-	seedFrameHashSequence(t, clip, hashes[8:24])
-	seedPerceptualHashRow(t, full, strings.Repeat("0", 16))
-	seedPerceptualHashRow(t, clip, strings.Repeat("0", 16))
+	seedFrameHashSequence(t, clip, hashes[2:20])
+	seedPerceptualHashRow(t, full, "ec24b8a3907f651d")
+	seedPerceptualHashRow(t, clip, "ec24b8a3907f651d")
 	// 近似重复已算好、截取匹配刚读序列时，模拟另一审阅入口保存决定。
 	saved := false
 	var saveErr error
@@ -114,11 +113,11 @@ func TestCleanupStatusHonorsPersistedReviewDecisions(t *testing.T) {
 			mockFFProbe(t, root)
 			full := clipFixtureVideo(t, root, "movie.mp4", "movie-content")
 			clip := clipFixtureVideo(t, root, "excerpt.mp4", "clip")
-			hashes := randomFrameHashes(82, 40)
+			hashes := randomFrameHashes(82, 20)
 			seedFrameHashSequence(t, full, hashes)
-			seedFrameHashSequence(t, clip, hashes[8:24])
-			seedPerceptualHashRow(t, full, strings.Repeat("0", 16))
-			seedPerceptualHashRow(t, clip, strings.Repeat("0", 16))
+			seedFrameHashSequence(t, clip, hashes[2:20])
+			seedPerceptualHashRow(t, full, "ec24b8a3907f651d")
+			seedPerceptualHashRow(t, clip, "ec24b8a3907f651d")
 			analysis, err := newClipFixtureCleanupService().AnalyzeCleanupCandidates(CleanupCriteria{})
 			if err != nil {
 				t.Fatal(err)

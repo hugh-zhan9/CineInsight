@@ -27,7 +27,7 @@ func TestCleanupIMG07DismissMemberAcceptsTrashedMemberFixS(t *testing.T) {
 	b := p016Video(t, root, "b.mp4", "fixs-b-x", 1920, 1080)
 	c := p016Video(t, root, "c.mp4", "fixs-c-xx", 1920, 1080)
 	for _, video := range []models.Video{a, b, c} {
-		seedPerceptualHashRow(t, video, "0000000000000000")
+		seedPerceptualHashRow(t, video, "ec24b8a3907f651d")
 	}
 	analysis := mustAnalyzeCleanup(t)
 	if len(analysis.NearDuplicateGroups) != 1 || len(p016GroupIDs(analysis.NearDuplicateGroups[0])) != 3 {

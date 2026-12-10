@@ -34,8 +34,12 @@ func clipDifferentStructure(frame []byte) []byte {
 
 // 数据库夹具只模拟候选组织和审阅，源文件不是视频；复核算法与真正 ffmpeg
 // 读取分别由本文件及 frame_hash_ffmpeg_test.go 覆盖。
+func acceptFixtureNearPair(context.Context, models.Video, models.Video, int64, int64, int64, int64, videoVerifyOptions) (bool, error) {
+	return true, nil
+}
+
 func newClipFixtureCleanupService() *CleanupService {
-	return &CleanupService{clipFrame: func(context.Context, string, float64) ([]byte, error) {
+	return &CleanupService{nearVerify: acceptFixtureNearPair, clipFrame: func(context.Context, string, float64) ([]byte, error) {
 		return clipTestRGB(120, 80, 40), nil
 	}}
 }
@@ -86,7 +90,7 @@ func TestClipRGBFramesMatch(t *testing.T) {
 func TestClipVerificationPositions(t *testing.T) {
 	hashes := randomFrameHashes(803, 40)
 	for _, length := range []int{0, 1, 3, 4, 5, 20} {
-		positions := clipVerificationPositions(hashes, hashes[10:10+length], 10)
+		positions := clipVerificationPositions(hashes, hashes[10:10+length], 10, false)
 		if len(positions) != min(length, clipVerifySamples) {
 			t.Fatalf("length=%d positions=%v", length, positions)
 		}
@@ -161,16 +165,16 @@ func TestVerifyClipPairSamplingAndFailures(t *testing.T) {
 				calls++
 				if path == full.video.Path {
 					fullSecond = second
-				} else if second+20 != fullSecond {
+				} else if calls <= 10 && second+20 != fullSecond {
 					t.Fatalf("inconsistent offset: %.1f %.1f", second, fullSecond)
 				}
-				if calls%2 == 0 && calls/2 <= test.mismatches {
+				if path == clip.video.Path && calls/2 <= test.mismatches {
 					return clipDifferentStructure(clipTestRGB(120, 80, 40)), nil
 				}
 				return clipTestRGB(120, 80, 40), nil
 			}}
 			got, err := svc.verifyClipPair(context.Background(), full, clip, CleanupClipGroup{OffsetSeconds: 20})
-			if err != nil || got != test.want || calls != 10 {
+			if err != nil || got != test.want || (test.want && calls != 10) || (!test.want && calls <= 10) {
 				t.Fatalf("got %v err=%v calls=%d", got, err, calls)
 			}
 		})
@@ -247,25 +251,25 @@ func TestVerifyClipPairSubGridPhaseTolerance(t *testing.T) {
 
 	hashes := randomFrameHashes(809, 50)
 	full := makeSequence(1, "full.mp4", hashes)
-	clip := makeSequence(2, "clip.mp4", hashes[10:30])
+	clip := makeSequence(2, "clip.mp4", hashes[20:40])
 	same := clipTestRGB(120, 80, 40)
 	different := clipDifferentStructure(same)
 
-	for _, shift := range []float64{-1.0, 1.0, -0.5, 0.5} {
+	for _, shift := range []float64{-0.25, 0.25} {
 		t.Run("aligned_with_shift", func(t *testing.T) {
 			svc := &CleanupService{clipFrame: func(_ context.Context, path string, second float64) ([]byte, error) {
 				if path == clip.video.Path {
 					return same, nil
 				}
 				// full 仅在真实剪辑偏移 20.0 + shift 处与 clip 同帧结构，0s 网格对齐处不同。
-				if math.Abs((second-shift)-math.Round((second-shift)/2.0)*2.0) < 1e-6 && second >= 20+shift-1e-6 {
+				if math.Abs((second-shift)-math.Round(second-shift)) < 1e-6 && second >= 20+shift-1e-6 {
 					return same, nil
 				}
 				return different, nil
 			}}
 			ok, alignedOffset, err := svc.verifyClipPairWithOffset(context.Background(), full, clip, CleanupClipGroup{OffsetSeconds: 20})
 			if err != nil || !ok {
-				t.Fatalf("shift %.1f should verify: ok=%v err=%v", shift, ok, err)
+				t.Fatalf("shift %.2f should verify: ok=%v err=%v", shift, ok, err)
 			}
 			if math.Abs(alignedOffset-(20+shift)) > 1e-6 {
 				t.Fatalf("aligned offset got %.2f, want %.2f", alignedOffset, 20+shift)
@@ -273,7 +277,7 @@ func TestVerifyClipPairSubGridPhaseTolerance(t *testing.T) {
 			// 通过 matchClipSequences 同样能修正 OffsetSeconds。
 			groups, _, skipped, err := svc.matchClipSequences(context.Background(), []clipSequence{full, clip}, nil, nil)
 			if err != nil || skipped != 0 || len(groups) != 1 {
-				t.Fatalf("matchClipSequences shift %.1f failed: groups=%+v skipped=%d err=%v", shift, groups, skipped, err)
+				t.Fatalf("matchClipSequences shift %.2f failed: groups=%+v skipped=%d err=%v", shift, groups, skipped, err)
 			}
 			if math.Abs(groups[0].OffsetSeconds-(20+shift)) > 1e-6 {
 				t.Fatalf("matchClipSequences offset got %.2f, want %.2f", groups[0].OffsetSeconds, 20+shift)
@@ -293,4 +297,35 @@ func TestVerifyClipPairSubGridPhaseTolerance(t *testing.T) {
 			t.Fatalf("unrelated structure must be rejected: ok=%v offset=%.1f err=%v", ok, alignedOffset, err)
 		}
 	})
+}
+
+func TestVerifyClipPhaseAllowsFirstMissAndRetriesAfterThreeHits(t *testing.T) {
+	full, clip := makeNearDupTestSequence(t, t.TempDir(), 1, "full", randomFrameHashes(202, 12)),
+		makeNearDupTestSequence(t, t.TempDir(), 2, "clip", randomFrameHashes(203, 5))
+	same := clipTestRGB(120, 80, 40)
+	different := clipDifferentStructure(same)
+	svc := &CleanupService{clipFrame: func(_ context.Context, path string, second float64) ([]byte, error) {
+		if path == clip.video.Path || second == 2 || second == 3 || second == 4 ||
+			(second >= 3.25 && second <= 6.25 && math.Mod(second, 1) == 0.25) {
+			return same, nil
+		}
+		return different, nil
+	}}
+	ok, offset, err := svc.verifyAlignedSequenceFramesWithOptions(context.Background(), full, clip, []int{0, 1, 2, 3, 4}, 2, videoVerifyOptions{})
+	if err != nil || !ok || offset != 2.25 {
+		t.Fatalf("phase with four hits after the first miss: ok=%v, offset=%v, err=%v", ok, offset, err)
+	}
+	// shift=0 完整可读但画面不匹配，边缘相位偏移触发 EOF 时只返回不匹配，不误报复核错误。
+	eofSvc := &CleanupService{clipFrame: func(_ context.Context, path string, second float64) ([]byte, error) {
+		if path == clip.video.Path {
+			return same, nil
+		}
+		if math.Mod(second, 1) != 0 {
+			return nil, errors.New("eof on shifted read")
+		}
+		return different, nil
+	}}
+	if ok, _, err := eofSvc.verifyAlignedSequenceFramesWithOptions(context.Background(), full, clip, []int{0, 1, 2, 3, 4}, 2, videoVerifyOptions{}); err != nil || ok {
+		t.Fatalf("shifted EOF should not become verification error: ok=%v err=%v", ok, err)
+	}
 }

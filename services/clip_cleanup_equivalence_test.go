@@ -29,7 +29,7 @@ func legacyMatchClipSequences(s *CleanupService, ctx context.Context, sequences 
 		if ctx.Err() != nil {
 			return nil, 0, 0, ctx.Err()
 		}
-		maxClipFrames := int(clipMaxDurationRatio * float64(len(sequences[full].hashes)))
+		maxClipFrames := int(clipMaxDurationRatio*float64(len(sequences[full].hashes))) + 2
 		start := sort.Search(len(sequences), func(index int) bool {
 			return len(sequences[index].hashes) <= maxClipFrames
 		})

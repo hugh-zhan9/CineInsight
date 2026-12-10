@@ -6,8 +6,8 @@ import (
 )
 
 // 合成序列 fixture（D-027、TC-08）：
-//   - A 是 3600 帧（按 2 秒一帧 = 两小时）的随机 64 位序列；
-//   - B 是 A[600:1200]（第 20 分钟起的 20 分钟）每帧加 ≤3 位噪声，模拟转码后的截取；
+//   - A 是 3600 帧（每秒一帧）的随机 64 位序列；
+//   - B 是 A[600:1200] 每帧加 ≤3 位噪声，模拟转码后的截取；
 //   - C 是与 A 无关的随机序列。
 //
 // 随机 uint64 两两之间的期望汉明距离是 32，落进 10 位容差里的概率约 1e-4 量级，
@@ -45,12 +45,12 @@ func bruteForceMatchClip(full, clip []uint64, intervalMS int) (int, float64, boo
 	}
 	bestOffset, bestRate := 0, 0.0
 	for offset := 0; offset <= len(full)-len(clip); offset++ {
-		rate := clipMatchRateAt(full, clip, offset)
+		rate := clipMatchRateAt(full, clip, offset, false, len(clip) < 8)
 		if rate > bestRate {
 			bestOffset, bestRate = offset, rate
 		}
 	}
-	if bestRate < clipMatchRateThreshold {
+	if bestRate < clipSequenceMatchThreshold(len(clip)) {
 		return 0, 0, false
 	}
 	return bestOffset, bestRate, true
@@ -64,7 +64,7 @@ func TestMatchClipFindsTheClipOffsetAndRate(t *testing.T) {
 		t.Fatalf("A 的中段截取应被识别出来: offset=%d rate=%.3f", offset, rate)
 	}
 	if offset != 600 {
-		t.Fatalf("对齐偏移应为 600 帧（第 1200 秒），实际 %d", offset)
+		t.Fatalf("对齐偏移应为 600 帧，实际 %d", offset)
 	}
 	if rate < 0.9 {
 		t.Fatalf("≤3 位噪声下命中率应 ≥ 0.9，实际 %.3f", rate)
@@ -100,43 +100,32 @@ func TestMatchClipRejectsSequenceLongerThanRatio(t *testing.T) {
 	}
 }
 
-// 短于 10 秒的片段不进候选（D-027）：2 秒一帧，10 秒就是 5 帧。
-func TestMatchClipRejectsSequenceShorterThanTenSeconds(t *testing.T) {
+func TestMatchClipRequiresSixSecondsAtOneFPS(t *testing.T) {
 	full, _, _ := syntheticClipFixture(t)
-
-	if got := clipMinFrames(clipFrameIntervalMS); got != 5 {
-		t.Fatalf("10 秒按 2 秒一帧应为 5 帧下限，实际 %d", got)
+	if got := clipMinFrames(clipFrameIntervalMS); got != 6 {
+		t.Fatalf("wanted 6-frame minimum, got %d", got)
 	}
-	if _, _, ok := MatchClip(full, full[600:604], clipFrameIntervalMS); ok {
-		t.Fatal("4 帧（8 秒）不该进候选")
+	if _, _, ok := MatchClip(full, full[600:605], clipFrameIntervalMS); ok {
+		t.Fatal("five seconds must not be reported as an excerpt")
 	}
-	offset, _, ok := MatchClip(full, full[600:605], clipFrameIntervalMS)
-	if !ok {
-		t.Fatal("5 帧（10 秒）应当进候选")
-	}
-	if offset != 600 {
-		t.Fatalf("5 帧片段的偏移应为 600，实际 %d", offset)
+	if offset, _, ok := MatchClip(full, full[600:606], clipFrameIntervalMS); !ok || offset != 600 {
+		t.Fatalf("six seconds: offset=%d ok=%v", offset, ok)
 	}
 }
 
-// 「至少 10 秒」按传进来的采样间隔换算，不按包级常量：同样 4 帧的片段，
-// 2 秒间隔是 8 秒（判掉），4 秒间隔是 16 秒（放行）。
 func TestMatchClipMinimumLengthFollowsGivenInterval(t *testing.T) {
 	full, _, _ := syntheticClipFixture(t)
-
-	if got := clipMinFrames(4000); got != 3 {
-		t.Fatalf("10 秒按 4 秒一帧应为 3 帧下限，实际 %d", got)
+	if got := clipMinFrames(2000); got != 3 {
+		t.Fatalf("6 seconds at a 2s interval should need 3 frames, got %d", got)
 	}
-	if _, _, ok := MatchClip(full, full[600:604], clipFrameIntervalMS); ok {
-		t.Fatal("2 秒间隔下 4 帧只有 8 秒，不该进候选")
+	if _, _, ok := MatchClip(full, full[600:604], 1000); ok {
+		t.Fatal("four frames one second apart are too short")
 	}
-	offset, rate, ok := MatchClip(full, full[600:604], 4000)
-	if !ok || offset != 600 || rate != 1 {
-		t.Fatalf("4 秒间隔下 4 帧是 16 秒，应当进候选: offset=%d rate=%.3f ok=%v", offset, rate, ok)
+	if offset, rate, ok := MatchClip(full, full[600:604], 2000); !ok || offset != 600 || rate != 1 {
+		t.Fatalf("four frames two seconds apart: offset=%d rate=%.3f ok=%v", offset, rate, ok)
 	}
-	// 间隔非法（0 或负）时一律不判为候选，而不是当成默认间隔。
 	if _, _, ok := MatchClip(full, full[600:620], 0); ok {
-		t.Fatal("采样间隔为 0 时不该给出结论")
+		t.Fatal("invalid sampling interval")
 	}
 }
 

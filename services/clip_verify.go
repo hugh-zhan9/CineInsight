@@ -9,10 +9,12 @@ import (
 	"os/exec"
 	"strconv"
 	"time"
+	"video-master/models"
 )
 
 const (
-	clipVerifySide       = 32
+	clipVerifySide       = 48
+	clipVerifyTileSide   = 6
 	clipVerifyFrameBytes = clipVerifySide * clipVerifySide * 3
 	clipVerifySamples    = 5
 	clipVerifyTimeout    = 30 * time.Second
@@ -29,15 +31,36 @@ func (s *CleanupService) verifyClipPair(parent context.Context, full, clip clipS
 	return ok, err
 }
 
-func (s *CleanupService) verifyClipPairWithOffset(parent context.Context, full, clip clipSequence, candidate CleanupClipGroup) (bool, float64, error) {
-	offset := int(math.Round(candidate.OffsetSeconds / clipFrameIntervalSeconds(clip.intervalMS)))
-	positions := clipVerificationPositions(full.hashes, clip.hashes, offset)
-	return s.verifyAlignedSequenceFrames(parent, full, clip, positions, candidate.OffsetSeconds)
+type videoVerifyCropMode uint8
+
+const (
+	videoVerifyCropNone videoVerifyCropMode = iota
+	videoVerifyCropLeftCenter80
+	videoVerifyCropRightCenter80
+	videoVerifyCropLeftPortrait916
+	videoVerifyCropRightPortrait916
+)
+
+type videoVerifyOptions struct {
+	Mirrored bool
+	CropMode videoVerifyCropMode
 }
 
-// verifyAlignedSequenceFrames 对 full 与 clip 在给定采样位置做 32×32 RGB 结构复核，
-// 支持 ±0.5s / ±1.0s 亚网格恒定相位微调，并返回对齐后的偏移秒数。
-func (s *CleanupService) verifyAlignedSequenceFrames(parent context.Context, full, clip clipSequence, positions []int, baseOffsetSeconds float64) (bool, float64, error) {
+type videoNearPairVerifier func(context.Context, models.Video, models.Video, int64, int64, int64, int64, videoVerifyOptions) (bool, error)
+
+type videoVerifyCropCacheKey struct{}
+type videoVerifyCropSource struct {
+	id            uint
+	size, modTime int64
+}
+
+func (s *CleanupService) verifyClipPairWithOffset(parent context.Context, full, clip clipSequence, candidate CleanupClipGroup) (bool, float64, error) {
+	offset := int(math.Round(candidate.OffsetSeconds / clipFrameIntervalSeconds(clip.intervalMS)))
+	positions := clipVerificationPositions(full.hashes, clip.hashes, offset, candidate.mirrored)
+	return s.verifyAlignedSequenceFramesWithOptions(parent, full, clip, positions, candidate.OffsetSeconds, videoVerifyOptions{Mirrored: candidate.mirrored})
+}
+
+func (s *CleanupService) verifyAlignedSequenceFramesWithOptions(parent context.Context, full, clip clipSequence, positions []int, baseOffsetSeconds float64, opts videoVerifyOptions) (bool, float64, error) {
 	if parent == nil {
 		parent = s.ctx
 	}
@@ -50,119 +73,185 @@ func (s *CleanupService) verifyAlignedSequenceFrames(parent context.Context, ful
 	}
 	ctx, cancel := context.WithTimeout(parent, timeout)
 	defer cancel()
-	reader := s.clipFrame
-	if reader == nil {
-		reader = readClipRGBFrame
-	}
-	if err := checkClipVerificationSources(full, clip); err != nil {
-		return false, baseOffsetSeconds, err
-	}
-	if len(positions) < 3 {
-		return false, baseOffsetSeconds, nil
-	}
+
 	intervalSeconds := clipFrameIntervalSeconds(clip.intervalMS)
-	rightFrames := make([][]byte, len(positions))
 	seconds := make([]float64, len(positions))
-	hits := 0
 	for i, position := range positions {
-		// 使用同一采样网格的时点；末帧不能再加半个间隔，以免落到 EOF。
-		second := float64(position) * intervalSeconds
-		seconds[i] = second
-		left, err := reader(ctx, full.video.Path, second+baseOffsetSeconds)
-		if err != nil {
-			return false, baseOffsetSeconds, clipVerificationReadError(ctx, full.video.ID)
+		seconds[i] = float64(position) * intervalSeconds
+	}
+	shifts := []float64{-0.25, 0.25, -0.5, 0.5}
+	if intervalSeconds > 1 {
+		shifts = append(shifts, -1, 1)
+	}
+	return verifyVideoSamples(ctx, full, clip, seconds, shifts, baseOffsetSeconds, opts, s.clipFrame)
+}
+
+func verifyPerceptualNearDuplicatePair(parent context.Context, left, right models.Video, leftSize, leftMod, rightSize, rightMod int64, opts videoVerifyOptions) (bool, error) {
+	ctx, cancel := context.WithTimeout(parent, clipVerifyTimeout)
+	defer cancel()
+	seconds := []float64{0, 1, 2}
+	if duration := min(left.Duration, right.Duration); duration > 0 {
+		seconds = []float64{duration * 0.15, duration * 0.325, duration * 0.5, duration * 0.675, duration * 0.85}
+	}
+	ok, _, err := verifyVideoSamples(ctx,
+		clipSequence{video: left, sourceSize: leftSize, sourceMod: leftMod},
+		clipSequence{video: right, sourceSize: rightSize, sourceMod: rightMod},
+		seconds, []float64{-0.25, 0.25, -0.5, 0.5}, 0, opts, nil)
+	return ok, err
+}
+
+func clipVerifyRequiredHits(n int) int {
+	switch {
+	case n <= 3:
+		return n
+	case n == 4:
+		return 3
+	default:
+		return (n*4 + 4) / 5
+	}
+}
+
+func verifyVideoSamples(ctx context.Context, left, right clipSequence, seconds, shifts []float64, base float64, opts videoVerifyOptions, reader clipFrameReader) (bool, float64, error) {
+	if err := checkClipVerificationSources(left, right); err != nil {
+		return false, base, err
+	}
+	if err := ctx.Err(); err != nil {
+		return false, base, err
+	}
+	if len(seconds) < 3 {
+		return false, base, nil
+	}
+
+	readers := [2]clipFrameReader{reader, reader}
+	if reader == nil {
+		filters, comparable := videoVerifyFilters(ctx, left, right, opts.CropMode)
+		if err := ctx.Err(); err != nil {
+			return false, base, err
 		}
-		right, err := reader(ctx, clip.video.Path, second)
-		if err != nil {
-			return false, baseOffsetSeconds, clipVerificationReadError(ctx, clip.video.ID)
+		if !comparable {
+			return false, base, nil
 		}
-		if len(left) != clipVerifyFrameBytes || len(right) != clipVerifyFrameBytes {
-			return false, baseOffsetSeconds, fmt.Errorf("截取片段画面复核失败：视频 %d/%d 抽帧数据不完整", full.video.ID, clip.video.ID)
+		for side, filter := range filters {
+			readers[side] = func(ctx context.Context, path string, second float64) ([]byte, error) {
+				return readClipRGBFrame(ctx, path, second, filter)
+			}
 		}
-		rightFrames[i] = right
-		if clipRGBFramesMatch(left, right) {
+	}
+
+	rightFrames := make([][]byte, len(seconds))
+	required := clipVerifyRequiredHits(len(seconds))
+	hits, offset := 0, base
+	for i, second := range seconds {
+		a, err := readers[0](ctx, left.video.Path, second+base)
+		if err != nil || len(a) != clipVerifyFrameBytes {
+			return false, base, clipVerificationReadError(ctx, left.video.ID)
+		}
+		b, err := readers[1](ctx, right.video.Path, second)
+		if err != nil || len(b) != clipVerifyFrameBytes {
+			return false, base, clipVerificationReadError(ctx, right.video.ID)
+		}
+		if opts.Mirrored {
+			mirrored := make([]byte, len(b))
+			for y := 0; y < clipVerifySide; y++ {
+				for x := 0; x < clipVerifySide; x++ {
+					dst, src := 3*(y*clipVerifySide+x), 3*(y*clipVerifySide+clipVerifySide-1-x)
+					copy(mirrored[dst:dst+3], b[src:src+3])
+				}
+			}
+			b = mirrored
+		}
+		rightFrames[i] = b
+		if clipRGBFramesMatch(a, b) {
 			hits++
 		}
 	}
-	if err := ctx.Err(); err != nil {
-		return false, baseOffsetSeconds, err
-	}
-	if hits*5 >= len(positions)*4 {
-		if err := checkClipVerificationSources(full, clip); err != nil {
-			return false, baseOffsetSeconds, err
-		}
-		return true, baseOffsetSeconds, nil
-	}
-	// 半数以上命中说明网格已经对齐，只是画面内容本身不符，不盲目试偏移。
-	if hits > len(positions)/2 {
-		if err := checkClipVerificationSources(full, clip); err != nil {
-			return false, baseOffsetSeconds, err
-		}
-		return false, baseOffsetSeconds, nil
-	}
-	for _, shift := range []float64{-1.0, 1.0, -0.5, 0.5} {
-		if math.Abs(shift) > intervalSeconds/2 {
-			continue
-		}
-		target0 := seconds[0] + baseOffsetSeconds + shift
-		if target0 < 0 || (full.video.Duration > 0 && target0 >= full.video.Duration) {
-			continue
-		}
-		left0, err := reader(ctx, full.video.Path, target0)
-		if err != nil {
-			if ctx.Err() != nil {
-				return false, baseOffsetSeconds, clipVerificationReadError(ctx, full.video.ID)
-			}
-			// phaseShift=0 已验证文件可读；边缘相位偏移触发 EOF 等读帧失败时跳过该偏移。
-			continue
-		}
-		if len(left0) != clipVerifyFrameBytes {
-			continue
-		}
-		if !clipRGBFramesMatch(left0, rightFrames[0]) {
-			continue
-		}
-		shiftHits := 1
-		shiftAborted := false
-		for i := 1; i < len(positions); i++ {
-			target := seconds[i] + baseOffsetSeconds + shift
-			if target < 0 || (full.video.Duration > 0 && target >= full.video.Duration) {
-				shiftAborted = true
-				break
-			}
-			left, err := reader(ctx, full.video.Path, target)
-			if err != nil {
-				if ctx.Err() != nil {
-					return false, baseOffsetSeconds, clipVerificationReadError(ctx, full.video.ID)
+	if hits < required {
+		for _, shift := range shifts {
+			shiftMisses := 0
+			for i, second := range seconds {
+				target := second + base + shift
+				if target < 0 || (left.video.Duration > 0 && target >= left.video.Duration) {
+					shiftMisses++
+				} else {
+					frame, err := readers[0](ctx, left.video.Path, target)
+					if ctx.Err() != nil {
+						return false, base, clipVerificationReadError(ctx, left.video.ID)
+					}
+					// shift=0 已确认文件完整可读；边缘相位偏移触发 EOF 等读帧失败只记该点失配，
+					// 不把正常不匹配的候选误报为复核 I/O 跳过。
+					if err != nil || !clipRGBFramesMatch(frame, rightFrames[i]) {
+						shiftMisses++
+					}
 				}
-				shiftAborted = true
+				if shiftMisses > len(seconds)-required {
+					break
+				}
+			}
+			if shiftMisses <= len(seconds)-required {
+				hits, offset = len(seconds)-shiftMisses, base+shift
 				break
 			}
-			if len(left) != clipVerifyFrameBytes {
-				shiftAborted = true
-				break
-			}
-			if clipRGBFramesMatch(left, rightFrames[i]) {
-				shiftHits++
-			}
-		}
-		if err := ctx.Err(); err != nil {
-			return false, baseOffsetSeconds, err
-		}
-		if !shiftAborted && shiftHits*5 >= len(positions)*4 {
-			if err := checkClipVerificationSources(full, clip); err != nil {
-				return false, baseOffsetSeconds, err
-			}
-			return true, baseOffsetSeconds + shift, nil
 		}
 	}
 	if err := ctx.Err(); err != nil {
-		return false, baseOffsetSeconds, err
+		return false, base, err
 	}
-	if err := checkClipVerificationSources(full, clip); err != nil {
-		return false, baseOffsetSeconds, err
+	if err := checkClipVerificationSources(left, right); err != nil {
+		return false, base, err
 	}
-	return false, baseOffsetSeconds, nil
+	if hits < required {
+		return false, base, nil
+	}
+	return true, offset, nil
+}
+
+func videoVerifyFilters(ctx context.Context, left, right clipSequence, mode videoVerifyCropMode) ([2]string, bool) {
+	cache, _ := ctx.Value(videoVerifyCropCacheKey{}).(map[videoVerifyCropSource]videoContentCropRect)
+	var crops [2]videoContentCropRect
+	var aspects [2]float64
+	var filters [2]string
+	for side, seq := range [...]clipSequence{left, right} {
+		key := videoVerifyCropSource{seq.video.ID, seq.sourceSize, seq.sourceMod}
+		crop, cached := cache[key]
+		if !cached {
+			crop = detectVideoContentCrop(ctx, seq.video.Path, seq.video.Duration)
+			if cache != nil && ctx.Err() == nil {
+				cache[key] = crop
+			}
+		}
+		crops[side], aspects[side], filters[side] = crop, crop.contentAspect(), crop.ffmpegSARCropPrefix()
+	}
+	difference := func(a, b float64) float64 { return math.Abs(a-b) / max(a, b) }
+	if mode == videoVerifyCropNone {
+		return filters, aspects[0] <= 0 || aspects[1] <= 0 || difference(aspects[0], aspects[1]) <= 0.08
+	}
+	side := 0
+	if mode == videoVerifyCropRightCenter80 || mode == videoVerifyCropRightPortrait916 {
+		side = 1
+	}
+	if crop := crops[side]; !crop.Applied && crop.DisplayW > 0 && crop.DisplayH > 0 {
+		filters[side] = fmt.Sprintf("scale=%d:%d:flags=area,setsar=1,", crop.DisplayW, crop.DisplayH)
+	}
+	w, h := crops[side].DisplayW, crops[side].DisplayH
+	if crops[side].Applied {
+		w, h = crops[side].W, crops[side].H
+	}
+	target := aspects[1-side]
+	if mode == videoVerifyCropLeftPortrait916 || mode == videoVerifyCropRightPortrait916 {
+		if target <= 0 {
+			target = videoDedupPortraitAspect
+		}
+	} else if aspects[side] <= 0 || target <= 0 || difference(aspects[side], target) <= 0.08 {
+		filters[side] += "crop=round(iw*0.8):round(ih*0.8):exact=1,"
+		return filters, w <= 0 || h <= 0 || target <= 0 ||
+			difference(math.Round(float64(w)*videoDedupCenterCropRatio)/math.Round(float64(h)*videoDedupCenterCropRatio), target) <= 0.12
+	}
+	filters[side] += fmt.Sprintf("crop='min(iw,round(ih*%.9f))':'min(ih,round(iw/%.9f))':exact=1,", target, target)
+	if w > 0 && h > 0 && aspects[1-side] > 0 {
+		cropped := min(float64(w), math.Round(float64(h)*target)) / min(float64(h), math.Round(float64(w)/target))
+		return filters, difference(cropped, aspects[1-side]) <= 0.12
+	}
+	return filters, true
 }
 
 func clipVerificationReadError(ctx context.Context, videoID uint) error {
@@ -186,12 +275,15 @@ func checkClipVerificationSources(sequences ...clipSequence) error {
 }
 
 // clipVerificationPositions 从已命中的位置均匀取样，不能只验证共同片头。
-func clipVerificationPositions(full, clip []uint64, offset int) []int {
+func clipVerificationPositions(full, clip []uint64, offset int, mirrored bool) []int {
 	if offset < 0 || offset+len(clip) > len(full) {
 		return nil
 	}
 	matched := make([]int, 0, len(clip))
 	for index, hash := range clip {
+		if mirrored {
+			hash = mirrorVerticalDHash64(hash)
+		}
 		if clipFrameMatches(full[offset+index], hash) {
 			matched = append(matched, index)
 		}
@@ -204,42 +296,68 @@ func clipVerificationPositions(full, clip []uint64, offset int) []int {
 	return positions
 }
 
-// clipRGBFramesMatch 比较归一化亮度结构，不把调色差异直接当成不同内容。
-// 全图相关性约束构图，分块相关性约束主体细节；平坦块不提供证据。
-// 去均值与归一化方差允许亮度/对比度改变，RGB 抽样转亮度允许保留调色素材。
+// clipRGBFramesMatch compares brightness structure and, for normally colored
+// frames, spatial color differences after removing the global bias.
 func clipRGBFramesMatch(left, right []byte) bool {
 	if len(left) != clipVerifyFrameBytes || len(right) != clipVerifyFrameBytes {
 		return false
 	}
-	const tileSide = 4
-	const tilesPerRow = clipVerifySide / tileSide
+	const pixels = clipVerifySide * clipVerifySide
+	const tilesPerRow = clipVerifySide / clipVerifyTileSide
 	var total clipStructureStats
 	var tiles [tilesPerRow * tilesPerRow]clipStructureStats
-	for pixel := 0; pixel < clipVerifySide*clipVerifySide; pixel++ {
-		index := pixel * 3
-		luminance := func(frame []byte) float64 {
-			return (77*float64(frame[index]) + 150*float64(frame[index+1]) + 29*float64(frame[index+2])) / 256
-		}
-		a, b := luminance(left), luminance(right)
+	var biasSum [3]int
+	var chromaLeft, chromaRight int
+	for pixel := 0; pixel < pixels; pixel++ {
+		i := pixel * 3
+		ar, ag, ab := int(left[i]), int(left[i+1]), int(left[i+2])
+		br, bg, bb := int(right[i]), int(right[i+1]), int(right[i+2])
+		a, b := float64(77*ar+150*ag+29*ab)/256, float64(77*br+150*bg+29*bb)/256
 		total.add(a, b)
-		tile := (pixel/clipVerifySide/tileSide)*tilesPerRow + (pixel%clipVerifySide)/tileSide
+		tile := (pixel/clipVerifySide/clipVerifyTileSide)*tilesPerRow + (pixel%clipVerifySide)/clipVerifyTileSide
 		tiles[tile].add(a, b)
+		chromaLeft += absInt(ar-ag) + absInt(ag-ab) + absInt(ab-ar)
+		chromaRight += absInt(br-bg) + absInt(bg-bb) + absInt(bb-br)
+		biasSum[0] += ar - br
+		biasSum[1] += ag - bg
+		biasSum[2] += ab - bb
 	}
-	if total.correlation() < 0.90 {
+	totalCorr := total.correlation()
+	if totalCorr < 0.92 {
 		return false
 	}
 	informative, matched := 0, 0
 	for _, tile := range tiles {
-		// 任一侧有结构就必须核对；两边都平坦的背景不撑高命中数。
 		if tile.varianceLeft() < 9 && tile.varianceRight() < 9 {
 			continue
 		}
 		informative++
-		if tile.correlation() >= 0.80 {
+		if tile.correlation() >= 0.82 {
 			matched++
 		}
 	}
-	return informative >= 8 && matched*5 >= informative*4
+	if informative < 10 || matched*100 < informative*80 {
+		return false
+	}
+	lo, hi := min(chromaLeft, chromaRight), max(chromaLeft, chromaRight)
+	biasRange := max(biasSum[0], biasSum[1], biasSum[2]) - min(biasSum[0], biasSum[1], biasSum[2])
+	if lo < 6*3*pixels || hi*10 > lo*22 || biasRange > 14*pixels {
+		return totalCorr >= 0.93 && matched*100 >= informative*82
+	}
+	var residualSum int64
+	outliers := 0
+	for i := 0; i < len(left); i += 3 {
+		maxResidual := 0
+		for c, bias := range biasSum {
+			residual := absInt((int(left[i+c])-int(right[i+c]))*pixels - bias)
+			residualSum += int64(residual)
+			maxResidual = max(maxResidual, residual)
+		}
+		if maxResidual > 42*pixels {
+			outliers++
+		}
+	}
+	return residualSum <= 22*3*pixels*pixels && outliers*100 <= pixels*15
 }
 
 type clipStructureStats struct {
@@ -272,7 +390,7 @@ func (s clipStructureStats) correlation() float64 {
 
 // readClipRGBFrame 精确读取指定时点。不能复用近重复抽帧的“回退到更早
 // 位置”，因为这里核对的是同一时间偏移下的画面。
-func readClipRGBFrame(ctx context.Context, path string, second float64) ([]byte, error) {
+func readClipRGBFrame(ctx context.Context, path string, second float64, filter string) ([]byte, error) {
 	ffmpegBin, err := findThumbnailFFmpeg()
 	if err != nil {
 		return nil, err
@@ -280,8 +398,8 @@ func readClipRGBFrame(ctx context.Context, path string, second float64) ([]byte,
 	command := exec.CommandContext(ctx, ffmpegBin,
 		"-v", "error", "-nostdin", "-ss", strconv.FormatFloat(second, 'f', 3, 64),
 		"-i", path, "-map", "0:V:0", "-frames:v", "1",
-		"-vf", fmt.Sprintf("scale=%d:%d:flags=area", clipVerifySide, clipVerifySide),
-		"-pix_fmt", "rgb24", "-f", "rawvideo", "pipe:1")
+		"-vf", filter+fmt.Sprintf("scale=%d:%d:flags=area", clipVerifySide, clipVerifySide),
+		"-pix_fmt", "rgb24", "-threads:v", "1", "-f", "rawvideo", "pipe:1")
 	var output bytes.Buffer
 	command.Stdout = &output
 	if err := command.Run(); err != nil {

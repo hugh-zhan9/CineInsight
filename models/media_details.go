@@ -96,17 +96,24 @@ type VideoTechnicalMetadata struct {
 // file fingerprint. Rows with a mismatching size/mtime are ignored until the
 // backfill worker recomputes them.
 type VideoPerceptualHash struct {
-	VideoID         uint      `gorm:"primaryKey;autoIncrement:false" json:"video_id"`
-	Video           Video     `gorm:"constraint:OnUpdate:CASCADE,OnDelete:CASCADE;" json:"-"`
-	SourceSize      int64     `gorm:"not null" json:"source_size"`
-	SourceModTimeNS int64     `gorm:"not null" json:"source_mod_time_ns"`
-	HashEarly       string    `gorm:"size:16;not null" json:"hash_early"`
-	HashMiddle      string    `gorm:"size:16;not null" json:"hash_middle"`
-	HashLate        string    `gorm:"size:16;not null" json:"hash_late"`
-	ComputedAt      time.Time `gorm:"not null;index" json:"computed_at" ts_type:"string"`
-	LastError       string    `gorm:"type:text;not null;default:''" json:"last_error"`
-	CreatedAt       time.Time `json:"created_at" ts_type:"string"`
-	UpdatedAt       time.Time `json:"updated_at" ts_type:"string"`
+	VideoID            uint      `gorm:"primaryKey;autoIncrement:false" json:"video_id"`
+	Video              Video     `gorm:"constraint:OnUpdate:CASCADE,OnDelete:CASCADE;" json:"-"`
+	SourceSize         int64     `gorm:"not null" json:"source_size"`
+	SourceModTimeNS    int64     `gorm:"not null" json:"source_mod_time_ns"`
+	HashEarly          string    `gorm:"size:16;not null" json:"hash_early"`
+	HashMiddle         string    `gorm:"size:16;not null" json:"hash_middle"`
+	HashLate           string    `gorm:"size:16;not null" json:"hash_late"`
+	AlgorithmVersion   int       `gorm:"not null;default:0" json:"algorithm_version"`
+	CenterHashEarly    string    `gorm:"size:16;not null;default:''" json:"center_hash_early"`
+	CenterHashMiddle   string    `gorm:"size:16;not null;default:''" json:"center_hash_middle"`
+	CenterHashLate     string    `gorm:"size:16;not null;default:''" json:"center_hash_late"`
+	PortraitHashEarly  string    `gorm:"size:16;not null;default:''" json:"portrait_hash_early"`
+	PortraitHashMiddle string    `gorm:"size:16;not null;default:''" json:"portrait_hash_middle"`
+	PortraitHashLate   string    `gorm:"size:16;not null;default:''" json:"portrait_hash_late"`
+	ComputedAt         time.Time `gorm:"not null;index" json:"computed_at" ts_type:"string"`
+	LastError          string    `gorm:"type:text;not null;default:''" json:"last_error"`
+	CreatedAt          time.Time `json:"created_at" ts_type:"string"`
+	UpdatedAt          time.Time `json:"updated_at" ts_type:"string"`
 }
 
 // NearDuplicateDismissal 持久化用户对"近似重复"误报的忽略：被忽略的视频对

@@ -60,6 +60,16 @@ func seedSource(t *testing.T, db *gorm.DB) (videoIDs []uint, tagID uint) {
 		t.Fatalf("建设置失败: %v", err)
 	}
 
+	if err := db.Create(&models.VideoPerceptualHash{
+		VideoID: videoIDs[0], SourceSize: 100, SourceModTimeNS: 1, ComputedAt: time.Now(),
+		HashEarly: "0123456789abcdef", HashMiddle: "123456789abcdef0", HashLate: "23456789abcdef01",
+		AlgorithmVersion: 2,
+		CenterHashEarly:  "3456789abcdef012", CenterHashMiddle: "456789abcdef0123", CenterHashLate: "56789abcdef01234",
+		PortraitHashEarly: "6789abcdef012345", PortraitHashMiddle: "789abcdef0123456", PortraitHashLate: "89abcdef01234567",
+	}).Error; err != nil {
+		t.Fatalf("建感知哈希失败: %v", err)
+	}
+
 	seedBlobHeavyRows(t, db, videoIDs)
 	seedProductCompletenessRows(t, db, videoIDs)
 	seedVersionGroupRows(t, db, videoIDs)
@@ -572,6 +582,16 @@ func TestMigrateRoundTripPreservesBinaryColumns(t *testing.T) {
 	}
 	if sequence.FrameCount != 8 || sequence.IntervalMS != 2000 {
 		t.Fatalf("帧哈希标量列往返后不一致: %+v", sequence)
+	}
+
+	var perceptual models.VideoPerceptualHash
+	if err := back.First(&perceptual).Error; err != nil {
+		t.Fatalf("往返后读不到感知哈希: %v", err)
+	}
+	if perceptual.AlgorithmVersion != 2 ||
+		perceptual.CenterHashEarly != "3456789abcdef012" || perceptual.CenterHashMiddle != "456789abcdef0123" || perceptual.CenterHashLate != "56789abcdef01234" ||
+		perceptual.PortraitHashEarly != "6789abcdef012345" || perceptual.PortraitHashMiddle != "789abcdef0123456" || perceptual.PortraitHashLate != "89abcdef01234567" {
+		t.Fatalf("感知哈希新列往返后不一致: %+v", perceptual)
 	}
 
 	var observation models.FaceObservation

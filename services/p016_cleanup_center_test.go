@@ -147,12 +147,12 @@ func TestCleanupIMG03KeeperSuggestionPrefersCuratedVideo(t *testing.T) {
 	// 近似重复：像素大的一方没有整理，另一方在作品集里。
 	nearBig := p016Video(t, root, "near-big.mp4", "near-big-content", 1920, 1080)
 	nearCollected := p016Video(t, root, "near-collected.mp4", "near-collected-content-x", 1280, 720)
-	seedPerceptualHashRow(t, nearBig, "0000000000000000")
-	seedPerceptualHashRow(t, nearCollected, "0000000000000001")
+	seedPerceptualHashRow(t, nearBig, "ec24b8a3907f651d")
+	seedPerceptualHashRow(t, nearCollected, "ec24b8a3907f651c")
 	collection := p016Collection(t, "系列")
 	p016AddToCollection(t, collection.ID, nearCollected.ID, 1)
 
-	result, err := (&CleanupService{}).AnalyzeCleanupCandidates(CleanupCriteria{})
+	result, err := newClipFixtureCleanupService().AnalyzeCleanupCandidates(CleanupCriteria{})
 	if err != nil {
 		t.Fatalf("分析失败: %v", err)
 	}
@@ -638,10 +638,10 @@ func TestCleanupIMG07NearDuplicateDismissalExpiresWhenFileChanges(t *testing.T) 
 	mockFFProbe(t, root)
 	a := p016Video(t, root, "a.mp4", "near-a-content", 1920, 1080)
 	b := p016Video(t, root, "b.mp4", "near-b-content-longer", 1920, 1080)
-	seedPerceptualHashRow(t, a, "0000000000000000")
-	seedPerceptualHashRow(t, b, "0000000000000000")
+	seedPerceptualHashRow(t, a, "ec24b8a3907f651d")
+	seedPerceptualHashRow(t, b, "ec24b8a3907f651d")
 
-	analysis, err := (&CleanupService{}).AnalyzeCleanupCandidates(CleanupCriteria{})
+	analysis, err := newClipFixtureCleanupService().AnalyzeCleanupCandidates(CleanupCriteria{})
 	if err != nil || len(analysis.NearDuplicateGroups) != 1 {
 		t.Fatalf("应先认出一组近似重复: %+v err=%v", analysis, err)
 	}
@@ -662,7 +662,7 @@ func TestCleanupIMG07NearDuplicateDismissalExpiresWhenFileChanges(t *testing.T) 
 	if got := oldCache.Status(); got.Error != "" || len(got.Analysis.NearDuplicateGroups) != 0 {
 		t.Fatalf("回读缓存应服从忽略: %+v", got)
 	}
-	if fresh, _ := (&CleanupService{}).AnalyzeCleanupCandidates(CleanupCriteria{}); len(fresh.NearDuplicateGroups) != 0 {
+	if fresh, _ := newClipFixtureCleanupService().AnalyzeCleanupCandidates(CleanupCriteria{}); len(fresh.NearDuplicateGroups) != 0 {
 		t.Fatalf("重新分析应服从忽略: %+v", fresh.NearDuplicateGroups)
 	}
 
@@ -672,8 +672,8 @@ func TestCleanupIMG07NearDuplicateDismissalExpiresWhenFileChanges(t *testing.T) 
 	if err := database.DB.Where("video_id = ?", b.ID).Delete(&models.VideoPerceptualHash{}).Error; err != nil {
 		t.Fatal(err)
 	}
-	seedPerceptualHashRow(t, b, "0000000000000000")
-	fresh, err := (&CleanupService{}).AnalyzeCleanupCandidates(CleanupCriteria{})
+	seedPerceptualHashRow(t, b, "ec24b8a3907f651d")
+	fresh, err := newClipFixtureCleanupService().AnalyzeCleanupCandidates(CleanupCriteria{})
 	if err != nil || len(fresh.NearDuplicateGroups) != 1 {
 		t.Fatalf("文件变了忽略应失效: %+v err=%v", fresh, err)
 	}
@@ -691,7 +691,7 @@ func TestCleanupIMG07NearDuplicateDismissalExpiresWhenFileChanges(t *testing.T) 
 	if count != 1 {
 		t.Fatalf("重复忽略只刷新指纹: %d", count)
 	}
-	if again, _ := (&CleanupService{}).AnalyzeCleanupCandidates(CleanupCriteria{}); len(again.NearDuplicateGroups) != 0 {
+	if again, _ := newClipFixtureCleanupService().AnalyzeCleanupCandidates(CleanupCriteria{}); len(again.NearDuplicateGroups) != 0 {
 		t.Fatalf("刷新指纹后应重新生效: %+v", again.NearDuplicateGroups)
 	}
 
@@ -700,8 +700,8 @@ func TestCleanupIMG07NearDuplicateDismissalExpiresWhenFileChanges(t *testing.T) 
 	mustWriteSizedFile(t, a.Path, []byte("near-a-changed-again"))
 	p016UpdateVideo(t, a.ID, map[string]interface{}{"size": int64(len("near-a-changed-again"))})
 	database.DB.Where("video_id = ?", a.ID).Delete(&models.VideoPerceptualHash{})
-	seedPerceptualHashRow(t, a, "0000000000000000")
-	if legacy, _ := (&CleanupService{}).AnalyzeCleanupCandidates(CleanupCriteria{}); len(legacy.NearDuplicateGroups) != 0 {
+	seedPerceptualHashRow(t, a, "ec24b8a3907f651d")
+	if legacy, _ := newClipFixtureCleanupService().AnalyzeCleanupCandidates(CleanupCriteria{}); len(legacy.NearDuplicateGroups) != 0 {
 		t.Fatalf("历史忽略行不应失效: %+v", legacy.NearDuplicateGroups)
 	}
 
@@ -744,9 +744,9 @@ func TestCleanupIMG07DismissMemberOnlyRemovesThatMember(t *testing.T) {
 	b := p016Video(t, root, "b.mp4", "member-b-x", 1920, 1080)
 	c := p016Video(t, root, "c.mp4", "member-c-xx", 1920, 1080)
 	for _, video := range []models.Video{a, b, c} {
-		seedPerceptualHashRow(t, video, "0000000000000000")
+		seedPerceptualHashRow(t, video, "ec24b8a3907f651d")
 	}
-	analysis, err := (&CleanupService{}).AnalyzeCleanupCandidates(CleanupCriteria{})
+	analysis, err := newClipFixtureCleanupService().AnalyzeCleanupCandidates(CleanupCriteria{})
 	if err != nil || len(analysis.NearDuplicateGroups) != 1 || len(p016GroupIDs(analysis.NearDuplicateGroups[0])) != 3 {
 		t.Fatalf("三个视频应成一组: %+v err=%v", analysis, err)
 	}
@@ -774,7 +774,7 @@ func TestCleanupIMG07DismissMemberOnlyRemovesThatMember(t *testing.T) {
 
 func mustAnalyzeCleanup(t *testing.T) *CleanupAnalysis {
 	t.Helper()
-	analysis, err := (&CleanupService{}).AnalyzeCleanupCandidates(CleanupCriteria{})
+	analysis, err := newClipFixtureCleanupService().AnalyzeCleanupCandidates(CleanupCriteria{})
 	if err != nil {
 		t.Fatalf("分析失败: %v", err)
 	}
@@ -787,8 +787,8 @@ func TestCleanupIMG07ListAndUndoDismissals(t *testing.T) {
 	mockFFProbe(t, root)
 	a := p016Video(t, root, "a.mp4", "list-a", 1920, 1080)
 	b := p016Video(t, root, "b.mp4", "list-b-x", 1920, 1080)
-	seedPerceptualHashRow(t, a, "0000000000000000")
-	seedPerceptualHashRow(t, b, "0000000000000000")
+	seedPerceptualHashRow(t, a, "ec24b8a3907f651d")
+	seedPerceptualHashRow(t, b, "ec24b8a3907f651d")
 	if err := DismissNearDuplicateGroup([]uint{a.ID, b.ID}); err != nil {
 		t.Fatal(err)
 	}
@@ -1044,11 +1044,11 @@ func TestCleanupIMG12CancelRunningVideoAnalysis(t *testing.T) {
 	mockFFProbe(t, root)
 	a := p016Video(t, root, "a.mp4", "cancel-a", 1920, 1080)
 	b := p016Video(t, root, "b.mp4", "cancel-b-x", 1920, 1080)
-	seedPerceptualHashRow(t, a, "0000000000000000")
-	seedPerceptualHashRow(t, b, "0000000000000000")
+	seedPerceptualHashRow(t, a, "ec24b8a3907f651d")
+	seedPerceptualHashRow(t, b, "ec24b8a3907f651d")
 	reached, release := p016BlockFirstQuery(t, "video_perceptual_hashes")
 
-	svc := &CleanupService{}
+	svc := newClipFixtureCleanupService()
 	if err := svc.CancelAnalysis(); !errors.Is(err, ErrCleanupAnalysisNotRunning) {
 		t.Fatalf("没在跑时取消应报未运行: %v", err)
 	}

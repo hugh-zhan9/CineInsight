@@ -163,6 +163,7 @@ type CleanupStatus struct {
 type CleanupService struct {
 	ctx                  context.Context
 	clipFrame            clipFrameReader
+	nearVerify           videoNearPairVerifier
 	clipTimeout          time.Duration // 为零时使用默认的配对复核期限。
 	mu                   sync.Mutex
 	fullHashCache        map[videoFullHashCacheKey]string
@@ -408,7 +409,7 @@ func cleanupDoneMessage(result *CleanupAnalysis) string {
 		parts = append(parts, fmt.Sprintf("%d 个取不到元数据、只参与精确重复", result.SkippedMetadata))
 	}
 	if result.SkippedClipVerification > 0 {
-		parts = append(parts, fmt.Sprintf("%d 组截取片段配对复核未完成、已跳过", result.SkippedClipVerification))
+		parts = append(parts, fmt.Sprintf("%d 组画面配对复核未完成、已跳过", result.SkippedClipVerification))
 	}
 	if len(parts) > 0 {
 		message += strings.Join(parts, "，") + "。"
@@ -433,6 +434,8 @@ func (s *CleanupService) analyzeCleanupCandidates(ctx context.Context, criteria 
 	if err := ctx.Err(); err != nil {
 		return nil, 0, err
 	}
+	// This cache lives only for the current analysis; all pixel checks run serially.
+	ctx = context.WithValue(ctx, videoVerifyCropCacheKey{}, make(map[videoVerifyCropSource]videoContentCropRect))
 	var videos []models.Video
 	// 只分析扫描根之内的视频：改窄扫描目录后留下的范围外记录在列表里已经看不见，
 	// 再把它们列成清理候选会让用户对着一批"不存在"的东西做决定。
@@ -698,12 +701,13 @@ func (s *CleanupService) analyzeCleanupCandidates(ctx context.Context, criteria 
 	for pair := range dismissed {
 		excludedPairs[pair] = struct{}{}
 	}
-	nearDuplicateGroups, nearPairs, staleHashCount, err := loadCleanupNearDuplicateGroups(ctx, excludedPairs, presentVideoIDs, files)
+	nearDuplicateGroups, nearPairs, staleHashCount, skippedNearVerification, err := s.loadCleanupNearDuplicateGroups(ctx, excludedPairs, presentVideoIDs, files)
 	if err != nil {
 		return nil, 0, err
 	}
 	result.NearDuplicateGroups = nearDuplicateGroups
 	result.StaleHashCount = staleHashCount
+	result.SkippedClipVerification = skippedNearVerification
 	for pair := range nearPairs {
 		excludedPairs[pair] = struct{}{}
 	}
@@ -715,11 +719,12 @@ func (s *CleanupService) analyzeCleanupCandidates(ctx context.Context, criteria 
 	}
 	result.StaleFrameHashCount = staleFrameHashCount
 	if len(sequences) >= 2 {
-		frameNearGroups, frameNearPairs, _, err := s.findFrameAlignedNearDuplicateGroups(ctx, sequences, excludedPairs)
+		frameNearGroups, frameNearPairs, skippedFrameVerification, err := s.findFrameAlignedNearDuplicateGroups(ctx, sequences, excludedPairs)
 		if err != nil {
 			return nil, 0, err
 		}
 		result.NearDuplicateGroups = append(result.NearDuplicateGroups, frameNearGroups...)
+		result.SkippedClipVerification += skippedFrameVerification
 		for pair := range frameNearPairs {
 			excludedPairs[pair] = struct{}{}
 		}
@@ -744,7 +749,7 @@ func (s *CleanupService) analyzeCleanupCandidates(ctx context.Context, criteria 
 		return nil, 0, err
 	}
 	result.ClipGroups = clipGroups
-	result.SkippedClipVerification = skippedClipVerification
+	result.SkippedClipVerification += skippedClipVerification
 
 	// 覆盖率放在截取匹配之后：它只读指纹表的窄列，不影响前面几类的输入。
 	coverage, err := loadCleanupCoverage(ctx, videos, fingerprints)
@@ -1132,7 +1137,7 @@ func loadCleanupCoverage(ctx context.Context, videos []models.Video, fingerprint
 	db := database.DB.WithContext(ctx)
 
 	var perceptual []models.VideoPerceptualHash
-	if err := db.Select("video_id", "source_size", "source_mod_time_ns", "hash_early", "hash_middle", "hash_late").
+	if err := db.Select("video_id", "source_size", "source_mod_time_ns", "algorithm_version", "hash_early", "hash_middle", "hash_late").
 		Find(&perceptual).Error; err != nil {
 		return CleanupCoverage{}, err
 	}
