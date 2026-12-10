@@ -30,21 +30,23 @@ export default {
   display: grid;
   justify-items: center;
   gap: var(--space-2);
-  padding: var(--space-6) var(--space-5);
+  padding: var(--space-7) var(--space-5);
   border: 1px dashed var(--border-color);
   border-radius: var(--radius-lg);
-  background: var(--surface-faint);
+  background: var(--panel-bg);
+  box-shadow: var(--shadow-card);
   color: var(--text-secondary);
   text-align: center;
 }
 .ui-empty__icon {
   display: inline-grid;
   place-items: center;
-  width: 44px;
-  height: 44px;
+  width: 48px;
+  height: 48px;
   margin-bottom: var(--space-1);
+  border: 1px solid var(--hairline);
   border-radius: var(--radius-pill);
-  background: var(--panel-muted-bg);
+  background: var(--panel-subtle-bg);
   color: var(--text-muted);
 }
 .ui-empty__title { margin: 0; color: var(--text-primary); font-size: var(--fs-body); font-weight: var(--fw-semibold); }

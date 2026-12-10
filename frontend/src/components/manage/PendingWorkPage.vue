@@ -76,7 +76,7 @@
           </div>
         </header>
 
-        <template v-if="!section.done">
+        <div v-if="!section.done" class="pending-section__body">
           <SkeletonBlock v-if="section.loading" :lines="2" />
           <template v-else>
             <p
@@ -155,10 +155,10 @@
               >{{ local.loadingMore ? '正在加载…' : '加载更多' }}</button>
             </template>
           </template>
-        </template>
+        </div>
 
         <!-- 原工作台的脚注留作「AI 视频标签」区块的页脚：失败的打标不计入待处理，列表在片库管理「AI 打标失败」视图，另可去任务中心。 -->
-        <p v-if="section.key === 'ai_video_candidates' && failedRuns > 0" class="pending-section__note" data-test="pending-ai-failed">
+        <p v-if="section.key === 'ai_video_candidates' && failedRuns > 0" class="pending-section__note pending-section__foot" data-test="pending-ai-failed">
           另有 {{ formatCount(failedRuns) }} 个视频 AI 打标失败（不计入待处理）。
           <button type="button" class="btn-link" data-test="pending-open-ai-failed" @click="openAIFailedVideos">在片库管理中查看</button>
           · <button type="button" class="btn-link" data-test="pending-open-task-center" @click="$emit('open-task-center')">任务中心</button>
@@ -634,53 +634,99 @@ export default {
 <style scoped>
 .pending-work-page { display: grid; gap: var(--space-4); align-content: start; padding-bottom: var(--space-7); }
 .pending-work-page > :deep(.ui-page-header) { margin-bottom: 0; }
-.pending-work-page__sections { display: grid; gap: var(--space-3); }
+.pending-work-page__sections { display: grid; gap: var(--space-4); }
 
 .pending-section {
   display: grid;
-  gap: var(--space-3);
-  padding: var(--space-4);
+  overflow: hidden;
   border: 1px solid var(--hairline);
   border-radius: var(--radius-lg);
   background: var(--panel-bg);
+  box-shadow: var(--shadow-card);
+  transition: border-color var(--transition), box-shadow var(--transition), background var(--transition);
 }
-/* 处理完的区块收成一行：只剩标题、「已处理完」和更新时间。 */
-.pending-section--done { padding: var(--space-2) var(--space-4); background: var(--surface-faint); }
-.pending-section__head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-3); min-width: 0; }
-.pending-section__title { margin: 0; color: var(--text-primary); font-size: var(--fs-section); font-weight: var(--fw-semibold); }
-.pending-section--done .pending-section__title { color: var(--text-secondary); font-size: var(--fs-body); font-weight: var(--fw-medium); }
-.pending-section__done { display: inline-flex; align-items: center; gap: var(--space-1); color: var(--success-color); font-size: var(--fs-secondary); }
-.pending-section__time { color: var(--text-muted); font-size: var(--fs-caption); font-variant-numeric: tabular-nums; }
+/* 处理完的区块收紧为轻盈低调的完成条：只剩标题、「已处理完」和更新时间。 */
+.pending-section--done {
+  border-color: var(--hairline-soft);
+  background: var(--surface-faint);
+  box-shadow: none;
+}
+.pending-section__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-3);
+  min-width: 0;
+  padding: var(--space-3) 18px;
+  border-bottom: 1px solid var(--hairline-soft);
+  background: var(--panel-subtle-bg);
+}
+.pending-section--done .pending-section__head {
+  padding: 10px 18px;
+  border-bottom: 0;
+  background: transparent;
+}
+.pending-section__title { margin: 0; color: var(--text-primary); font-size: var(--fs-section); font-weight: var(--fw-semibold); letter-spacing: -0.01em; }
+.pending-section--done .pending-section__title { color: var(--text-secondary); font-size: var(--fs-secondary); font-weight: var(--fw-medium); }
+.pending-section__done {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  padding: 2px 9px;
+  border-radius: var(--radius-pill);
+  background: color-mix(in srgb, var(--success-color) 11%, transparent);
+  color: var(--success-color);
+  font-size: var(--fs-caption);
+  font-weight: var(--fw-medium);
+}
+.pending-section__time { color: var(--text-muted); font-family: var(--font-mono); font-size: var(--fs-caption); font-variant-numeric: tabular-nums; }
 .pending-section__actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); margin-left: auto; }
 .pending-section__kbd {
-  padding: 1px 5px;
+  padding: 2px 6px;
   border: 1px solid var(--hairline);
   border-radius: var(--radius-sm);
+  background: var(--control-bg);
+  box-shadow: var(--shadow-control);
   color: var(--text-secondary);
-  font-family: inherit;
+  font-family: var(--font-mono);
   font-size: var(--fs-caption);
-  line-height: 1.5;
+  line-height: 1.4;
+}
+.pending-section__body {
+  display: grid;
+  gap: var(--space-3);
+  padding: var(--space-4) 18px;
 }
 .pending-section__lead { margin: 0; color: var(--text-secondary); font-size: var(--fs-secondary); line-height: 1.6; }
 .pending-section__note { margin: 0; color: var(--warning-text); font-size: var(--fs-secondary); }
+.pending-section__foot {
+  padding: 10px 18px;
+  border-top: 1px solid var(--hairline-soft);
+  background: var(--panel-subtle-bg);
+}
 /* 摘要没读到时靠它计数的几块只写这一行（整页横幅在页头下面）。 */
 .pending-section__unread { margin: 0; color: var(--text-muted); font-size: var(--fs-secondary); }
 .pending-section__more { justify-self: start; }
 
-.pending-list { display: grid; gap: var(--space-1); margin: 0; padding: 0; list-style: none; }
+.pending-list { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; }
 .pending-list__row {
   display: flex;
   align-items: center;
   gap: var(--space-3);
   min-height: var(--h-unit);
-  padding: var(--space-2) var(--space-3);
+  padding: 10px 14px;
   border: 1px solid var(--hairline);
   border-radius: var(--radius);
-  background: var(--control-bg);
+  background: var(--row-bg);
   font-size: var(--fs-secondary);
+  transition: border-color var(--transition), background var(--transition);
+}
+.pending-list__row:hover {
+  border-color: var(--border-strong);
+  background: var(--row-hover-bg);
 }
 .pending-list__title { flex: 0 1 auto; min-width: 0; overflow: hidden; color: var(--text-primary); font-weight: var(--fw-medium); text-overflow: ellipsis; white-space: nowrap; }
-.pending-list__title small { margin-left: var(--space-2); color: var(--text-muted); font-size: var(--fs-caption); font-weight: var(--fw-regular); }
+.pending-list__title small { margin-left: var(--space-2); color: var(--text-muted); font-size: var(--fs-caption); font-weight: var(--fw-regular); font-variant-numeric: tabular-nums; }
 .pending-list__meta { flex: 1 1 auto; min-width: 0; color: var(--text-secondary); font-size: var(--fs-caption); }
 .pending-list__meta--warn { color: var(--warning-text); }
 .pending-list__row > .btn { flex: none; }

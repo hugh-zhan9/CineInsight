@@ -99,9 +99,9 @@ export default {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  height: var(--h-unit);
+  height: 38px;
   margin-bottom: -1px;
-  padding: 0 2px;
+  padding: 0 4px;
   border: 0;
   border-bottom: 2px solid transparent;
   background: transparent;
@@ -111,6 +111,7 @@ export default {
   font-weight: var(--fw-medium);
   cursor: pointer;
   white-space: nowrap;
+  transition: color var(--transition), border-color var(--transition);
 }
 .ui-tabs__tab:hover:not(:disabled) { color: var(--text-primary); }
 .ui-tabs__tab--on { border-bottom-color: var(--accent-color); color: var(--text-primary); font-weight: var(--fw-semibold); }
@@ -118,7 +119,7 @@ export default {
 .ui-tabs__tab:focus-visible { outline: 2px solid var(--accent-color); outline-offset: 2px; border-radius: var(--radius-sm); }
 .ui-tabs__count {
   min-width: 18px;
-  padding: 0 5px;
+  padding: 0 6px;
   border-radius: var(--radius-pill);
   background: var(--panel-muted-bg);
   color: var(--text-secondary);

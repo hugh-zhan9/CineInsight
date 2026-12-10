@@ -50,12 +50,13 @@ export default {
   display: grid;
   align-content: start;
   justify-items: start;
-  gap: 4px;
+  gap: 5px;
   overflow: hidden;
-  padding: 16px 18px 14px;
+  padding: 18px 20px 16px;
   border: 1px solid var(--hairline);
   border-radius: var(--radius-lg);
   background: var(--panel-bg);
+  box-shadow: var(--shadow-card);
   color: var(--text-primary);
   font: inherit;
   text-align: left;
@@ -63,29 +64,41 @@ export default {
 .stat-tile::after {
   content: '';
   position: absolute;
-  right: -30px;
-  top: -30px;
-  width: 110px;
-  height: 110px;
+  right: -28px;
+  top: -28px;
+  width: 112px;
+  height: 112px;
   border-radius: 50%;
-  background: radial-gradient(circle, color-mix(in srgb, var(--accent-color) 14%, transparent), transparent 70%);
+  background: radial-gradient(circle, color-mix(in srgb, var(--accent-color) 11%, transparent), transparent 68%);
   pointer-events: none;
 }
-.stat-tile--action { cursor: pointer; transition: border-color var(--transition), background var(--transition), transform var(--transition); }
-.stat-tile--action:hover { border-color: var(--border-strong); transform: translateY(-1px); }
-.stat-tile--on, .stat-tile--on:hover { border-color: var(--accent-color); background: color-mix(in srgb, var(--accent-soft) 55%, var(--panel-bg)); box-shadow: 0 0 0 1px var(--accent-color); }
-.stat-tile__icon { display: inline-grid; place-items: center; width: 34px; height: 34px; border-radius: 10px; }
-.stat-tile__icon svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; }
-/* icon 插槽里的图标（各页传 RecapIcon，它按 1em 定尺寸）：与内置图标同为 18px。 */
-.stat-tile__icon :slotted(svg) { width: 18px; height: 18px; }
-.stat-tile__icon--accent { background: var(--accent-soft); color: var(--accent-text); }
-.stat-tile__icon--danger { background: var(--danger-soft); color: var(--danger-color); }
-.stat-tile__icon--warning { background: var(--warning-soft); color: var(--warning-text); }
-.stat-tile__value { display: flex; align-items: baseline; gap: 4px; margin-top: 6px; font-size: var(--fs-display); font-weight: var(--fw-bold); line-height: 1; letter-spacing: -0.03em; font-variant-numeric: tabular-nums; }
+.stat-tile--action { cursor: pointer; transition: border-color var(--transition), background var(--transition), transform var(--transition), box-shadow var(--transition); }
+.stat-tile--action:hover { border-color: var(--border-strong); box-shadow: var(--shadow-card-hover); transform: translateY(-2px); }
+.stat-tile--on, .stat-tile--on:hover {
+  border-color: var(--accent-color);
+  background: color-mix(in srgb, var(--accent-soft) 45%, var(--panel-bg));
+  box-shadow: 0 0 0 1px var(--accent-color), var(--shadow-card);
+  transform: none;
+}
+.stat-tile__icon {
+  display: inline-grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+}
+.stat-tile__icon svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; }
+/* icon 插槽里的图标（各页传 RecapIcon，它按 1em 定尺寸）：与内置图标同为 17px。 */
+.stat-tile__icon :slotted(svg) { width: 17px; height: 17px; }
+.stat-tile__icon--accent { background: var(--accent-soft); border-color: var(--accent-border); color: var(--accent-text); }
+.stat-tile__icon--danger { background: var(--danger-soft); border-color: var(--danger-border); color: var(--danger-color); }
+.stat-tile__icon--warning { background: var(--warning-soft); border-color: var(--warning-border); color: var(--warning-text); }
+.stat-tile__value { display: flex; align-items: baseline; gap: 4px; margin-top: 8px; font-size: var(--fs-display); font-weight: var(--fw-bold); line-height: 1; letter-spacing: -0.03em; font-variant-numeric: tabular-nums; }
 .stat-tile__value small { color: var(--text-secondary); font-size: var(--fs-body); font-weight: var(--fw-semibold); letter-spacing: 0; }
 .stat-tile__label { color: var(--text-primary); font-size: var(--fs-secondary); font-weight: var(--fw-semibold); }
-.stat-tile__note { color: var(--text-secondary); font-size: var(--fs-caption); }
-.stat-tile__hint { color: var(--text-muted); font-size: var(--fs-caption); }
+.stat-tile__note { color: var(--text-secondary); font-size: var(--fs-caption); line-height: 1.45; }
+.stat-tile__hint { color: var(--text-muted); font-size: var(--fs-caption); line-height: 1.45; }
 .stat-tile--md .stat-tile__note { font-variant-numeric: tabular-nums; }
 
 /* 观看侧大号：留白更宽、数字更大，标签与注释更轻。 */

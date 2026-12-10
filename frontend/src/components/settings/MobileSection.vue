@@ -544,7 +544,7 @@ export default {
 }
 .ios-pairing-code {
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 12px;
+  font-size: var(--fs-caption);
   color: var(--text-primary);
 }
 

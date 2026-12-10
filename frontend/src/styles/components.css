@@ -1,6 +1,7 @@
 .glass-surface {
   background: var(--panel-bg);
   border: 1px solid var(--hairline);
+  box-shadow: var(--shadow-card);
 }
 
 .app-shell {
@@ -44,13 +45,20 @@
   display: none;
 }
 
+.search-input:hover:not(:disabled):not(:focus),
+.text-input:hover:not(:disabled):not(:focus),
+.select-input:hover:not(:disabled):not(:focus),
+.number-input:hover:not(:disabled):not(:focus) {
+  border-color: var(--border-strong);
+}
+
 .search-input:focus,
 .text-input:focus,
 .select-input:focus,
 .number-input:focus {
   border-color: var(--accent-color);
   box-shadow: 0 0 0 3px var(--accent-soft);
-  background: var(--control-hover-bg);
+  background: var(--panel-bg);
 }
 
 /* 按钮（统一设计 D-UD-06，详细设计 §2）：.btn + 外观 .btn--primary / --secondary / --ghost / --danger
@@ -93,6 +101,7 @@
 .btn--primary {
   background: var(--accent-color);
   color: var(--accent-on);
+  box-shadow: var(--shadow-primary);
 }
 .btn--primary:hover:not(:disabled) { background: var(--accent-hover); }
 
@@ -100,6 +109,7 @@
   background: var(--control-bg);
   border-color: var(--border-color);
   color: var(--text-primary);
+  box-shadow: var(--shadow-control);
 }
 .btn--secondary:hover:not(:disabled) {
   background: var(--control-hover-bg);
@@ -184,6 +194,16 @@
   margin: 0 auto;
   padding: 16px 20px 24px;
   transition: padding-right var(--transition);
+}
+
+.app-shell--manage .page-content:not(.page-content--with-preview) {
+  padding: 26px 32px 44px;
+}
+
+@media (max-width: 1100px) {
+  .app-shell--manage .page-content:not(.page-content--with-preview) {
+    padding: 20px 20px 36px;
+  }
 }
 
 /* 抽屉是 520px 的停靠面板，列表让出的宽度必须与它一致，

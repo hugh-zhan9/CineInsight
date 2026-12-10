@@ -74,6 +74,42 @@ export default {
 </script>
 
 <style scoped>
-.data-care-page { display: grid; gap: var(--space-4); }
-.data-care-page :deep(.ui-page-header) { margin-bottom: 0; }
+.data-care-page { display: grid; gap: var(--space-5); align-content: start; }
+.data-care-page > :deep(.ui-page-header) { margin-bottom: 0; }
+
+/* 统一四个子面板内卡片的 Linear / macOS Pro 表面质感与间距节奏 */
+.data-care-page :deep(.lost-root),
+.data-care-page :deep(.lost-panel),
+.data-care-page :deep(.completeness-group),
+.data-care-page :deep(.rules-run),
+.data-care-page :deep(.rules-row),
+.data-care-page :deep(.data-health__check) {
+  padding: var(--space-4) 18px;
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-lg);
+  background: var(--panel-bg);
+  box-shadow: var(--shadow-card);
+  transition: border-color var(--transition), box-shadow var(--transition);
+}
+
+.data-care-page :deep(.rules-row:hover),
+.data-care-page :deep(.data-health__check:hover) {
+  border-color: var(--border-strong);
+}
+
+.data-care-page :deep(.lost-root__head),
+.data-care-page :deep(.completeness-group__head) {
+  padding-bottom: var(--space-2);
+  border-bottom: 1px solid var(--hairline-faint);
+}
+
+.data-care-page :deep(.lost-toolbar),
+.data-care-page :deep(.completeness-head),
+.data-care-page :deep(.rules-head),
+.data-care-page :deep(.data-health__head) {
+  padding: var(--space-3) var(--space-4);
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-lg);
+  background: var(--panel-subtle-bg);
+}
 </style>

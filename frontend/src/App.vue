@@ -1,24 +1,25 @@
 <template>
-  <div id="app" class="app-shell glass-app-shell">
+  <div id="app" class="app-shell glass-app-shell" :class="{ 'app-shell--manage': area === 'manage' }">
     <!-- 读到启动状态之前（startupChecked）外壳什么都不画，正常启动的各部分跟着 appReady 出来。 -->
     <div v-if="startupChecked" class="header">
       <div class="header-left">
         <h1>析微影策</h1>
+        <span v-if="area === 'manage'" class="header-workspace-tag">工作台</span>
       </div>
-      <!-- 顶栏两套导航（D-UI-02、D-UI-09）：区域由当前页面推出，只显示这一侧的导航；组间分隔，
-           「片单」是一个页面（D-P2-04，不再是下拉）；「下载」只在开启浏览器插件桥接时出现。页面清单与命令面板同一份
-           （utils/appCommands.js 的 VIEWER_NAV_GROUPS / MANAGE_NAV_GROUPS）。管理侧带 command 的一项是动作：
-           执行命令面板里同 ID 的既有命令，打开任务中心；「待处理」「清理中心」三期起是页面（D-P3-01、D-P3-02）。
-           导航项是 .btn .btn--ghost，尺寸与选中态由下面的 .header .nav-btn 收窄。 -->
+      <!-- 顶栏两套导航（D-UI-02、D-UI-09）：区域由当前页面推出，只显示这一侧的导航；观看侧为顶部胶囊导航，
+           管理侧切换为左侧分组侧边栏。页面清单与命令面板同一份（utils/appCommands.js）。 -->
       <!-- 启动失败时没有可去的页面（片库、各页都不挂载），只留标题，不给一排点了没反应的导航。 -->
       <nav v-if="appReady" class="header-nav" aria-label="页面导航" :data-test="`nav-area-${area}`">
         <template v-if="area === 'manage'">
-          <button type="button" class="btn btn--ghost nav-btn" data-test="nav-back-to-viewer" @click="returnToViewer">返回观看</button>
+          <button type="button" class="btn btn--ghost nav-btn nav-btn--back" data-test="nav-back-to-viewer" @click="returnToViewer">
+            <AppIcon class="nav-btn__icon" name="chevron-left" :size="16" />返回观看
+          </button>
           <span class="header-nav__divider" aria-hidden="true"></span>
         </template>
         <template v-for="(group, index) in visibleNavGroups" :key="group.key">
           <span v-if="index > 0" class="header-nav__divider" aria-hidden="true"></span>
           <div class="header-nav__group" role="group" :aria-label="group.label" :data-test="`nav-group-${group.key}`">
+            <span v-if="area === 'manage'" class="header-nav__group-label" aria-hidden="true">{{ group.label }}</span>
             <button
               v-for="page in group.pages"
               :key="page.key"
@@ -28,7 +29,8 @@
               :aria-label="page.key === 'task-center' ? `${page.label}${taskIndicatorStatus}` : undefined"
               @click="selectNavItem(page)"
             >
-              {{ page.label }}
+              <AppIcon v-if="area === 'manage' && manageNavIcon(page.key)" class="nav-btn__icon" :name="manageNavIcon(page.key)" :size="16" />
+              <span class="nav-btn__label">{{ page.label }}</span>
               <span v-if="page.key === 'pending-work' && pendingWorkTotal > 0" class="header-badge" data-test="pending-work-badge">{{ badgeText(pendingWorkTotal) }}</span>
               <!-- 任务指示（D-UD-11）：有任务在跑时转圈 + 数量，上一轮有失败时右上角红点；点开任务中心。 -->
               <template v-if="page.key === 'task-center'">
@@ -48,9 +50,18 @@
           <span v-if="pendingWorkTotal > 0" class="header-badge" data-test="manage-pending-badge">{{ badgeText(pendingWorkTotal) }}</span>
         </button>
       </div>
-      <div v-if="libraryCountsText" class="header-counts">{{ libraryCountsText }}</div>
+      <div v-if="area === 'manage' && appReady" class="header-manage-footer">
+        <button type="button" class="btn btn--ghost header-cmd-btn" data-test="manage-open-command-palette" @click="commandPaletteOpen = true">
+          <AppIcon name="command" :size="16" />
+          <span>搜索与命令</span>
+          <kbd>⌘K</kbd>
+        </button>
+        <div v-if="libraryCountsText" class="header-counts">{{ libraryCountsText }}</div>
+      </div>
+      <div v-else-if="libraryCountsText" class="header-counts">{{ libraryCountsText }}</div>
     </div>
 
+    <div class="app-stage">
     <PersonMediaDeleteDialog v-if="viewerDeleteTarget" :target="viewerDeleteTarget" @close="viewerDeleteTarget = null" @deleted="viewerMediaDeleted" @restored="viewerMediaRestored" />
     <WallpaperStatusBar v-if="appReady" />
     <ControlledPlaybackStatus v-if="appReady" />
@@ -459,6 +470,7 @@
 
     <!-- 全局提示宿主：webview 的 alert/confirm 是哑的，所有错误提示和危险操作确认都走这里 -->
     <AppFeedback />
+    </div>
   </div>
 </template>
 
@@ -505,6 +517,7 @@ import ControlledPlaybackStatus from './components/ControlledPlaybackStatus.vue'
 import DialogShell from './components/ui/DialogShell.vue';
 import AppBadge from './components/ui/AppBadge.vue';
 import AppBanner from './components/ui/AppBanner.vue';
+import AppIcon from './components/ui/AppIcon.vue';
 import AppSpinner from './components/ui/AppSpinner.vue';
 import SystemHealthPanel from './components/SystemHealthPanel.vue';
 import LibraryQueryDialog from './components/LibraryQueryDialog.vue';
@@ -535,6 +548,20 @@ function scanRootKey(dirs) {
 // 不跟每个进度事件走；待处理页读到新的摘要时另外同步一次。
 const PENDING_WORK_REFRESH_MS = 60000;
 const MEDIA_STATE_DEBOUNCE_MS = 300;
+const MANAGE_NAV_ICONS = Object.freeze({
+  'manage-home': 'home',
+  'library-manage': 'videos',
+  'photos-manage': 'images',
+  'entities-manage': 'collection',
+  'pending-work': 'inbox',
+  cleanup: 'trash',
+  downloads: 'download',
+  'video-workbench': 'scissors',
+  insights: 'chart',
+  'data-care': 'shield',
+  'task-center': 'activity',
+  settings: 'settings'
+});
 
 // 浏览器插件的下载里还有在跑或排队的：「立即重启」会打断它们（m5）。
 function hasActiveDownloads(tasks) {
@@ -563,7 +590,7 @@ export default {
   components: { DiscoverPage,
     VideoListPage, SettingsPage, EntityLibraryPage, InsightsPage, DataCarePage, PhotoLibraryPage, DownloadsPage, ListsPage,
     ExplorePage, ExplorationQuitDialog, AppFeedback, CommandPalette, SearchResultsPage, TaskCenterDrawer, PendingWorkPage, QuitConfirmDialog, VersionCompareDialog, VideoFrameOverviewDialog, WallpaperStatusBar,
-    DialogShell, AppBadge, AppBanner, AppSpinner, SystemHealthPanel, CapabilitySetup, LibraryQueryDialog, PlaybackQueuePanel, ControlledPlaybackStatus, ScenesPage, VideoWorkbenchPage, RecapPage,
+    DialogShell, AppBadge, AppBanner, AppIcon, AppSpinner, SystemHealthPanel, CapabilitySetup, LibraryQueryDialog, PlaybackQueuePanel, ControlledPlaybackStatus, ScenesPage, VideoWorkbenchPage, RecapPage,
     HomePage, VideoBrowsePage, PhotoBrowsePage, VideoDetailPage, PersonMediaDeleteDialog, ManageHomePage, EntityBrowsePage, CleanupCenterPage
   },
   provide() { return { discoverySession: this.discoverySession, openEndedVideo: this.openEndedVideo }; },
@@ -1487,6 +1514,9 @@ export default {
       return this.openRecapEntity({ type: 'person', id: person?.id, name: person?.name });
     },
     // 顶栏一项：页面就切页；动作（任务中心）执行命令面板里同 ID 的既有命令。
+    manageNavIcon(key) {
+      return MANAGE_NAV_ICONS[key] || '';
+    },
     selectNavItem(item) {
       if (!item.command) return this.navigateTo(item.key);
       const command = findCommand(item.command);
@@ -1855,6 +1885,216 @@ export default {
 }
 .surface-cinema .header-nav__divider {
   background: var(--cinema-card-ring);
+}
+
+.app-stage {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+/* 管理侧工作台外壳：左侧固定分组侧边栏 + 右侧独立滚动主工作区（仅 manage 模式启用，观看侧影院顶栏不变）。 */
+.app-shell--manage {
+  flex-direction: row;
+}
+.app-shell--manage > .header {
+  width: var(--manage-sidebar-width);
+  height: 100%;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 0;
+  padding: 0;
+  border-bottom: 0;
+  border-right: 1px solid var(--hairline);
+  background: var(--manage-sidebar-bg);
+}
+.app-shell--manage .header-left {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: 40px 16px 14px;
+  pointer-events: auto;
+  --wails-draggable: drag;
+}
+.app-shell--manage .header h1 {
+  font-size: var(--fs-section);
+  font-weight: var(--fw-bold);
+  letter-spacing: -0.01em;
+}
+.header-workspace-tag {
+  padding: 2px 7px;
+  border: 1px solid var(--accent-border);
+  border-radius: var(--radius-pill);
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  font-size: var(--fs-caption);
+  font-weight: var(--fw-medium);
+  line-height: 1.4;
+}
+.app-shell--manage .header-nav {
+  flex: 1 1 auto;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 2px;
+  padding: 2px 10px 16px;
+  overflow-x: hidden;
+  overflow-y: auto;
+}
+.app-shell--manage .header-nav__group {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 2px;
+}
+.header-nav__group-label {
+  padding: 2px 10px 4px;
+  color: var(--text-muted);
+  font-size: var(--fs-caption);
+  font-weight: var(--fw-semibold);
+  letter-spacing: 0.04em;
+  user-select: none;
+}
+.app-shell--manage .header-nav__divider {
+  width: auto;
+  height: 1px;
+  margin: 10px 8px;
+  background: var(--hairline);
+}
+.app-shell--manage .header .nav-btn {
+  position: relative;
+  width: 100%;
+  height: 34px;
+  padding: 0 10px;
+  justify-content: flex-start;
+  gap: 9px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  color: var(--text-secondary);
+  font-size: var(--fs-secondary);
+  font-weight: var(--fw-medium);
+}
+.app-shell--manage .header .nav-btn:hover:not(:disabled) {
+  background: var(--manage-sidebar-hover);
+  color: var(--text-primary);
+}
+.app-shell--manage .header .nav-btn.active,
+.app-shell--manage .header .nav-btn.active:hover:not(:disabled) {
+  background: var(--manage-sidebar-active-bg);
+  border-color: var(--manage-sidebar-active-border);
+  color: var(--text-primary);
+  box-shadow: var(--manage-sidebar-active-shadow);
+  font-weight: var(--fw-semibold);
+}
+.app-shell--manage .header .nav-btn.active::before {
+  content: '';
+  position: absolute;
+  left: -1px;
+  top: 7px;
+  bottom: 7px;
+  width: 3px;
+  border-radius: var(--radius-pill);
+  background: var(--accent-color);
+}
+.app-shell--manage .header .nav-btn--back {
+  background: var(--panel-bg);
+  border-color: var(--hairline);
+  color: var(--text-primary);
+  box-shadow: var(--shadow-control);
+  font-weight: var(--fw-medium);
+}
+.app-shell--manage .header .nav-btn--back:hover:not(:disabled) {
+  background: var(--control-hover-bg);
+  border-color: var(--border-strong);
+}
+.nav-btn__icon {
+  flex: none;
+  color: var(--text-muted);
+  transition: color var(--transition);
+}
+.app-shell--manage .header .nav-btn:hover .nav-btn__icon,
+.app-shell--manage .header .nav-btn--back .nav-btn__icon {
+  color: var(--text-secondary);
+}
+.app-shell--manage .header .nav-btn.active .nav-btn__icon {
+  color: var(--accent-color);
+}
+.nav-btn__label {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  text-align: left;
+}
+.app-shell--manage .header .nav-btn.active .header-badge {
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
+.app-shell--manage .header-dot {
+  top: 7px;
+  right: 7px;
+}
+.header-manage-footer {
+  flex: none;
+  display: grid;
+  gap: var(--space-2);
+  padding: 12px 10px 14px;
+  border-top: 1px solid var(--hairline);
+  --wails-draggable: none;
+}
+.header-cmd-btn {
+  width: 100%;
+  height: 32px;
+  padding: 0 10px;
+  justify-content: flex-start;
+  gap: 8px;
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-sm);
+  background: var(--panel-bg);
+  color: var(--text-secondary);
+  font-size: var(--fs-caption);
+  font-weight: var(--fw-medium);
+  box-shadow: var(--shadow-control);
+}
+.header-cmd-btn:hover:not(:disabled) {
+  border-color: var(--border-strong);
+  background: var(--panel-bg);
+  color: var(--text-primary);
+}
+.header-cmd-btn span { flex: 1; text-align: left; }
+.header-cmd-btn kbd {
+  padding: 1px 5px;
+  border: 1px solid var(--hairline);
+  border-radius: 5px;
+  background: var(--panel-subtle-bg);
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+  font-size: var(--fs-caption);
+  line-height: 1.3;
+}
+.app-shell--manage .header-counts {
+  display: block;
+  margin-left: 0;
+  padding: 0 6px;
+  color: var(--text-muted);
+  font-size: var(--fs-caption);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.app-shell--manage > .app-stage {
+  position: relative;
+}
+.app-shell--manage > .app-stage::before {
+  content: '';
+  display: block;
+  flex: none;
+  height: 12px;
+  --wails-draggable: drag;
+}
+@media (max-width: 1140px) {
+  .app-shell--manage > .header { width: 204px; }
+  .app-shell--manage .header .nav-btn { padding: 0 8px; font-size: var(--fs-caption); }
 }
 
 .main-view { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; display: flex; flex-direction: column; }

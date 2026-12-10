@@ -102,11 +102,11 @@ export default {
 :deep(.ui-dialog--full) { width: 100%; max-width: none; height: 100%; max-height: none; border: 0; border-radius: 0; }
 /* 遮罩是本组件的根（BaseModal 的根节点），带本组件的 scope 属性；全窗口时去掉四周留白。 */
 .ui-dialog-overlay--full { padding: 0; }
-.ui-dialog__head { display: flex; flex: none; align-items: center; gap: var(--space-2); padding: var(--space-4) var(--space-4) var(--space-3) var(--space-5); }
-.ui-dialog__title { flex: 1; min-width: 0; margin: 0; color: var(--text-primary); font-size: var(--fs-section); font-weight: var(--fw-semibold); line-height: 1.4; overflow-wrap: anywhere; }
+.ui-dialog__head { display: flex; flex: none; align-items: center; gap: var(--space-2); padding: var(--space-4) var(--space-4) var(--space-3) var(--space-5); border-bottom: 1px solid var(--hairline-faint); }
+.ui-dialog__title { flex: 1; min-width: 0; margin: 0; color: var(--text-primary); font-size: var(--fs-section); font-weight: var(--fw-semibold); line-height: 1.4; letter-spacing: -0.01em; overflow-wrap: anywhere; }
 .ui-dialog__busy { color: var(--accent-text); }
 .ui-dialog__close { flex: none; margin: -2px 0; }
-.ui-dialog__body { flex: 1 1 auto; min-height: 0; overflow: auto; padding: 0 var(--space-5) var(--space-5); color: var(--text-primary); font-size: var(--fs-body); }
-.ui-dialog__footer { display: flex; flex: none; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: var(--space-2); padding: var(--space-3) var(--space-5); border-top: 1px solid var(--hairline-faint); }
+.ui-dialog__body { flex: 1 1 auto; min-height: 0; overflow: auto; padding: var(--space-4) var(--space-5) var(--space-5); color: var(--text-primary); font-size: var(--fs-body); }
+.ui-dialog__footer { display: flex; flex: none; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: var(--space-2); padding: var(--space-3) var(--space-5); border-top: 1px solid var(--hairline-faint); background: var(--panel-subtle-bg); }
 .ui-dialog__footer > :slotted(:first-child:not(:last-child)) { margin-right: auto; }
 </style>

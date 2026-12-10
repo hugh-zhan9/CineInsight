@@ -99,7 +99,7 @@ async function mountWith(status, props = {}) {
   return wrapper;
 }
 
-// 精确重复与疑似重复分在两个区域，点统计卡切换。
+// 点统计卡切换审阅区域。
 async function showKind(wrapper, kind) {
   await wrapper.get(`[data-test="cleanup-kind-${kind}"]`).trigger('click');
 }
@@ -1103,7 +1103,7 @@ describe('D-PC49「移出本组」后的接替保留项（P-032 复审 I-a）', 
 });
 
 // ===== 2026-10-12：精确重复 / 疑似重复分区、每页 20 组、「本页按建议勾选」 =====
-describe('精确重复与疑似重复分区', () => {
+describe('精确重复、跨目录重复与疑似重复分区', () => {
   // 第 i 组：精确组 id 1000+2i / 1000+2i+1，近似组 id 2i+1 / 2i+2；目录按组号分开，便于测折叠。
   const exactGroups = n => Array.from({ length: n }, (_, i) => ({
     original: makeMember(1000 + i * 2, `keep-${i}.jpg`), candidates: [makeMember(1001 + i * 2, `copy-${i}.jpg`)], reason: '一致'
@@ -1113,24 +1113,86 @@ describe('精确重复与疑似重复分区', () => {
     candidates: [makeMember(i * 2 + 2, `near-b-${i}.jpg`, { directory: dirOf(i) })],
     reason: '接近'
   }));
+  const crossDirGroup = () => ({
+    original: makeMember(21, 'a.jpg'),
+    candidates: [makeMember(22, 'b.jpg'), makeMember(23, 'c.jpg', { directory: '/other' })],
+    reason: '接近'
+  });
   const kinds = wrapper => wrapper.findAll('[data-test="cleanup-group-card"]').map(card => card.attributes('data-kind'));
   const pageButton = wrapper => wrapper.get('[data-test="cleanup-suggest-page"]');
 
-  it('统计卡给出两类的组数、张数与已勾数，默认先看精确重复，切换不改勾选', async () => {
-    const wrapper = await mountWith(statusWith({ duplicate_groups: exactGroups(3), near_duplicate_groups: nearGroups(2) }));
+  it('三个区域互斥，跨目录精确重复仍归精确重复，删除确认列出跨目录重复并警告', async () => {
+    const duplicates = exactGroups(3);
+    duplicates[0].candidates[0].directory = '/other';
+    const wrapper = await mountWith(statusWith({ duplicate_groups: duplicates, near_duplicate_groups: [...nearGroups(2), crossDirGroup()] }));
     const exactTile = wrapper.get('[data-test="cleanup-kind-exact"]');
     expect(exactTile.attributes('aria-selected')).toBe('true');
     expect(exactTile.text()).toContain('3组');
     expect(exactTile.text()).toContain('6 张 · 已勾 3 张');
     expect(wrapper.get('[data-test="cleanup-kind-near"]').text()).toContain('4 张 · 已勾 0 张');
-    expect(wrapper.get('[data-test="cleanup-tile-pending"]').text()).toContain('3张');
-    expect(new Set(kinds(wrapper))).toEqual(new Set(['exact']));
+    expect(wrapper.get('[data-test="cleanup-tile-pending"]').text()).toContain('5张');
+    expect(kinds(wrapper)).toEqual(['exact', 'exact', 'exact']);
+    expect(wrapper.get('[data-test="cleanup-cross-dir"]').text()).toBe('跨 2 个目录');
+    expect(wrapper.find('[data-test="cleanup-similarity"]').exists()).toBe(false);
+    expect(wrapper.find('[data-test="cleanup-dismiss-group"]').exists()).toBe(false);
+
+    await showKind(wrapper, 'cross-dir');
+    const crossDirTile = wrapper.get('[data-test="cleanup-kind-cross-dir"]');
+    expect(crossDirTile.attributes('aria-selected')).toBe('true');
+    expect(crossDirTile.text()).toContain('1组');
+    expect(crossDirTile.text()).toContain('3 张 · 已勾 2 张');
+    expect(kinds(wrapper)).toEqual(['cross-dir']);
+    expect(wrapper.get('.cleanup-group__kind').text()).toBe('跨目录重复（默认已勾）');
+    expect(wrapper.get('[data-test="cleanup-dismiss-group"]').text()).toBe('不是重复');
+    expect(wrapper.get('[data-test="cleanup-remove-member"]').text()).toBe('移出本组');
+    expect(wrapper.find('[data-test="cleanup-similarity"]').exists()).toBe(true);
 
     await showKind(wrapper, 'near');
     expect(wrapper.get('[data-test="cleanup-kind-near"]').attributes('aria-selected')).toBe('true');
-    expect(new Set(kinds(wrapper))).toEqual(new Set(['near']));
+    expect(kinds(wrapper)).toEqual(['near', 'near']);
     expect(wrapper.get('[data-test="cleanup-area-bar"]').text()).toContain('疑似重复');
-    expect(wrapper.vm.selection).toHaveLength(3);
+    expect(wrapper.vm.selection).toEqual([1001, 1003, 1005, 22, 23]);
+    await clickDelete(wrapper);
+    const dialog = wrapper.get('[data-test="cleanup-delete-confirm-dialog"]');
+    expect(dialog.get('[data-test="cleanup-delete-kinds"]').text()).toBe('其中精确重复 3 张、跨目录重复 2 张。');
+    expect(dialog.get('[data-test="cleanup-delete-similarity"]').text()).toContain('2 张是按感知哈希判断的近似重复');
+    await dialog.get('[data-test="cleanup-delete-cancel"]').trigger('click');
+    wrapper.unmount();
+  });
+
+  it('跨目录重复按同目录开关重算勾选，恢复跳过时沿用该开关', async () => {
+    const wrapper = await mountWith(statusWith({ near_duplicate_groups: [...nearGroups(1), crossDirGroup()] }));
+    expect(kinds(wrapper)).toEqual(['cross-dir']);
+    expect(wrapper.vm.selection).toEqual([22, 23]);
+    const sameDir = wrapper.get('[data-test="cleanup-samedir-switch"] input');
+    await sameDir.setValue(true);
+    expect(wrapper.vm.selection).toEqual([22]);
+    const skip = wrapper.get('[data-test="cleanup-skip-group"]');
+    await skip.trigger('click');
+    expect(wrapper.vm.selection).toEqual([]);
+    await skip.trigger('click');
+    expect(wrapper.vm.selection).toEqual([22]);
+    await sameDir.setValue(false);
+    expect(wrapper.vm.selection).toEqual([22, 23]);
+    wrapper.unmount();
+  });
+
+  it('移出唯一异目录成员后归入疑似重复，保留项覆盖与剩余勾选不丢失', async () => {
+    const wrapper = await mountWith(statusWith({ near_duplicate_groups: [crossDirGroup()] }));
+    expect(kinds(wrapper)).toEqual(['cross-dir']);
+    await wrapper.get('input[aria-label="保留 b.jpg"]').setValue();
+    await wrapper.get('input[aria-label="删除 a.jpg"]').setValue(true);
+    expect(wrapper.vm.selection).toEqual([23, 21]);
+    await wrapper.findAll('[data-test="cleanup-remove-member"]')[2].trigger('click');
+    await flushPromises();
+
+    expect(api.DismissImageNearDuplicateMember).toHaveBeenCalledWith([21, 22, 23], 23);
+    expect(kinds(wrapper)).toEqual(['near']);
+    expect(wrapper.get('[data-test="cleanup-kind-cross-dir"]').text()).toContain('0组');
+    expect(wrapper.get('[data-test="cleanup-kind-near"]').attributes('aria-selected')).toBe('true');
+    expect(wrapper.get('input[aria-label="保留 b.jpg"]').element.checked).toBe(true);
+    expect(wrapper.get('input[aria-label="删除 a.jpg"]').element.checked).toBe(true);
+    expect(wrapper.find('[aria-label="删除 c.jpg"]').exists()).toBe(false);
     wrapper.unmount();
   });
 
@@ -1144,10 +1206,10 @@ describe('精确重复与疑似重复分区', () => {
     wrapper.unmount();
   });
 
-  it('精确重复有结果、指纹一张都没算时，疑似重复区说「尚未计算」并给出补全入口', async () => {
+  it.each([['cross-dir', '跨目录重复'], ['near', '疑似重复']])('精确重复有结果、指纹一张都没算时，%s 区说「尚未计算」并给出补全入口', async (kind, label) => {
     const wrapper = await mountWith(statusWith({ duplicate_groups: exactGroups(1), coverage: { perceptual_hash: { done: 0, total: 40 } } }));
-    await showKind(wrapper, 'near');
-    expect(wrapper.get('[data-test="cleanup-area-empty"]').text()).toContain('疑似重复尚未计算。');
+    await showKind(wrapper, kind);
+    expect(wrapper.get('[data-test="cleanup-area-empty"]').text()).toContain(`${label}尚未计算。`);
     await wrapper.get('[data-test="cleanup-area-start-phash"]').trigger('click');
     await flushPromises();
     expect(api.StartImagePerceptualHashBackfill).toHaveBeenCalledTimes(1);

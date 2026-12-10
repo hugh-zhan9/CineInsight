@@ -28,12 +28,14 @@ export default {
 </script>
 
 <style scoped>
-.ui-page-header { display: grid; gap: var(--space-3); margin-bottom: var(--space-4); }
+.ui-page-header { display: grid; gap: var(--space-3); margin-bottom: var(--space-5); }
+.ui-page-header--page { padding-bottom: var(--space-4); border-bottom: 1px solid var(--hairline-soft); }
+.ui-page-header--page:has(.ui-page-header__below) { padding-bottom: 0; border-bottom: 0; }
 .ui-page-header__row { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: var(--space-3) var(--space-4); }
 .ui-page-header__text { display: grid; gap: var(--space-1); min-width: 0; }
-.ui-page-header__title { margin: 0; color: var(--text-primary); font-size: var(--fs-title); font-weight: var(--fw-bold); line-height: 1.25; }
-.ui-page-header--section .ui-page-header__title { font-size: var(--fs-section); font-weight: var(--fw-semibold); }
-.ui-page-header__subtitle { margin: 0; color: var(--text-secondary); font-size: var(--fs-secondary); line-height: 1.5; }
+.ui-page-header__title { margin: 0; color: var(--text-primary); font-size: var(--fs-title); font-weight: var(--fw-bold); line-height: 1.25; letter-spacing: -0.02em; }
+.ui-page-header--section .ui-page-header__title { font-size: var(--fs-section); font-weight: var(--fw-semibold); letter-spacing: -0.01em; }
+.ui-page-header__subtitle { margin: 0; color: var(--text-secondary); font-size: var(--fs-secondary); line-height: 1.55; }
 .ui-page-header__actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
 .ui-page-header__below { min-width: 0; }
 </style>

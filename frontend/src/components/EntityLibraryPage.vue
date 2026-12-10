@@ -5,7 +5,7 @@
     <PageHeader class="entity-library__header" title="人物与作品集" :subtitle="pageSubtitle">
       <template v-if="!isFacesTab && !selectedEntity" #actions>
         <div class="entity-library__search">
-          <input v-model="keyword" :placeholder="isPeople ? '搜索显示或原始姓名' : '搜索名称或简介'" :aria-label="isPeople ? '搜索人物' : '搜索作品集'" data-test="entity-library-search" @keyup.enter="reload" />
+          <input v-model="keyword" class="search-input entity-library__search-input" :placeholder="isPeople ? '搜索显示或原始姓名' : '搜索名称或简介'" :aria-label="isPeople ? '搜索人物' : '搜索作品集'" data-test="entity-library-search" @keyup.enter="reload" />
           <button type="button" class="btn btn--secondary" @click="reload">搜索</button>
         </div>
       </template>
@@ -40,8 +40,8 @@
 
     <CollectionEpisodePanel v-if="selectedEntity && !isPeople && !isFacesTab" :collection-id="Number(selectedEntity.id)" @resource-search="$emit('resource-search', $event)" @associated="loadEntityVideos(true)" />
     <section v-if="!selectedEntity" class="entity-library__create glass-surface">
-      <input ref="createName" v-model="createForm.name" :placeholder="isPeople ? '显示姓名' : '作品集名称'" :aria-label="isPeople ? '新人物的显示姓名' : '新作品集的名称'" maxlength="200" />
-      <input v-model="createForm.secondary" :placeholder="isPeople ? '原始姓名（可空）' : '简介（可空）'" :aria-label="isPeople ? '新人物的原始姓名' : '新作品集的简介'" :maxlength="isPeople ? 200 : 4000" />
+      <input ref="createName" v-model="createForm.name" class="text-input" :placeholder="isPeople ? '显示姓名' : '作品集名称'" :aria-label="isPeople ? '新人物的显示姓名' : '新作品集的名称'" maxlength="200" />
+      <input v-model="createForm.secondary" class="text-input" :placeholder="isPeople ? '原始姓名（可空）' : '简介（可空）'" :aria-label="isPeople ? '新人物的原始姓名' : '新作品集的简介'" :maxlength="isPeople ? 200 : 4000" />
       <button type="button" class="btn btn--primary" :disabled="creating" @click="createEntity">{{ creating ? '创建中…' : (isPeople ? '明确新建人物' : '新建作品集') }}</button>
     </section>
 
@@ -51,7 +51,7 @@
     <section v-if="isPeople && selectedEntity && mergeForm.open" class="entity-person-merge glass-surface" data-test="person-merge-panel">
       <p>把其他人物合并到「{{ selectedEntityName }}」：它们的视频、图片关系并入「{{ selectedEntityName }}」（重复的自动去掉），人脸组改指向「{{ selectedEntityName }}」，被并入的人物随后删除。</p>
       <div class="entity-library__search">
-        <input v-model="mergeForm.keyword" placeholder="搜索要并入的人物" aria-label="搜索要并入的人物" data-test="person-merge-search" @keyup.enter="searchMergeCandidates" />
+        <input v-model="mergeForm.keyword" class="search-input" placeholder="搜索要并入的人物" aria-label="搜索要并入的人物" data-test="person-merge-search" @keyup.enter="searchMergeCandidates" />
         <button type="button" class="btn btn--secondary" :disabled="mergeForm.searching" @click="searchMergeCandidates">搜索</button>
       </div>
       <div class="entity-person-merge__options">
@@ -782,52 +782,151 @@ export default {
 </script>
 
 <style scoped>
-.entity-image-card__select { display: flex; align-items: center; gap: 6px; font-size: var(--fs-caption); }
-.entity-image-card__select input { min-width: 0; width: auto; padding: 0; }
-.entity-image-card__preview { display: block; width: 100%; min-width: 0; padding: 0; border: 0; background: transparent; cursor: zoom-in; }
-.entity-image-card__actions { display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; }
-.entity-library { padding: 14px 18px 28px; display: flex; flex-direction: column; gap: 14px; }.entity-library--with-drawer { padding-right: calc(18px + 520px); }
+.entity-image-card__select { display: flex; align-items: center; gap: 6px; font-size: var(--fs-caption); color: var(--text-secondary); }
+.entity-image-card__select input { min-width: 0; width: auto; padding: 0; accent-color: var(--accent-color); }
+.entity-image-card__preview { display: block; width: 100%; min-width: 0; padding: 0; border: 0; background: transparent; cursor: zoom-in; overflow: hidden; border-radius: var(--radius-sm); }
+.entity-image-card__actions { display: flex; flex-wrap: wrap; gap: 6px; justify-content: flex-end; }
+.entity-library {
+  width: 100%;
+  max-width: var(--content-max-width);
+  margin: 0 auto;
+  padding: 26px 32px 44px;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  transition: padding-right var(--transition);
+}
+.entity-library--with-drawer { padding-right: calc(32px + 520px); }
 /* 页头是 PageHeader（下面挂标签）：这里只把它与下面的分区间距交给外层 gap。 */
 .entity-library__header { margin-bottom: 0; }
 /* 人物 / 作品集两个标签共用的列表与对象区：分区之间的间距与外层一致。 */
-.entity-library__panel { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+.entity-library__panel { display: flex; flex-direction: column; gap: var(--space-4); min-width: 0; }
 /* 打开的对象：名字、已加载数量与「编辑与批量关联」等动作用分区级的页头（h2）。 */
-.entity-library__entity-head { margin-bottom: 0; }
+.entity-library__entity-head { margin-bottom: 0; padding-bottom: var(--space-3); border-bottom: 1px solid var(--hairline-soft); }
 .entity-library__nav { display: flex; align-items: center; }
-.entity-library__create { padding: 10px 16px; border: 1px solid var(--hairline); border-radius: var(--radius-md); background: var(--panel-bg); display: flex; gap: 12px; align-items: center; justify-content: space-between; }
+.entity-library__create {
+  padding: 12px var(--space-4);
+  border-radius: var(--radius-lg);
+  display: flex;
+  gap: var(--space-3);
+  align-items: center;
+  justify-content: flex-start;
+}
 .entity-face-review { display: grid; gap: var(--space-3); min-width: 0; }
 .entity-face-review__summary { margin: 0; color: var(--text-secondary); font-size: var(--fs-secondary); }
-.entity-library__search,.entity-library__create { display: flex; gap: 8px; }.entity-library input { min-width: 180px; height: var(--h-unit); border: 1px solid var(--border-color); border-radius: var(--radius-sm); padding: 0 10px; color: var(--text-primary); background: var(--control-bg); font-size: var(--fs-secondary); }.entity-library__create { justify-content: flex-start; }.entity-library__create input:nth-child(2) { flex: 1; }
-/* 原型 A9：卡片改成竖版，封面在上、名称与作品数在下；列宽随窗口自增。 */
-.entity-library__grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 12px; }
-.entity-card { display: flex; flex-direction: column; padding: 0; overflow: hidden; border: 1px solid var(--hairline); border-radius: var(--radius-md); background: var(--panel-bg); text-align: left; color: var(--text-primary); cursor: pointer; }
-.entity-card:hover { border-color: var(--border-strong); }
-.entity-card img,.entity-card__placeholder { width: 100%; height: 150px; object-fit: cover; border-radius: 0; }
-.entity-card__placeholder { display: grid; place-items: center; color: var(--text-muted); background: var(--thumb-fallback-bg); }
-.entity-card > div:last-child { min-width: 0; display: grid; gap: 3px; padding: 9px 10px 11px; }
+.entity-library__search { display: flex; align-items: center; gap: var(--space-2); }
+.entity-library__search-input { width: 240px; min-width: 180px; }
+.entity-library__create .text-input:first-child { flex: 0 1 220px; min-width: 160px; }
+.entity-library__create .text-input:nth-child(2) { flex: 1 1 240px; min-width: 180px; }
+/* 人物/作品集卡片：封面在上、名称与作品数在下；统一圆角卡片 + 微阴影 + 悬停微抬。 */
+.entity-library__grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(168px, 1fr)); gap: var(--space-3); }
+.entity-card {
+  display: flex;
+  flex-direction: column;
+  padding: 0;
+  overflow: hidden;
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-lg);
+  background: var(--panel-bg);
+  box-shadow: var(--shadow-card);
+  text-align: left;
+  color: var(--text-primary);
+  cursor: pointer;
+  transition: border-color var(--transition), box-shadow var(--transition), transform var(--transition);
+}
+.entity-card:hover { border-color: var(--border-strong); box-shadow: var(--shadow-card-hover); transform: translateY(-2px); }
+.entity-card img,
+.entity-card__placeholder {
+  width: 100%;
+  height: 168px;
+  object-fit: cover;
+  border-radius: 0;
+  border-bottom: 1px solid var(--hairline-faint);
+}
+.entity-card img { transition: transform var(--transition); }
+.entity-card:hover img { transform: scale(1.03); }
+.entity-card__placeholder { display: grid; place-items: center; color: var(--text-muted); background: var(--thumb-fallback-bg); font-size: var(--fs-secondary); }
+.entity-card > div:last-child { min-width: 0; display: grid; gap: 4px; padding: 10px 12px 12px; }
 .entity-card strong { font-size: var(--fs-secondary); font-weight: var(--fw-semibold); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .entity-card span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-muted); font-size: var(--fs-caption); }
-.entity-card small { color: var(--accent-text); font-size: var(--fs-caption); font-weight: var(--fw-semibold); }
+.entity-card small { margin-top: 2px; color: var(--accent-text); font-size: var(--fs-caption); font-weight: var(--fw-semibold); }
 .entity-card .entity-card__media-count { white-space: normal; overflow-wrap: anywhere; line-height: 1.5; }
-.entity-video-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 12px; }.entity-video-card { min-width: 0; overflow: hidden; border: 1px solid var(--hairline); border-radius: var(--radius-md); background: var(--panel-bg); }.entity-video-card__preview { width: 100%; aspect-ratio: 16 / 9; overflow: hidden; border: 0; background: var(--thumb-bg); cursor: pointer; }.entity-video-card__preview img { width: 100%; height: 100%; display: block; object-fit: cover; }.entity-video-card__copy { display: grid; gap: 4px; min-width: 0; padding: 11px 12px 7px; }.entity-video-card__copy strong,.entity-video-card__copy span,.entity-video-card__copy small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }.entity-video-card__copy span,.entity-video-card__copy small { color: var(--text-muted); font-size: var(--fs-caption); }.entity-video-card__actions { display: flex; justify-content: flex-end; gap: 7px; padding: 0 12px 11px; }
-.entity-image-section { display: grid; gap: 10px; }
-.entity-video-card__actions { flex-wrap: wrap; }
-.entity-image-section h3 { margin: 0; font-size: var(--fs-section); }
-.entity-image-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); align-items: start; gap: 12px; }
-.entity-image-card { margin: 0; min-width: 0; overflow: hidden; display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; padding: 8px; border: 1px solid var(--hairline); border-radius: var(--radius-md); background: var(--panel-bg); }
+.entity-video-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: var(--space-3); }
+.entity-video-card {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  overflow: hidden;
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-lg);
+  background: var(--panel-bg);
+  box-shadow: var(--shadow-card);
+  transition: border-color var(--transition), box-shadow var(--transition), transform var(--transition);
+}
+.entity-video-card:hover { border-color: var(--border-strong); box-shadow: var(--shadow-card-hover); transform: translateY(-2px); }
+.entity-video-card__preview { width: 100%; aspect-ratio: 16 / 9; overflow: hidden; border: 0; border-bottom: 1px solid var(--hairline-faint); background: var(--thumb-bg); cursor: pointer; }
+.entity-video-card__preview img { width: 100%; height: 100%; display: block; object-fit: cover; transition: transform var(--transition); }
+.entity-video-card:hover .entity-video-card__preview img { transform: scale(1.02); }
+.entity-video-card__copy { display: grid; gap: 4px; min-width: 0; padding: 12px 12px 10px; }
+.entity-video-card__copy strong,
+.entity-video-card__copy span,
+.entity-video-card__copy small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.entity-video-card__copy strong { font-size: var(--fs-secondary); font-weight: var(--fw-semibold); color: var(--text-primary); }
+.entity-video-card__copy span,
+.entity-video-card__copy small { color: var(--text-muted); font-size: var(--fs-caption); }
+.entity-video-card__actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 6px;
+  margin-top: auto;
+  padding: 9px 12px;
+  border-top: 1px solid var(--hairline-faint);
+  background: var(--panel-subtle-bg);
+}
+.entity-image-section { display: grid; gap: var(--space-3); padding-top: var(--space-3); border-top: 1px solid var(--hairline-soft); }
+.entity-image-section h3 { margin: 0; font-size: var(--fs-section); font-weight: var(--fw-semibold); }
+.entity-image-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(156px, 1fr)); align-items: start; gap: var(--space-3); }
+.entity-image-card {
+  margin: 0;
+  min-width: 0;
+  overflow: hidden;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+  padding: 10px;
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-lg);
+  background: var(--panel-bg);
+  box-shadow: var(--shadow-card);
+  transition: border-color var(--transition), box-shadow var(--transition), transform var(--transition);
+}
+.entity-image-card:hover { border-color: var(--border-strong); box-shadow: var(--shadow-card-hover); transform: translateY(-2px); }
 .entity-image-card img { width: 100%; height: auto; display: block; object-fit: contain; border-radius: var(--radius-sm); background: var(--thumb-bg); }
-.entity-image-card figcaption { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-muted); font-size: var(--fs-caption); }
+.entity-image-card figcaption { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-primary); font-size: var(--fs-caption); font-weight: var(--fw-medium); }
 .entity-image-card__size { color: var(--text-muted); font-size: var(--fs-caption); font-variant-numeric: tabular-nums; }
-.entity-library__more { align-self: center; }.entity-library__sentinel { height: 1px; }.entity-library__error { color: var(--danger-text); }
-.entity-person-merge { display: grid; gap: 10px; padding: 12px 14px; border: 1px solid var(--hairline); border-radius: var(--radius-md); background: var(--panel-bg); }
+.entity-library__more { align-self: center; }
+.entity-library__sentinel { height: 1px; }
+.entity-library__error { color: var(--danger-text); }
+.entity-person-merge { display: grid; gap: var(--space-3); padding: 14px var(--space-4); border: 1px solid var(--hairline); border-radius: var(--radius-lg); background: var(--panel-bg); box-shadow: var(--shadow-card); }
 .entity-person-merge > p { margin: 0; color: var(--text-secondary); font-size: var(--fs-caption); line-height: 1.5; }
 .entity-person-merge__options { display: grid; gap: 4px; max-height: 240px; overflow-y: auto; }
 .entity-person-merge__option { display: grid; grid-template-columns: auto minmax(0, max-content) minmax(0, 1fr); align-items: center; gap: 8px; padding: 6px 8px; border-radius: var(--radius-sm); cursor: pointer; font-size: var(--fs-secondary); }
 .entity-person-merge__option:hover { background: var(--control-hover-bg); }
-.entity-person-merge__option input { min-width: 0; width: auto; padding: 0; }
+.entity-person-merge__option input { min-width: 0; width: auto; padding: 0; accent-color: var(--accent-color); }
 .entity-person-merge__option small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-muted); font-size: var(--fs-caption); }
 .entity-person-merge__empty { margin: 0; color: var(--text-muted); font-size: var(--fs-caption); }
-.entity-person-merge__actions { display: flex; justify-content: flex-end; gap: 8px; }
-@media (max-width: 1100px) { .entity-library--with-drawer { padding-right: 18px; } }
-@media (max-width: 900px) {.entity-library__create { align-items: stretch; flex-direction: column; }.entity-library__search { display: flex; }.entity-video-grid { grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); } }
+.entity-person-merge__actions { display: flex; justify-content: flex-end; gap: var(--space-2); }
+@media (max-width: 1100px) {
+  .entity-library { padding: 20px 20px 36px; }
+  .entity-library--with-drawer { padding-right: 20px; }
+}
+@media (max-width: 900px) {
+  .entity-library__create { align-items: stretch; flex-direction: column; }
+  .entity-library__create .text-input:first-child,
+  .entity-library__create .text-input:nth-child(2) { flex: none; width: 100%; }
+  .entity-library__search { display: flex; }
+  .entity-library__search-input { width: 100%; flex: 1; }
+  .entity-video-grid { grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); }
+}
 </style>

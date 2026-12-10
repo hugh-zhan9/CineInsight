@@ -474,7 +474,7 @@
 </template>
 
 <style scoped>
-.library-page-header { margin: var(--space-1) 0 var(--space-3); }
+.library-page-header { margin: 0 0 var(--space-4); }
 
 .loading-indicator,
 .no-more-indicator {
@@ -496,17 +496,18 @@
 /* 页级横幅（播放失败、保存视图条件失效）与就地提示条（失效分组、字幕索引同步）之间的间距一致。 */
 .library-banner { margin-top: var(--space-3); }
 
-/* 片库页的就地提示条：失效分组、字幕索引同步。 */
+/* 片库页的就地提示条：失效分组、字幕索引同步、组合筛选。 */
 .library-notice {
   margin: var(--space-3) 0 0;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 6px var(--space-2);
-  padding: var(--space-2) var(--space-3);
-  border: 1px solid var(--border-color);
-  border-radius: var(--radius);
-  background: var(--control-bg);
+  padding: 10px var(--space-4);
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-lg);
+  background: var(--panel-bg);
+  box-shadow: var(--shadow-card);
   color: var(--text-secondary);
   font-size: var(--fs-secondary);
 }
@@ -2805,6 +2806,18 @@ export default {
 </script>
 
 <style scoped>
-.library-focus { display: flex; align-items: center; gap: var(--space-2); padding: var(--space-2) var(--space-3); color: var(--text-secondary); font-size: var(--fs-secondary); }
+.library-focus {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  margin-top: var(--space-3);
+  padding: var(--space-2) var(--space-4);
+  border: 1px solid var(--accent-border);
+  border-radius: var(--radius);
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  font-size: var(--fs-secondary);
+}
 .library-focus span { min-width: 0; overflow-wrap: anywhere; }
 </style>

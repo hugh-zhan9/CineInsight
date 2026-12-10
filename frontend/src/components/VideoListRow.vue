@@ -341,6 +341,73 @@ export default {
 </script>
 
 <style scoped>
+/* 列表行与网格卡视觉层次：细腻过渡、轻微卡片投影、清晰选中态与缩略图质感。 */
+.video-item {
+  box-shadow: var(--shadow-card);
+  transition: border-color var(--transition), background var(--transition), box-shadow var(--transition), transform var(--transition);
+}
+.video-item:hover {
+  border-color: var(--border-strong);
+  background: var(--row-hover-bg);
+  box-shadow: var(--shadow-card-hover);
+}
+.video-item--selected,
+.video-item--selected:hover {
+  border-color: var(--accent-color);
+  background: var(--row-selected-bg);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent-color) 35%, transparent), var(--shadow-card);
+}
+
+.video-thumbnail {
+  border-radius: var(--radius-sm);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--text-primary) 8%, transparent);
+}
+.video-thumbnail img {
+  transition: transform var(--transition);
+}
+.video-thumbnail__duration,
+.video-thumbnail__score {
+  font-weight: var(--fw-medium);
+  letter-spacing: 0.02em;
+}
+
+.video-info h3 {
+  letter-spacing: -0.01em;
+}
+.video-badge {
+  border-radius: 6px;
+  padding: 1px 7px;
+}
+
+/* 网格卡：圆角更舒展，悬停微抬，底部动作栏带分割线与淡底。 */
+.video-item--grid {
+  border-radius: var(--radius-lg);
+}
+.video-item--grid:hover {
+  transform: translateY(-2px);
+}
+.video-item--grid.video-item--selected:hover {
+  transform: translateY(-1px);
+}
+.video-item--grid .video-thumbnail {
+  border-radius: 0;
+  border-bottom: 1px solid var(--hairline-faint);
+  box-shadow: none;
+}
+.video-item--grid:hover .video-thumbnail img {
+  transform: scale(1.02);
+}
+.video-item--grid .video-info {
+  padding: 10px 11px 4px;
+  gap: 6px;
+}
+.video-item--grid .video-actions {
+  padding: 9px 11px;
+  gap: 6px;
+  border-top: 1px solid var(--hairline-faint);
+  background: var(--panel-subtle-bg);
+}
+
 /* 行内动作（统一按钮 .btn--sm）：外观来自全局按钮类，这里只管行里的尺寸与开关态。
    收藏、点赞、已看是开关：开着时用强调色（收藏用危险色），悬停时保持开着的样子。 */
 .video-row-btn--icon { width: var(--h-compact); padding: 0; color: var(--text-secondary); }

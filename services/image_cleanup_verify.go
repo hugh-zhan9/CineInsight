@@ -63,8 +63,15 @@ func imageCleanupFileUnchanged(state imageCleanupFileState, info os.FileInfo) bo
 	return info.Mode().IsRegular() && info.Size() == state.size && info.ModTime().UnixNano() == state.modTimeNS
 }
 
+const (
+	imageCleanupVerifySide       = 48
+	imageCleanupVerifyPixels     = imageCleanupVerifySide * imageCleanupVerifySide
+	imageCleanupVerifyFrameBytes = imageCleanupVerifyPixels * 3
+	imageCleanupVerifyTileSide   = 6
+)
+
 type imageCleanupVisual struct {
-	rgb      [clipVerifyFrameBytes]byte
+	rgb      [imageCleanupVerifyFrameBytes]byte
 	aspect   float64
 	animated bool
 }
@@ -143,11 +150,11 @@ func imageCleanupVisualFromImage(img image.Image) *imageCleanupVisual {
 			return r, g, b
 		}
 	}
-	for y := 0; y < clipVerifySide; y++ {
-		for x := 0; x < clipVerifySide; x++ {
-			x0, y0 := bounds.Min.X+x*bounds.Dx()/clipVerifySide, bounds.Min.Y+y*bounds.Dy()/clipVerifySide
-			x1 := max(x0+1, bounds.Min.X+(x+1)*bounds.Dx()/clipVerifySide)
-			y1 := max(y0+1, bounds.Min.Y+(y+1)*bounds.Dy()/clipVerifySide)
+	for y := 0; y < imageCleanupVerifySide; y++ {
+		for x := 0; x < imageCleanupVerifySide; x++ {
+			x0, y0 := bounds.Min.X+x*bounds.Dx()/imageCleanupVerifySide, bounds.Min.Y+y*bounds.Dy()/imageCleanupVerifySide
+			x1 := max(x0+1, bounds.Min.X+(x+1)*bounds.Dx()/imageCleanupVerifySide)
+			y1 := max(y0+1, bounds.Min.Y+(y+1)*bounds.Dy()/imageCleanupVerifySide)
 			var red, green, blue, count uint64
 			for py := y0; py < y1; py++ {
 				for px := x0; px < x1; px++ {
@@ -158,7 +165,7 @@ func imageCleanupVisualFromImage(img image.Image) *imageCleanupVisual {
 					count++
 				}
 			}
-			offset := (y*clipVerifySide + x) * 3
+			offset := (y*imageCleanupVerifySide + x) * 3
 			visual.rgb[offset] = byte(red / count >> 8)
 			visual.rgb[offset+1] = byte(green / count >> 8)
 			visual.rgb[offset+2] = byte(blue / count >> 8)
@@ -174,12 +181,76 @@ func imageCleanupVisualsMatch(a, b *imageCleanupVisual) bool {
 	if math.Abs(a.aspect-b.aspect)/math.Max(a.aspect, b.aspect) > 0.02 {
 		return false
 	}
-	// 结构检验排除纯色/低信息画面；颜色检验避免灰度轮廓相同就成组。
-	var difference int
-	for i := range a.rgb {
-		difference += int(math.Abs(float64(a.rgb[i]) - float64(b.rgb[i])))
+	// 只补偿轻微的全局亮度或色温偏移。
+	var sumR, sumG, sumB, rawDifference float64
+	for i := 0; i < imageCleanupVerifyFrameBytes; i += 3 {
+		dr := float64(b.rgb[i]) - float64(a.rgb[i])
+		dg := float64(b.rgb[i+1]) - float64(a.rgb[i+1])
+		db := float64(b.rgb[i+2]) - float64(a.rgb[i+2])
+		sumR += dr
+		sumG += dg
+		sumB += db
+		rawDifference += math.Abs(dr) + math.Abs(dg) + math.Abs(db)
 	}
-	return difference <= len(a.rgb)*12 && clipRGBFramesMatch(a.rgb[:], b.rgb[:])
+	biasR, biasG, biasB := sumR/imageCleanupVerifyPixels, sumG/imageCleanupVerifyPixels, sumB/imageCleanupVerifyPixels
+	absR, absG, absB := math.Abs(biasR), math.Abs(biasG), math.Abs(biasB)
+	rawMAE := rawDifference / imageCleanupVerifyFrameBytes
+	if max(absR, absG, absB) > 24 || (absR+absG+absB)/3 > 16 || rawMAE > 16 {
+		return false
+	}
+
+	const tilesPerRow = imageCleanupVerifySide / imageCleanupVerifyTileSide
+	const tilePixels = imageCleanupVerifyTileSide * imageCleanupVerifyTileSide
+	var total clipStructureStats
+	var tiles [tilesPerRow * tilesPerRow]struct {
+		structure clipStructureStats
+		residual  float64
+	}
+	var residual float64
+	outliers := 0
+	for pixel := range imageCleanupVerifyPixels {
+		i := pixel * 3
+		ar, ag, ab := float64(a.rgb[i]), float64(a.rgb[i+1]), float64(a.rgb[i+2])
+		br, bg, bb := float64(b.rgb[i]), float64(b.rgb[i+1]), float64(b.rgb[i+2])
+		resR := math.Abs(br - ar - biasR)
+		resG := math.Abs(bg - ag - biasG)
+		resB := math.Abs(bb - ab - biasB)
+		if max(resR, resG, resB) > 28 {
+			outliers++
+		}
+		pixelResidual := resR + resG + resB
+		residual += pixelResidual
+		tileY := pixel / imageCleanupVerifySide / imageCleanupVerifyTileSide
+		tileX := pixel % imageCleanupVerifySide / imageCleanupVerifyTileSide
+		tile := &tiles[tileY*tilesPerRow+tileX]
+		tile.residual += pixelResidual
+		leftY, rightY := (77*ar+150*ag+29*ab)/256, (77*br+150*bg+29*bb)/256
+		total.add(leftY, rightY)
+		tile.structure.add(leftY, rightY)
+	}
+	resMAE := residual / imageCleanupVerifyFrameBytes
+	if resMAE > 7 || outliers*40 > imageCleanupVerifyPixels || total.correlation() < 0.95 {
+		return false
+	}
+
+	badTiles, informative, matched := 0, 0, 0
+	for _, tile := range tiles {
+		tileResMAE := tile.residual / (tilePixels * 3)
+		if tileResMAE > 22 {
+			return false
+		}
+		if tileResMAE > 14 {
+			badTiles++
+		}
+		if tile.structure.varianceLeft() < 9 && tile.structure.varianceRight() < 9 {
+			continue
+		}
+		informative++
+		if tile.structure.correlation() >= 0.85 {
+			matched++
+		}
+	}
+	return badTiles <= 2 && informative >= 8 && matched*20 >= informative*19
 }
 
 // 只读容器控制块，不解码第二条图片管线。APNG 的 acTL 必须早于 IDAT；
@@ -234,11 +305,11 @@ func imageCleanupAnimated(ctx context.Context, path string) (bool, error) {
 	return false, nil
 }
 
-// imageCleanupVisualCacheCapacity 是每轮在内存里保留的画面证据上限（32×32 RGB 约 3 KB 一张，
-// 4096 张约 13 MB）。容量只决定被挤出后要不要重读，不影响判定。
+// imageCleanupVisualCacheCapacity 是每轮在内存里保留的画面证据上限（48×48 RGB 约 6.75 KiB 一张，
+// 4096 张约 27 MiB）。容量只决定被挤出后要不要重读，不影响判定。
 const imageCleanupVisualCacheCapacity = 4096
 
-// 每轮最多缓存 capacity 张 32×32 RGB 证据（LRU）；错误只记 ID，避免坏文件被重复解码。
+// 每轮最多缓存 capacity 张 48×48 RGB 证据（LRU）；错误只记 ID，避免坏文件被重复解码。
 type imageCleanupVisualCache struct {
 	read     imageCleanupVisualReader
 	capacity int

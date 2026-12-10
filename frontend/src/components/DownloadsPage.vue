@@ -14,7 +14,7 @@
     </PageHeader>
 
     <BTDownloadsPanel :api="btAPI" :episode-api="episodeAPI" :episode-origin="episodeOrigin" :initial-query="initialQuery" :refresh-key="btRefresh" @settings="$emit('settings', 'bt')" @play="$emit('play', $event)" />
-    <h2>浏览器下载</h2>
+    <h2 class="downloads-section-title">浏览器下载</h2>
     <AppBanner v-if="errorMessage" tone="danger" :title="errorMessage" data-test="downloads-error" />
     <!-- 查重提示里「把这次下载移到废纸篓」走片库同一个删除宿主：进度、磁盘不支持废纸篓时的二选一、整批撤销。
          删前确不确认看设置「删除前确认」（默认开）。 -->
@@ -335,42 +335,131 @@ export default {
 
 <style scoped>
 .downloads-page {
-  padding: var(--space-5) var(--space-5) 40px;
-  max-width: 1040px;
-  margin: 0 auto;
+  display: grid;
+  gap: var(--space-4);
+  align-content: start;
 }
 
-.downloads-page :deep(.ui-banner) { margin-bottom: var(--space-4); }
+.downloads-page > :deep(.ui-page-header) { margin-bottom: 0; }
+.downloads-page :deep(.ui-banner) { margin-bottom: 0; }
+
+.downloads-section-title {
+  margin: var(--space-2) 0 0;
+  padding-top: var(--space-4);
+  border-top: 1px solid var(--hairline-soft);
+  font-size: var(--fs-section);
+  font-weight: var(--fw-bold);
+  letter-spacing: -0.01em;
+  color: var(--text-primary);
+}
 
 .downloads-summary {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
   gap: var(--space-3);
-  margin-bottom: 22px;
 }
 
 .downloads-summary article {
   display: grid;
-  gap: 2px;
-  padding: var(--space-3) 14px;
-  border-radius: var(--radius);
+  gap: var(--space-1);
+  padding: var(--space-4);
+  border-radius: var(--radius-lg);
   background: var(--panel-bg);
   border: 1px solid var(--hairline);
+  box-shadow: var(--shadow-card);
+  transition: border-color var(--transition), box-shadow var(--transition);
 }
 
-.downloads-summary span { color: var(--text-secondary); font-size: var(--fs-caption); }
-.downloads-summary strong { font-size: var(--fs-display); font-weight: var(--fw-bold); line-height: 1.2; }
-.downloads-summary small { color: var(--text-secondary); font-size: var(--fs-caption); }
+.downloads-summary article:hover {
+  border-color: var(--border-strong);
+  box-shadow: var(--shadow-card-hover);
+}
+
+.downloads-summary span { color: var(--text-secondary); font-size: var(--fs-caption); font-weight: var(--fw-medium); }
+.downloads-summary strong { font-size: var(--fs-display); font-weight: var(--fw-bold); line-height: 1.15; font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
+.downloads-summary small { color: var(--text-muted); font-size: var(--fs-caption); }
+.downloads-summary--bad {
+  border-color: var(--danger-border);
+  background: color-mix(in srgb, var(--danger-soft) 35%, var(--panel-bg));
+}
 .downloads-summary--bad strong { color: var(--danger-text); }
 
-.downloads-group { margin-bottom: var(--space-5); }
+.downloads-group { display: grid; gap: var(--space-3); }
 
 .downloads-group__title {
-  margin: 0 0 var(--space-3);
+  margin: 0;
   font-size: var(--fs-secondary);
   font-weight: var(--fw-semibold);
   color: var(--text-secondary);
 }
 
 .downloads-list { display: grid; gap: var(--space-3); }
+
+/* 统一 BT 搜索区、来源上下文面板与任务列表卡质感 */
+.downloads-page :deep(.bt-downloads-panel) {
+  padding: var(--space-4) 18px;
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-lg);
+  background: var(--panel-bg);
+  box-shadow: var(--shadow-card);
+}
+
+.downloads-page :deep(.bt-panel-heading) {
+  padding-bottom: var(--space-3);
+  border-bottom: 1px solid var(--hairline-faint);
+}
+
+.downloads-page :deep(.bt-panel-heading h2) {
+  font-size: var(--fs-section);
+  font-weight: var(--fw-bold);
+  letter-spacing: -0.01em;
+}
+
+.downloads-page :deep(.bt-source-context) {
+  display: grid;
+  gap: var(--space-2);
+  padding: var(--space-3) var(--space-4);
+  border: 1px solid var(--accent-border);
+  border-radius: var(--radius);
+  background: color-mix(in srgb, var(--accent-soft) 45%, var(--panel-bg));
+}
+
+.downloads-page :deep(.bt-search-form) {
+  padding: var(--space-2);
+  border: 1px solid var(--hairline-soft);
+  border-radius: var(--radius);
+  background: var(--panel-subtle-bg);
+}
+
+.downloads-page :deep(.bt-resource),
+.downloads-page :deep(.bt-task) {
+  padding: var(--space-3) var(--space-4);
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius);
+  background: var(--panel-subtle-bg);
+  box-shadow: var(--shadow-control);
+  transition: border-color var(--transition), background var(--transition);
+}
+
+.downloads-page :deep(.bt-resource:hover),
+.downloads-page :deep(.bt-task:hover) {
+  border-color: var(--border-strong);
+  background: var(--row-hover-bg);
+}
+
+.downloads-page :deep(.download-row) {
+  padding: var(--space-4);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-card);
+  transition: border-color var(--transition), box-shadow var(--transition);
+}
+
+.downloads-page :deep(.download-row:hover) {
+  border-color: var(--border-strong);
+  box-shadow: var(--shadow-card-hover);
+}
+
+.downloads-page :deep(.download-pill) {
+  font-weight: var(--fw-semibold);
+}
 </style>

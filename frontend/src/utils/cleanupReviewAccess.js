@@ -19,7 +19,10 @@ export function readCleanupReview(kind) {
   if (kind === 'video') return providers.video?.() || null;
   const { status, review } = photoCleanupStore;
   if (!status?.completed || status.running || status.stale || !status.analysis || String(status.started_at || '') !== review.key) return null;
-  const entries = photoCleanupEntries(status.analysis, review), groups = photoCleanupGroups(entries, review.deletedIDs || []);
+  const entries = photoCleanupEntries(status.analysis, review);
+  // 空间方案按后端原始分类查证据，跨目录近似重复仍属于 near。
+  const groups = photoCleanupGroups(entries, review.deletedIDs || [])
+    .map(group => group.kind === 'cross-dir' ? { ...group, kind: 'near' } : group);
   const members = new Map(entries.flatMap(entry => entry.members.map(member => [Number(member.id), member])));
   const filter = photoCleanupSelectionFilter({ entryByKey: new Map(entries.map(entry => [entry.key, entry])), membersByID: members, sameDirOnly: review.sameDirOnly, skippedGroups: review.skippedGroups || {}, overrides: review.keepOverrides, directoryOf: member => String(member?.directory || '').trim() || '未知目录' });
   return cleanupReviewSnapshot(review.key, groups, review.keepOverrides, Object.keys(review.skippedGroups || {}).filter(key => review.skippedGroups[key]), review.deletedIDs || [], [], filter, review.selection || []);

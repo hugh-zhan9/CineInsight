@@ -353,6 +353,17 @@ export default {
 </script>
 
 <style scoped>
-.cleanup-center { display: flex; flex-direction: column; }
-.cleanup-center__panel { min-width: 0; }
+.cleanup-center { display: flex; flex-direction: column; padding-bottom: var(--space-7); }
+.cleanup-center > :deep(.ui-page-header) { margin-bottom: var(--space-4); }
+.cleanup-center__panel {
+  min-width: 0;
+  animation: cleanup-panel-enter var(--transition);
+}
+@keyframes cleanup-panel-enter {
+  from { opacity: 0; transform: translateY(4px); }
+  to { opacity: 1; transform: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .cleanup-center__panel { animation: none; }
+}
 </style>

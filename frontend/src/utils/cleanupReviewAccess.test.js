@@ -24,6 +24,17 @@ describe('space plan review projection', () => {
     photoCleanupStore.status = { ...photoCleanupStore.status, stale: true };
     expect(readCleanupReview('image')).toBeNull();
   });
+  it('projects cross-directory near duplicates as near candidates for the storage plan', () => {
+    photoCleanupStore.status = { completed: true, started_at: 'batch', analysis: {
+      duplicate_groups: [{ original: { id: 1, directory: '/a' }, candidates: [{ id: 2, directory: '/b' }] }],
+      near_duplicate_groups: [{ original: { id: 3, directory: '/a' }, candidates: [{ id: 4, directory: '/b' }] }]
+    } };
+    resetPhotoCleanupReview('batch');
+    expect(readCleanupReview('image').candidates).toEqual([
+      { id: 2, kind: 'exact', keeper_id: 1 },
+      { id: 4, kind: 'near', keeper_id: 3 }
+    ]);
+  });
   it('uses decimal GB consistently with the target input', () => {
     expect(formatGoalBytes(100 * 1e9)).toBe('100.00 GB'); expect(formatGoalBytes(0)).toBe('0 B');
   });

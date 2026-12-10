@@ -3,7 +3,7 @@
   <section class="cleanup-page" data-test="photo-cleanup-page">
     <!-- 勾选规则与视频标签同一套（D-PC49，utils/cleanupSelection.js）。 -->
     <div class="cleanup-page__intro">
-      <p class="cleanup-page__muted">精确重复默认勾选保留项以外的副本；疑似重复是画面近似，默认不勾，看过之后按组或按页「按建议勾选」。保留项锁定，要换就点另一张的「设为保留」。勾选的图片移到废纸篓，可在回收站撤销；不勾任何一张的组不会有任何改动。</p>
+      <p class="cleanup-page__muted">精确重复和跨目录重复默认勾选保留项以外的副本。同目录疑似重复默认不勾，看过之后可按组或按页「按建议勾选」。保留项锁定，要换就点另一张的「设为保留」。勾选的图片移到废纸篓，可在回收站撤销；不勾任何一张的组不会有任何改动。</p>
       <button
         type="button"
         class="btn btn--secondary btn--sm"
@@ -120,7 +120,7 @@
     </div>
 
     <template v-else-if="analysis">
-      <!-- 精确重复与疑似重复分成两个区域：点统计卡切换，各自按目录分组、各自翻页。 -->
+      <!-- 点统计卡切换区域，各自按目录分组、各自翻页。 -->
       <div v-if="hasGroups" class="cleanup-tiles" role="tablist" aria-label="清理候选类别" data-test="cleanup-tiles">
         <StatTile
           v-for="tile in kindTiles"
@@ -146,7 +146,7 @@
           unit="张"
           label="待删"
           :note="`合计 ${formatBytes(reclaimableBytes)}`"
-          hint="两个区域的勾选合在一起删"
+          hint="各区域的勾选合在一起删"
           data-test="cleanup-tile-pending"
         />
       </div>
@@ -260,10 +260,10 @@
           >
             <div class="cleanup-group__head">
               <span class="cleanup-group__kind" :class="`cleanup-group__kind--${entry.kind}`">
-                {{ entry.kind === 'near' ? '近似重复（默认不勾）' : '精确重复' }}
+                {{ entry.kind === 'exact' ? '精确重复' : entry.kind === 'cross-dir' ? '跨目录重复（默认已勾）' : '近似重复（默认不勾）' }}
               </span>
               <span class="cleanup-group__reason">{{ entry.group.reason }}</span>
-              <span v-if="entry.kind === 'near'" class="cleanup-group__similarity" data-test="cleanup-similarity">
+              <span v-if="entry.sourceKind === 'near'" class="cleanup-group__similarity" data-test="cleanup-similarity">
                 {{ similarityLabel(entry) }}
               </span>
               <span v-if="entry.spansDirectories" class="cleanup-group__warn" data-test="cleanup-cross-dir">跨 {{ entry.directoryCount }} 个目录</span>
@@ -288,7 +288,7 @@
                 @click="toggleSkipGroup(entry)"
               >{{ isSkipped(entry) ? '已跳过（点我恢复）' : '本组不删' }}</button>
               <button
-                v-if="entry.kind === 'near'"
+                v-if="entry.sourceKind === 'near'"
                 type="button"
                 class="btn btn--secondary btn--sm"
                 :disabled="dismissing || editLocked"
@@ -402,7 +402,7 @@
                     @click="revealMember(member)"
                   >在访达中显示</button>
                   <button
-                    v-if="entry.kind === 'near' && entry.members.length > 2 && !isDeleted(member)"
+                    v-if="entry.sourceKind === 'near' && entry.members.length > 2 && !isDeleted(member)"
                     type="button"
                     class="btn btn--secondary btn--sm"
                     :disabled="dismissing || editLocked"
@@ -549,7 +549,7 @@ import { isTextEntryTarget } from '../utils/keyboardShortcuts.js';
 import { hasOpenModalLayer } from './ui/modalSignals.js';
 import { groupPairKeys, memberPairKeys, undoCleanupDismissalRecords } from '../utils/cleanupDismissals.js';
 import {
-  applySuggestion, cleanupGroup, clearGroupSelection, deletionPlan, deletionPlanUnchanged,
+  applySuggestion, cleanupGroup, clearGroupSelection, DEFAULT_SELECTED_KINDS, deletionPlan, deletionPlanUnchanged,
   describeMergeFailure, describeSelectionKinds, keeperOf, lockedIDs, pruneSelection,
   SELECTION_CHANGED_MESSAGE, selectionSummary, setKeeper, similarityCount, suggestedIDs
 } from '../utils/cleanupSelection.js';
@@ -566,10 +566,15 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 // 库里目录为空时的占位串。它不是真实路径，不能拿去调打开目录。
 const UNKNOWN_DIRECTORY = '未知目录';
 const GROUP_PAGE_SIZE = 20;
-const KIND_LABELS = { exact: '精确重复', near: '疑似重复' };
+const KIND_ORDER = ['exact', 'cross-dir', 'near'];
+const KIND_LABELS = { exact: '精确重复', 'cross-dir': '跨目录重复', near: '疑似重复' };
 // 统计卡的线性图标（ui/icons.js 里的名字），颜色跟随 currentColor。
-const TILE_ICONS = { exact: 'copy', near: 'image', pending: 'trash' };
-const TILE_HINTS = { exact: '内容逐字节一致，默认已勾副本', near: '画面近似，默认不勾，需逐组确认' };
+const TILE_ICONS = { exact: 'copy', 'cross-dir': 'folder', near: 'image', pending: 'trash' };
+const TILE_HINTS = {
+  exact: '内容逐字节一致，默认已勾副本',
+  'cross-dir': '跨目录画面近似，默认已勾副本，可标「不是重复」',
+  near: '同目录画面近似，默认不勾，需逐组确认'
+};
 const DISMISSAL_KIND = 'image_near_duplicate';
 const DISMISSAL_PAGE_SIZE = 50;
 
@@ -655,7 +660,7 @@ export default {
       if (!this.analysis) return '';
       return String(this.status?.started_at || '') || 'unkeyed-analysis';
     },
-    // 两类候选拉平成统一条目，key 带类别：同一张图可能既是精确组也是近似组的推荐保留项。
+    // 后端两类候选拉平成统一条目，key 带原始类别，显示类别变化时不影响组状态。
     entries() { return photoCleanupEntries(this.analysis, this.review, member => this.directoryOf(member)); },
     // 勾选规则用的统一组（utils/cleanupSelection.js）。建议保留项已删除时接替者取第一个仍在库的成员；
     // 一个在库的都没有时这一组不参与合并与删除（P-032 复审 I-a）。
@@ -669,15 +674,15 @@ export default {
       return new Map(this.entries.map(entry => [entry.key, entry]));
     },
     entriesByKind() {
-      const byKind = { exact: [], near: [] };
+      const byKind = Object.fromEntries(KIND_ORDER.map(kind => [kind, []]));
       for (const entry of this.entries) byKind[entry.kind].push(entry);
       return byKind;
     },
-    // 当前区域：用户选过就用它（哪怕那一类已经清空，统计卡上看得到 0 组）；没选过时有精确重复先看精确重复。
+    // 用户选过就用该区域，即使其中已无结果；否则按顺序打开第一个非空区域。
     activeKind() {
       const chosen = this.review.kind;
-      if (chosen === 'exact' || chosen === 'near') return chosen;
-      return this.entriesByKind.exact.length === 0 && this.entriesByKind.near.length > 0 ? 'near' : 'exact';
+      if (KIND_ORDER.includes(chosen)) return chosen;
+      return KIND_ORDER.find(kind => this.entriesByKind[kind].length > 0) ?? 'exact';
     },
     activeEntries() { return this.entriesByKind[this.activeKind]; },
     // 每张图出现在哪几类里，统计卡按勾选数各类计数时只扫勾选，不扫全部成员。
@@ -693,21 +698,21 @@ export default {
       return kinds;
     },
     imageCountByKind() {
-      const counts = { exact: 0, near: 0 };
+      const counts = Object.fromEntries(KIND_ORDER.map(kind => [kind, 0]));
       for (const kinds of this.kindsByMemberID.values()) {
         for (const kind of kinds) counts[kind] += 1;
       }
       return counts;
     },
     selectedCountByKind() {
-      const counts = { exact: 0, near: 0 };
+      const counts = Object.fromEntries(KIND_ORDER.map(kind => [kind, 0]));
       for (const id of this.selectedIDs) {
         for (const kind of this.kindsByMemberID.get(id) || []) counts[kind] += 1;
       }
       return counts;
     },
     kindTiles() {
-      return ['exact', 'near'].map(kind => ({
+      return KIND_ORDER.map(kind => ({
         kind,
         label: KIND_LABELS[kind],
         hint: TILE_HINTS[kind],
@@ -754,17 +759,18 @@ export default {
       const entries = this.pageSuggestableEntries;
       return entries.length > 0 && entries.every(entry => this.isGroupFullySuggested(entry));
     },
-    // 两类里只有一类有结果时，另一类的空态（全部为空走下面的 emptyState）。
+    // 某个区域没有结果时的空态（全部为空走下面的 emptyState）。
     areaEmptyState() {
       if (this.activeKind === 'exact') return { title: '没有发现精确重复。', detail: '', action: false };
+      const label = KIND_LABELS[this.activeKind];
       const coverage = this.coverage;
       if (coverage && coverage.total > 0 && coverage.done === 0) {
-        return { title: '疑似重复尚未计算。', detail: '还没有图片算过指纹，近似重复检测还没开始。', action: true };
+        return { title: `${label}尚未计算。`, detail: '还没有图片算过指纹，近似重复检测还没开始。', action: true };
       }
       if (coverage && coverage.total > 0 && coverage.done < coverage.total) {
-        return { title: '没有发现疑似重复。', detail: `指纹只算了 ${coverage.done} / ${coverage.total} 张，其余图片还没参与近似重复检测。`, action: true };
+        return { title: `没有发现${label}。`, detail: `指纹只算了 ${coverage.done} / ${coverage.total} 张，其余图片还没参与近似重复检测。`, action: true };
       }
-      return { title: '没有发现疑似重复。', detail: '', action: false };
+      return { title: `没有发现${label}。`, detail: '', action: false };
     },
     membersByID() {
       const members = new Map();
@@ -801,10 +807,10 @@ export default {
       return this.directorySections.length > 0
         && this.directorySections.every(section => this.isDirCollapsed(section.directory));
     },
-    // 默认勾选规则（D-PC49，恢复图片设计「近似重复一律不勾」）：只勾精确重复里保留项以外的副本；
+    // 默认勾选精确与跨目录重复里保留项以外的副本；
     // 打开"只勾同目录"后，位于别处的副本不勾。
     autoSelectedIDs() {
-      return [...new Set(this.cleanupGroups.filter(group => group.kind === 'exact')
+      return [...new Set(this.cleanupGroups.filter(group => DEFAULT_SELECTED_KINDS.includes(group.kind))
         .flatMap(group => this.suggestionsByKey.get(group.key) || []))];
     },
     memberBytesByID() {
@@ -1078,8 +1084,8 @@ export default {
       if (!group || this.editLocked) return;
       if (this.isSkipped(entry)) {
         this.review.skippedGroups = { ...this.skippedGroups, [entry.key]: false };
-        // 恢复本组：按默认规则重算（精确重复重新勾副本，近似重复仍然不勾）。
-        if (entry.kind === 'exact') {
+        // 恢复本组：按默认规则重算建议勾选。
+        if (DEFAULT_SELECTED_KINDS.includes(entry.kind)) {
           this.review.selection = applySuggestion(this.selection, group, this.selectionOptions());
         }
       } else {
@@ -1484,8 +1490,17 @@ export default {
 <style scoped>
 /* 嵌在清理中心的图片标签里：外边距与页头由清理中心页给。 */
 .cleanup-page { display: flex; flex-direction: column; gap: var(--space-3); }
-.cleanup-page__intro { display: flex; align-items: flex-start; gap: var(--space-3); }
-.cleanup-page__intro .cleanup-page__muted { flex: 1; min-width: 0; line-height: 1.6; }
+.cleanup-page__intro {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: 10px 14px;
+  border: 1px solid var(--hairline-soft);
+  border-radius: var(--radius);
+  background: var(--panel-subtle-bg);
+}
+.cleanup-page__intro .cleanup-page__muted { flex: 1; min-width: 0; color: var(--text-secondary); line-height: 1.55; }
 .cleanup-page__intro .btn { flex: none; }
 .cleanup-page__pagination { display: flex; align-items: center; justify-content: center; gap: var(--space-3); padding: var(--space-3); flex-wrap: wrap; color: var(--text-secondary); font-size: var(--fs-caption); }
 .cleanup-page__summary { color: var(--text-secondary); font-size: var(--fs-caption); }
@@ -1496,76 +1511,246 @@ export default {
 .cleanup-page__progress { justify-items: center; }
 .cleanup-page__progress > .ui-progress { width: min(420px, 100%); text-align: left; }
 .cleanup-page__muted { margin: 0; color: var(--text-muted); font-size: var(--fs-caption); }
-.cleanup-page__path { color: var(--text-muted); font-size: var(--fs-caption); word-break: break-all; }
+.cleanup-page__path { color: var(--text-muted); font-family: var(--font-mono); font-size: var(--fs-caption); word-break: break-all; }
 .cleanup-page__loading { display: grid; gap: var(--space-2); }
 /* 首屏读状态：与视频标签同一个样子（居中的一段骨架）。 */
 .cleanup-page__loading--status { justify-items: center; padding: var(--space-7) var(--space-2); text-align: center; }
 .cleanup-page__loading--status > .ui-skeleton { width: min(520px, 100%); }
 
-.cleanup-page__toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-3); padding: 0 2px; color: var(--text-muted); font-size: var(--fs-caption); }
-.cleanup-page__switch { display: inline-flex; align-items: center; gap: 6px; color: var(--text-secondary); cursor: pointer; }
-.cleanup-page__hint { flex: 1; min-width: 200px; }
-.cleanup-page__coverage { color: var(--warning-text); }
+.cleanup-page__toolbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-4);
+  padding: 10px 14px;
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius);
+  background: var(--panel-bg);
+  box-shadow: var(--shadow-card);
+  color: var(--text-muted);
+  font-size: var(--fs-caption);
+}
+.cleanup-page__switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--text-primary);
+  font-weight: var(--fw-medium);
+  cursor: pointer;
+}
+.cleanup-page__switch input { accent-color: var(--accent-color); }
+.cleanup-page__hint { flex: 1; min-width: 200px; color: var(--text-muted); }
+.cleanup-page__coverage {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 9px;
+  border: 1px solid var(--warning-border);
+  border-radius: var(--radius-pill);
+  background: var(--warning-soft);
+  color: var(--warning-text);
+  font-weight: var(--fw-medium);
+  font-variant-numeric: tabular-nums;
+}
 
 /* 统计卡是共用的 StatTile（D-UI-08）；前两张兼作区域切换。 */
 .cleanup-tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: var(--space-3); }
 
 /* 当前区域的标题行：标题、计数、翻页与本页操作。 */
-.cleanup-area__bar { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-2) var(--space-3); padding: var(--space-1) 2px 0; scroll-margin-top: var(--space-4); }
-.cleanup-area__title { margin: 0; font-size: var(--fs-section); font-weight: var(--fw-bold); }
-.cleanup-area__stat { color: var(--text-muted); font-size: var(--fs-caption); }
-.cleanup-area__pager { display: inline-flex; align-items: center; gap: var(--space-2); color: var(--text-secondary); font-size: var(--fs-caption); }
+.cleanup-area__bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-3);
+  padding: var(--space-2) 2px var(--space-1);
+  scroll-margin-top: var(--space-4);
+}
+.cleanup-area__title { margin: 0; font-size: var(--fs-section); font-weight: var(--fw-bold); letter-spacing: -0.01em; }
+.cleanup-area__stat { color: var(--text-secondary); font-size: var(--fs-caption); font-variant-numeric: tabular-nums; }
+.cleanup-area__pager { display: inline-flex; align-items: center; gap: var(--space-2); color: var(--text-secondary); font-size: var(--fs-caption); font-variant-numeric: tabular-nums; }
 
-.cleanup-dir { display: grid; gap: 10px; }
-.cleanup-dir__head { display: flex; align-items: center; gap: 10px; padding: 6px var(--space-2); border-radius: var(--radius-sm); background: var(--panel-muted-bg); }
+.cleanup-dir { display: grid; gap: 12px; }
+.cleanup-dir__head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  padding: 8px 12px;
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius);
+  background: var(--panel-subtle-bg);
+  transition: border-color var(--transition), background var(--transition);
+}
+.cleanup-dir__head:hover {
+  border-color: var(--border-strong);
+  background: var(--panel-bg);
+}
 /* 整行是折叠开关：用文字链接的无边框按钮，排版按目录行改。 */
-.cleanup-dir__toggle { display: flex; flex: 1; align-items: center; gap: var(--space-2); min-width: 0; color: var(--text-primary); font-family: var(--font-mono); font-size: var(--fs-secondary); font-weight: var(--fw-regular); text-align: left; }
+.cleanup-dir__toggle {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+  color: var(--text-primary);
+  font-family: var(--font-mono);
+  font-size: var(--fs-secondary);
+  font-weight: var(--fw-medium);
+  text-align: left;
+}
 .cleanup-dir__toggle:hover:not(:disabled) { text-decoration: none; color: var(--accent-text); }
-.cleanup-dir__chevron { color: var(--text-muted); }
+.cleanup-dir__chevron { flex: none; color: var(--text-muted); transition: color var(--transition); }
+.cleanup-dir__toggle:hover:not(:disabled) .cleanup-dir__chevron { color: var(--accent-text); }
 .cleanup-dir__path { flex: 1; min-width: 0; word-break: break-all; }
-.cleanup-dir__count { flex: none; color: var(--text-muted); font-family: inherit; font-size: var(--fs-caption); white-space: nowrap; }
+.cleanup-dir__count {
+  flex: none;
+  padding: 2px 9px;
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-pill);
+  background: var(--panel-bg);
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-size: var(--fs-caption);
+  font-weight: var(--fw-medium);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
 
-.cleanup-group { display: grid; gap: 10px; padding: 14px var(--space-4); border-radius: var(--radius-lg); }
-.cleanup-group--skipped { opacity: 0.55; }
-.cleanup-group__head { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-2); }
+.cleanup-group {
+  display: grid;
+  gap: 12px;
+  padding: 16px 18px;
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-lg);
+  background: var(--panel-bg);
+  box-shadow: var(--shadow-card);
+  transition: border-color var(--transition), box-shadow var(--transition);
+}
+.cleanup-group:hover { border-color: var(--border-strong); }
+.cleanup-group--skipped { opacity: 0.58; }
+.cleanup-group__head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--hairline-faint);
+}
 .cleanup-group__spacer { flex: 1; }
-.cleanup-group__kind { padding: 2px var(--space-2); border-radius: var(--radius-sm); background: var(--panel-muted-bg); color: var(--text-secondary); font-size: var(--fs-caption); }
-.cleanup-group__kind--near { color: var(--accent-text); }
-.cleanup-group__reason { color: var(--text-muted); font-size: var(--fs-caption); }
-.cleanup-group__similarity { color: var(--text-secondary); font-size: var(--fs-caption); }
-.cleanup-group__warn { padding: 2px var(--space-2); border: 1px solid var(--danger-border); border-radius: var(--radius-pill); color: var(--danger-text); font-size: var(--fs-caption); }
-.cleanup-group__outcome { padding: 2px var(--space-2); border: 1px dashed var(--hairline); border-radius: var(--radius-pill); color: var(--text-secondary); font-size: var(--fs-caption); white-space: nowrap; }
+.cleanup-group__kind {
+  padding: 2px 9px;
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-pill);
+  background: var(--panel-muted-bg);
+  color: var(--text-secondary);
+  font-size: var(--fs-caption);
+  font-weight: var(--fw-semibold);
+}
+.cleanup-group__kind--near,
+.cleanup-group__kind--cross-dir {
+  border-color: var(--accent-border);
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
+.cleanup-group__reason { color: var(--text-secondary); font-size: var(--fs-caption); }
+.cleanup-group__similarity { color: var(--text-secondary); font-size: var(--fs-caption); font-variant-numeric: tabular-nums; }
+.cleanup-group__warn {
+  padding: 2px 9px;
+  border: 1px solid var(--danger-border);
+  border-radius: var(--radius-pill);
+  background: var(--danger-soft);
+  color: var(--danger-text);
+  font-size: var(--fs-caption);
+  font-weight: var(--fw-medium);
+}
+.cleanup-group__outcome {
+  padding: 2px 9px;
+  border: 1px dashed var(--border-color);
+  border-radius: var(--radius-pill);
+  background: var(--panel-subtle-bg);
+  color: var(--text-secondary);
+  font-size: var(--fs-caption);
+  white-space: nowrap;
+}
 .cleanup-group__skip--active { border-color: var(--accent-border); background: var(--accent-soft); color: var(--accent-text); }
 .cleanup-group__exhausted { margin: 0; color: var(--danger-text); font-size: var(--fs-caption); }
 
 .cleanup-group__members { display: flex; flex-wrap: wrap; gap: var(--space-3); }
-.cleanup-member { display: flex; flex-direction: column; gap: var(--space-2); width: 260px; padding: 10px; border: 1px solid var(--border-color); border-radius: var(--radius); background: var(--panel-bg); }
-.cleanup-member--keep { border-color: var(--accent-color); }
-.cleanup-member--marked { border-color: var(--danger-color); }
+.cleanup-member {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  width: 268px;
+  padding: 12px;
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius);
+  background: var(--panel-bg);
+  transition: border-color var(--transition), background var(--transition), box-shadow var(--transition);
+}
+.cleanup-member:hover {
+  border-color: var(--border-strong);
+  box-shadow: var(--shadow-control);
+}
+.cleanup-member--keep,
+.cleanup-member--keep:hover {
+  border-color: var(--accent-color);
+  background: color-mix(in srgb, var(--accent-soft) 36%, var(--panel-bg));
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent-color) 25%, transparent), var(--shadow-control);
+}
+.cleanup-member--marked,
+.cleanup-member--marked:hover {
+  border-color: var(--danger-color);
+  background: color-mix(in srgb, var(--danger-soft) 40%, var(--panel-bg));
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--danger-color) 24%, transparent), var(--shadow-control);
+}
 .cleanup-member--deleted { opacity: 0.45; }
 /* 缩略图整块可点（打开查看器）：用无边框的文字链接按钮，尺寸按缩略图改。 */
-.cleanup-member__thumb { position: relative; display: block; width: 100%; height: 200px; border-radius: var(--radius-sm); background: var(--thumb-bg); cursor: zoom-in; overflow: hidden; }
-.cleanup-member__thumb img { width: 100%; height: 100%; object-fit: contain; }
+.cleanup-member__thumb {
+  position: relative;
+  display: block;
+  width: 100%;
+  height: 196px;
+  border: 1px solid var(--hairline-soft);
+  border-radius: var(--radius-sm);
+  background: var(--thumb-bg);
+  cursor: zoom-in;
+  overflow: hidden;
+  transition: border-color var(--transition);
+}
+.cleanup-member__thumb:hover { border-color: var(--border-strong); }
+.cleanup-member__thumb img { width: 100%; height: 100%; object-fit: contain; transition: transform var(--transition); }
+.cleanup-member__thumb:hover img { transform: scale(1.02); }
 .cleanup-member__deleted-flag { position: absolute; inset: auto 6px 6px auto; padding: 2px var(--space-2); border-radius: var(--radius-pill); background: var(--media-badge-bg); color: var(--media-badge-fg); font-size: var(--fs-caption); }
-.cleanup-member__choice { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 14px; font-size: var(--fs-caption); }
+.cleanup-member__choice {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  padding: 6px 10px;
+  border: 1px solid var(--hairline-faint);
+  border-radius: var(--radius-sm);
+  background: var(--panel-subtle-bg);
+  font-size: var(--fs-caption);
+  font-weight: var(--fw-medium);
+}
 .cleanup-member__radio, .cleanup-member__check { display: inline-flex; align-items: center; gap: 5px; color: var(--text-secondary); cursor: pointer; }
-.cleanup-member__name { margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-primary); font-size: var(--fs-secondary); }
-.cleanup-member__facts { display: grid; grid-template-columns: max-content 1fr; gap: 3px var(--space-2); margin: 0; font-size: var(--fs-caption); }
+.cleanup-member__radio input { accent-color: var(--accent-color); }
+.cleanup-member__check input { accent-color: var(--danger-color); }
+.cleanup-member__name { margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-primary); font-size: var(--fs-secondary); font-weight: var(--fw-semibold); }
+.cleanup-member__facts { display: grid; grid-template-columns: max-content 1fr; gap: 4px var(--space-2); margin: 0; font-size: var(--fs-caption); }
 .cleanup-member__facts dt { color: var(--text-muted); }
-.cleanup-member__facts dd { margin: 0; min-width: 0; color: var(--text-secondary); }
+.cleanup-member__facts dd { margin: 0; min-width: 0; color: var(--text-secondary); font-variant-numeric: tabular-nums; }
 .cleanup-member__diff { margin-left: 5px; color: var(--danger-text); font-style: normal; }
 .cleanup-member__samedir { color: var(--text-muted); }
 .cleanup-member__otherdir { display: inline-flex; align-items: center; gap: var(--space-1); max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--danger-text); vertical-align: bottom; }
-.cleanup-member__path { margin: 0; color: var(--text-muted); font-size: var(--fs-caption); font-family: var(--font-mono); word-break: break-all; cursor: copy; }
+.cleanup-member__path { margin: 0; color: var(--text-muted); font-size: var(--fs-caption); font-family: var(--font-mono); line-height: 1.45; word-break: break-all; cursor: copy; }
 .cleanup-member__meta { display: flex; flex-wrap: wrap; gap: var(--space-1); }
 .cleanup-member__badge { display: inline-flex; align-items: center; gap: 3px; padding: 1px 7px; border: 1px solid transparent; border-radius: var(--radius-pill); background: var(--panel-muted-bg); color: var(--text-secondary); font-size: var(--fs-caption); }
 .cleanup-member__badge .ui-icon { width: 12px; height: 12px; }
-.cleanup-member__badge--keepish { border-color: var(--accent-border); color: var(--accent-text); }
+.cleanup-member__badge--keepish { border-color: var(--accent-border); background: var(--accent-soft); color: var(--accent-text); }
 /* 与片库行的标签徽标同一做法：标签色只做 35% 底色，文字用正文色，浅色标签也读得清。 */
 .cleanup-member__badge--tag { background: color-mix(in srgb, var(--tag-color, var(--control-bg)) 35%, transparent); color: var(--text-primary); }
 .cleanup-member__locked { color: var(--warning-text); font-size: var(--fs-caption); font-weight: var(--fw-regular); }
 .cleanup-member__badge--empty { color: var(--text-muted); }
-.cleanup-member__actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: auto; }
+.cleanup-member__actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: auto; padding-top: 2px; }
 
 /* 全屏查看器：压暗层上的控件两主题都用白字（--recap-hero-*，同观看回顾的大图层）。 */
 .cleanup-viewer { position: fixed; inset: 0; z-index: var(--z-modal); display: grid; grid-template-columns: auto minmax(0, 1fr) auto; grid-template-rows: minmax(0, 1fr); align-items: center; gap: var(--space-3); padding: var(--space-7) var(--space-5) 72px; background: var(--overlay-strong); }
@@ -1582,8 +1767,19 @@ export default {
 
 /* 「已忽略」列表 */
 .cleanup-page__dismissed { display: grid; gap: 10px; padding: var(--space-1) 2px; }
-.cleanup-page__dismissed-list { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; }
-.cleanup-page__dismissed-item { display: flex; align-items: center; gap: 10px; padding: var(--space-2) var(--space-3); border: 1px solid var(--border-color); border-radius: var(--radius); background: var(--panel-bg); }
+.cleanup-page__dismissed-list { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; }
+.cleanup-page__dismissed-item {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  padding: 10px 14px;
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius);
+  background: var(--panel-bg);
+  box-shadow: var(--shadow-card);
+  transition: border-color var(--transition), background var(--transition);
+}
+.cleanup-page__dismissed-item:hover { border-color: var(--border-strong); background: var(--row-hover-bg); }
 .cleanup-page__dismissed-media { flex: 1; min-width: 0; color: var(--text-primary); font-size: var(--fs-secondary); overflow-wrap: anywhere; }
 .cleanup-page__more { justify-self: center; }
 

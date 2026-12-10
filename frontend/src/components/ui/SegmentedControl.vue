@@ -101,13 +101,21 @@ export default {
 </script>
 
 <style scoped>
-.ui-segmented { display: inline-flex; flex: none; gap: 2px; padding: 2px; border: 1px solid var(--border-color); border-radius: var(--radius-sm); background: var(--control-bg); }
+.ui-segmented {
+  display: inline-flex;
+  flex: none;
+  gap: 2px;
+  padding: 3px;
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-sm);
+  background: var(--panel-muted-bg);
+}
 .ui-segmented__option {
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: var(--space-1);
-  height: calc(var(--h-unit) - 6px);
+  height: calc(var(--h-unit) - 8px);
   padding: 0 var(--space-3);
   border: 0;
   border-radius: calc(var(--radius-sm) - 2px);
@@ -117,9 +125,10 @@ export default {
   font-size: var(--fs-secondary);
   cursor: pointer;
   white-space: nowrap;
+  transition: color var(--transition), background var(--transition), box-shadow var(--transition);
 }
 .ui-segmented__option:hover:not(:disabled) { color: var(--text-primary); }
 .ui-segmented__option:disabled { opacity: 0.45; cursor: not-allowed; }
-.ui-segmented__option--on { background: var(--accent-soft); color: var(--accent-text); font-weight: var(--fw-semibold); box-shadow: var(--shadow-segment); }
+.ui-segmented__option--on { background: var(--panel-bg); color: var(--text-primary); font-weight: var(--fw-semibold); box-shadow: var(--shadow-segment); }
 .ui-segmented__option:focus-visible { outline: 2px solid var(--accent-color); outline-offset: 1px; }
 </style>

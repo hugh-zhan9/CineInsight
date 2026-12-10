@@ -2,12 +2,12 @@
 //
 // 组的统一形状（cleanupGroup 负责归一）：
 //   { key, kind, keeperId, memberIds, switchable }
-//   - kind：exact / near / same-source / clip / low-resolution / low-duration（图片只有前两种）；
+//   - kind：exact / cross-dir / near / same-source / clip / low-resolution / low-duration（图片只有前三种）；
 //   - keeperId：后端按整理成果排序给出的建议保留项；极短、极低这类单条候选没有保留项，为 null；
 //   - switchable：能否用「设为保留」换保留项。精确 / 近似重复可以；同源与截取片段的保留项固定。
 //
 // 规则：
-//   - 默认只勾精确重复的非保留项；近似重复、同源、截取片段默认不勾（恢复图片设计「近似重复一律不勾」）；
+//   - 默认只勾精确重复与图片跨目录重复的非保留项；其余类别默认不勾；
 //   - 任何一组的保留项都锁定，在别的组里也不能勾——否则会出现「这组要留、那组要删」，
 //     合并元数据也会合进一个马上要删掉的保留项；
 //   - 「本组不删」（skipped，传组 key）的组：成员全部跨组锁定，合并计划也跳过这一组（P-032 评审 Minor 7）；
@@ -16,11 +16,12 @@
 //     「按建议全勾」时按新保留项重算其余成员；
 //   - 删除前先按锁定规则裁剪勾选（pruneSelection），合并计划遇到锁定项仍在勾选里时报错，不静默跳过。
 
-export const DEFAULT_SELECTED_KINDS = Object.freeze(['exact']);
+export const DEFAULT_SELECTED_KINDS = Object.freeze(['exact', 'cross-dir']);
 
 // 删除确认里各类别的叫法（与类别标题一致，不带阈值）。
 export const CLEANUP_KIND_LABELS = Object.freeze({
   exact: '精确重复',
+  'cross-dir': '跨目录重复',
   near: '近似重复',
   'same-source': '同源视频',
   clip: '截取片段',
@@ -29,7 +30,7 @@ export const CLEANUP_KIND_LABELS = Object.freeze({
 });
 
 // 按相似度判断、需要人工逐组确认的类别：删除确认里单独提醒。
-export const SIMILARITY_KINDS = Object.freeze(['near', 'same-source', 'clip']);
+export const SIMILARITY_KINDS = Object.freeze(['cross-dir', 'near', 'same-source', 'clip']);
 
 function toID(value) {
   const id = Number(value);
@@ -331,7 +332,7 @@ export function selectionSummary(groups, selection, sizeOf = () => 0) {
 
 // 「其中精确重复 2 个、近似重复 1 个」：按固定类别顺序，只列非零项。
 export function describeSelectionKinds(summary, unit = '个') {
-  const order = ['exact', 'near', 'same-source', 'clip', 'low-resolution', 'low-duration'];
+  const order = ['exact', 'cross-dir', 'near', 'same-source', 'clip', 'low-resolution', 'low-duration'];
   return order
     .filter(kind => summary?.byKind?.[kind] > 0)
     .map(kind => `${CLEANUP_KIND_LABELS[kind]} ${summary.byKind[kind]} ${unit}`)

@@ -16,7 +16,7 @@
           @update:model-value="$emit('set-search-mode', $event)"
         />
 
-        <div class="search-field">
+        <div class="search-field search-field--primary">
           <input
             ref="searchInput"
             v-model="searchKeywordModel"
@@ -30,10 +30,33 @@
           <kbd class="search-field__hint">⌘F</kbd>
         </div>
 
-        <div class="search-field"><input :value="directoryKeyword" @input="$emit('update:directoryKeyword', $event.target.value); $emit('search', false, true)" @keyup.enter="$emit('search', true, true)" type="text" class="search-field__input" placeholder="目录包含…" aria-label="目录包含" data-test="library-directory-keyword" /></div>
-        <div class="search-field"><input :value="filenameKeyword" @input="$emit('update:filenameKeyword', $event.target.value); $emit('search', false, true)" @keyup.enter="$emit('search', true, true)" type="text" class="search-field__input" placeholder="文件名包含…" aria-label="文件名包含" data-test="library-filename-keyword" /></div>
+        <div class="search-field search-field--sub"><input :value="directoryKeyword" @input="$emit('update:directoryKeyword', $event.target.value); $emit('search', false, true)" @keyup.enter="$emit('search', true, true)" type="text" class="search-field__input" placeholder="目录包含…" aria-label="目录包含" data-test="library-directory-keyword" /></div>
+        <div class="search-field search-field--sub"><input :value="filenameKeyword" @input="$emit('update:filenameKeyword', $event.target.value); $emit('search', false, true)" @keyup.enter="$emit('search', true, true)" type="text" class="search-field__input" placeholder="文件名包含…" aria-label="文件名包含" data-test="library-filename-keyword" /></div>
 
         <button type="button" class="btn btn--secondary" data-test="library-query-open" @click="$emit('open-query')">组合搜索…</button>
+
+        <div class="toolbar-row__end">
+          <SegmentedControl
+            label="片库布局"
+            :options="layoutOptions"
+            :model-value="viewMode"
+            data-test="library-layout"
+            @update:model-value="setViewMode"
+          />
+
+          <button
+            ref="manageTrigger"
+            type="button"
+            class="btn btn--secondary toolbar-trigger toolbar-trigger--strong"
+            @click="toggleToolbarMenu('manage', 'manageTrigger')"
+          >
+            管理
+            <AppIcon class="toolbar-trigger__caret" name="chevron-down" :size="16" />
+          </button>
+        </div>
+      </div>
+
+      <div class="toolbar-row toolbar-row--filters">
         <select v-model="smartViewModel" @change="$emit('search', true)" class="select-input toolbar-control" aria-label="智能视图">
           <option v-for="view in smartViewOptions" :key="view.value" :value="view.value">{{ view.label }}</option>
         </select>
@@ -65,8 +88,6 @@
           <option value="size_desc">文件大小从大到小</option>
         </select>
 
-        <button type="button" class="btn btn--secondary toolbar-trigger" data-test="toolbar-search-scenes" title="带上当前筛选条件进入场景检索（语义搜索词不带入）" @click="$emit('search-scenes')">在当前筛选中搜场景</button>
-
         <button
           ref="viewTrigger"
           type="button"
@@ -74,23 +95,7 @@
           @click="toggleToolbarMenu('view', 'viewTrigger')"
         >{{ selectedSavedViewName || '视图' }}<AppIcon class="toolbar-trigger__caret" name="chevron-down" :size="16" /></button>
 
-        <SegmentedControl
-          label="片库布局"
-          :options="layoutOptions"
-          :model-value="viewMode"
-          data-test="library-layout"
-          @update:model-value="setViewMode"
-        />
-
-        <button
-          ref="manageTrigger"
-          type="button"
-          class="btn btn--secondary toolbar-trigger toolbar-trigger--strong"
-          @click="toggleToolbarMenu('manage', 'manageTrigger')"
-        >
-          管理
-          <AppIcon class="toolbar-trigger__caret" name="chevron-down" :size="16" />
-        </button>
+        <button type="button" class="btn btn--secondary toolbar-trigger toolbar-trigger--scene" data-test="toolbar-search-scenes" title="带上当前筛选条件进入场景检索（语义搜索词不带入）" @click="$emit('search-scenes')">在当前筛选中搜场景</button>
       </div>
 
       <div class="toolbar-row toolbar-row--tags">
@@ -845,22 +850,25 @@ export default {
 </script>
 
 <style scoped>
-/* 工具栏（原型 A1）：不透明面板 + 底部发丝线，两行常驻，不再吸顶成圆角浮块。 */
+/* 工具栏：吸顶圆角卡片，分层为搜索/布局行、筛选行、标签行与底部结果条。 */
 .library-chrome {
   position: sticky;
   top: 0;
   z-index: var(--z-sticky);
-  margin-bottom: var(--space-3);
+  margin-bottom: var(--space-4);
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-lg);
+  background: var(--panel-bg);
+  box-shadow: var(--shadow-card);
 }
 
 .toolbar {
   display: flex;
   flex-direction: column;
-  gap: var(--space-2);
-  margin: 0 -20px 0;
-  padding: 10px 20px;
-  border-bottom: 1px solid var(--hairline);
-  background: var(--panel-bg);
+  gap: 10px;
+  padding: 12px var(--space-4);
+  border-bottom: 1px solid var(--hairline-soft);
+  background: transparent;
 }
 
 .toolbar-row {
@@ -871,10 +879,28 @@ export default {
   flex-wrap: wrap;
 }
 
+.toolbar-row__end {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin-left: auto;
+  flex: none;
+}
+
+.toolbar-row--filters {
+  padding-top: 2px;
+}
+
+.toolbar-trigger--scene {
+  margin-left: auto;
+}
+
 /* 操作按钮只占顶部一行，各分类使用整行宽度，不为按钮预留侧栏。 */
 .toolbar-row--tags {
   flex-wrap: nowrap;
   align-items: flex-start;
+  padding-top: 10px;
+  border-top: 1px solid var(--hairline-faint);
 }
 
 .toolbar-row__label {
@@ -953,7 +979,7 @@ export default {
   border: 1px solid var(--border-color);
   border-radius: var(--radius-sm);
   background: var(--panel-bg);
-  box-shadow: var(--shadow-modal);
+  box-shadow: var(--shadow-popover);
 }
 .person-filter-option {
   display: block;
@@ -992,19 +1018,37 @@ export default {
 .search-field {
   position: relative;
   display: flex;
-  flex: 1 1 auto;
+  flex: 1 1 200px;
   align-items: center;
-  min-width: 240px;
+  min-width: 180px;
   height: var(--h-unit);
   padding: 0 10px 0 var(--space-3);
-  border: 1px solid var(--hairline);
+  border: 1px solid var(--border-color);
   border-radius: var(--radius-sm);
-  background: var(--input-bg);
+  background: var(--control-bg);
+  box-shadow: var(--shadow-control);
+  transition: border-color var(--transition), box-shadow var(--transition), background var(--transition);
+}
+
+.search-field--primary {
+  flex: 2 1 240px;
+  min-width: 210px;
+}
+
+.search-field--sub {
+  flex: 0 1 160px;
+  min-width: 132px;
+  padding: 0 10px;
+}
+
+.search-field:hover:not(:focus-within) {
+  border-color: var(--border-strong);
 }
 
 .search-field:focus-within {
   border-color: var(--accent-color);
   box-shadow: 0 0 0 3px var(--accent-soft);
+  background: var(--panel-bg);
 }
 
 .search-field__input {
@@ -1022,28 +1066,29 @@ export default {
   padding: 1px 5px;
   border: 1px solid var(--hairline);
   border-radius: var(--radius-sm);
+  background: var(--panel-subtle-bg);
   color: var(--text-muted);
   font-family: var(--font-mono);
   font-size: var(--fs-caption);
+  line-height: 1.3;
 }
 
 .toolbar-control {
   width: auto;
-  min-width: 116px;
+  min-width: 112px;
   flex: none;
 }
 
-/* 结果条：筛选命中数与条件回显，常驻在工具栏下沿。 */
+/* 结果条：筛选命中数与条件回显，停靠在工具栏卡片底部。 */
 .result-bar {
   display: flex;
   align-items: center;
   gap: 10px;
-  min-height: 36px;
-  margin: 0 -20px;
-  padding: 0 20px;
-  border-bottom: 1px solid var(--hairline-soft);
+  min-height: 38px;
+  padding: 0 var(--space-4);
+  border-radius: 0 0 calc(var(--radius-lg) - 1px) calc(var(--radius-lg) - 1px);
   font-size: var(--fs-caption);
-  background: var(--bg-color);
+  background: var(--panel-subtle-bg);
   color: var(--text-secondary);
 }
 
@@ -1055,7 +1100,8 @@ export default {
 .result-bar__sep { color: var(--hairline); }
 .result-bar__spacer { flex: 1; }
 .result-bar__label { color: var(--text-muted); }
-.result-bar__toggle { display: inline-flex; align-items: center; gap: var(--space-1); color: var(--text-muted); cursor: pointer; white-space: nowrap; }
+.result-bar__toggle { display: inline-flex; align-items: center; gap: var(--space-1); color: var(--text-secondary); cursor: pointer; white-space: nowrap; }
+.result-bar__toggle input { accent-color: var(--accent-color); }
 .result-bar__clear { flex: none; font-size: var(--fs-caption); }
 /* 行高分段器压在 36px 的结果条里，用紧凑高度。 */
 .result-bar__density :deep(.ui-segmented__option) { height: calc(var(--h-compact) - 6px); padding: 0 var(--space-2); font-size: var(--fs-caption); }

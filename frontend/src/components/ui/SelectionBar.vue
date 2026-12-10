@@ -169,11 +169,11 @@ export default {
   align-items: center;
   gap: var(--space-2) var(--space-4);
   margin-top: var(--space-3);
-  padding: var(--space-2) var(--space-2) var(--space-2) var(--space-4);
+  padding: 10px 12px 10px var(--space-4);
   border: 1px solid var(--accent-border);
   border-radius: var(--radius-lg);
   background: var(--panel-bg);
-  box-shadow: var(--shadow-popover);
+  box-shadow: var(--shadow-popover), 0 0 0 1px var(--accent-soft);
   font-size: var(--fs-secondary);
 }
 .ui-selection-bar__count { color: var(--text-primary); font-weight: var(--fw-semibold); font-variant-numeric: tabular-nums; }

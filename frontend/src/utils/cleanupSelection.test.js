@@ -11,6 +11,7 @@ const FULL_MERGE = { skip_playback_state: false, skip_subtitle: false };
 const CLIP_MERGE = { skip_playback_state: true, skip_subtitle: true };
 
 const exact = cleanupGroup({ key: 'exact-1', kind: 'exact', keeperId: 1, memberIds: [1, 2, 3], switchable: true });
+const crossDir = cleanupGroup({ key: 'near-12', kind: 'cross-dir', keeperId: 12, memberIds: [12, 13], switchable: true });
 const near = cleanupGroup({ key: 'near-4', kind: 'near', keeperId: 4, memberIds: [4, 5], switchable: true });
 const sameSource = cleanupGroup({ key: 'same-source-9', kind: 'same-source', keeperId: 6, memberIds: [6, 7] });
 const clip = cleanupGroup({ key: 'clip-8-10', kind: 'clip', keeperId: 8, memberIds: [8, 10] });
@@ -18,8 +19,8 @@ const short = cleanupGroup({ key: 'dur-11', kind: 'low-duration', keeperId: null
 const groups = [exact, near, sameSource, clip, short];
 
 describe('utils/cleanupSelection（D-PC49 统一勾选规则）', () => {
-  it('IMG-04 默认只勾精确重复的非保留项；近似、同源、截取片段、极短都不勾', () => {
-    expect(defaultSelection(groups)).toEqual([2, 3]);
+  it('IMG-04 默认勾选精确重复和跨目录重复的非保留项；其余类型不勾', () => {
+    expect(defaultSelection([...groups, crossDir])).toEqual([2, 3, 13]);
     expect(defaultSelection([near, sameSource, clip, short])).toEqual([]);
   });
 
@@ -227,10 +228,10 @@ describe('utils/cleanupSelection（D-PC49 统一勾选规则）', () => {
   });
 
   it('IMG-05 删除汇总：条数、体积与各类别条数，按相似度判断的单独计数', () => {
-    const summary = selectionSummary(groups, [2, 5, 7, 10, 11], id => id * 100);
-    expect(summary).toEqual({ count: 5, bytes: 3500, byKind: { exact: 1, near: 1, 'same-source': 1, clip: 1, 'low-duration': 1 }, similar: 3 });
-    expect(describeSelectionKinds(summary, '个')).toBe('精确重复 1 个、近似重复 1 个、同源视频 1 个、截取片段 1 个、极短片段 1 个');
-    expect(similarityCount(summary)).toBe(3);
+    const summary = selectionSummary([...groups, crossDir], [2, 5, 7, 10, 11, 13], id => id * 100);
+    expect(summary).toEqual({ count: 6, bytes: 4800, byKind: { exact: 1, 'cross-dir': 1, near: 1, 'same-source': 1, clip: 1, 'low-duration': 1 }, similar: 4 });
+    expect(describeSelectionKinds(summary, '个')).toBe('精确重复 1 个、跨目录重复 1 个、近似重复 1 个、同源视频 1 个、截取片段 1 个、极短片段 1 个');
+    expect(similarityCount(summary)).toBe(4);
     expect(selectionSummary(groups, [])).toEqual({ count: 0, bytes: 0, byKind: {}, similar: 0 });
   });
 

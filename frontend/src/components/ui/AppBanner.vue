@@ -41,7 +41,8 @@ export default {
   padding: var(--space-3) var(--space-4);
   border: 1px solid var(--hairline);
   border-radius: var(--radius);
-  background: var(--panel-subtle-bg);
+  background: var(--panel-bg);
+  box-shadow: var(--shadow-card);
   color: var(--text-primary);
 }
 .ui-banner__icon { margin-top: 1px; color: var(--text-secondary); }

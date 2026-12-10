@@ -20,34 +20,65 @@
       />
     </div>
 
+    <section class="recap-section" data-test="manage-home-shortcuts">
+      <header class="recap-section__head">
+        <h3>常用工作区</h3>
+        <small>高频管理入口，直达片库整理与数据维护</small>
+      </header>
+      <div class="manage-home__shortcuts">
+        <button
+          v-for="item in WORKSPACE_SHORTCUTS"
+          :key="item.key"
+          type="button"
+          class="btn-plain manage-home__shortcut"
+          :data-test="`manage-shortcut-${item.key}`"
+          @click="$emit('navigate', item.key)"
+        >
+          <span class="manage-home__shortcut-icon" aria-hidden="true">
+            <AppIcon :name="item.icon" :size="20" />
+          </span>
+          <span class="manage-home__shortcut-body">
+            <strong>{{ item.label }}</strong>
+            <span>{{ item.note }}</span>
+          </span>
+          <AppIcon name="chevron-right" :size="16" class="manage-home__shortcut-arrow" />
+        </button>
+      </div>
+    </section>
+
     <section class="recap-section" data-test="manage-home-changes">
       <header class="recap-section__head">
         <h3>最近的变化</h3>
         <small>本次打开应用以来收到的扫描、下载查重与备份</small>
       </header>
-      <ul v-if="changes.length" class="manage-home__changes">
-        <li v-for="item in changes" :key="item.id">
+      <div class="manage-home__changes-panel">
+        <ul v-if="changes.length" class="manage-home__changes">
+          <li v-for="item in changes" :key="item.id" class="manage-home__change-item">
+            <button
+              type="button"
+              class="btn-plain manage-home__change"
+              :disabled="!item.page"
+              data-test="manage-change"
+              @click="item.page && $emit('navigate', item.page)"
+            >
+              <span :class="['manage-home__change-dot', { 'manage-home__change-dot--muted': !item.page }]" aria-hidden="true"></span>
+              <time>{{ formatClock(item.at) }}</time>
+              <strong>{{ item.title }}</strong>
+              <span>{{ item.detail }}</span>
+              <AppIcon v-if="item.page" name="chevron-right" :size="16" class="manage-home__change-arrow" />
+            </button>
+          </li>
+        </ul>
+        <p v-else class="recap-muted manage-home__changes-empty" data-test="manage-changes-empty">本次打开应用以来还没有新的扫描、下载查重或备份。</p>
+        <div v-if="allChanges.length > MANAGE_CHANGES_SHOWN" class="manage-home__changes-footer">
           <button
             type="button"
-            class="btn manage-home__change"
-            :disabled="!item.page"
-            data-test="manage-change"
-            @click="item.page && $emit('navigate', item.page)"
-          >
-            <time>{{ formatClock(item.at) }}</time>
-            <strong>{{ item.title }}</strong>
-            <span>{{ item.detail }}</span>
-          </button>
-        </li>
-      </ul>
-      <p v-else class="recap-muted" data-test="manage-changes-empty">本次打开应用以来还没有新的扫描、下载查重或备份。</p>
-      <button
-        v-if="allChanges.length > MANAGE_CHANGES_SHOWN"
-        type="button"
-        class="btn btn--secondary btn--sm manage-home__changes-toggle"
-        data-test="manage-changes-toggle"
-        @click="changesExpanded = !changesExpanded"
-      >{{ changesExpanded ? '收起' : `显示全部 ${allChanges.length} 条` }}</button>
+            class="btn btn--secondary btn--sm manage-home__changes-toggle"
+            data-test="manage-changes-toggle"
+            @click="changesExpanded = !changesExpanded"
+          >{{ changesExpanded ? '收起' : `显示全部 ${allChanges.length} 条` }}</button>
+        </div>
+      </div>
     </section>
   </section>
 </template>
@@ -62,6 +93,7 @@ import { markRaw } from 'vue';
 import {
   GetAllDirectories, GetBackgroundTasks, GetCleanupStatus, GetImageCleanupStatus, GetLibraryWatcherStatus, GetPendingWorkSummary
 } from '../../../wailsjs/go/app/App';
+import AppIcon from '../ui/AppIcon.vue';
 import PageHeader from '../ui/PageHeader.vue';
 import StatTile from '../ui/StatTile.vue';
 import { runtimeEventsMixin } from '../video-list/runtimeEvents.js';
@@ -75,6 +107,14 @@ export const MANAGE_CHANGES_SHOWN = 10;
 
 // 统计卡图标：图标集 ui/icons.js 里的名字（D-UD-06）。
 const ICONS = { pending: 'inbox', reclaim: 'trash', tasks: 'activity', disks: 'disk' };
+const WORKSPACE_SHORTCUTS = Object.freeze([
+  { key: 'library-manage', label: '片库管理', icon: 'videos', note: '浏览、筛选、标签与批量整理' },
+  { key: 'photos-manage', label: '图片管理', icon: 'images', note: '图片库浏览、评分与筛选' },
+  { key: 'cleanup', label: '清理中心', icon: 'trash', note: '重复媒体清理与空间回收' },
+  { key: 'entities-manage', label: '人物与作品集', icon: 'collection', note: '维护演员、人物与系列作品集' },
+  { key: 'data-care', label: '数据维护', icon: 'shield', note: '存储体检、一致性核查与修复' },
+  { key: 'insights', label: '片库洞察', icon: 'chart', note: '体积分布、目录与画质统计' }
+]);
 
 // 扫描目录所在的卷：/Volumes/<名字> 一块盘，其余算系统盘（与洞察页的卷统计同一口径）。
 export function volumeOf(path) {
@@ -105,7 +145,7 @@ function failureText(err) {
 
 export default {
   name: 'ManageHomePage',
-  components: { PageHeader, StatTile },
+  components: { AppIcon, PageHeader, StatTile },
   mixins: [runtimeEventsMixin],
   // pageActive：宿主把页面切回来时为 true，这里静默重取一遍（离开期间计数可能变了）。
   props: {
@@ -123,7 +163,8 @@ export default {
       generation: 0,
       // 「最近的变化」默认列前 MANAGE_CHANGES_SHOWN 条，内存里最多留 50 条（SESSION_CHANGE_LIMIT），展开看全部。
       changesExpanded: false,
-      MANAGE_CHANGES_SHOWN
+      MANAGE_CHANGES_SHOWN,
+      WORKSPACE_SHORTCUTS
     };
   },
   computed: {
@@ -208,33 +249,144 @@ export default {
 </script>
 
 <style scoped>
-.manage-home { display: grid; gap: 22px; align-content: start; padding-bottom: 56px; }
+.manage-home { display: grid; gap: 26px; align-content: start; padding-bottom: 56px; }
 .manage-home > :deep(.ui-page-header) { margin-bottom: 0; }
-.manage-home__cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 14px; }
-.manage-home__changes { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; }
-.manage-home__changes-toggle { justify-self: start; }
-/* 整行可点的变化记录：沿用 .btn 的焦点环与禁用口径，版式由这里接管。 */
+.manage-home__cards { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 16px; }
+
+.manage-home__shortcuts { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+.manage-home__shortcut {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  padding: 14px 16px;
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-lg);
+  background: var(--panel-bg);
+  box-shadow: var(--shadow-card);
+  color: var(--text-primary);
+  text-align: left;
+  transition: border-color var(--transition), background var(--transition), box-shadow var(--transition), transform var(--transition);
+}
+.manage-home__shortcut:hover {
+  border-color: var(--border-strong);
+  box-shadow: var(--shadow-card-hover);
+  transform: translateY(-1px);
+}
+.manage-home__shortcut:active { transform: translateY(0); }
+.manage-home__shortcut-icon {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 38px;
+  height: 38px;
+  border: 1px solid var(--hairline-soft);
+  border-radius: var(--radius);
+  background: var(--panel-subtle-bg);
+  color: var(--accent-text);
+  transition: border-color var(--transition), background var(--transition);
+}
+.manage-home__shortcut:hover .manage-home__shortcut-icon {
+  border-color: var(--accent-border);
+  background: var(--accent-soft);
+}
+.manage-home__shortcut-body { display: grid; gap: 2px; flex: 1; min-width: 0; }
+.manage-home__shortcut-body strong {
+  color: var(--text-primary);
+  font-size: var(--fs-body);
+  font-weight: var(--fw-semibold);
+  line-height: 1.35;
+}
+.manage-home__shortcut-body span {
+  overflow: hidden;
+  color: var(--text-secondary);
+  font-size: var(--fs-caption);
+  line-height: 1.4;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.manage-home__shortcut-arrow {
+  flex: none;
+  color: var(--text-muted);
+  transition: color var(--transition), transform var(--transition);
+}
+.manage-home__shortcut:hover .manage-home__shortcut-arrow {
+  color: var(--accent-text);
+  transform: translateX(2px);
+}
+
+.manage-home__changes-panel {
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-lg);
+  background: var(--panel-bg);
+  box-shadow: var(--shadow-card);
+  overflow: hidden;
+}
+.manage-home__changes { display: grid; margin: 0; padding: 0; list-style: none; }
+.manage-home__change-item + .manage-home__change-item { border-top: 1px solid var(--hairline-soft); }
 .manage-home__change {
   display: grid;
-  grid-template-columns: 48px minmax(120px, auto) minmax(0, 1fr);
-  align-items: baseline;
-  justify-content: stretch;
+  grid-template-columns: 8px 46px minmax(110px, auto) minmax(0, 1fr) auto;
+  align-items: center;
   gap: var(--space-3);
   width: 100%;
-  height: auto;
-  padding: var(--space-3) 14px;
-  border: 1px solid var(--hairline);
-  border-radius: var(--radius);
-  background: var(--panel-bg);
+  padding: 12px 16px;
   color: var(--text-primary);
   font-size: var(--fs-secondary);
   font-weight: var(--fw-regular);
   text-align: left;
-  white-space: normal;
+  transition: background var(--transition);
 }
-.manage-home__change:hover:not(:disabled) { border-color: var(--accent-border); }
-.manage-home__change:disabled { opacity: 1; cursor: default; }
-.manage-home__change time { color: var(--text-muted); font-size: var(--fs-caption); font-variant-numeric: tabular-nums; }
+.manage-home__change:hover:not(:disabled) { background: var(--row-hover-bg); }
+.manage-home__change-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: var(--radius-pill);
+  background: var(--accent-color);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+.manage-home__change-dot--muted {
+  background: var(--text-muted);
+  box-shadow: none;
+}
+.manage-home__change time {
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+  font-size: var(--fs-caption);
+  font-variant-numeric: tabular-nums;
+}
 .manage-home__change strong { font-size: var(--fs-secondary); font-weight: var(--fw-semibold); }
-.manage-home__change span { overflow: hidden; color: var(--text-secondary); font-size: var(--fs-secondary); text-overflow: ellipsis; white-space: nowrap; }
+.manage-home__change > span:not(.manage-home__change-dot) {
+  overflow: hidden;
+  color: var(--text-secondary);
+  font-size: var(--fs-secondary);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.manage-home__change-arrow {
+  color: var(--text-muted);
+  transition: color var(--transition), transform var(--transition);
+}
+.manage-home__change:hover:not(:disabled) .manage-home__change-arrow {
+  color: var(--accent-text);
+  transform: translateX(2px);
+}
+.manage-home__changes-empty { margin: 0; padding: 20px 18px; }
+.manage-home__changes-footer {
+  display: flex;
+  align-items: center;
+  padding: 10px 16px;
+  border-top: 1px solid var(--hairline-soft);
+  background: var(--panel-subtle-bg);
+}
+.manage-home__changes-toggle { justify-self: start; }
+
+@media (max-width: 1060px) {
+  .manage-home__cards { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .manage-home__shortcuts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 600px) {
+  .manage-home__cards { grid-template-columns: minmax(0, 1fr); }
+  .manage-home__shortcuts { grid-template-columns: minmax(0, 1fr); }
+}
 </style>

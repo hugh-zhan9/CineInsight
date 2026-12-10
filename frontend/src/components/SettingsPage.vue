@@ -1,7 +1,10 @@
 <template>
   <div class="page-content settings-page">
-    <PageHeader title="设置" subtitle="标着「需保存」的分区改完点底部「保存所有设置」；「即时生效」的分区点了就生效。" />
-    <button type="button" class="btn btn--secondary" data-test="settings-capability-setup" @click="$emit('open-setup')">按目标准备</button>
+    <PageHeader title="设置" subtitle="标着「需保存」的分区改完点底部「保存所有设置」；「即时生效」的分区点了就生效。">
+      <template #actions>
+        <button type="button" class="btn btn--secondary" data-test="settings-capability-setup" @click="$emit('open-setup')">按目标准备</button>
+      </template>
+    </PageHeader>
     <div class="settings-shell">
       <nav class="settings-nav" aria-label="设置类别">
         <button
@@ -512,10 +515,20 @@ export default {
 </script>
 
 <style scoped>
+.settings-page {
+  display: grid;
+  gap: var(--space-4);
+  align-content: start;
+}
+
+.settings-page > :deep(.ui-page-header) {
+  margin-bottom: 0;
+}
+
 .settings-shell {
   display: grid;
-  grid-template-columns: 190px minmax(0, 1fr);
-  gap: 0;
+  grid-template-columns: 204px minmax(0, 1fr);
+  gap: var(--space-5);
   align-items: start;
 }
 
@@ -524,69 +537,147 @@ export default {
   top: 0;
   display: flex;
   flex-direction: column;
-  gap: 1px;
-  padding: 10px 8px;
-  border-right: 1px solid var(--hairline-soft);
-  background: var(--panel-subtle-bg);
+  gap: 3px;
+  padding: var(--space-2);
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-lg);
+  background: var(--manage-sidebar-bg);
+  box-shadow: var(--shadow-card);
 }
 
-/* 导航项是幽灵按钮（.btn .btn--ghost），这里只改成左对齐的列表项：高度随内容、常规字重。 */
+/* 导航项是幽灵按钮（.btn .btn--ghost），左对齐并采用侧边栏一致的胶囊高亮态。 */
 .settings-nav__item {
+  position: relative;
   justify-content: flex-start;
   height: auto;
-  min-height: var(--h-compact);
-  padding: 6px 12px;
+  min-height: 34px;
+  padding: 7px var(--space-3);
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  color: var(--text-secondary);
   font-size: var(--fs-secondary);
-  font-weight: var(--fw-regular);
+  font-weight: var(--fw-medium);
   text-align: left;
   white-space: normal;
+  transition: background var(--transition), border-color var(--transition), color var(--transition), box-shadow var(--transition);
 }
 
-.settings-nav__item.active { background: var(--accent-soft); color: var(--accent-text); font-weight: var(--fw-semibold); }
+.settings-nav__item:hover:not(.active):not(:disabled) {
+  background: var(--manage-sidebar-hover);
+  color: var(--text-primary);
+}
 
-.settings-body { min-width: 0; padding: var(--space-4) 0 0 var(--space-5); }
-.settings-category-heading { margin: 0 0 12px; }
-.settings-section-nav { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 12px; }
-.settings-section-nav__item { min-height: var(--h-compact); font-size: var(--fs-secondary); }
+.settings-nav__item.active,
+.settings-nav__item.active:hover:not(:disabled) {
+  background: var(--manage-sidebar-active-bg);
+  border-color: var(--manage-sidebar-active-border);
+  color: var(--text-primary);
+  box-shadow: var(--manage-sidebar-active-shadow);
+  font-weight: var(--fw-semibold);
+}
+
+.settings-nav__item.active::before {
+  content: '';
+  position: absolute;
+  left: -1px;
+  top: 7px;
+  bottom: 7px;
+  width: 3px;
+  border-radius: var(--radius-pill);
+  background: var(--accent-color);
+}
+
+.settings-body { min-width: 0; padding: 0; }
+.settings-category-heading { margin: 0 0 var(--space-3); font-size: var(--fs-section); font-weight: var(--fw-bold); letter-spacing: -0.01em; color: var(--text-primary); }
+.settings-section-nav {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+  margin-bottom: var(--space-4);
+  padding: var(--space-1);
+  border: 1px solid var(--hairline-soft);
+  border-radius: var(--radius);
+  background: var(--panel-subtle-bg);
+}
+.settings-section-nav__item {
+  min-height: var(--h-compact);
+  padding: 0 10px;
+  border-radius: var(--radius-sm);
+  font-size: var(--fs-caption);
+  font-weight: var(--fw-medium);
+  color: var(--text-secondary);
+}
+.settings-section-nav__item:hover:not(:disabled) {
+  background: var(--panel-bg);
+  color: var(--text-primary);
+  box-shadow: var(--shadow-control);
+}
 
 .settings-grid-shell {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  gap: 16px;
+  gap: var(--space-4);
   align-items: start;
+}
+
+.settings-grid-shell :deep(.settings-section),
+.settings-grid-shell :deep(.settings-section + .settings-section) {
+  margin: 0;
+  padding: var(--space-4) 20px;
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-lg);
+  background: var(--panel-bg);
+  box-shadow: var(--shadow-card);
+}
+
+.settings-grid-shell :deep(.settings-section > h3),
+.settings-grid-shell :deep(.settings-section-heading) {
+  margin-bottom: var(--space-4);
+  padding-bottom: var(--space-3);
+  border-bottom: 1px solid var(--hairline-faint);
+}
+
+.settings-grid-shell :deep(.settings-section-heading h3) {
+  margin-bottom: 0;
+  padding-bottom: 0;
+  border-bottom: 0;
 }
 
 .settings-actions {
   position: sticky;
-  bottom: 0;
+  bottom: var(--space-3);
   z-index: var(--z-sticky);
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   justify-content: flex-end;
-  gap: 12px;
-  margin-top: 16px;
-  padding: 12px 0 6px;
-  background: linear-gradient(180deg, transparent, var(--bg-color) 32%);
+  gap: var(--space-3);
+  margin-top: var(--space-4);
+  padding: var(--space-3) var(--space-4);
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-lg);
+  background: var(--panel-bg);
+  box-shadow: var(--shadow-card-hover);
 }
 
 .settings-dirty-hint {
   color: var(--warning-text);
   font-size: var(--fs-secondary);
+  font-weight: var(--fw-medium);
   white-space: nowrap;
 }
 
 .settings-save-button {
   flex-shrink: 0;
-  padding: 0 32px;
+  padding: 0 var(--space-5);
 }
 
 .settings-save-status {
   min-width: 0;
-  padding: 8px 10px;
+  padding: 6px 10px;
   border: 1px solid var(--border-color);
-  border-radius: var(--radius);
-  background: var(--control-bg);
+  border-radius: var(--radius-sm);
+  background: var(--panel-subtle-bg);
   color: var(--text-secondary);
   font-size: var(--fs-secondary);
   text-align: left;
@@ -594,30 +685,31 @@ export default {
 
 .settings-save-status--success {
   border-color: var(--accent-border);
-  color: var(--accent-color);
+  background: var(--accent-soft);
+  color: var(--accent-text);
 }
 
 .settings-save-status--error {
   border-color: var(--danger-border);
-  color: var(--danger-color);
+  background: var(--danger-soft);
+  color: var(--danger-text);
 }
 
 @media (max-width: 980px) {
   /* 窄屏用同一组选项横向排布，不额外显示未选类别的表单。 */
   .settings-shell {
     grid-template-columns: 1fr;
+    gap: var(--space-4);
   }
 
   .settings-nav {
     position: static;
     flex-direction: row;
     flex-wrap: wrap;
-    border-right: 0;
-    border-bottom: 1px solid var(--hairline-soft);
   }
 
   .settings-body {
-    padding: 14px 0 0;
+    padding: 0;
   }
 }
 

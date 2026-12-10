@@ -2806,15 +2806,43 @@ export default {
 </script>
 
 <style scoped>
-.photo-library { padding: var(--space-4) var(--space-5) var(--space-6); display: flex; flex-direction: column; gap: var(--space-3); }
+.photo-library {
+  width: 100%;
+  max-width: var(--content-max-width);
+  margin: 0 auto;
+  padding: 26px 32px 44px;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
 .photo-library > .photo-library__header { margin-bottom: 0; }
 /* 与视频库同构地吸顶：勾选若干张之后往下滚，批量按钮必须一直在手边，否则要滚回顶部才能操作。 */
-.photo-toolbar { position: sticky; top: 0; z-index: var(--z-sticky); padding: 10px var(--space-4); border: 1px solid var(--hairline); border-radius: var(--radius); background: var(--panel-bg); display: flex; flex-direction: column; gap: var(--space-2); }
-.photo-toolbar__controls { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.photo-toolbar {
+  position: sticky;
+  top: 0;
+  z-index: var(--z-sticky);
+  padding: 12px var(--space-4);
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-lg);
+  background: var(--panel-bg);
+  box-shadow: var(--shadow-card);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.photo-toolbar__controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; }
 .photo-toolbar__menu { gap: 6px; padding: 0 var(--space-3); font-weight: var(--fw-regular); }
-.photo-toolbar__menu--on { border-color: var(--accent-border); background: var(--accent-soft); color: var(--accent-text); font-weight: var(--fw-semibold); }
+.photo-toolbar__menu--on,
+.photo-toolbar__menu--on:hover:not(:disabled) { border-color: var(--accent-color); background: var(--accent-soft); color: var(--accent-text); font-weight: var(--fw-semibold); }
 .photo-toolbar__caret { color: var(--text-muted); }
 .photo-toolbar__menu--on .photo-toolbar__caret { color: var(--accent-text); }
+.photo-filter-popover__head {
+  padding-bottom: var(--space-2);
+  border-bottom: 1px solid var(--hairline-faint);
+  font-size: var(--fs-secondary);
+  font-weight: var(--fw-semibold);
+  color: var(--text-primary);
+}
 /* 底部选择操作条（SelectionBar）：页面是 flex 纵列、行距已由 gap 给出，不再要它自带的上边距。
    批量加标签的候选列表在吸底的条上，向上展开，免得落到窗口外。 */
 .photo-library > .photo-selection-bar { margin-top: 0; }
@@ -2828,30 +2856,54 @@ export default {
 .photo-tag-option:hover,
 .photo-tag-option.active { background: var(--accent-soft); color: var(--accent-text); }
 .photo-tag-options__empty { display: block; padding: var(--space-2); color: var(--text-muted); font-size: var(--fs-caption); }
-.photo-toolbar__keyword { max-width: 240px; }
+.photo-toolbar__keyword { flex: 1 1 200px; min-width: 160px; max-width: 280px; }
 .photo-toolbar__sort { width: auto; min-width: 120px; }
-.photo-toolbar__ai { width: auto; min-width: 140px; }
+.photo-toolbar__ai { width: 100%; min-width: 140px; }
 .photo-toolbar__favorite { display: inline-flex; align-items: center; gap: 6px; color: var(--text-primary); font-size: var(--fs-secondary); white-space: nowrap; cursor: pointer; }
 .photo-toolbar__rating { display: inline-flex; align-items: center; gap: 6px; color: var(--text-muted); font-size: var(--fs-caption); }
 .photo-toolbar__rating .number-input { width: 76px; }
 .photo-toolbar__taken { display: inline-flex; align-items: center; gap: 6px; color: var(--text-muted); font-size: var(--fs-caption); }
-.photo-toolbar__timeline { display: inline-flex; align-items: center; gap: 6px; color: var(--text-primary); font-size: var(--fs-secondary); white-space: nowrap; cursor: pointer; }
+.photo-toolbar__timeline {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: var(--h-unit);
+  padding: 0 10px;
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-sm);
+  background: var(--control-bg);
+  box-shadow: var(--shadow-control);
+  color: var(--text-primary);
+  font-size: var(--fs-secondary);
+  white-space: nowrap;
+  cursor: pointer;
+  transition: border-color var(--transition), background var(--transition);
+}
+.photo-toolbar__timeline:hover { border-color: var(--border-strong); background: var(--control-hover-bg); }
+.photo-toolbar__timeline input { accent-color: var(--accent-color); }
 .photo-toolbar__timeline input:disabled { cursor: not-allowed; }
 .photo-toolbar__date { width: 148px; }
 .photo-toolbar__date:disabled { opacity: 0.45; cursor: not-allowed; }
-.photo-toolbar__tags { display: flex; flex-wrap: wrap; gap: 6px; }
+.photo-toolbar__tags { display: flex; flex-wrap: wrap; gap: 6px; padding-top: 10px; border-top: 1px solid var(--hairline-faint); }
 .photo-toolbar__people { display: grid; gap: 6px; }
 .photo-toolbar__people > span:first-child { color: var(--text-muted); font-size: var(--fs-caption); }
 .photo-person-chips { display: flex; flex-wrap: wrap; gap: 6px; }
 .photo-toolbar__semantic-notice { display: flex; align-items: center; gap: 6px; margin: 0; color: var(--text-muted); font-size: var(--fs-caption); }
 .photo-folder-loading { margin: 0; color: var(--text-muted); font-size: var(--fs-caption); }
 
-.photo-folder-breadcrumb { display: flex; align-items: center; gap: 10px; padding: var(--space-2) var(--space-3); border-radius: var(--radius); }
+.photo-folder-breadcrumb { display: flex; align-items: center; gap: 10px; padding: 10px var(--space-4); border-radius: var(--radius-lg); }
 .photo-folder-breadcrumb__text { display: grid; flex: 1; min-width: 0; gap: 2px; }
 .photo-folder-breadcrumb__text strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-primary); font-size: var(--fs-secondary); }
 .photo-folder-breadcrumb__text span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-muted); font-size: var(--fs-caption); }
 .photo-folder-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: var(--space-3); }
-.photo-folder-card { position: relative; min-width: 0; overflow: hidden; border-radius: var(--radius-lg); }
+.photo-folder-card {
+  position: relative;
+  min-width: 0;
+  overflow: hidden;
+  border-radius: var(--radius-lg);
+  transition: border-color var(--transition), box-shadow var(--transition), transform var(--transition);
+}
+.photo-folder-card:hover { border-color: var(--border-strong); box-shadow: var(--shadow-card-hover); transform: translateY(-2px); }
 /* 删除按钮压在封面右上角，且在"打开文件夹"那个大按钮之外，点它不会误进文件夹。 */
 .photo-folder-card__delete { position: absolute; z-index: 2; top: var(--space-2); right: var(--space-2); opacity: 0; transition: opacity var(--transition); }
 .photo-folder-card:hover .photo-folder-card__delete,
@@ -2860,12 +2912,13 @@ export default {
 .photo-folder-card__open { display: block; width: 100%; color: inherit; font-size: inherit; font-weight: var(--fw-regular); text-align: left; }
 .photo-folder-card__open:hover:not(:disabled) { text-decoration: none; }
 .photo-folder-card__open:focus-visible { outline: 2px solid var(--accent-color); outline-offset: -2px; }
-.photo-folder-card__covers { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); grid-template-rows: repeat(2, minmax(0, 1fr)); aspect-ratio: 1.55; gap: 2px; overflow: hidden; background: var(--thumb-bg); }
-.photo-folder-card__covers img { width: 100%; height: 100%; min-width: 0; min-height: 0; display: block; object-fit: cover; }
+.photo-folder-card__covers { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); grid-template-rows: repeat(2, minmax(0, 1fr)); aspect-ratio: 1.55; gap: 2px; overflow: hidden; border-bottom: 1px solid var(--hairline-faint); background: var(--thumb-bg); }
+.photo-folder-card__covers img { width: 100%; height: 100%; min-width: 0; min-height: 0; display: block; object-fit: cover; transition: transform var(--transition); }
+.photo-folder-card:hover .photo-folder-card__covers img { transform: scale(1.03); }
 .photo-folder-card__covers[data-cover-count="1"] img { grid-column: 1 / -1; grid-row: 1 / -1; }
 .photo-folder-card__covers[data-cover-count="3"] img:last-of-type { grid-column: 1 / -1; }
 .photo-folder-card__cover-fallback { display: flex; align-items: center; justify-content: center; min-width: 0; min-height: 0; color: var(--text-muted); font-size: var(--fs-caption); }
-.photo-folder-card__meta { display: grid; gap: 3px; padding: 10px var(--space-3) var(--space-1); }
+.photo-folder-card__meta { display: grid; gap: 4px; padding: 12px var(--space-3) 6px; }
 .photo-folder-card__meta strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-primary); font-size: var(--fs-secondary); }
 .photo-folder-card__meta small { color: var(--text-secondary); font-size: var(--fs-caption); }
 .photo-folder-card__meta span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-muted); font-size: var(--fs-caption); }
@@ -2877,9 +2930,23 @@ export default {
 .photo-grid-row { display: grid; grid-template-columns: repeat(var(--photo-columns, 1), minmax(0, 1fr)); gap: var(--photo-grid-gap, 12px); box-sizing: border-box; }
 .photo-skeleton-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: var(--space-3); }
 .photo-timeline-header { display: flex; align-items: flex-end; overflow: hidden; box-sizing: border-box; }
-.photo-timeline-header h3 { margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-secondary); font-size: var(--fs-secondary); font-weight: var(--fw-semibold); letter-spacing: 0.2px; }
-.photo-card { position: relative; overflow: hidden; border: 1px solid var(--hairline); border-radius: var(--radius); background: var(--panel-bg); }
-.photo-card:hover { border-color: var(--border-strong); }
+.photo-timeline-header h3 { margin: 0; padding-bottom: 4px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-primary); font-size: var(--fs-secondary); font-weight: var(--fw-semibold); letter-spacing: 0.01em; }
+.photo-card {
+  position: relative;
+  overflow: hidden;
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-lg);
+  background: var(--panel-bg);
+  box-shadow: var(--shadow-card);
+  transition: border-color var(--transition), box-shadow var(--transition), transform var(--transition);
+}
+.photo-card:hover { border-color: var(--border-strong); box-shadow: var(--shadow-card-hover); transform: translateY(-2px); }
+.photo-card--selected,
+.photo-card--selected:hover {
+  border-color: var(--accent-color);
+  box-shadow: 0 0 0 1px var(--accent-color), var(--shadow-card);
+  transform: translateY(-1px);
+}
 /* 勾选框只在悬停或已选时显形：常驻会在密集缩略图上形成一片噪点。
    键盘聚焦时也要显形，否则用键盘的人根本看不到它。 */
 .photo-card__select { position: absolute; z-index: 3; top: 6px; left: 6px; display: grid; place-items: center; width: 26px; height: 26px; border-radius: var(--radius-sm); background: var(--overlay-strong); cursor: pointer; opacity: 0; transition: opacity var(--transition); }
@@ -2889,9 +2956,10 @@ export default {
 .photo-card__select input { width: 16px; height: 16px; margin: 0; accent-color: var(--accent-color); }
 /* 定高卡片：缩略图区高度由列宽算出（等价于 aspect-ratio 1），信息条固定高度，
    两者相加即 photoGrid 的 cellHeight，布局无需实测回写。缩略图整块是按钮：用无边框的文字链接按钮，尺寸按格子改。 */
-.photo-card__media { display: block; width: 100%; height: var(--photo-cell-media, auto); aspect-ratio: 1; background: var(--thumb-bg); color: inherit; cursor: pointer; }
+.photo-card__media { display: block; width: 100%; height: var(--photo-cell-media, auto); aspect-ratio: 1; overflow: hidden; background: var(--thumb-bg); color: inherit; cursor: pointer; }
 .photo-card__media:hover:not(:disabled) { text-decoration: none; }
-.photo-card__media img { width: 100%; height: 100%; display: block; object-fit: cover; }
+.photo-card__media img { width: 100%; height: 100%; display: block; object-fit: cover; transition: transform var(--transition); }
+.photo-card:hover .photo-card__media img { transform: scale(1.03); }
 .photo-card__fallback { width: 100%; height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: var(--space-2); padding: var(--space-3); color: var(--text-muted); }
 .photo-card__fallback strong { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-primary); font-size: var(--fs-caption); }
 .photo-format-badge { display: inline-block; padding: 2px var(--space-2); border: 1px solid var(--border-color); border-radius: var(--radius-pill); background: var(--control-bg); color: var(--text-secondary); font-size: var(--fs-caption); font-style: normal; font-weight: var(--fw-bold); letter-spacing: 0.4px; }
@@ -2905,12 +2973,15 @@ export default {
 .photo-viewer__favorite--on .ui-icon { fill: currentColor; }
 .photo-card:has(.photo-card__action--active) .photo-card__overlay { opacity: 1; }
 .photo-card__action--danger:hover:not(:disabled) { border-color: var(--danger-border); color: var(--danger-text); }
-.photo-card__meta { display: grid; align-content: start; gap: 2px; height: var(--photo-card-meta, 86px); box-sizing: border-box; overflow: hidden; padding: 9px 11px 10px; }
-.photo-card__meta span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-caption); color: var(--text-primary); }
+.photo-card__meta { display: grid; align-content: start; gap: 2px; height: var(--photo-card-meta, 86px); box-sizing: border-box; overflow: hidden; padding: 9px 11px 10px; border-top: 1px solid var(--hairline-faint); }
+.photo-card__meta span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-caption); font-weight: var(--fw-medium); color: var(--text-primary); }
 .photo-card__meta small { color: var(--text-muted); font-size: var(--fs-caption); }
 /* 缩略图墙：格子只剩方形缩略图，无边框（WALL_CELL.border 为 0，缩略图边长不让出边框）；
    勾选框沿用上面「悬停或已选才显形」的规则。失败占位只留格式徽标，文件名在悬停提示里。 */
-.photo-grid--wall .photo-card { border: 0; border-radius: var(--radius-sm); }
+.photo-grid--wall .photo-card { border: 0; border-radius: var(--radius-sm); box-shadow: none; }
+.photo-grid--wall .photo-card:hover { transform: none; box-shadow: var(--shadow-card-hover); }
+.photo-grid--wall .photo-card--selected,
+.photo-grid--wall .photo-card--selected:hover { box-shadow: 0 0 0 2px var(--accent-color); transform: none; }
 .photo-grid--wall .photo-card__media:focus-visible { outline: 2px solid var(--accent-color); outline-offset: -2px; }
 .photo-grid--wall .photo-card__fallback { padding: 6px; }
 .photo-grid--wall .photo-card__fallback strong { display: none; }
@@ -2977,9 +3048,23 @@ export default {
   .photo-viewer__nav--next { right: 14px; }
   .photo-viewer__sidebar { max-height: 42vh; }
 }
+@media (max-width: 1100px) {
+  .photo-library { padding: 20px 20px 36px; }
+}
 </style>
 
 <style scoped>
-.photo-library__focus { display: flex; align-items: center; gap: var(--space-2); color: var(--text-secondary); font-size: var(--fs-secondary); }
+.photo-library__focus {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-4);
+  border: 1px solid var(--accent-border);
+  border-radius: var(--radius);
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  font-size: var(--fs-secondary);
+}
 .photo-library__focus span { min-width: 0; overflow-wrap: anywhere; }
 </style>

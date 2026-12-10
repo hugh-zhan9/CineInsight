@@ -680,30 +680,64 @@ export default {
 </script>
 
 <style scoped>
-.workbench-page { display: grid; gap: var(--space-3); align-content: start; padding: var(--space-4) var(--space-5) var(--space-6); }
+.workbench-page { display: grid; gap: var(--space-4); align-content: start; }
 .workbench-page > :deep(.ui-page-header) { margin-bottom: 0; }
-.workbench-page--crop { gap: var(--space-2); padding-block-start: var(--space-2); }
+.workbench-page--crop { gap: var(--space-3); padding-block-start: var(--space-3); }
 .workbench-page--crop :deep(.ui-page-header__text) { display: flex; align-items: baseline; gap: var(--space-3); }
 .workbench-page--crop :deep(.ui-page-header__title) { font-size: var(--fs-section); }
-.workbench-layout { display: grid; grid-template-columns: minmax(240px, 300px) minmax(0, 1fr); gap: var(--space-3); align-items: start; }
-.workbench-main { min-width: 0; display: grid; gap: var(--space-3); }
-.workbench-page--crop .workbench-main { gap: var(--space-2); }
-.workbench-loading { padding: var(--space-5); border: 1px solid var(--hairline); border-radius: var(--radius); background: var(--panel-bg); }
-.workbench-project { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-3); padding: var(--space-2) var(--space-3); border: 1px solid var(--hairline); border-radius: var(--radius); background: var(--panel-bg); }
+.workbench-layout { display: grid; grid-template-columns: minmax(252px, 312px) minmax(0, 1fr); gap: var(--space-4); align-items: start; }
+.workbench-main { min-width: 0; display: grid; gap: var(--space-4); }
+.workbench-page--crop .workbench-main { gap: var(--space-3); }
+.workbench-loading { padding: var(--space-5); border: 1px solid var(--hairline); border-radius: var(--radius-lg); background: var(--panel-bg); box-shadow: var(--shadow-card); }
+.workbench-project { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-3); padding: var(--space-3) var(--space-4); border: 1px solid var(--hairline); border-radius: var(--radius-lg); background: var(--panel-bg); box-shadow: var(--shadow-card); }
 .workbench-project__identity { display: flex; flex: 1 1 264px; flex-wrap: wrap; align-items: center; min-width: 0; gap: var(--space-2); }
 .workbench-project__summary { display: grid; flex: 1 1 128px; min-width: 0; gap: var(--space-1); }
-.workbench-project__summary h3 { margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-section); }
+.workbench-project__summary h3 { margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-section); font-weight: var(--fw-bold); }
 .workbench-project__meta, .workbench-project__actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1); }
 .workbench-project__revision { color: var(--text-secondary); font-size: var(--fs-caption); font-variant-numeric: tabular-nums; }
 .workbench-project__actions { margin-inline-start: auto; justify-content: flex-end; gap: var(--space-2); }
 .workbench-project__actions:empty { display: none; }
-.workbench-project__nav { display: flex; flex: none; align-items: center; border: 1px solid var(--hairline); border-radius: var(--radius-sm); background: var(--panel-subtle-bg); }
+.workbench-project__nav { display: flex; flex: none; align-items: center; gap: 2px; padding: 2px; border: 1px solid var(--hairline); border-radius: var(--radius-sm); background: var(--panel-subtle-bg); box-shadow: var(--shadow-control); }
 .workbench-project__toggle[aria-expanded="true"] { border-color: var(--accent-border); background: var(--accent-soft); color: var(--accent-text); }
 .workbench-page--crop:not(.workbench-page--projects) .workbench-layout { grid-template-columns: minmax(0, 1fr); }
 .workbench-drawer-backdrop { position: fixed; inset: 0; z-index: var(--z-drawer); background: var(--overlay-bg); }
-.workbench-export-drawer { position: fixed; inset: 0 0 0 auto; z-index: var(--z-drawer); width: min(420px, 100vw - var(--space-5)); padding: 0 var(--space-3) var(--space-3); overflow: auto; overscroll-behavior: contain; background: var(--panel-bg); box-shadow: var(--shadow-drawer); border-left: 1px solid var(--hairline); }
-.workbench-export-drawer__header { position: sticky; top: 0; z-index: var(--z-sticky); display: flex; justify-content: space-between; align-items: center; gap: var(--space-2); margin-bottom: var(--space-3); padding: var(--space-3) 0; border-bottom: 1px solid var(--hairline); background: var(--panel-bg); }
-.workbench-export-drawer__header h3 { font-size: var(--fs-section); }
+.workbench-export-drawer { position: fixed; inset: 0 0 0 auto; z-index: var(--z-drawer); width: min(420px, 100vw - var(--space-5)); padding: 0 var(--space-4) var(--space-4); overflow: auto; overscroll-behavior: contain; background: var(--panel-bg); box-shadow: var(--shadow-drawer); border-left: 1px solid var(--hairline); }
+.workbench-export-drawer__header { position: sticky; top: 0; z-index: var(--z-sticky); display: flex; justify-content: space-between; align-items: center; gap: var(--space-2); margin-bottom: var(--space-3); padding: var(--space-4) 0 var(--space-3); border-bottom: 1px solid var(--hairline); background: var(--panel-bg); }
+.workbench-export-drawer__header h3 { font-size: var(--fs-section); font-weight: var(--fw-bold); }
+
+/* 双栏卡片层次：左侧项目栏与右侧编辑区统一圆角与微阴影 */
+.workbench-layout :deep(.edit-projects) {
+  padding: var(--space-3);
+  gap: var(--space-3);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-card);
+}
+.workbench-layout :deep(.edit-projects__header) {
+  padding-bottom: var(--space-2);
+}
+.workbench-layout :deep(.edit-projects__item) {
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius);
+  transition: background var(--transition), border-color var(--transition), box-shadow var(--transition);
+}
+.workbench-layout :deep(.edit-projects__item.active) {
+  box-shadow: var(--shadow-control);
+}
+.workbench-main :deep(.edit-section) {
+  padding: var(--space-4) 18px;
+  gap: var(--space-3);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-card);
+}
+.workbench-main :deep(.edit-section__header) {
+  padding-bottom: var(--space-2);
+  border-bottom: 1px solid var(--hairline-faint);
+}
+.workbench-main :deep(.edit-output) {
+  padding: var(--space-3) var(--space-4);
+  border-radius: var(--radius-lg);
+}
+
 @media (max-width: 760px) {
   .workbench-page { padding: var(--space-3); }
   .workbench-page--crop { padding-block-start: var(--space-2); }

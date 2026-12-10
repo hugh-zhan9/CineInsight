@@ -4,15 +4,17 @@ import { cleanupGroup, keeperOf } from './cleanupSelection.js';
 export function photoCleanupEntries(analysis, review, directoryOf = image => String(image?.directory || '').trim() || '未知目录') {
   if (!analysis) return [];
   const dismissed = new Set(review.dismissedKeys || []);
-  const flatten = (groups, kind) => (groups || []).flatMap(group => {
-    const key = `${kind}-${group.original?.id ?? 'nogroup'}`;
+  const flatten = (groups, sourceKind) => (groups || []).flatMap(group => {
+    const key = `${sourceKind}-${group.original?.id ?? 'nogroup'}`;
     if (dismissed.has(key)) return [];
     const removed = new Set((review.removedMembers?.[key] || []).map(Number));
     const members = [group.original, ...(group.candidates || [])].filter(Boolean).filter(member => !removed.has(Number(member.id)));
     if (members.length < 2) return [];
     const directories = new Set(members.map(directoryOf));
+    const spansDirectories = directories.size > 1;
+    const kind = sourceKind === 'near' && spansDirectories ? 'cross-dir' : sourceKind;
     const suggestedKeeperID = members.some(member => Number(member.id) === Number(group.original?.id)) ? Number(group.original.id) : Number(members[0].id);
-    return [{ kind, group, members, key, suggestedKeeperID, directoryCount: directories.size, spansDirectories: directories.size > 1 }];
+    return [{ kind, sourceKind, group, members, key, suggestedKeeperID, directoryCount: directories.size, spansDirectories }];
   });
   return [...flatten(analysis.duplicate_groups, 'exact'), ...flatten(analysis.near_duplicate_groups, 'near')];
 }

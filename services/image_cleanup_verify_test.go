@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"image"
 	"image/color"
+	"image/draw"
 	"image/jpeg"
 	"image/png"
 	"math/bits"
@@ -46,15 +47,26 @@ func TestImageCleanupVisualVerification(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tinted := cleanupPattern(128, false)
+	brightened := image.NewRGBA(original.Bounds())
+	warmed := image.NewRGBA(original.Bounds())
+	tinted := image.NewRGBA(original.Bounds())
 	for y := 0; y < 128; y++ {
 		for x := 0; x < 128; x++ {
-			c := tinted.RGBAAt(x, y)
-			c.R += 60
-			c.B -= 30
-			tinted.SetRGBA(x, y, c)
+			c := original.RGBAAt(x, y)
+			brightened.SetRGBA(x, y, color.RGBA{c.R + 12, c.G + 12, c.B + 12, 255})
+			warmed.SetRGBA(x, y, color.RGBA{c.R + 12, c.G + 4, c.B - 10, 255})
+			tinted.SetRGBA(x, y, color.RGBA{c.R + 60, c.G, c.B - 30, 255})
 		}
 	}
+	burst := cleanupPattern(128, false)
+	draw.Draw(burst, image.Rect(35, 29, 90, 100), image.NewUniform(color.Gray{Y: 180}), image.Point{}, draw.Src)
+	shifted := cleanupPattern(128, false)
+	draw.Draw(shifted, burst.Bounds().Add(image.Pt(6, 0)), burst, burst.Bounds().Min, draw.Src)
+	edited := cleanupPattern(128, false)
+	patch := image.Rect(46, 48, 86, 80)
+	draw.Draw(edited, patch, other, patch.Min, draw.Src)
+	sticker := cleanupPattern(128, false)
+	draw.Draw(sticker, image.Rect(8, 16, 30, 38), image.Black, image.Point{}, draw.Src)
 	flat := image.NewRGBA(image.Rect(0, 0, 32, 32))
 	for _, tc := range []struct {
 		name string
@@ -64,6 +76,11 @@ func TestImageCleanupVisualVerification(t *testing.T) {
 		{"same", original, original, true},
 		{"resized", original, cleanupPattern(256, false), true},
 		{"compressed", original, decoded, true},
+		{"slightly_brighter", original, brightened, true},
+		{"warmer_color_temperature", original, warmed, true},
+		{"burst_shift", burst, shifted, false},
+		{"local_content_replaced", original, edited, false},
+		{"small_high_contrast_sticker", original, sticker, false},
 		{"same_hash_different_structure", original, other, false},
 		{"same_structure_different_color", original, tinted, false},
 		{"flat_has_no_evidence", flat, flat, false},
