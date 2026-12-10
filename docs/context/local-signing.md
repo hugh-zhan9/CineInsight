@@ -8,6 +8,8 @@
 
 旧应用采用二进制 cdhash 身份，重编译会改变；新的 designated requirement 绑定 Bundle ID 和证书。第一次从旧包切换到新身份，macOS 可能再要求授权一次；系统权限是否保留须真实升级验证，自签不等于 Developer ID、公证或自动获得权限。不应使用 tccutil reset 处理本问题。
 
+即使已允许本地网络，替换应用后 macOS 刷新可执行文件 UUID 缓存的瞬间也可能拒绝首次 PostgreSQL 连接。若所有地址均返回 `EHOSTUNREACH`（`no route to host`），应用在同一连接池上短暂退避，最多再试 3 次，共用 2 秒重试时限。认证、配置和建表失败不重试，也不切换数据库。若错误持续，请核对本地网络权限和数据库地址的可达性。
+
 验证：`python3 scripts/test_build_signing_setup.py` 用隔离的命令替身验证首次初始化、配置复用、初始化失败提前退出、跳过构建仍准备签名，以及帮助/参数错误不初始化；还覆盖语音资源齐全、补装后复查、读取/补装失败保护旧应用、显式跳过和仅构建。`python3 scripts/test_install_speech_assets.py` 使用真实脚本和隔离的系统命令替身核对已安装不改偏好、补装及超时还原；不下载系统资源。这些入口测试不编译、不操作真实钥匙串或安装应用。`python3 scripts/test_macos_signing.py` 用两个不同可执行文件的合成应用检查主包和辅助 app 身份一致、资源篡改被拒绝、超分清单损坏被拒绝。真实产物另执行 `codesign --verify --deep --strict 'build/bin/析微影策.app'`。
 
 证书丢失时脚本失败，不自动换证书。同名证书存在但配置丢失时，先核对钥匙串的证书 SHA-1，再恢复上述配置，避免悄悄改变身份。

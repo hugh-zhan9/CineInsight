@@ -108,8 +108,16 @@ func openBackend(backend Backend, dataDir string) (*gorm.DB, error) {
 		if err != nil {
 			return nil, err
 		}
-		db, err := gorm.Open(postgres.Open(dsn), &gorm.Config{})
+		db, err := gorm.Open(postgres.Open(dsn), &gorm.Config{DisableAutomaticPing: true})
 		if err != nil {
+			return nil, fmt.Errorf("打开数据库失败: %w", err)
+		}
+		pool, err := db.DB()
+		if err != nil {
+			return nil, fmt.Errorf("打开数据库失败: %w", err)
+		}
+		if err := pingPostgresOnOpen(pool.PingContext); err != nil {
+			_ = pool.Close()
 			return nil, fmt.Errorf("打开数据库失败: %w", err)
 		}
 		return db, nil
