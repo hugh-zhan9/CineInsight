@@ -15,6 +15,37 @@ import (
 	"strings"
 )
 
+type imageFullHashCacheKey struct {
+	path            string
+	size, modTimeNS int64
+}
+
+func (s *ImageCleanupService) imageCleanupFullHash(ctx context.Context, state imageCleanupFileState) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	key := imageFullHashCacheKey{state.image.Path, state.size, state.modTimeNS}
+	s.mu.Lock()
+	hash, cached := s.fullHashCache[key]
+	s.mu.Unlock()
+	if cached {
+		return hash, nil
+	}
+	hash, err := imageCleanupFullHash(ctx, state)
+	if err != nil {
+		return "", err
+	}
+	s.mu.Lock()
+	if s.fullHashCache == nil {
+		s.fullHashCache = make(map[imageFullHashCacheKey]string)
+	} else if len(s.fullHashCache) >= 16384 {
+		clear(s.fullHashCache)
+	}
+	s.fullHashCache[key] = hash
+	s.mu.Unlock()
+	return hash, nil
+}
+
 // imageCleanupFullHash 只对采样命中的文件读完整内容，流式读取且可取消。
 func imageCleanupFullHash(ctx context.Context, state imageCleanupFileState) (string, error) {
 	if err := ctx.Err(); err != nil {
@@ -98,24 +129,27 @@ func imageCleanupThumbnailReader(thumbnails imagePerceptualHashThumbnailResolver
 		if err != nil {
 			return nil, err
 		}
-		if animated {
-			return &imageCleanupVisual{animated: true}, nil
-		}
-		media, err := thumbnails.ResolveImageThumbnail(ctx, state.image.ID)
-		if err != nil {
-			return nil, err
-		}
-		if media == nil {
-			return nil, fmt.Errorf("图片缩略图不可用")
-		}
-		f, err := os.Open(media.Path)
-		if err != nil {
-			return nil, err
-		}
-		defer f.Close()
-		decoded, _, err := image.Decode(f)
-		if err != nil {
-			return nil, err
+		var decoded image.Image
+		if !animated {
+			resolve := thumbnails.ResolveImageThumbnail
+			if resolver, ok := thumbnails.(imagePerceptualHashBackfillResolver); ok {
+				resolve = resolver.ResolveImageThumbnailForBackfill
+			}
+			media, err := resolve(ctx, state.image.ID)
+			if err != nil {
+				return nil, err
+			}
+			if media == nil {
+				return nil, fmt.Errorf("图片缩略图不可用")
+			}
+			f, err := os.Open(media.Path)
+			if err != nil {
+				return nil, err
+			}
+			defer f.Close()
+			if decoded, _, err = image.Decode(f); err != nil {
+				return nil, err
+			}
 		}
 		after, err := os.Stat(state.image.Path)
 		if err != nil {
@@ -127,8 +161,43 @@ func imageCleanupThumbnailReader(thumbnails imagePerceptualHashThumbnailResolver
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
+		if animated {
+			return &imageCleanupVisual{animated: true}, nil
+		}
 		return imageCleanupVisualFromImage(decoded), nil
 	}
+}
+
+type imageVerifyPairCacheKey struct {
+	lowID, highID                      uint
+	lowSize, lowMod, highSize, highMod int64
+}
+
+func (s *ImageCleanupService) verifyImagePair(ctx context.Context, visuals *imageCleanupVisualCache, a, b imageCleanupFileState) bool {
+	key := imageVerifyPairCacheKey{a.image.ID, b.image.ID, a.size, a.modTimeNS, b.size, b.modTimeNS}
+	if a.image.ID > b.image.ID {
+		key = imageVerifyPairCacheKey{b.image.ID, a.image.ID, b.size, b.modTimeNS, a.size, a.modTimeNS}
+	}
+	s.mu.Lock()
+	matched, cached := s.verifyPairCache[key]
+	s.mu.Unlock()
+	if cached {
+		return matched
+	}
+	matched = visuals.matches(ctx, a, b)
+	_, leftFailed := visuals.failed[a.image.ID]
+	_, rightFailed := visuals.failed[b.image.ID]
+	if !leftFailed && !rightFailed && ctx.Err() == nil {
+		s.mu.Lock()
+		if s.verifyPairCache == nil {
+			s.verifyPairCache = make(map[imageVerifyPairCacheKey]bool)
+		} else if len(s.verifyPairCache) >= 32768 {
+			clear(s.verifyPairCache)
+		}
+		s.verifyPairCache[key] = matched
+		s.mu.Unlock()
+	}
+	return matched
 }
 
 func imageCleanupVisualFromImage(img image.Image) *imageCleanupVisual {

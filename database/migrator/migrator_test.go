@@ -66,6 +66,7 @@ func seedSource(t *testing.T, db *gorm.DB) (videoIDs []uint, tagID uint) {
 		AlgorithmVersion: 2,
 		CenterHashEarly:  "3456789abcdef012", CenterHashMiddle: "456789abcdef0123", CenterHashLate: "56789abcdef01234",
 		PortraitHashEarly: "6789abcdef012345", PortraitHashMiddle: "789abcdef0123456", PortraitHashLate: "89abcdef01234567",
+		CropDetected: true, CropApplied: true, CropX: 20, CropY: 30, CropW: 600, CropH: 420, CropDisplayW: 640, CropDisplayH: 480,
 	}).Error; err != nil {
 		t.Fatalf("建感知哈希失败: %v", err)
 	}
@@ -232,7 +233,8 @@ func seedBlobHeavyRows(t *testing.T, db *gorm.DB, videoIDs []uint) {
 	if err := db.Create(&models.VideoFrameHashSequence{
 		VideoID: videoIDs[0], IntervalMS: 2000, Hashes: frameHashSeedBytes(),
 		FrameCount: 8, SourceSize: 12345, SourceModTimeNS: 1_700_000_000_123_000_000,
-		ComputedAt: time.Unix(1_700_000_200, 0).UTC(),
+		ComputedAt:   time.Unix(1_700_000_200, 0).UTC(),
+		CropDetected: true, CropApplied: true, CropX: 16, CropY: 24, CropW: 1248, CropH: 672, CropDisplayW: 1280, CropDisplayH: 720,
 	}).Error; err != nil {
 		t.Fatalf("建帧哈希序列失败: %v", err)
 	}
@@ -583,6 +585,10 @@ func TestMigrateRoundTripPreservesBinaryColumns(t *testing.T) {
 	if sequence.FrameCount != 8 || sequence.IntervalMS != 2000 {
 		t.Fatalf("帧哈希标量列往返后不一致: %+v", sequence)
 	}
+	if !sequence.CropDetected || !sequence.CropApplied || sequence.CropX != 16 || sequence.CropY != 24 ||
+		sequence.CropW != 1248 || sequence.CropH != 672 || sequence.CropDisplayW != 1280 || sequence.CropDisplayH != 720 {
+		t.Fatalf("帧哈希裁剪列往返后不一致: %+v", sequence)
+	}
 
 	var perceptual models.VideoPerceptualHash
 	if err := back.First(&perceptual).Error; err != nil {
@@ -592,6 +598,10 @@ func TestMigrateRoundTripPreservesBinaryColumns(t *testing.T) {
 		perceptual.CenterHashEarly != "3456789abcdef012" || perceptual.CenterHashMiddle != "456789abcdef0123" || perceptual.CenterHashLate != "56789abcdef01234" ||
 		perceptual.PortraitHashEarly != "6789abcdef012345" || perceptual.PortraitHashMiddle != "789abcdef0123456" || perceptual.PortraitHashLate != "89abcdef01234567" {
 		t.Fatalf("感知哈希新列往返后不一致: %+v", perceptual)
+	}
+	if !perceptual.CropDetected || !perceptual.CropApplied || perceptual.CropX != 20 || perceptual.CropY != 30 ||
+		perceptual.CropW != 600 || perceptual.CropH != 420 || perceptual.CropDisplayW != 640 || perceptual.CropDisplayH != 480 {
+		t.Fatalf("感知哈希裁剪列往返后不一致: %+v", perceptual)
 	}
 
 	var observation models.FaceObservation

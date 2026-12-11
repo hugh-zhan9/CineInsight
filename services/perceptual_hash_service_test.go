@@ -10,6 +10,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
+	"sync/atomic"
 	"testing"
 	"time"
 	"video-master/database"
@@ -26,7 +28,7 @@ type blockingPerceptualFrameRunner struct {
 	release chan struct{}
 }
 
-func (runner *blockingPerceptualFrameRunner) Frames(ctx context.Context, _ string, _ float64) ([3]perceptualFrame, error) {
+func (runner *blockingPerceptualFrameRunner) Frames(ctx context.Context, _ string, _ float64, _ videoContentCropRect) ([3]perceptualFrame, error) {
 	select {
 	case <-runner.started:
 	default:
@@ -37,7 +39,7 @@ func (runner *blockingPerceptualFrameRunner) Frames(ctx context.Context, _ strin
 	return [3]perceptualFrame{}, ctx.Err()
 }
 
-func (runner *fakePerceptualFrameRunner) Frames(_ context.Context, _ string, _ float64) ([3]perceptualFrame, error) {
+func (runner *fakePerceptualFrameRunner) Frames(_ context.Context, _ string, _ float64, _ videoContentCropRect) ([3]perceptualFrame, error) {
 	var frames [3]perceptualFrame
 	for i := range frames {
 		gray := runner.frames[runner.calls%len(runner.frames)]
@@ -429,6 +431,85 @@ func TestPerceptualHashVerificationFailureDoesNotExcludePair(t *testing.T) {
 	result, err := svc.AnalyzeCleanupCandidates(CleanupCriteria{})
 	if err != nil || len(result.NearDuplicateGroups) != 0 || len(result.SameSourceGroups) != 1 || result.SkippedClipVerification != 1 {
 		t.Fatalf("failed verification must not claim the pair: %+v err=%v", result, err)
+	}
+}
+
+func TestPerceptualHashVerificationCachesDefinitivePairsAndKeepsOrder(t *testing.T) {
+	setupCleanupServiceTestDB(t)
+	root := t.TempDir()
+	first := probedFixtureVideo(t, root, "first.mp4", "first")
+	second := probedFixtureVideo(t, root, "second.mp4", "second")
+	third := probedFixtureVideo(t, root, "third.mp4", "third")
+	const hash = "ec24b8a3907f651d"
+	for _, video := range []models.Video{first, second, third} {
+		seedPerceptualHashRow(t, video, hash)
+	}
+	var calls atomic.Int32
+	started := make(chan struct{})
+	parallel, transient := true, false
+	svc := &CleanupService{nearVerify: func(ctx context.Context, left, right models.Video, _, _, _, _ int64, _ videoVerifyOptions) (bool, error) {
+		n := calls.Add(1)
+		if parallel {
+			if n == 1 {
+				select {
+				case <-started: // Require another verification to run concurrently.
+				case <-ctx.Done():
+					return false, ctx.Err()
+				}
+			} else if n == 2 {
+				close(started)
+			}
+		}
+		if transient && left.ID == first.ID && right.ID == second.ID {
+			return false, os.ErrPermission
+		}
+		return left.ID != first.ID || right.ID != third.ID, nil
+	}}
+	run := func() ([]CleanupDuplicateGroup, int) {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		groups, _, _, skipped, err := svc.loadCleanupNearDuplicateGroups(ctx, nil, nil, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return groups, skipped
+	}
+	cold, skipped := run()
+	if len(cold) != 1 || len(cold[0].Candidates) != 1 || skipped != 0 || calls.Load() != 3 {
+		t.Fatalf("cold verification: %+v, calls=%d, skipped=%d", cold, calls.Load(), skipped)
+	}
+	parallel = false
+	calls.Store(0)
+	warm, skipped := run()
+	if skipped != 0 || calls.Load() != 0 || !reflect.DeepEqual(cold, warm) {
+		t.Fatalf("warm verification changed results: %+v, calls=%d, skipped=%d", warm, calls.Load(), skipped)
+	}
+
+	mod := time.Unix(1_700_000_000, 0)
+	for _, content := range []string{"first", "first resized"} {
+		if err := os.WriteFile(first.Path, []byte(content), 0644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(first.Path, mod, mod); err != nil {
+			t.Fatal(err)
+		}
+		if err := database.DB.Model(&models.VideoPerceptualHash{}).Where("video_id = ?", first.ID).
+			Updates(map[string]any{"source_size": len(content), "source_mod_time_ns": mod.UnixNano()}).Error; err != nil {
+			t.Fatal(err)
+		}
+		calls.Store(0)
+		transient = true
+		_, skipped = run()
+		if skipped != 1 || calls.Load() != 2 {
+			t.Fatalf("changed source should reverify only its pairs: calls=%d, skipped=%d", calls.Load(), skipped)
+		}
+		calls.Store(0)
+		transient = false
+		groups, skipped := run()
+		if skipped != 0 || calls.Load() != 1 || !reflect.DeepEqual(cold, groups) {
+			t.Fatalf("only the transient error should be retried: calls=%d, skipped=%d, groups=%+v", calls.Load(), skipped, groups)
+		}
 	}
 }
 

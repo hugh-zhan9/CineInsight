@@ -202,6 +202,15 @@ func loadImageForAsset(imageID uint) (*models.Image, error) {
 // ResolveImageThumbnail 返回有效缩略图缓存，必要时按解码矩阵生成，并机会式回填
 // width/height 与 dHash 指纹（设计 4.2.2）。
 func (s *ImageThumbnailService) ResolveImageThumbnail(ctx context.Context, imageID uint) (*ImageMedia, error) {
+	return s.resolveImageThumbnail(ctx, imageID, true)
+}
+
+// ResolveImageThumbnailForBackfill validates the source even on external cache hits.
+func (s *ImageThumbnailService) ResolveImageThumbnailForBackfill(ctx context.Context, imageID uint) (*ImageMedia, error) {
+	return s.resolveImageThumbnail(ctx, imageID, false)
+}
+
+func (s *ImageThumbnailService) resolveImageThumbnail(ctx context.Context, imageID uint, allowExternalFastReturn bool) (*ImageMedia, error) {
 	img, err := loadImageForAsset(imageID)
 	if err != nil {
 		return nil, err
@@ -211,9 +220,9 @@ func (s *ImageThumbnailService) ResolveImageThumbnail(ctx context.Context, image
 		return nil, fmt.Errorf("图片格式 %q 无可用解码器: %w", img.Format, ErrImageDecodeUnsupported)
 	}
 	cachePath := filepath.Join(s.cacheDir, strconv.FormatUint(uint64(imageID), 10)+".jpg")
-	if IsExternalOrRemotePath(img.Path) {
+	if allowExternalFastReturn && IsExternalOrRemotePath(img.Path) {
 		if media, ok := existingThumbnailCache(cachePath); ok {
-			s.revalidateExternalImageThumbnailAsync(imageID, img.Path, cachePath, media.ModTime)
+			s.revalidateExternalImageThumbnailAsync(img, decoder, cachePath)
 			return &ImageMedia{Path: media.Path, ModTime: media.ModTime, MIME: "image/jpeg"}, nil
 		}
 	}
@@ -254,12 +263,12 @@ func (s *ImageThumbnailService) ResolveImageThumbnail(ctx context.Context, image
 	return &ImageMedia{Path: cachePath, ModTime: cacheInfo.ModTime(), MIME: "image/jpeg"}, nil
 }
 
-func (s *ImageThumbnailService) revalidateExternalImageThumbnailAsync(imageID uint, sourcePath, cachePath string, cacheModTime time.Time) {
+func (s *ImageThumbnailService) revalidateExternalImageThumbnailAsync(img *models.Image, decoder imageDecoderKind, cachePath string) {
 	if s.externalRevalidateSem == nil {
 		return
 	}
 	now := time.Now()
-	if prev, ok := s.externalRevalidateAt.Load(imageID); ok {
+	if prev, ok := s.externalRevalidateAt.Load(img.ID); ok {
 		if ts, ok := prev.(time.Time); ok && now.Sub(ts) < externalVolumeRevalidateInterval {
 			return
 		}
@@ -269,12 +278,12 @@ func (s *ImageThumbnailService) revalidateExternalImageThumbnailAsync(imageID ui
 	default:
 		return
 	}
-	s.externalRevalidateAt.Store(imageID, now)
+	s.externalRevalidateAt.Store(img.ID, now)
 	go func() {
 		defer func() { <-s.externalRevalidateSem }()
 		done := make(chan os.FileInfo, 1)
 		go func() {
-			if info, err := os.Stat(sourcePath); err == nil && !info.IsDir() {
+			if info, err := os.Stat(img.Path); err == nil && !info.IsDir() {
 				done <- info
 				return
 			}
@@ -282,8 +291,25 @@ func (s *ImageThumbnailService) revalidateExternalImageThumbnailAsync(imageID ui
 		}()
 		select {
 		case info := <-done:
-			if info != nil && info.ModTime().After(cacheModTime) {
+			if info == nil {
+				return
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), imageDecodeTimeout)
+			defer cancel()
+			unlock, err := s.lockImageCache(ctx, cachePath)
+			if err != nil {
+				return
+			}
+			defer unlock()
+			staleHash := !imagePerceptualHashIsFresh(*img, info.Size(), info.ModTime().UnixNano())
+			if _, valid := validThumbnailCache(cachePath, info.ModTime()); !valid {
 				_ = os.Remove(cachePath)
+				if !staleHash || s.generateJPEGCache(ctx, img, decoder, cachePath, imageThumbnailMaxEdge, info) != nil {
+					return
+				}
+			}
+			if staleHash {
+				s.backfillImageMetadata(ctx, img, decoder, info, cachePath)
 			}
 		case <-time.After(externalVolumeRevalidateTimeout):
 		}
@@ -603,9 +629,7 @@ func (s *ImageThumbnailService) backfillImageMetadata(ctx context.Context, img *
 		}
 	}
 
-	if img.PerceptualHash == "" ||
-		img.HashSourceSize != sourceInfo.Size() ||
-		img.HashSourceModTimeNS != sourceInfo.ModTime().UnixNano() {
+	if !imagePerceptualHashIsFresh(*img, sourceInfo.Size(), sourceInfo.ModTime().UnixNano()) {
 		hash, err := imageThumbnailDHash(thumbnailPath)
 		if err != nil {
 			log.Printf("[ImageThumbnail] dHash 回填失败 image=%d path=%s err=%v", img.ID, img.Path, err)

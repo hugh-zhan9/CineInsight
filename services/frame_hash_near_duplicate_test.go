@@ -48,6 +48,42 @@ func informativeFrameHashes(seed int64, count int) []uint64 {
 	return hashes
 }
 
+func TestFrameHashAlignedVerificationRetriesIncompleteVerdicts(t *testing.T) {
+	setupCleanupServiceTestDB(t)
+	root := t.TempDir()
+	hashes := informativeFrameHashes(901, 30)
+	full := makeNearDupTestSequence(t, root, 1, "full.mp4", hashes)
+	trimmed := makeNearDupTestSequence(t, root, 2, "trimmed.mp4", hashes[:29])
+	same := clipTestRGB(120, 80, 40)
+	different := clipDifferentStructure(same)
+	failShift, reads := true, 0
+	svc := &CleanupService{clipFrame: func(_ context.Context, path string, second float64) ([]byte, error) {
+		reads++
+		if path == trimmed.video.Path {
+			return same, nil
+		}
+		if math.Mod(second, 1) != 0 {
+			if failShift {
+				return nil, os.ErrPermission
+			}
+			return same, nil
+		}
+		return different, nil
+	}}
+	run := func(wantGroups int, wantReads bool) {
+		t.Helper()
+		reads = 0
+		groups, _, skipped, err := svc.findFrameAlignedNearDuplicateGroups(context.Background(), []clipSequence{full, trimmed}, nil)
+		if err != nil || skipped != 0 || len(groups) != wantGroups || (reads > 0) != wantReads {
+			t.Fatalf("groups=%+v skipped=%d reads=%d err=%v", groups, skipped, reads, err)
+		}
+	}
+	run(0, true) // Optional shifted read errors preserve the non-match for this run only.
+	failShift = false
+	run(1, true)
+	run(1, false)
+}
+
 func TestFrameAlignedNearDuplicateDetection(t *testing.T) {
 	setupCleanupServiceTestDB(t)
 

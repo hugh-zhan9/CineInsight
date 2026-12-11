@@ -300,7 +300,7 @@ func TestPlaybackProxyRemuxWithoutAudio(t *testing.T) {
 	}
 }
 
-// 表驱动：策略判定表。remux 的门槛是"首视频流 h264/hevc 且首音频流 aac/mp3 或无音频"。
+// 转封装同时受编码白名单及移动端分辨率、码率上限约束。
 func TestPlaybackProxyStrategyTable(t *testing.T) {
 	cases := []struct {
 		name     string
@@ -310,6 +310,12 @@ func TestPlaybackProxyStrategyTable(t *testing.T) {
 		{"h264+aac", playbackProxySnapshot{HasVideo: true, VideoCodec: "h264", HasAudio: true, AudioCodec: "aac"}, models.PlaybackProxyStrategyRemux},
 		{"h264+mp3", playbackProxySnapshot{HasVideo: true, VideoCodec: "h264", HasAudio: true, AudioCodec: "mp3"}, models.PlaybackProxyStrategyRemux},
 		{"hevc+aac", playbackProxySnapshot{HasVideo: true, VideoCodec: "hevc", HasAudio: true, AudioCodec: "aac"}, models.PlaybackProxyStrategyRemux},
+		{"4K h264+aac", playbackProxySnapshot{HasVideo: true, VideoCodec: "h264", HasAudio: true, AudioCodec: "aac", VideoWidth: 3840, VideoHeight: 2160}, models.PlaybackProxyStrategyTranscode},
+		{"4K hevc+aac", playbackProxySnapshot{HasVideo: true, VideoCodec: "hevc", HasAudio: true, AudioCodec: "aac", VideoWidth: 3840, VideoHeight: 2160}, models.PlaybackProxyStrategyTranscode},
+		{"竖屏4K h264+aac", playbackProxySnapshot{HasVideo: true, VideoCodec: "h264", HasAudio: true, AudioCodec: "aac", VideoWidth: 2160, VideoHeight: 3840}, models.PlaybackProxyStrategyTranscode},
+		{"1080p 20 Mbps 视频流", playbackProxySnapshot{HasVideo: true, VideoCodec: "h264", HasAudio: true, AudioCodec: "aac", VideoWidth: 1920, VideoHeight: 1080, VideoBitRate: 20_000_000}, models.PlaybackProxyStrategyTranscode},
+		{"1080p 20 Mbps 容器", playbackProxySnapshot{HasVideo: true, VideoCodec: "h264", HasAudio: true, AudioCodec: "aac", VideoWidth: 1920, VideoHeight: 1080, VideoBitRate: 5_000_000, TotalBitRate: 20_000_000}, models.PlaybackProxyStrategyTranscode},
+		{"1080p 5 Mbps", playbackProxySnapshot{HasVideo: true, VideoCodec: "h264", HasAudio: true, AudioCodec: "aac", VideoWidth: 1920, VideoHeight: 1080, VideoBitRate: 5_000_000}, models.PlaybackProxyStrategyRemux},
 		{"h264 无音频", playbackProxySnapshot{HasVideo: true, VideoCodec: "h264"}, models.PlaybackProxyStrategyRemux},
 		{"h264+ac3", playbackProxySnapshot{HasVideo: true, VideoCodec: "h264", HasAudio: true, AudioCodec: "ac3"}, models.PlaybackProxyStrategyTranscode},
 		{"h264+flac", playbackProxySnapshot{HasVideo: true, VideoCodec: "h264", HasAudio: true, AudioCodec: "flac"}, models.PlaybackProxyStrategyTranscode},
@@ -324,6 +330,39 @@ func TestPlaybackProxyStrategyTable(t *testing.T) {
 				t.Fatalf("策略应为 %s，实际 %s", testCase.want, plan.Strategy)
 			}
 		})
+	}
+}
+
+func TestPlaybackProxySnapshotTranscodesHeavyMP4(t *testing.T) {
+	setupVideoServiceTestDB(t)
+	video := createProxyTestVideo(t, "heavy.mp4", 10)
+	video.Width, video.Height = 1920, 1080
+	if err := os.Truncate(video.Path, 25_000_000); err != nil {
+		t.Fatal(err)
+	}
+	writeProxySnapshot(t, video, "h264", "aac", 0, 0)
+	if err := database.DB.Model(&models.VideoTechnicalMetadata{}).Where("video_id = ?", video.ID).Update("format_name", "mov,mp4,m4a,3gp,3g2,mj2").Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := database.DB.Model(&models.MediaStream{}).Where("video_id = ? AND stream_type = ?", video.ID, "video").Updates(map[string]any{"width": 3840, "height": 2160}).Error; err != nil {
+		t.Fatal(err)
+	}
+	snapshot, ok, err := loadPlaybackProxySnapshot(video)
+	if err != nil || !ok {
+		t.Fatalf("读取技术快照失败: ok=%v err=%v", ok, err)
+	}
+	if snapshot.VideoWidth != 3840 || snapshot.VideoHeight != 2160 || snapshot.TotalBitRate != 20_000_000 {
+		t.Fatalf("快照分辨率或估算码率错误: %+v", snapshot)
+	}
+	if plan := planPlaybackProxy(snapshot, video.Path, "out.mp4"); plan.Strategy != models.PlaybackProxyStrategyTranscode {
+		t.Fatalf("高负载 MP4 应当转码: %+v", plan)
+	}
+	if err := database.DB.Model(&models.MediaStream{}).Where("video_id = ? AND stream_type = ?", video.ID, "video").Updates(map[string]any{"width": nil, "height": nil}).Error; err != nil {
+		t.Fatal(err)
+	}
+	snapshot, ok, err = loadPlaybackProxySnapshot(video)
+	if err != nil || !ok || snapshot.VideoWidth != 1920 || snapshot.VideoHeight != 1080 {
+		t.Fatalf("缺失流尺寸时应回退到视频尺寸: %+v ok=%v err=%v", snapshot, ok, err)
 	}
 }
 

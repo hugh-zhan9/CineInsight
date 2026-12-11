@@ -78,9 +78,21 @@ func (s *CleanupService) loadCleanupNearDuplicateGroups(ctx context.Context, exc
 			indexes[geometry][frame] = newMIHIndex(len(valid))
 		}
 	}
-	verify := s.nearVerify
-	if verify == nil {
-		verify = verifyPerceptualNearDuplicatePair
+	readPair := s.nearVerify
+	if readPair == nil {
+		readPair = verifyPerceptualNearDuplicatePair
+	}
+	verify := func(ctx context.Context, left, right models.Video, leftSize, leftMod, rightSize, rightMod int64, opts videoVerifyOptions) (bool, error) {
+		key := videoVerifyPairCacheKey{
+			kind: videoVerifyPerceptual, leftID: left.ID, rightID: right.ID,
+			leftSize: leftSize, leftMod: leftMod, rightSize: rightSize, rightMod: rightMod,
+			mirrored: opts.Mirrored, cropMode: opts.CropMode,
+		}
+		matched, _, err := s.verifyVideoPair(ctx, key, func(ctx context.Context) (bool, float64, error) {
+			matched, err := readPair(ctx, left, right, leftSize, leftMod, rightSize, rightMod, opts)
+			return matched, 0, err
+		})
+		return matched, err
 	}
 	skipped := 0
 	var scratch mihQueryScratch
@@ -88,6 +100,41 @@ func (s *CleanupService) loadCleanupNearDuplicateGroups(ctx context.Context, exc
 	var candidates []int
 	adjacency := make(map[int]map[int]struct{})
 	matchedPairs := make(map[[2]uint]struct{})
+	type verifyTask struct {
+		left, right int
+		options     []videoVerifyOptions
+	}
+	tasks := make([]verifyTask, 0, videoVerifyBatchSize)
+	flush := func() error {
+		results := verifyVideoPairBatch(ctx, len(tasks), func(i int) (bool, float64, error) {
+			task := tasks[i]
+			matched, err := verifyPerceptualMatchOptions(ctx, verify, valid[task.left], valid[task.right], task.options)
+			return matched, 0, err
+		})
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		for i, result := range results {
+			left, right := tasks[i].left, tasks[i].right
+			leftID, rightID := valid[left].VideoID, valid[right].VideoID
+			if result.err != nil {
+				skipped++
+				log.Printf("[Cleanup] perceptual verification skipped left=%d right=%d: %v", leftID, rightID, result.err)
+			} else if result.matched {
+				matchedPairs[cleanupVideoPairKey(leftID, rightID)] = struct{}{}
+				if adjacency[left] == nil {
+					adjacency[left] = make(map[int]struct{})
+				}
+				if adjacency[right] == nil {
+					adjacency[right] = make(map[int]struct{})
+				}
+				adjacency[left][right] = struct{}{}
+				adjacency[right][left] = struct{}{}
+			}
+		}
+		tasks = tasks[:0]
+		return nil
+	}
 	for index, row := range valid {
 		if err := ctx.Err(); err != nil {
 			return nil, nil, 0, 0, err
@@ -123,27 +170,15 @@ func (s *CleanupService) loadCleanupNearDuplicateGroups(ctx context.Context, exc
 				continue
 			}
 			options := perceptualMatchOptions(parsed[other], parsed[index])
-			ok, err := verifyPerceptualMatchOptions(ctx, verify, left, row, options)
-			if err != nil {
-				if ctx.Err() != nil {
-					return nil, nil, 0, 0, ctx.Err()
+			if len(options) == 0 {
+				continue
+			}
+			tasks = append(tasks, verifyTask{other, index, options})
+			if len(tasks) == cap(tasks) {
+				if err := flush(); err != nil {
+					return nil, nil, 0, 0, err
 				}
-				skipped++
-				log.Printf("[Cleanup] perceptual verification skipped left=%d right=%d: %v", left.VideoID, row.VideoID, err)
-				continue
 			}
-			if !ok {
-				continue
-			}
-			matchedPairs[videoPair] = struct{}{}
-			if adjacency[other] == nil {
-				adjacency[other] = make(map[int]struct{})
-			}
-			if adjacency[index] == nil {
-				adjacency[index] = make(map[int]struct{})
-			}
-			adjacency[other][index] = struct{}{}
-			adjacency[index][other] = struct{}{}
 		}
 		for geometry, hashes := range parsed[index] {
 			for frame, hash := range hashes {
@@ -152,6 +187,9 @@ func (s *CleanupService) loadCleanupNearDuplicateGroups(ctx context.Context, exc
 				}
 			}
 		}
+	}
+	if err := flush(); err != nil {
+		return nil, nil, 0, 0, err
 	}
 
 	edges := make([][2]int, 0, len(matchedPairs))

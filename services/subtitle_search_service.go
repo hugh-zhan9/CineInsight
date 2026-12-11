@@ -368,13 +368,22 @@ func syncSubtitleIndexesNow(ctx context.Context, db *gorm.DB) (int, error) {
 	if err := db.WithContext(ctx).Select("id", "path").Order("id desc").Find(&videos).Error; err != nil {
 		return 0, err
 	}
+	var states []models.SubtitleIndexState
+	if err := db.WithContext(ctx).Select("video_id", "subtitle_mod_time", "subtitle_size", "segment_count", "has_sidecar").Find(&states).Error; err != nil {
+		return 0, err
+	}
+	existingStates := make(map[uint]models.SubtitleIndexState, len(states))
+	for _, state := range states {
+		existingStates[state.VideoID] = state
+	}
 	sidecars := newSubtitleSidecarDirCache()
 	checked := 0
 	for _, video := range videos {
 		if err := ctx.Err(); err != nil {
 			return checked, err
 		}
-		if err := ensureSubtitleIndexForVideoOn(db, video, sidecars); errors.Is(err, database.ErrMaintenance) {
+		state, hasState := existingStates[video.ID]
+		if err := ensureSubtitleIndexForVideoWithState(db, video, sidecars, state, hasState); errors.Is(err, database.ErrMaintenance) {
 			return checked, err
 		}
 		checked++
@@ -386,21 +395,27 @@ func ensureSubtitleIndexForVideo(video models.Video) error {
 	return ensureSubtitleIndexForVideoOn(database.DB, video, nil)
 }
 
-// ensureSubtitleIndexForVideoOn 让 video 的字幕索引与磁盘上的同名 .srt 一致。sidecars 非空时
+func ensureSubtitleIndexForVideoOn(db *gorm.DB, video models.Video, sidecars *subtitleSidecarDirCache) error {
+	return ensureSubtitleIndexForVideoWithState(db, video, sidecars, models.SubtitleIndexState{}, false)
+}
+
+// ensureSubtitleIndexForVideoWithState 让 video 的字幕索引与磁盘上的同名 .srt 一致。sidecars 非空时
 // （只有全库同步这么做）顺带写 subtitle_index_states.has_sidecar（D-PC17），目录项按一轮缓存。
 // 扫描与搜索命中的就地刷新不写它，免得每条视频都多读一次整个目录。
-func ensureSubtitleIndexForVideoOn(db *gorm.DB, video models.Video, sidecars *subtitleSidecarDirCache) error {
+func ensureSubtitleIndexForVideoWithState(db *gorm.DB, video models.Video, sidecars *subtitleSidecarDirCache, existingState models.SubtitleIndexState, hasExistingState bool) error {
 	srtPath := subtitleparser.SRTPathForVideo(video.Path)
 	var parseErr error
 	if _, err := os.Stat(srtPath); err != nil {
 		if !os.IsNotExist(err) {
 			return err
 		}
-		if err := db.Where("video_id = ?", video.ID).Delete(&models.SubtitleSegment{}).Error; err != nil {
-			return err
-		}
-		if err := upsertSubtitleIndexStateTx(db, video.ID, srtPath, 0, 0, 0); err != nil {
-			return err
+		if !hasExistingState || existingState.SegmentCount != 0 || existingState.SubtitleModTime != 0 || existingState.SubtitleSize != 0 {
+			if err := db.Where("video_id = ?", video.ID).Delete(&models.SubtitleSegment{}).Error; err != nil {
+				return err
+			}
+			if err := upsertSubtitleIndexStateTx(db, video.ID, srtPath, 0, 0, 0); err != nil {
+				return err
+			}
 		}
 	} else {
 		current, stateErr := isSubtitleIndexCurrentOn(db, video, srtPath)
@@ -426,7 +441,7 @@ func ensureSubtitleIndexForVideoOn(db *gorm.DB, video models.Video, sidecars *su
 	}
 	hasSidecar, err := sidecars.hasSidecar(video.Path)
 	// 目录读不了就不知道有没有旁挂字幕：保留原值，不把它当成「没有」。
-	if err == nil {
+	if err == nil && (!hasExistingState || existingState.HasSidecar != hasSidecar) {
 		err = db.Model(&models.SubtitleIndexState{}).
 			Where("video_id = ? AND has_sidecar <> ?", video.ID, hasSidecar).
 			Update("has_sidecar", hasSidecar).Error

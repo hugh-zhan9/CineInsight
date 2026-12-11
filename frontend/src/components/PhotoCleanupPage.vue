@@ -395,6 +395,13 @@
 
                 <div class="cleanup-member__actions">
                   <button
+                    v-if="comparisonKeeper(entry, member)"
+                    type="button"
+                    class="btn btn--secondary btn--sm"
+                    data-test="cleanup-compare-keeper"
+                    @click="compareWithKeeper(entry, member)"
+                  >对比保留项</button>
+                  <button
                     type="button"
                     class="btn btn--secondary btn--sm"
                     :disabled="isDeleted(member)"
@@ -468,14 +475,16 @@
     <!-- 全屏查看器（D-UD-13）：关闭固定在右上角，← → 切换，Esc 退出。 -->
     <div v-if="viewer.member" class="cleanup-viewer" role="dialog" aria-modal="true" :aria-label="`查看 ${viewer.member.name}`" data-test="cleanup-viewer" @click.self="closeViewer">
       <button type="button" class="btn-icon cleanup-viewer__close" aria-label="关闭" title="关闭 (Esc)" @click="closeViewer"><AppIcon name="close" :size="20" /></button>
+      <button v-if="comparisonKeeper(viewer.entry, viewer.member)" type="button" class="btn btn--secondary btn--sm cleanup-viewer__compare" data-test="cleanup-viewer-compare" @click="compareWithKeeper(viewer.entry, viewer.member)">与保留项并排对比</button>
       <button type="button" class="btn-icon cleanup-viewer__nav cleanup-viewer__nav--prev" aria-label="上一张" title="上一张 (←)" :disabled="viewer.index <= 0" @click="stepViewer(-1)"><AppIcon name="chevron-left" :size="24" /></button>
       <img class="cleanup-viewer__img" :src="`/preview/image/${viewer.member.id}`" :alt="viewer.member.name" />
-      <button type="button" class="btn-icon cleanup-viewer__nav cleanup-viewer__nav--next" aria-label="下一张" title="下一张 (→)" :disabled="viewer.index >= viewer.members.length - 1" @click="stepViewer(1)"><AppIcon name="chevron-right" :size="24" /></button>
+      <button type="button" class="btn-icon cleanup-viewer__nav cleanup-viewer__nav--next" aria-label="下一张" title="下一张 (→)" :disabled="viewer.index >= viewer.entry.members.length - 1" @click="stepViewer(1)"><AppIcon name="chevron-right" :size="24" /></button>
       <p class="cleanup-viewer__caption">
         {{ viewer.member.name }} · {{ viewer.member.width }}×{{ viewer.member.height }} · {{ formatBytes(memberBytes(viewer.member)) }}
         <span class="cleanup-viewer__caption-path">{{ viewer.member.path }}</span>
       </p>
     </div>
+    <ImageCompareDialog v-if="comparePair" :left="comparePair.left" :right="comparePair.right" @close="comparePair = null" />
 
     <!-- 删除前的汇总确认（D-PC49）与「把元数据合并到保留项」（D-PC48，默认勾选）：合并不随撤销回退，所以先确认。 -->
     <DialogShell
@@ -528,6 +537,7 @@ import AppBanner from './ui/AppBanner.vue';
 import AppIcon from './ui/AppIcon.vue';
 import DialogShell from './ui/DialogShell.vue';
 import EmptyState from './ui/EmptyState.vue';
+import ImageCompareDialog from './ImageCompareDialog.vue';
 import ProgressBar from './ui/ProgressBar.vue';
 import SelectionBar from './ui/SelectionBar.vue';
 import SkeletonBlock from './ui/SkeletonBlock.vue';
@@ -546,7 +556,7 @@ import { photoCleanupEntries, photoCleanupGroups, photoCleanupSelectionFilter } 
 import { registerCleanupReview, readCleanupReview } from '../utils/cleanupReviewAccess.js';
 import { confirmAction, notify, notifySuccess, notifyUndoable } from '../utils/feedback.js';
 import { isTextEntryTarget } from '../utils/keyboardShortcuts.js';
-import { hasOpenModalLayer } from './ui/modalSignals.js';
+import { closeModalLayer, isTopModalLayer, MODAL_OPEN_EVENT, openModalLayer } from './ui/modalSignals.js';
 import { groupPairKeys, memberPairKeys, undoCleanupDismissalRecords } from '../utils/cleanupDismissals.js';
 import {
   applySuggestion, cleanupGroup, clearGroupSelection, DEFAULT_SELECTED_KINDS, deletionPlan, deletionPlanUnchanged,
@@ -588,7 +598,7 @@ function emptyDeleteConfirm() {
 
 export default {
   name: 'PhotoCleanupPage',
-  components: { AppBanner, AppIcon, DialogShell, EmptyState, ProgressBar, SelectionBar, SkeletonBlock, StatTile, TrashUndoBanner },
+  components: { AppBanner, AppIcon, DialogShell, EmptyState, ImageCompareDialog, ProgressBar, SelectionBar, SkeletonBlock, StatTile, TrashUndoBanner },
   props: {
     // 宿主的 @deleted：清理页改动了图片库（删除，或在撤销提示 / 「最近操作」/ 回收站里撤销了删除），图片库据此重载。
     // 声明成 prop 而不是放进 emits：离开清理页之后再从「最近操作」撤销时本页已经卸下，Vue 会丢掉它的 $emit，
@@ -618,7 +628,8 @@ export default {
       // 指纹补全任务的状态：没有它，用户看到"还有 N 张没指纹"却没有任何办法。
       perceptualHashStatus: null,
       unsubscribePerceptualHash: null,
-      viewer: { members: [], index: -1, member: null }
+      viewer: { entry: null, index: -1, member: null },
+      comparePair: null
     };
   },
   computed: {
@@ -858,6 +869,7 @@ export default {
         // 只有换了一批分析结果才重置；返回图片库再进来时 key 没变，接着上次审阅。
         // 结果换批，查看器里的成员对象已经失效。
         this.closeViewer();
+        this.comparePair = null;
         if (!key || key === this.review.key) return;
         this.resetGroupState(key);
       }
@@ -869,7 +881,7 @@ export default {
   },
   async mounted() {
     startPhotoCleanupPolling();
-    window.addEventListener('keydown', this.handleKeydown);
+    window.addEventListener('keydown', this.handleKeydown, true);
     this.subscribePerceptualHash();
     await refreshPhotoCleanupStatus();
     this.statusLoaded = true;
@@ -885,7 +897,8 @@ export default {
   beforeUnmount() {
     this._unregisterGoalReview?.();
     this.disposed = true;
-    window.removeEventListener('keydown', this.handleKeydown);
+    window.removeEventListener('keydown', this.handleKeydown, true);
+    closeModalLayer(this);
     if (this.unsubscribePerceptualHash) {
       this.unsubscribePerceptualHash();
       this.unsubscribePerceptualHash = null;
@@ -1171,22 +1184,38 @@ export default {
     },
     openViewer(entry, member) {
       const index = entry.members.findIndex(item => Number(item.id) === Number(member.id));
-      this.viewer = { members: entry.members, index, member };
+      if (!this.viewer.member) {
+        openModalLayer(this);
+        window.dispatchEvent(new CustomEvent(MODAL_OPEN_EVENT));
+      }
+      this.viewer = { entry, index, member };
     },
     closeViewer() {
-      this.viewer = { members: [], index: -1, member: null };
+      closeModalLayer(this);
+      this.viewer = { entry: null, index: -1, member: null };
+    },
+    comparisonKeeper(entry, member) {
+      if (this.isKept(entry, member) || this.isDeleted(member)) return null;
+      const keeper = this.membersByID.get(this.keepFor(entry));
+      return keeper && !this.isDeleted(keeper) ? keeper : null;
+    },
+    compareWithKeeper(entry, member) {
+      const left = this.comparisonKeeper(entry, member);
+      this.closeViewer();
+      this.comparePair = { left, right: member };
     },
     stepViewer(delta) {
       const next = this.viewer.index + delta;
-      if (next < 0 || next >= this.viewer.members.length) return;
-      this.viewer = { ...this.viewer, index: next, member: this.viewer.members[next] };
+      const members = this.viewer.entry.members;
+      if (next < 0 || next >= members.length) return;
+      this.viewer = { ...this.viewer, index: next, member: members[next] };
     },
     // 查看器的键：Esc 关、← → 切换。焦点在文本框里（全站同一判定，utils/keyboardShortcuts.js）时归那个控件；
     // 上面另有对话框（模态层）时归对话框。底下「设为保留」单选这类不收文字的控件不挡——← → 归查看器，不悄悄改掉看不见的保留项。
     handleKeydown(event) {
       if (!this.viewer.member) return;
-      if (isTextEntryTarget(event.target) || hasOpenModalLayer()) return;
-      if (event.key === 'Escape') { event.preventDefault(); this.closeViewer(); }
+      if (isTextEntryTarget(event.target) || !isTopModalLayer(this)) return;
+      if (event.key === 'Escape') { event.preventDefault(); event.stopImmediatePropagation(); this.closeViewer(); }
       else if (event.key === 'ArrowRight') { event.preventDefault(); this.stepViewer(1); }
       else if (event.key === 'ArrowLeft') { event.preventDefault(); this.stepViewer(-1); }
     },
@@ -1760,6 +1789,7 @@ export default {
 .cleanup-viewer__close:hover:not(:disabled),
 .cleanup-viewer__nav:hover:not(:disabled) { background: var(--recap-hero-chip-border); color: var(--recap-hero-fg); }
 .cleanup-viewer__close { position: absolute; top: 14px; right: 14px; }
+.cleanup-viewer__compare { position: absolute; top: 14px; left: 14px; }
 .cleanup-viewer__nav { width: 40px; height: 40px; }
 .cleanup-viewer__nav:disabled { opacity: 0.3; cursor: default; }
 .cleanup-viewer__caption { position: absolute; left: 0; right: 0; bottom: 18px; margin: 0; padding: 0 var(--space-5); color: var(--recap-hero-fg); font-size: var(--fs-caption); text-align: center; }

@@ -56,18 +56,17 @@ type perceptualFrame struct {
 }
 
 type perceptualFrameRunner interface {
-	Frames(context.Context, string, float64) ([3]perceptualFrame, error)
+	Frames(context.Context, string, float64, videoContentCropRect) ([3]perceptualFrame, error)
 }
 
 type ffmpegPerceptualFrameRunner struct{}
 
-func (ffmpegPerceptualFrameRunner) Frames(ctx context.Context, path string, duration float64) ([3]perceptualFrame, error) {
+func (ffmpegPerceptualFrameRunner) Frames(ctx context.Context, path string, duration float64, crop videoContentCropRect) ([3]perceptualFrame, error) {
 	var frames [3]perceptualFrame
 	ffmpegBin, err := findThumbnailFFmpeg()
 	if err != nil {
 		return frames, err
 	}
-	crop := detectVideoContentCrop(ctx, path, duration)
 	// Use the decoded display aspect even if the optional probe failed.
 	// PNG carries the resulting dimensions alongside the grayscale pixels.
 	filter := crop.ffmpegSARCropPrefix() +
@@ -328,7 +327,11 @@ func (s *PerceptualHashService) Refresh(ctx context.Context, video models.Video)
 	if !info.Mode().IsRegular() {
 		return errors.New("视频路径不是普通文件")
 	}
-	frames, err := s.runner.Frames(ctx, video.Path, video.Duration)
+	crop, detected := loadPersistedVideoCropRect(ctx, video.ID, info.Size(), info.ModTime().UnixNano())
+	if !detected {
+		crop, detected = detectVideoContentCrop(ctx, video.Path, video.Duration)
+	}
+	frames, err := s.runner.Frames(ctx, video.Path, video.Duration, crop)
 	if err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -350,6 +353,9 @@ func (s *PerceptualHashService) Refresh(ctx context.Context, video models.Video)
 		HashEarly:        full[0], HashMiddle: full[1], HashLate: full[2],
 		CenterHashEarly: center[0], CenterHashMiddle: center[1], CenterHashLate: center[2],
 		PortraitHashEarly: portrait[0], PortraitHashMiddle: portrait[1], PortraitHashLate: portrait[2],
+		CropDetected: detected && ctx.Err() == nil, CropApplied: crop.Applied,
+		CropX: crop.X, CropY: crop.Y, CropW: crop.W, CropH: crop.H,
+		CropDisplayW: crop.DisplayW, CropDisplayH: crop.DisplayH,
 	}
 	return database.DB.WithContext(ctx).Clauses(clause.OnConflict{
 		Columns: []clause.Column{{Name: "video_id"}}, UpdateAll: true,

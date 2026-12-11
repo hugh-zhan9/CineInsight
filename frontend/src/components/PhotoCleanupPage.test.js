@@ -23,7 +23,9 @@ const api = vi.hoisted(() => new Proxy({}, {
 vi.mock('../../wailsjs/go/app/App', () => api);
 
 import PhotoCleanupPage from './PhotoCleanupPage.vue';
+import ImageCompareDialog from './ImageCompareDialog.vue';
 import DialogShell from './ui/DialogShell.vue';
+import { hasOpenModalLayer } from './ui/modalSignals.js';
 import { photoCleanupStore, resetPhotoCleanupReview, stopPhotoCleanupPolling } from '../utils/photoCleanupStore.js';
 import { clearToasts, feedbackState, runToastAction } from '../utils/feedback.js';
 import * as recentOperations from '../utils/recentOperations.js';
@@ -1428,6 +1430,28 @@ describe('统一设计：选择操作条与用词（D-UD-10 / D-UD-14）', () =>
     expect(src()).toBe('/preview/image/11');
     above.unmount();
     wrapper.unmount();
+  });
+
+  it('卡片和全屏查看器都可与当前保留项对比，关闭时退出模态层', async () => {
+    const group = exactGroup();
+    const wrapper = await mountWith(statusWith({ duplicate_groups: [group] }));
+    const findCompare = () => wrapper.findComponent(ImageCompareDialog);
+    expect(wrapper.findAll('[data-test="cleanup-compare-keeper"]')).toHaveLength(1);
+    await wrapper.get('[data-test="cleanup-compare-keeper"]').trigger('click');
+    expect(findCompare().props()).toMatchObject({ left: group.original, right: group.candidates[0] });
+    expect(hasOpenModalLayer()).toBe(true);
+    findCompare().vm.$emit('close');
+    await flushPromises();
+    expect(findCompare().exists()).toBe(false);
+    expect(hasOpenModalLayer()).toBe(false);
+
+    await wrapper.findAll('[data-test="cleanup-member-open"]')[1].trigger('click');
+    expect(hasOpenModalLayer()).toBe(true);
+    await wrapper.get('[data-test="cleanup-viewer-compare"]').trigger('click');
+    expect(wrapper.find('[data-test="cleanup-viewer"]').exists()).toBe(false);
+    expect(findCompare().props()).toMatchObject({ left: group.original, right: group.candidates[0] });
+    wrapper.unmount();
+    expect(hasOpenModalLayer()).toBe(false);
   });
 
   it('查看器关闭按钮在右上角、带「关闭」读屏名，← → 切换，Esc 退出', async () => {

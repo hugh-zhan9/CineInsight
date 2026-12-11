@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"sync"
 	"testing"
@@ -158,6 +159,18 @@ func TestSeekSpriteIndexCapsFramesAndKeepsSamplingErrorBounded(t *testing.T) {
 	}
 	if SeekSpriteIndex(7, 0) != nil {
 		t.Fatalf("未知时长不应暴露 seek sprite")
+	}
+}
+
+func TestSeekSpriteFFmpegArgsSkipsNonKeyframesAtFourSeconds(t *testing.T) {
+	short := seekSpriteFFmpegArgs("in.mp4", "out.jpg", SeekSpriteDescriptor{IntervalSeconds: 3.999999})
+	if slices.Contains(short, "-skip_frame") {
+		t.Fatalf("short interval should keep full-frame decoding: %v", short)
+	}
+	long := seekSpriteFFmpegArgs("in.mp4", "out.jpg", SeekSpriteDescriptor{IntervalSeconds: 4.0})
+	input, skip := slices.Index(long, "-i"), slices.Index(long, "-skip_frame")
+	if skip < 0 || skip+2 != input || long[skip+1] != "nokey" {
+		t.Fatalf("long interval should skip non-keyframes before the input: %v", long)
 	}
 }
 

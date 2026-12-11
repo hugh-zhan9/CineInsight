@@ -88,6 +88,71 @@ func waitImagePerceptualHashBackfill(t *testing.T, svc *ImagePerceptualHashBackf
 	return ImagePerceptualHashBackfillStatus{}
 }
 
+func TestImagePerceptualHashBackfillExternalWarmThumbnail(t *testing.T) {
+	setupImageServiceTestDB(t)
+	jpeg := imageThumbnailTestJPEGBytes(t, 40)
+	img := imageCleanupCreateImage(t, filepath.Join(t.TempDir(), "nas.jpg"), jpeg, "", 32, 24)
+	isExternal := isExternalOrRemotePathFunc
+	isExternalOrRemotePathFunc = func(path string) bool { return path == img.Path }
+	t.Cleanup(func() { isExternalOrRemotePathFunc = isExternal })
+
+	thumbnails := imageThumbnailTestService(t)
+	// Disable background revalidation so success must come from the backfill-specific path.
+	thumbnails.externalRevalidateSem = nil
+	if err := os.MkdirAll(thumbnails.cacheDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	cachePath := filepath.Join(thumbnails.cacheDir, fmt.Sprintf("%d.jpg", img.ID))
+	if err := os.WriteFile(cachePath, jpeg, 0644); err != nil {
+		t.Fatal(err)
+	}
+	thumbnails.runFFmpeg = func(context.Context, string, string, string, int) error {
+		return errors.New("valid cached thumbnail must not be regenerated")
+	}
+	svc := NewImagePerceptualHashBackfillService(thumbnails)
+	if _, err := svc.StartImagePerceptualHashBackfill(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(svc.StopAndWait)
+	status := waitImagePerceptualHashBackfill(t, svc)
+	if !status.Completed || status.Succeeded != 1 || status.Failed != 0 {
+		t.Fatalf("warm NAS thumbnail did not backfill: %+v", status)
+	}
+	var stored models.Image
+	if err := database.DB.First(&stored, img.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(img.Path)
+	if err != nil || !imagePerceptualHashIsFresh(stored, info.Size(), info.ModTime().UnixNano()) {
+		t.Fatalf("fresh fingerprint expected: %+v, stat err=%v", stored, err)
+	}
+}
+
+func TestImagePerceptualHashBackfillProgressThrottle(t *testing.T) {
+	svc := NewImagePerceptualHashBackfillService(nil)
+	now := time.Unix(1, 0)
+	svc.now = func() time.Time { return now }
+	svc.lastEmit = now
+	var events []ImagePerceptualHashBackfillStatus
+	svc.SetEventEmitter(func(status ImagePerceptualHashBackfillStatus) { events = append(events, status) })
+	progress := func(status *ImagePerceptualHashBackfillStatus) { status.Processed++ }
+	svc.update(progress)
+	now = now.Add(99 * time.Millisecond)
+	svc.update(progress)
+	if len(events) != 0 || svc.GetImagePerceptualHashBackfillStatus().Processed != 2 {
+		t.Fatalf("suppressed progress must still update status: %+v", events)
+	}
+	now = now.Add(time.Millisecond)
+	svc.update(progress)
+	svc.setGateState(TaskGateState{WaitingIdle: true})
+	svc.update(progress)
+	svc.finish(false, true)
+	if len(events) != 3 || events[0].Processed != 3 || !events[1].Gate.WaitingIdle ||
+		!events[2].Completed || events[2].Processed != 4 {
+		t.Fatalf("expected timed progress, immediate gate, and final snapshots: %+v", events)
+	}
+}
+
 // 缺指纹的补、已经新鲜的跳过、取不到缩略图的记失败——三种记账各走一条。
 func TestImagePerceptualHashBackfillAccounting(t *testing.T) {
 	setupImageServiceTestDB(t)

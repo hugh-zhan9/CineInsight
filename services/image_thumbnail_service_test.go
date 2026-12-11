@@ -420,6 +420,46 @@ func TestImageThumbnailBackfillOnCacheHit(t *testing.T) {
 	}
 }
 
+func TestImageThumbnailExternalCacheRevalidationBackfillsHash(t *testing.T) {
+	setupImageThumbnailTestDB(t)
+	source := filepath.Join(t.TempDir(), "nas.jpg")
+	jpeg := imageThumbnailTestJPEGBytes(t, 40)
+	if err := os.WriteFile(source, jpeg, 0644); err != nil {
+		t.Fatal(err)
+	}
+	img := imageThumbnailTestCreateImage(t, source, "jpg")
+	svc := imageThumbnailTestService(t)
+	svc.probeFFprobe = func(context.Context, string) (int, int, error) { return 32, 24, nil }
+	if err := os.MkdirAll(svc.cacheDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	cachePath := filepath.Join(svc.cacheDir, fmt.Sprintf("%d.jpg", img.ID))
+	if err := os.WriteFile(cachePath, jpeg, 0644); err != nil {
+		t.Fatal(err)
+	}
+	isExternal := isExternalOrRemotePathFunc
+	isExternalOrRemotePathFunc = func(path string) bool { return path == source }
+	t.Cleanup(func() { isExternalOrRemotePathFunc = isExternal })
+	media, err := svc.ResolveImageThumbnail(context.Background(), img.ID)
+	if err != nil || media.Path != cachePath {
+		t.Fatalf("external cache did not resolve: %v, %v", media, err)
+	}
+	select {
+	case svc.externalRevalidateSem <- struct{}{}:
+		<-svc.externalRevalidateSem
+	case <-time.After(5 * time.Second):
+		t.Fatal("external revalidation did not finish")
+	}
+	var stored models.Image
+	if err := database.DB.First(&stored, img.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(source)
+	if err != nil || !imagePerceptualHashIsFresh(stored, info.Size(), info.ModTime().UnixNano()) {
+		t.Fatalf("asynchronous revalidation did not backfill the hash: %+v, stat err=%v", stored, err)
+	}
+}
+
 func TestImageThumbnailLRUEviction(t *testing.T) {
 	setupImageThumbnailTestDB(t)
 	root := t.TempDir()

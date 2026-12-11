@@ -137,6 +137,8 @@ type ImageCleanupStatus struct {
 type ImageCleanupService struct {
 	readVisual           imageCleanupVisualReader
 	mu                   sync.Mutex
+	fullHashCache        map[imageFullHashCacheKey]string
+	verifyPairCache      map[imageVerifyPairCacheKey]bool
 	status               ImageCleanupStatus
 	invalidatedDuringRun bool
 	emitter              func(ImageCleanupProgress)
@@ -477,7 +479,7 @@ func (s *ImageCleanupService) analyzeImageCleanupCandidates(ctx context.Context)
 		// 采样只负责粗筛：自动预勾的精确候选必须核对完整字节。
 		verified := make(map[string][]imageCleanupFileState)
 		for _, state := range bucket {
-			hash, err := imageCleanupFullHash(ctx, state)
+			hash, err := s.imageCleanupFullHash(ctx, state)
 			fullHashDone++
 			if shouldEmitCleanupProgress(fullHashDone, fullHashTotal, 50) {
 				s.emitProgress("hash", fullHashDone, fullHashTotal, state.image.Path, "正在校验重复候选的完整文件内容…")
@@ -745,7 +747,26 @@ func (s *ImageCleanupService) buildVerifiedNearDuplicateGroups(ctx context.Conte
 	clusters := make([][]int, 0)
 	checked := make(map[int]bool, imageCleanupMaxCandidates)
 	if visuals.prefetchReads {
-		visuals.prefetch = startImageCleanupVisualPrefetch(ctx, visuals.read, valid, excluded)
+		// Cached verdicts bypass visual reads, including speculative prefetch reads.
+		byID := make(map[uint]imageCleanupFileState, len(valid))
+		for _, entry := range valid {
+			byID[entry.state.image.ID] = entry.state
+		}
+		prefetchExcluded := make(map[[2]uint]struct{}, len(excluded))
+		for pair := range excluded {
+			prefetchExcluded[pair] = struct{}{}
+		}
+		s.mu.Lock()
+		for key := range s.verifyPairCache {
+			low, hasLow := byID[key.lowID]
+			high, hasHigh := byID[key.highID]
+			if hasLow && hasHigh && low.size == key.lowSize && low.modTimeNS == key.lowMod &&
+				high.size == key.highSize && high.modTimeNS == key.highMod {
+				prefetchExcluded[[2]uint{key.lowID, key.highID}] = struct{}{}
+			}
+		}
+		s.mu.Unlock()
+		visuals.prefetch = startImageCleanupVisualPrefetch(ctx, visuals.read, valid, prefetchExcluded)
 		defer func() {
 			visuals.prefetch.stop()
 			visuals.prefetch = nil
@@ -784,7 +805,7 @@ func (s *ImageCleanupService) buildVerifiedNearDuplicateGroups(ctx context.Conte
 				if ctx.Err() != nil {
 					return nil, staleCount
 				}
-				if !visuals.matches(ctx, valid[member].state, entry.state) {
+				if !s.verifyImagePair(ctx, visuals, valid[member].state, entry.state) {
 					compatible = false
 					break
 				}

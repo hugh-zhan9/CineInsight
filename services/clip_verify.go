@@ -8,7 +8,10 @@ import (
 	"os"
 	"os/exec"
 	"strconv"
+	"sync"
+	"sync/atomic"
 	"time"
+	"video-master/database"
 	"video-master/models"
 )
 
@@ -52,6 +55,86 @@ type videoVerifyCropCacheKey struct{}
 type videoVerifyCropSource struct {
 	id            uint
 	size, modTime int64
+}
+
+// The context map is shared by one run's verification workers.
+var videoVerifyCropMu sync.Mutex
+
+const (
+	videoVerifyPerceptual uint8 = iota
+	videoVerifyFrameAligned
+	videoVerifyClip
+	videoVerifyBatchSize = 32
+)
+
+type videoVerifyPairCacheKey struct {
+	kind                                   uint8
+	leftID, rightID                        uint
+	leftSize, leftMod, rightSize, rightMod int64
+	mirrored                               bool
+	cropMode                               videoVerifyCropMode
+	baseOffsetMS                           int64
+}
+
+type videoVerifyPairCacheValue struct {
+	matched       bool
+	refinedOffset float64
+}
+
+type videoVerifyResult struct {
+	videoVerifyPairCacheValue
+	err error
+}
+
+// Some optional reads are counted as misses without surfacing an error. Their
+// result is still usable this run, but cannot be reused as a definitive verdict.
+type videoVerifyIncompleteKey struct{}
+
+func (s *CleanupService) verifyVideoPair(ctx context.Context, key videoVerifyPairCacheKey, verify func(context.Context) (bool, float64, error)) (bool, float64, error) {
+	if err := ctx.Err(); err != nil {
+		return false, 0, err
+	}
+	s.mu.Lock()
+	cached, ok := s.verifyPairCache[key]
+	s.mu.Unlock()
+	if ok {
+		return cached.matched, cached.refinedOffset, nil
+	}
+	incomplete := false
+	matched, offset, err := verify(context.WithValue(ctx, videoVerifyIncompleteKey{}, &incomplete))
+	if err == nil && !incomplete && ctx.Err() == nil {
+		s.mu.Lock()
+		if s.verifyPairCache == nil {
+			s.verifyPairCache = make(map[videoVerifyPairCacheKey]videoVerifyPairCacheValue)
+		} else if len(s.verifyPairCache) >= 16384 {
+			clear(s.verifyPairCache)
+		}
+		s.verifyPairCache[key] = videoVerifyPairCacheValue{matched, offset}
+		s.mu.Unlock()
+	}
+	return matched, offset, err
+}
+
+func verifyVideoPairBatch(ctx context.Context, count int, verify func(int) (bool, float64, error)) []videoVerifyResult {
+	results := make([]videoVerifyResult, count)
+	var next atomic.Int64
+	var workers sync.WaitGroup
+	for range min(4, count) {
+		workers.Add(1)
+		go func() {
+			defer workers.Done()
+			for ctx.Err() == nil {
+				i := int(next.Add(1)) - 1
+				if i >= count {
+					return
+				}
+				matched, offset, err := verify(i)
+				results[i] = videoVerifyResult{videoVerifyPairCacheValue{matched, offset}, err}
+			}
+		}()
+	}
+	workers.Wait()
+	return results
 }
 
 func (s *CleanupService) verifyClipPairWithOffset(parent context.Context, full, clip clipSequence, candidate CleanupClipGroup) (bool, float64, error) {
@@ -179,7 +262,12 @@ func verifyVideoSamples(ctx context.Context, left, right clipSequence, seconds, 
 					}
 					// shift=0 已确认文件完整可读；边缘相位偏移触发 EOF 等读帧失败只记该点失配，
 					// 不把正常不匹配的候选误报为复核 I/O 跳过。
-					if err != nil || !clipRGBFramesMatch(frame, rightFrames[i]) {
+					if err != nil || len(frame) != clipVerifyFrameBytes {
+						if incomplete, ok := ctx.Value(videoVerifyIncompleteKey{}).(*bool); ok {
+							*incomplete = true
+						}
+						shiftMisses++
+					} else if !clipRGBFramesMatch(frame, rightFrames[i]) {
 						shiftMisses++
 					}
 				}
@@ -212,11 +300,24 @@ func videoVerifyFilters(ctx context.Context, left, right clipSequence, mode vide
 	var filters [2]string
 	for side, seq := range [...]clipSequence{left, right} {
 		key := videoVerifyCropSource{seq.video.ID, seq.sourceSize, seq.sourceMod}
+		videoVerifyCropMu.Lock()
 		crop, cached := cache[key]
+		videoVerifyCropMu.Unlock()
+		if !cached && cache == nil && database.DB != nil {
+			crop, cached = loadPersistedVideoCropRect(ctx, key.id, key.size, key.modTime)
+		}
 		if !cached {
-			crop = detectVideoContentCrop(ctx, seq.video.Path, seq.video.Duration)
-			if cache != nil && ctx.Err() == nil {
+			var detected bool
+			crop, detected = detectVideoContentCrop(ctx, seq.video.Path, seq.video.Duration)
+			if cache != nil && detected {
+				videoVerifyCropMu.Lock()
 				cache[key] = crop
+				videoVerifyCropMu.Unlock()
+			}
+			if !detected {
+				if incomplete, ok := ctx.Value(videoVerifyIncompleteKey{}).(*bool); ok {
+					*incomplete = true
+				}
 			}
 		}
 		crops[side], aspects[side], filters[side] = crop, crop.contentAspect(), crop.ffmpegSARCropPrefix()

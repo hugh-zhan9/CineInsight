@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 	"video-master/database"
@@ -117,6 +118,109 @@ func TestImageCleanupRejectsSampleHashCollision(t *testing.T) {
 	}
 	if len(analysis.DuplicateGroups) != 0 {
 		t.Fatal("采样相同但完整内容不同，不得预选为精确重复")
+	}
+}
+
+func TestImageCleanupReusesFullHashBySourceFingerprint(t *testing.T) {
+	setupImageServiceTestDB(t)
+	dir := t.TempDir()
+	data := bytes.Repeat([]byte("a"), 8*partialHashChunkSize)
+	a := imageCleanupCreateImage(t, filepath.Join(dir, "a.jpg"), data, "", 100, 100)
+	b := imageCleanupCreateImage(t, filepath.Join(dir, "b.jpg"), data, "", 100, 100)
+	stat := func(path string) time.Time {
+		t.Helper()
+		info, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return info.ModTime()
+	}
+	write := func(path string, content []byte, mod time.Time) {
+		t.Helper()
+		if err := os.WriteFile(path, content, 0644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(path, mod, mod); err != nil {
+			t.Fatal(err)
+		}
+	}
+	svc := newImageCleanupTestService()
+	check := func(want int) {
+		t.Helper()
+		result, err := svc.AnalyzeImageCleanupCandidates()
+		if err != nil || len(result.DuplicateGroups) != want {
+			t.Fatalf("want %d exact groups, got %+v, err=%v", want, result, err)
+		}
+	}
+	check(1)
+	modA, modB := stat(a.Path), stat(b.Path)
+	changed := bytes.Clone(data)
+	changed[2*partialHashChunkSize] = 'b' // Outside the partial hash samples.
+	write(b.Path, changed, modB)
+	check(1) // Same cache key: the changed middle must not have been re-read.
+	modB = modB.Add(time.Second)
+	write(b.Path, changed, modB)
+	check(0)
+	expanded := append(data, 'x')
+	write(a.Path, expanded, modA)
+	write(b.Path, expanded, modB)
+	check(1) // Changed size alone invalidates both old hashes.
+}
+
+func TestImageCleanupReusesVisualVerdictsBySourceFingerprint(t *testing.T) {
+	for _, animated := range []bool{false, true} {
+		t.Run(fmt.Sprintf("animated=%v", animated), func(t *testing.T) {
+			setupImageServiceTestDB(t)
+			dir := t.TempDir()
+			a := imageCleanupCreateImage(t, filepath.Join(dir, "a.jpg"), []byte("first"), "ec24b8a3907f651d", 100, 100)
+			b := imageCleanupCreateImage(t, filepath.Join(dir, "b.jpg"), []byte("second"), "ec24b8a3907f651d", 100, 100)
+			svc := newImageCleanupTestService()
+			read := svc.readVisual
+			var reads atomic.Int32
+			transient := true
+			svc.readVisual = func(ctx context.Context, state imageCleanupFileState) (*imageCleanupVisual, error) {
+				reads.Add(1)
+				if transient {
+					return nil, os.ErrPermission
+				}
+				if animated && state.image.ID == b.ID {
+					return &imageCleanupVisual{animated: true}, nil
+				}
+				return read(ctx, state)
+			}
+			check := func(groups, skipped int, expectReads bool) {
+				t.Helper()
+				reads.Store(0)
+				result, err := svc.AnalyzeImageCleanupCandidates()
+				if err != nil || len(result.NearDuplicateGroups) != groups || result.SkippedVerification != skipped || (reads.Load() > 0) != expectReads {
+					t.Fatalf("want %d groups, %d skipped, reads=%v, got %+v, reads=%d, err=%v", groups, skipped, expectReads, result, reads.Load(), err)
+				}
+			}
+			check(0, 1, true)
+			transient = false
+			groups := 1
+			if animated {
+				groups = 0
+			}
+			check(groups, 0, true)
+			check(groups, 0, false)
+			mod := time.Unix(1_700_000_000, 0)
+			for _, content := range []string{"first", "first resized"} {
+				if err := os.WriteFile(a.Path, []byte(content), 0644); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Chtimes(a.Path, mod, mod); err != nil {
+					t.Fatal(err)
+				}
+				if err := database.DB.Model(a).Updates(map[string]any{
+					"hash_source_size": len(content), "hash_source_mod_time_ns": mod.UnixNano(),
+				}).Error; err != nil {
+					t.Fatal(err)
+				}
+				check(groups, 0, true)
+				check(groups, 0, false)
+			}
+		})
 	}
 }
 

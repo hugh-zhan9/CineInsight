@@ -53,7 +53,7 @@ func redactFrameHashErrorPaths(message string) string {
 // 位序钉死在测试里，而不是隔着一个真实的 ffmpeg 去猜。
 //
 // consume 收到的切片在下一帧读进来时就会被覆盖，实现方只能当场用完，不许留存。
-type frameHashRawFrameRunner func(ctx context.Context, path string, consume func(frame []byte)) error
+type frameHashRawFrameRunner func(ctx context.Context, path string, crop videoContentCropRect, consume func(frame []byte)) error
 
 type FrameHashFailure struct {
 	VideoID uint   `json:"video_id"`
@@ -343,7 +343,11 @@ func (s *FrameHashService) Refresh(ctx context.Context, video models.Video) erro
 	}
 	hashes := make([]uint64, 0, 512)
 	var hashErr error
-	runErr := s.rawFrames(ctx, video.Path, func(frame []byte) {
+	crop, detected := loadPersistedVideoCropRect(ctx, video.ID, info.Size(), info.ModTime().UnixNano())
+	if !detected {
+		crop, detected = detectVideoContentCrop(ctx, video.Path, 0)
+	}
+	runErr := s.rawFrames(ctx, video.Path, crop, func(frame []byte) {
 		if hashErr != nil {
 			return
 		}
@@ -381,6 +385,10 @@ func (s *FrameHashService) Refresh(ctx context.Context, video models.Video) erro
 		SourceModTimeNS: info.ModTime().UnixNano(),
 		ComputedAt:      s.now(),
 		LastError:       "",
+		CropDetected:    detected && ctx.Err() == nil,
+		CropApplied:     crop.Applied,
+		CropX:           crop.X, CropY: crop.Y, CropW: crop.W, CropH: crop.H,
+		CropDisplayW: crop.DisplayW, CropDisplayH: crop.DisplayH,
 	}
 	return database.DB.WithContext(ctx).Clauses(clause.OnConflict{
 		Columns: []clause.Column{{Name: "video_id"}}, UpdateAll: true,
@@ -483,8 +491,7 @@ func frameHashFromGrayscale(grayscale []byte) (uint64, error) {
 //
 // 一次进程、一条管子读到底：按时间点逐帧 seek 的做法在两小时的片上要起 3600 次
 // ffmpeg，光进程与解码器初始化就把预算吃光了。
-func ffmpegFrameHashRawFrames(ctx context.Context, path string, consume func(frame []byte)) error {
-	crop := detectVideoContentCrop(ctx, path, 0)
+func ffmpegFrameHashRawFrames(ctx context.Context, path string, crop videoContentCropRect, consume func(frame []byte)) error {
 	ffmpegBin, err := findThumbnailFFmpeg()
 	if err != nil {
 		return err

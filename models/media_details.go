@@ -110,6 +110,14 @@ type VideoPerceptualHash struct {
 	PortraitHashEarly  string    `gorm:"size:16;not null;default:''" json:"portrait_hash_early"`
 	PortraitHashMiddle string    `gorm:"size:16;not null;default:''" json:"portrait_hash_middle"`
 	PortraitHashLate   string    `gorm:"size:16;not null;default:''" json:"portrait_hash_late"`
+	CropDetected       bool      `gorm:"not null;default:false" json:"crop_detected"`
+	CropApplied        bool      `gorm:"not null;default:false" json:"crop_applied"`
+	CropX              int       `gorm:"not null;default:0" json:"crop_x"`
+	CropY              int       `gorm:"not null;default:0" json:"crop_y"`
+	CropW              int       `gorm:"not null;default:0" json:"crop_w"`
+	CropH              int       `gorm:"not null;default:0" json:"crop_h"`
+	CropDisplayW       int       `gorm:"not null;default:0" json:"crop_display_w"`
+	CropDisplayH       int       `gorm:"not null;default:0" json:"crop_display_h"`
 	ComputedAt         time.Time `gorm:"not null;index" json:"computed_at" ts_type:"string"`
 	LastError          string    `gorm:"type:text;not null;default:''" json:"last_error"`
 	CreatedAt          time.Time `json:"created_at" ts_type:"string"`

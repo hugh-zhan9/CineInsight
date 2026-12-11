@@ -499,8 +499,9 @@ func (s *VideoService) syncScanDirectories(dirs []models.ScanDirectory, reconcil
 	}
 
 	missingVideos := make([]models.Video, 0)
+	pendingReplacements := loadPendingReplacementPaths(database.DB)
 	for _, video := range allExisting {
-		if editReplacementPathPending(database.DB, video.Path) {
+		if _, pending := pendingReplacements[filepath.Clean(video.Path)]; pendingReplacements == nil || pending {
 			continue
 		}
 		if _, exists := scannedByPath[video.Path]; !exists {
@@ -773,8 +774,9 @@ func (s *VideoService) SyncAffectedDirectories(dirs []models.ScanDirectory, affe
 		return result
 	}
 	eligibleExisting := allExisting[:0]
+	pendingReplacements := loadPendingReplacementPaths(database.DB)
 	for _, video := range allExisting {
-		if editReplacementPathPending(database.DB, video.Path) {
+		if _, pending := pendingReplacements[filepath.Clean(video.Path)]; pendingReplacements == nil || pending {
 			continue
 		}
 		withheld, btErr := btSnapshot.Withheld(video.Path)
@@ -789,18 +791,12 @@ func (s *VideoService) SyncAffectedDirectories(dirs []models.ScanDirectory, affe
 	allExisting = eligibleExisting
 	existingByPath := make(map[string]models.Video, len(allExisting))
 	for _, video := range allExisting {
-		if editReplacementPathPending(database.DB, video.Path) {
-			continue
-		}
 		existingByPath[filepath.Clean(video.Path)] = video
 	}
 
 	missingCandidates := make([]models.Video, 0)
 	missingIDs := make(map[uint]struct{})
 	for _, video := range allExisting {
-		if editReplacementPathPending(database.DB, video.Path) {
-			continue
-		}
 		path := filepath.Clean(video.Path)
 		if !pathBelongsToAny(path, successfulTargets) {
 			if video.IsStale {
@@ -983,12 +979,14 @@ func (s *VideoService) ReconcileActiveVideoPresence(ctx context.Context) *ScanSy
 		result.recordError("bt_policy", "", "", err)
 		return result
 	}
+	pendingReplacements := loadPendingReplacementPaths(db)
 	for _, video := range videos {
 		if ctx.Err() != nil {
 			return result
 		}
+		_, pending := pendingReplacements[filepath.Clean(video.Path)]
 		if _, online := removalGuard[owningScanRoot(video.Path, roots)]; !online || isScanPathExcluded(video.Path, excluded) ||
-			editReplacementPathPending(db, video.Path) {
+			pendingReplacements == nil || pending {
 			continue
 		}
 		withheld, err := btSnapshot.Withheld(video.Path)

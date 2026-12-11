@@ -7,14 +7,16 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"gorm.io/gorm"
 	"io"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 	"video-master/database"
 	"video-master/models"
+
+	"gorm.io/gorm"
 )
 
 const editReplacementManifest = "replace-manifest.json"
@@ -193,28 +195,112 @@ func editReplacementPathPending(db *gorm.DB, path string) bool {
 }
 
 func editReplacementPathPendingError(db *gorm.DB, path string) (bool, error) {
-	if db == nil {
-		return false, errors.New("replacement database unavailable")
-	}
-	var items []models.VideoEditItem
-	if err := db.Where("work_dir <> '' OR plan_json LIKE ?", "%replace_source%").Find(&items).Error; err != nil {
+	candidates, err := loadPendingReplacementCandidates(db)
+	if err != nil || len(candidates) == 0 {
 		return false, err
 	}
-	for _, item := range items {
-		var p editPlan
-		if json.Unmarshal([]byte(item.PlanJSON), &p) != nil {
-			continue
-		}
-		if p.PublishMode != "replace_source" {
-			continue
-		}
-		for _, src := range p.Sources {
-			if filepath.Clean(src.Path) == filepath.Clean(path) && (item.ErrorCode == "replace_recovery_pending" || replacementJournalExists(replacementWorkDir(item))) {
-				return true, nil
-			}
+	cleanPath := filepath.Clean(path)
+	for _, candidate := range candidates {
+		if candidate.cleanPath == cleanPath &&
+			(candidate.errorCode == "replace_recovery_pending" || replacementJournalExists(candidate.workDir)) {
+			return true, nil
 		}
 	}
 	return false, nil
+}
+
+// loadPendingReplacementPaths returns nil on a query error so scans can still fail closed.
+func loadPendingReplacementPaths(db *gorm.DB) map[string]struct{} {
+	candidates, err := loadPendingReplacementCandidates(db)
+	if err != nil {
+		return nil
+	}
+	paths := make(map[string]struct{})
+	for _, candidate := range candidates {
+		if candidate.errorCode == "replace_recovery_pending" || replacementJournalExists(candidate.workDir) {
+			paths[candidate.cleanPath] = struct{}{}
+		}
+	}
+	return paths
+}
+
+type pendingReplacementCandidate struct {
+	cleanPath string
+	errorCode string
+	workDir   string
+}
+
+type pendingReplacementCacheEntry struct {
+	version    uint64
+	candidates []pendingReplacementCandidate
+}
+
+var pendingReplacementCache = struct {
+	sync.RWMutex
+	entries map[*gorm.DB]pendingReplacementCacheEntry
+}{entries: make(map[*gorm.DB]pendingReplacementCacheEntry)}
+
+func loadPendingReplacementCandidates(db *gorm.DB) ([]pendingReplacementCandidate, error) {
+	if db == nil {
+		return nil, errors.New("replacement database unavailable")
+	}
+	// Bare GORM handles or active transactions bypass the cross-query cache.
+	if !database.TracksVideoEditItemChanges(db) {
+		return queryPendingReplacementCandidates(db)
+	}
+	if db.Statement != nil {
+		if _, inTx := db.Statement.ConnPool.(gorm.TxCommitter); inTx {
+			return queryPendingReplacementCandidates(db)
+		}
+	}
+
+	pendingReplacementCache.RLock()
+	entry, cached := pendingReplacementCache.entries[db]
+	current := cached && entry.version == database.VideoEditItemsVersion()
+	pendingReplacementCache.RUnlock()
+	if current {
+		return entry.candidates, nil
+	}
+
+	pendingReplacementCache.Lock()
+	defer pendingReplacementCache.Unlock()
+	version := database.VideoEditItemsVersion()
+	entry, cached = pendingReplacementCache.entries[db]
+	if cached && entry.version == version {
+		return entry.candidates, nil
+	}
+	candidates, err := queryPendingReplacementCandidates(db)
+	if err != nil {
+		return nil, err
+	}
+	if !cached && len(pendingReplacementCache.entries) == 16 {
+		clear(pendingReplacementCache.entries)
+	}
+	pendingReplacementCache.entries[db] = pendingReplacementCacheEntry{version: version, candidates: candidates}
+	return candidates, nil
+}
+
+func queryPendingReplacementCandidates(db *gorm.DB) ([]pendingReplacementCandidate, error) {
+	var items []models.VideoEditItem
+	if err := db.Where("work_dir <> '' OR plan_json LIKE ?", "%replace_source%").Find(&items).Error; err != nil {
+		return nil, err
+	}
+	var candidates []pendingReplacementCandidate
+	for _, item := range items {
+		var plan editPlan
+		if json.Unmarshal([]byte(item.PlanJSON), &plan) != nil || plan.PublishMode != "replace_source" {
+			continue
+		}
+		workDir := item.WorkDir
+		if workDir == "" {
+			// The journal can outlive the database's work_dir during cleanup.
+			workDir = editWorkdirFor(plan, item.ID)
+		}
+		for _, src := range plan.Sources {
+			candidates = append(candidates, pendingReplacementCandidate{cleanPath: filepath.Clean(src.Path), errorCode: item.ErrorCode, workDir: workDir})
+		}
+	}
+	return candidates, nil
 }
 
 func (s *VideoEditService) replacementCheckpoint(phase string) error {
@@ -547,6 +633,9 @@ func (s *VideoEditService) commitReplacement(ctx context.Context, item models.Vi
 		}
 		return syncShortVideoTagForVideo(tx, j.Source.VideoID)
 	})
+	if err == nil {
+		database.BumpVideoEditItemsVersion()
+	}
 	if s.replacementCommitReply != nil {
 		return s.replacementCommitReply(err)
 	}

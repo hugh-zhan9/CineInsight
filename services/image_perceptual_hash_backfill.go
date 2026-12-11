@@ -16,6 +16,7 @@ const (
 	imagePerceptualHashBackfillMaxFailures = 50
 	imagePerceptualHashBackfillErrorLimit  = 500
 	imagePerceptualHashBackfillBatchSize   = 500
+	imagePerceptualHashProgressInterval    = 100 * time.Millisecond
 )
 
 // ErrImagePerceptualHashBackfillBusy 表示补全任务已在运行，拒绝并发启动。
@@ -53,6 +54,10 @@ type imagePerceptualHashThumbnailResolver interface {
 	ResolveImageThumbnail(ctx context.Context, imageID uint) (*ImageMedia, error)
 }
 
+type imagePerceptualHashBackfillResolver interface {
+	ResolveImageThumbnailForBackfill(context.Context, uint) (*ImageMedia, error)
+}
+
 // ImagePerceptualHashBackfillService 为活跃图片批量补全感知哈希。
 //
 // 它自己不算哈希也不写库：指纹的计算与落库归 ImageThumbnailService 所有
@@ -72,6 +77,7 @@ type ImagePerceptualHashBackfillService struct {
 	cancel    context.CancelFunc
 	worker    sync.WaitGroup
 	emitter   func(ImagePerceptualHashBackfillStatus)
+	lastEmit  time.Time
 	stopping  bool
 	registry  *BackgroundTaskRegistry
 	pauseHook TaskPauseHook
@@ -157,6 +163,7 @@ func (s *ImagePerceptualHashBackfillService) start(parent context.Context, hook 
 		Running: true, StartedAt: &now, UpdatedAt: &now,
 		Failures: []ImagePerceptualHashBackfillFailure{},
 	}
+	s.lastEmit = now
 	status, emitter := cloneImagePerceptualHashBackfillStatus(s.status), s.emitter
 	registry := s.registry
 	s.worker.Add(1)
@@ -177,13 +184,20 @@ func (s *ImagePerceptualHashBackfillService) GetImagePerceptualHashBackfillStatu
 
 // CancelImagePerceptualHashBackfill 取消运行中的补全任务。
 func (s *ImagePerceptualHashBackfillService) CancelImagePerceptualHashBackfill() error {
+	now := s.now()
 	s.mu.Lock()
-	cancel, running := s.cancel, s.status.Running
-	s.mu.Unlock()
-	if !running || cancel == nil {
+	cancel := s.cancel
+	if !s.status.Running || cancel == nil {
+		s.mu.Unlock()
 		return errors.New("图片指纹补全任务未运行")
 	}
+	s.status.Cancelled = true
+	s.status.UpdatedAt = &now
+	s.lastEmit = now
+	status, emitter := cloneImagePerceptualHashBackfillStatus(s.status), s.emitter
+	s.mu.Unlock()
 	cancel()
+	emitImagePerceptualHashBackfillStatus(emitter, status)
 	return nil
 }
 
@@ -303,7 +317,11 @@ func (s *ImagePerceptualHashBackfillService) processOne(ctx context.Context, ima
 	}
 
 	// ResolveImageThumbnail 内部会生成缩略图并顺带回填 width/height 与 dHash。
-	if _, err := s.thumbnails.ResolveImageThumbnail(ctx, image.ID); err != nil {
+	resolve := s.thumbnails.ResolveImageThumbnail
+	if backfill, ok := s.thumbnails.(imagePerceptualHashBackfillResolver); ok {
+		resolve = backfill.ResolveImageThumbnailForBackfill
+	}
+	if _, err := resolve(ctx, image.ID); err != nil {
 		if ctx.Err() != nil {
 			return
 		}
@@ -390,8 +408,14 @@ func (s *ImagePerceptualHashBackfillService) update(update func(*ImagePerceptual
 	// 时钟在锁外取值：注入的 now 不应在持锁期间执行任意代码。
 	now := s.now()
 	s.mu.Lock()
+	gate := s.status.Gate
 	update(&s.status)
 	s.status.UpdatedAt = &now
+	if s.emitter == nil || (gate == s.status.Gate && now.Sub(s.lastEmit) < imagePerceptualHashProgressInterval) {
+		s.mu.Unlock()
+		return
+	}
+	s.lastEmit = now
 	status, emitter := cloneImagePerceptualHashBackfillStatus(s.status), s.emitter
 	s.mu.Unlock()
 	emitImagePerceptualHashBackfillStatus(emitter, status)

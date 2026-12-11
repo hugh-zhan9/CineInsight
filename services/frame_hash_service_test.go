@@ -48,7 +48,7 @@ func topRowDescendingFrame() []byte {
 }
 
 func stubFrameHashRunner(frames ...[]byte) frameHashRawFrameRunner {
-	return func(_ context.Context, _ string, consume func([]byte)) error {
+	return func(_ context.Context, _ string, _ videoContentCropRect, consume func([]byte)) error {
 		for _, frame := range frames {
 			consume(frame)
 		}
@@ -244,7 +244,7 @@ func TestFrameHashBackfillSkipsFreshAndRecomputesAfterSourceChange(t *testing.T)
 func TestFrameHashBackfillRecordsFailureAndRetriesNextRun(t *testing.T) {
 	setupVideoServiceTestDB(t)
 	video := seedFrameHashVideo(t, "broken.mp4", []byte("frame-hash-broken"))
-	service := newTestFrameHashService(t, func(context.Context, string, func([]byte)) error {
+	service := newTestFrameHashService(t, func(context.Context, string, videoContentCropRect, func([]byte)) error {
 		return errors.New("ffmpeg 抽帧失败: exit status 1")
 	})
 
@@ -298,7 +298,7 @@ func TestRedactFrameHashErrorPathsStripsAbsolutePaths(t *testing.T) {
 func TestFrameHashFailureRowDoesNotPersistAbsolutePaths(t *testing.T) {
 	setupVideoServiceTestDB(t)
 	video := seedFrameHashVideo(t, "leaky.mp4", []byte("frame-hash-leaky"))
-	service := newTestFrameHashService(t, func(_ context.Context, path string, _ func([]byte)) error {
+	service := newTestFrameHashService(t, func(_ context.Context, path string, _ videoContentCropRect, _ func([]byte)) error {
 		// 真实 runner 的错误里就带着这个路径（ffmpeg 把它打在 stderr 上）。
 		return fmt.Errorf("ffmpeg 抽帧失败: exit status 1: %s: Invalid data found", path)
 	})

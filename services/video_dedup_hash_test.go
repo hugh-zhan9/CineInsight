@@ -2,10 +2,73 @@ package services
 
 import (
 	"context"
+	"fmt"
 	"math/bits"
+	"os"
 	"path/filepath"
 	"testing"
+	"video-master/database"
+	"video-master/models"
 )
+
+func TestVideoDedupReusesPersistedCropForFrameHashAndVerification(t *testing.T) {
+	setupCleanupServiceTestDB(t)
+	root := t.TempDir()
+	marker := filepath.Join(root, "unexpected-probe")
+	probe := "#!/bin/sh\nprintf x >> \"$CINEINSIGHT_TEST_CROP_PROBE\"\nexit 1\n"
+	if err := os.WriteFile(filepath.Join(root, "ffprobe"), []byte(probe), 0755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", root+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("CINEINSIGHT_TEST_CROP_PROBE", marker)
+	left := probedFixtureVideo(t, root, "left.mp4", "one")
+	right := probedFixtureVideo(t, root, "right.mp4", "another")
+	ctx := context.Background()
+	want := videoContentCropRect{X: 20, Y: 30, W: 600, H: 420, DisplayW: 640, DisplayH: 480, Applied: true}
+	for _, video := range []models.Video{left, right} {
+		seedPerceptualHashRow(t, video, "ec24b8a3907f651d")
+		if err := database.DB.Model(&models.VideoPerceptualHash{}).Where("video_id = ?", video.ID).
+			Updates(map[string]any{"crop_detected": true, "crop_applied": true, "crop_x": want.X, "crop_y": want.Y,
+				"crop_w": want.W, "crop_h": want.H, "crop_display_w": want.DisplayW, "crop_display_h": want.DisplayH}).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	frames := newTestFrameHashService(t, func(_ context.Context, _ string, crop videoContentCropRect, consume func([]byte)) error {
+		if crop != want {
+			return fmt.Errorf("frame runner got crop %+v, want %+v", crop, want)
+		}
+		consume(ascendingGrayscaleFrame())
+		return nil
+	})
+	if err := frames.Refresh(ctx, left); err != nil {
+		t.Fatal(err)
+	}
+	svc := &CleanupService{nearVerify: func(ctx context.Context, a, b models.Video, aSize, aMod, bSize, bMod int64, opts videoVerifyOptions) (bool, error) {
+		filters, ok := videoVerifyFilters(ctx, clipSequence{video: a, sourceSize: aSize, sourceMod: aMod},
+			clipSequence{video: b, sourceSize: bSize, sourceMod: bMod}, opts.CropMode)
+		if !ok || filters != [2]string{want.ffmpegSARCropPrefix(), want.ffmpegSARCropPrefix()} {
+			return false, fmt.Errorf("persisted crop not used: %v, comparable=%v", filters, ok)
+		}
+		return true, nil
+	}}
+	result, err := svc.AnalyzeCleanupCandidates(CleanupCriteria{})
+	if err != nil || len(result.NearDuplicateGroups) != 1 {
+		t.Fatalf("cleanup did not verify with persisted crops: %+v, err=%v", result, err)
+	}
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Fatalf("crop detection unexpectedly ran: stat err=%v", err)
+	}
+	row := frameHashSequenceRow(t, left.ID)
+	if err := database.DB.Delete(&models.VideoPerceptualHash{}, "video_id = ?", left.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if crop, ok := loadPersistedVideoCropRect(ctx, left.ID, row.SourceSize, row.SourceModTimeNS); !ok || crop != want {
+		t.Fatalf("frame hash row did not persist crop: %+v, found=%v", crop, ok)
+	}
+	if _, ok := loadPersistedVideoCropRect(ctx, left.ID, row.SourceSize, row.SourceModTimeNS+1); ok {
+		t.Fatal("stale crop was reused")
+	}
+}
 
 func TestVideoDedupHashVerticalBitOrder(t *testing.T) {
 	gray := make([]byte, 72)
@@ -102,15 +165,16 @@ func TestVideoDedupHashRealFFmpegCrop(t *testing.T) {
 		"-t", "3", "-c:v", "ffv1", dark)
 	ctx := context.Background()
 	for _, path := range []string{source, dark} {
-		crop := detectVideoContentCrop(ctx, path, 0)
-		if crop.Applied || crop.DisplayW != 320 || crop.DisplayH <= 0 {
+		crop, detected := detectVideoContentCrop(ctx, path, 0)
+		if !detected || crop.Applied || crop.DisplayW != 320 || crop.DisplayH <= 0 {
 			t.Fatalf("%s should retain the display canvas: %+v", filepath.Base(path), crop)
 		}
 	}
 	hashesFor := func(path string) []uint64 {
 		t.Helper()
 		var hashes []uint64
-		if err := ffmpegFrameHashRawFrames(ctx, path, func(frame []byte) {
+		crop, _ := detectVideoContentCrop(ctx, path, 0)
+		if err := ffmpegFrameHashRawFrames(ctx, path, crop, func(frame []byte) {
 			hash, err := verticalDHashFromGrayscale(frame)
 			if err != nil {
 				t.Fatal(err)
@@ -132,8 +196,8 @@ func TestVideoDedupHashRealFFmpegCrop(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			path := filepath.Join(dir, tc.name+".mkv")
 			runFFmpeg(t, ffmpeg, "-v", "error", "-i", source, "-vf", tc.filter, "-c:v", "ffv1", path)
-			crop := detectVideoContentCrop(ctx, path, 3)
-			if !crop.Applied || crop.DisplayW != 320 || crop.DisplayH != 240 ||
+			crop, detected := detectVideoContentCrop(ctx, path, 3)
+			if !detected || !crop.Applied || crop.DisplayW != 320 || crop.DisplayH != 240 ||
 				crop.X != 0 || crop.Y != 30 || crop.W != 320 || crop.H != 180 || crop.contentAspect() != 320.0/180 {
 				t.Fatalf("incorrect display crop: %+v", crop)
 			}

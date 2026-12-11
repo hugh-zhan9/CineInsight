@@ -74,6 +74,17 @@
         data-test="cleanup-dismissed-tab"
         @click="selectCleanupCategory('dismissed')"
       />
+      <StatTile
+        v-if="cleanupDialog.analysis"
+        tone="danger"
+        icon="trash"
+        :value="cleanupSelection.length"
+        unit="个"
+        label="待删"
+        :note="`合计 ${formatFileSize(cleanupSelectedBytes)}`"
+        hint="各类别的勾选合在一起删"
+        data-test="cleanup-tile-pending"
+      />
     </div>
 
     <!-- 分析是本页正在做的那件事：页内只放这一条进度（D-UD-11）。离开这一页分析照样在后台跑。 -->
@@ -220,6 +231,28 @@
           <template v-if="cleanupReleasableText"> · 移到废纸篓后，在访达清空废纸篓即可释放约 <b>{{ cleanupReleasableText }}</b></template>
         </span>
         <span class="cleanup-area__spacer"></span>
+        <template v-if="duplicateCategory">
+          <SegmentedControl
+            v-model="directoryFilter"
+            label="重复组目录范围"
+            :options="directoryFilterOptions"
+            data-test="cleanup-directory-filter"
+          />
+          <label class="cleanup-area__switch" title="改变全库审阅的默认勾选及后续建议">
+            <input v-model="sameDirOnly" type="checkbox" data-test="cleanup-same-dir-only" :disabled="cleanupCloseLocked" @change="applyDirectorySuggestion" />
+            只勾选与保留项同目录的副本
+          </label>
+        </template>
+        <button
+          v-if="duplicateCategory || activeCleanupCategory === 'same-source'"
+          type="button"
+          class="btn btn--secondary btn--sm"
+          data-test="cleanup-suggest-page"
+          :disabled="cleanupCloseLocked || !pageSuggestions.length"
+          @click="togglePageSuggestion"
+        >
+          {{ pageFullySuggested ? '取消本页勾选' : '本页按建议勾选' }}
+        </button>
         <button
           v-if="!consolidationReviewTaskID"
           type="button"
@@ -347,15 +380,20 @@
                   <CleanupThumbnail :video="entry.group.alternative" @preview="previewCleanupVideo" />
                   <span class="cleanup-item-text">
                     <span class="cleanup-item-main">可清理版本：{{ entry.group.alternative?.name }} · 预计释放 {{ formatFileSize(entry.group.estimated_savings) }}</span>
-                    <span v-if="entry.group.alternative?.path" class="cleanup-item-path" :title="entry.group.alternative.path">{{ entry.group.alternative.path }}</span>
+                    <button v-if="entry.group.alternative?.path" type="button" class="btn-plain cleanup-item-path cleanup-item-path--copy" :title="entry.group.alternative.path" @click="copyPath(entry.group.alternative)">{{ entry.group.alternative.path }}</button>
                     <span v-if="cleanupVideoDirectory(entry.group.alternative) !== section.directory" class="cleanup-item-otherdir" data-test="cleanup-member-otherdir">位于 {{ cleanupVideoDirectory(entry.group.alternative) }}</span>
                     <span v-if="curationFor(entry.group.alternative).length" class="cleanup-curation" data-test="cleanup-curation">
                       <span v-for="badge in curationFor(entry.group.alternative)" :key="badge.key" class="cleanup-curation__item" :title="badge.title">{{ badge.text }}</span>
+                    </span>
+                    <span v-if="memberDiffs(entry, entry.group.alternative).length" class="cleanup-curation">
+                      <span v-for="diff in memberDiffs(entry, entry.group.alternative)" :key="diff" class="cleanup-member__diff">{{ diff }}</span>
                     </span>
                     <span v-if="isCleanupLocked(entry.group.alternative?.id)" class="cleanup-item-locked" data-test="cleanup-member-locked">另一组要保留它</span>
                   </span>
                   <span class="cleanup-item-actions">
                     <button type="button" class="btn btn--secondary btn--sm" @click="previewCleanupVideo(entry.group.alternative)">预览该版本</button>
+                    <button v-if="!isEntryKeeper(entry, entry.group.alternative)" type="button" class="btn btn--secondary btn--sm" data-test="cleanup-compare-keeper" :disabled="cleanupDialog.processing || !comparisonKeeper(entry) || isCleanupTrashed(entry.group.alternative)" @click="openVersionCompare(comparisonKeeper(entry), Number(entry.group.alternative.id))">对比画质</button>
+                    <button type="button" class="btn btn--secondary btn--sm" data-test="cleanup-reveal" :disabled="isCleanupTrashed(entry.group.alternative)" @click="revealMember(entry.group.alternative)">在访达中显示</button>
                     <button type="button" class="btn btn--secondary btn--sm" data-test="cleanup-reject-same-source" :disabled="cleanupDialog.processing" @click="rejectCleanupSameSource(entry.group)">不是同源</button>
                   </span>
                 </div>
@@ -394,16 +432,21 @@
                       <CleanupThumbnail :video="entry.group.clip" @preview="previewCleanupVideo" />
                       <div class="cleanup-item-text">
                         <span class="cleanup-item-main">{{ cleanupItemSummary(entry.group.clip) }}</span>
-                        <span v-if="entry.group.clip?.path" class="cleanup-item-path" :title="entry.group.clip.path">{{ entry.group.clip.path }}</span>
+                        <button v-if="entry.group.clip?.path" type="button" class="btn-plain cleanup-item-path cleanup-item-path--copy" :title="entry.group.clip.path" @click="copyPath(entry.group.clip)">{{ entry.group.clip.path }}</button>
                         <span v-if="cleanupVideoDirectory(entry.group.clip) !== section.directory" class="cleanup-item-otherdir" data-test="cleanup-member-otherdir">位于 {{ cleanupVideoDirectory(entry.group.clip) }}</span>
                         <span v-if="curationFor(entry.group.clip).length" class="cleanup-curation" data-test="cleanup-curation">
                           <span v-for="badge in curationFor(entry.group.clip)" :key="badge.key" class="cleanup-curation__item" :title="badge.title">{{ badge.text }}</span>
+                        </span>
+                        <span v-if="memberDiffs(entry, entry.group.clip).length" class="cleanup-curation">
+                          <span v-for="diff in memberDiffs(entry, entry.group.clip)" :key="diff" class="cleanup-member__diff">{{ diff }}</span>
                         </span>
                         <span v-if="isCleanupLocked(entry.group.clip?.id)" class="cleanup-item-locked" data-test="cleanup-member-locked">另一组要保留它</span>
                       </div>
                     </div>
                     <div class="cleanup-item-actions">
                       <button type="button" class="btn btn--secondary btn--sm" @click="previewCleanupVideo(entry.group.clip)">预览片段</button>
+                      <button v-if="!isEntryKeeper(entry, entry.group.clip)" type="button" class="btn btn--secondary btn--sm" data-test="cleanup-compare-keeper" :disabled="cleanupDialog.processing || !comparisonKeeper(entry) || isCleanupTrashed(entry.group.clip)" @click="openVersionCompare(comparisonKeeper(entry), Number(entry.group.clip.id))">对比画质</button>
+                      <button type="button" class="btn btn--secondary btn--sm" data-test="cleanup-reveal" :disabled="isCleanupTrashed(entry.group.clip)" @click="revealMember(entry.group.clip)">在访达中显示</button>
                       <button type="button" class="btn btn--secondary btn--sm" data-test="cleanup-dismiss-clip" :disabled="cleanupDialog.processing" @click="dismissClipCandidate(entry.group)">忽略</button>
                     </div>
                   </div>
@@ -458,15 +501,20 @@
                       <CleanupThumbnail :video="member" @preview="previewCleanupVideo" />
                       <span class="cleanup-item-text">
                         <span class="cleanup-item-main">{{ cleanupItemSummary(member) }}</span>
-                        <span v-if="member.path" class="cleanup-item-path" :title="member.path">{{ member.path }}</span>
+                        <button v-if="member.path" type="button" class="btn-plain cleanup-item-path cleanup-item-path--copy" :title="member.path" @click="copyPath(member)">{{ member.path }}</button>
                         <span v-if="cleanupVideoDirectory(member) !== section.directory" class="cleanup-item-otherdir" data-test="cleanup-member-otherdir">位于 {{ cleanupVideoDirectory(member) }}</span>
                         <span v-if="curationFor(member).length" class="cleanup-curation" data-test="cleanup-curation">
                           <span v-for="badge in curationFor(member)" :key="badge.key" class="cleanup-curation__item" :title="badge.title">{{ badge.text }}</span>
+                        </span>
+                        <span v-if="memberDiffs(entry, member).length" class="cleanup-curation">
+                          <span v-for="diff in memberDiffs(entry, member)" :key="diff" class="cleanup-member__diff">{{ diff }}</span>
                         </span>
                         <span v-if="isLockedByOtherGroup(entry, member)" class="cleanup-item-locked" data-test="cleanup-member-locked">另一组要保留它</span>
                       </span>
                       <span class="cleanup-item-actions">
                         <button type="button" class="btn btn--secondary btn--sm" @click="previewCleanupVideo(member)">预览</button>
+                        <button v-if="!isEntryKeeper(entry, member)" type="button" class="btn btn--secondary btn--sm" data-test="cleanup-compare-keeper" :disabled="cleanupDialog.processing || !comparisonKeeper(entry) || isCleanupTrashed(member)" @click="openVersionCompare(comparisonKeeper(entry), Number(member.id))">对比画质</button>
+                        <button type="button" class="btn btn--secondary btn--sm" data-test="cleanup-reveal" :disabled="isCleanupTrashed(member)" @click="revealMember(member)">在访达中显示</button>
                         <strong v-if="isEntryKeeper(entry, member)" class="cleanup-keeper-label" data-test="cleanup-keeper-label">{{ member.id === entryGroup(entry)?.keeperId ? '建议保留' : '保留' }}</strong>
                         <button
                           v-if="!isEntryKeeper(entry, member) && !isCleanupTrashed(member)"
@@ -502,7 +550,7 @@
                   <CleanupThumbnail :video="entry.keeper" @preview="previewCleanupVideo" />
                   <span class="cleanup-item-text">
                     <span class="cleanup-item-main">{{ cleanupItemSummary(entry.keeper) }}</span>
-                    <span v-if="entry.keeper?.path" class="cleanup-item-path" :title="entry.keeper.path">{{ entry.keeper.path }}</span>
+                    <button v-if="entry.keeper?.path" type="button" class="btn-plain cleanup-item-path cleanup-item-path--copy" :title="entry.keeper.path" @click="copyPath(entry.keeper)">{{ entry.keeper.path }}</button>
                     <span v-if="curationFor(entry.keeper).length" class="cleanup-curation" data-test="cleanup-curation">
                       <span v-for="badge in curationFor(entry.keeper)" :key="badge.key" class="cleanup-curation__item" :title="badge.title">{{ badge.text }}</span>
                     </span>
@@ -510,6 +558,7 @@
                   </span>
                   <span class="cleanup-item-actions">
                     <button type="button" class="btn btn--secondary btn--sm" @click="previewCleanupVideo(entry.keeper)">预览</button>
+                    <button type="button" class="btn btn--secondary btn--sm" data-test="cleanup-reveal" :disabled="isCleanupTrashed(entry.keeper)" @click="revealMember(entry.keeper)">在访达中显示</button>
                     <button
                       v-if="!isCleanupTrashed(entry.keeper)"
                       type="button"
@@ -610,7 +659,7 @@
 import {
   GetCleanupStatus, StartCleanupAnalysisFromSettings, CancelCleanupAnalysis,
   DismissNearDuplicateGroup, DismissNearDuplicateMember, DismissClipCandidate, DismissCleanupVideo, RejectSameSourceRelation,
-  ListCleanupDismissals, UndoCleanupDismissals, MergeMediaMetadata, PreviewExternally, GetCleanupConsolidationReview
+  ListCleanupDismissals, UndoCleanupDismissals, MergeMediaMetadata, PreviewExternally, OpenDirectory, GetCleanupConsolidationReview
 } from '../../../wailsjs/go/app/App';
 import AppBanner from '../ui/AppBanner.vue';
 import DialogShell from '../ui/DialogShell.vue';
@@ -631,6 +680,7 @@ import {
   SELECTION_CHANGED_MESSAGE, selectionSummary, setKeeper, similarityCount, suggestedIDs
 } from '../../utils/cleanupSelection.js';
 import { cleanupReviewSnapshot, registerCleanupReview } from '../../utils/cleanupReviewAccess.js';
+import { openVersionCompare } from '../../utils/versionCompare.js';
 import { runtimeEventsMixin } from './runtimeEvents.js';
 import { formatElapsedDuration } from './format.js';
 
@@ -711,6 +761,9 @@ export default {
       cleanupStatusRequestID: 0,
       // 用户点过的分类（统计卡的 key 或 'dismissed'）；空串表示还没选过，按 defaultCleanupCategory 看第一类有候选的。
       cleanupCategory: '',
+      directoryFilter: 'all',
+      directoryFilterOptions: [{ value: 'all', label: '全部' }, { value: 'cross-dir', label: '跨目录' }, { value: 'same-dir', label: '同目录' }],
+      sameDirOnly: false,
       // 第一次读到后端状态之前显示骨架。
       statusLoaded: false,
       // 当前这批全库分析的开始时间（清理中心页头的「上次分析」）。
@@ -781,6 +834,7 @@ export default {
   watch: {
     activeCleanupDirectory() { this.cleanupGroupPage = 0; },
     activeCleanupCategory() { this.cleanupGroupPage = 0; this.cleanupDirectoryPage = 0; },
+    directoryFilter() { this.cleanupGroupPage = 0; this.cleanupDirectoryPage = 0; },
     cleanupDirectoryPageCount(count) { this.cleanupDirectoryPage = Math.min(this.cleanupDirectoryPage, count - 1); },
     cleanupGroupPageCount(count) { this.cleanupGroupPage = Math.min(this.cleanupGroupPage, count - 1); },
     cleanupBadgeCount: { handler(count) { this.$emit('badge-change', count); }, immediate: true },
@@ -899,14 +953,14 @@ export default {
     cleanupLockedIDs() {
       return new Set([...lockedIDs(this.cleanupGroups, this.cleanupKeepOverrides, this.cleanupSkippedGroups), ...this.consolidationExternalLocks]);
     },
-    cleanupMemberSizes() {
-      const sizes = new Map();
+    cleanupMembersByID() {
+      const members = new Map();
       for (const section of this.cleanupDirectorySections) {
         for (const entry of section.entries) {
-          for (const member of entry.members) sizes.set(member.id, Number(member.size || 0));
+          for (const member of entry.members) members.set(Number(member.id), member);
         }
       }
-      return sizes;
+      return members;
     },
     // 本轮被跳过的条目。外置盘没挂载时这个数会很大，而在有它之前，插着盘和
     // 不插盘跑出来的界面长得一模一样——用户只会觉得"检测不准"。
@@ -984,10 +1038,11 @@ export default {
     activeCategoryLabel() {
       return (CATEGORY_TILES.find(tile => tile.key === this.activeCleanupCategory) || CATEGORY_TILES[0]).label;
     },
+    duplicateCategory() { return this.activeCleanupCategory === 'exact' || this.activeCleanupCategory === 'near'; },
     // 标题行上这一类的规模：「3 组 · 2 个目录」。
     activeCategoryStat() {
       const tile = CATEGORY_TILES.find(item => item.key === this.activeCleanupCategory) || CATEGORY_TILES[0];
-      const count = this.cleanupCategoryStats[tile.key]?.count || 0;
+      const count = this.cleanupFilteredSections.reduce((sum, section) => sum + section.entries.length, 0);
       return `${count} ${tile.unit} · ${this.cleanupFilteredSections.length} 个目录`;
     },
     // 「已忽略」卡片上的数字：读过才知道有几条（分页读，还有下一页时带「+」）。
@@ -1001,7 +1056,13 @@ export default {
       if (!tile) return [];
       return this.cleanupDirectorySections
         .map(section => {
-          const entries = section.entries.filter(entry => tile.kinds.includes(entry.kind));
+          const entries = section.entries.filter(entry => {
+            if (!tile.kinds.includes(entry.kind)) return false;
+            if (!this.duplicateCategory || this.directoryFilter === 'all') return true;
+            const directories = new Set(entry.members.map(member => this.memberDirectory(member)));
+            if (this.directoryFilter === 'cross-dir') { directories.delete(''); return directories.size > 1; }
+            return directories.size === 1 && !directories.has('');
+          });
           return { ...section, entries, videoCount: entries.reduce((total, entry) => total + entry.members.length, 0) };
         })
         .filter(section => section.entries.length > 0);
@@ -1038,10 +1099,24 @@ export default {
       const page = Math.min(this.cleanupGroupPage, this.cleanupGroupPageCount - 1);
       return [{ ...section, entryCount: section.entries.length, entries: section.entries.slice(page * 40, (page + 1) * 40) }];
     },
+    pageSuggestions() {
+      const options = this.selectionOptions();
+      return this.activeCleanupSections.flatMap(section => section.entries)
+        .map(entry => this.entryGroup(entry))
+        .map(group => ({ group, ids: suggestedIDs(group, options) }))
+        .filter(item => item.ids.length);
+    },
+    pageFullySuggested() {
+      const selected = new Set(this.cleanupSelection);
+      return this.pageSuggestions.length > 0 && this.pageSuggestions.every(item => item.ids.every(id => selected.has(id)));
+    },
     // 当前分类为空时的空态：分清「没有」与「还没算 / 只算了一部分」（D-PC50）。整轮都没有候选、用户也没点过哪一类时
     // 说整轮的。action 是下一步：补全感知哈希 / 帧哈希；都不用补时给「重新分析」。
     cleanupEmptyState() {
       if (!this.cleanupDialog.analysis || this.cleanupFilteredSections.length > 0) return null;
+      if (this.duplicateCategory && this.directoryFilter !== 'all' && this.cleanupCategoryStats[this.activeCleanupCategory].count > 0) {
+        return { title: '没有符合当前目录筛选的候选。', details: [], action: null };
+      }
       const notComputed = kind => {
         const coverage = this.cleanupCoverage?.[kind];
         return Boolean(coverage && coverage.total > 0 && coverage.done === 0);
@@ -1069,10 +1144,8 @@ export default {
       return { title: `没有发现${tile.label}候选。`, details: notes, action };
     },
     // 底栏的"释放多少"只算真正选中的那些视频，不含建议保留项。
-    cleanupSelectedSizeText() {
-      const bytes = this.selectedBytes(this.cleanupSelection);
-      return bytes > 0 ? this.formatFileSize(bytes) : '';
-    },
+    cleanupSelectedBytes() { return this.selectedBytes(this.cleanupSelection); },
+    cleanupSelectedSizeText() { return this.cleanupSelectedBytes > 0 ? this.formatFileSize(this.cleanupSelectedBytes) : ''; },
     cleanupReleasableText() {
       let bytes = 0;
       for (const section of this.cleanupDirectorySections) {
@@ -1141,6 +1214,21 @@ export default {
     }
   },
   methods: {
+    openVersionCompare,
+    async revealMember(member) {
+      try {
+        await OpenDirectory(Number(member.id));
+      } catch (error) {
+        notifyError(`在访达中显示失败：${error}`);
+      }
+    },
+    async copyPath(member) {
+      try {
+        await navigator.clipboard?.writeText(member.path);
+      } catch {
+        // 剪贴板不可用时仍可从卡片上查看路径。
+      }
+    },
     storageGoalSnapshot() { if (!this.cleanupDialog.analysis || this.cleanupDialog.loading || this.cleanupDialog.stale || this.cleanupDialog.error || this.cleanupCloseLocked || this.consolidationReviewTaskID) return null; return cleanupReviewSnapshot(this.analysisStartedAt, this.cleanupGroups, this.cleanupKeepOverrides, this.cleanupSkippedGroups, this.cleanupTrashedIDs, this.consolidationExternalLocks, null, this.cleanupSelection); },
     async applyStorageGoalDraft(draft) {
       await this.refreshCleanupStatus(); if (this._disposed) return;
@@ -1250,7 +1338,10 @@ export default {
       }
     },
     cleanupVideoDirectory(video) {
-      return String(video?.directory || '').trim() || '未知目录';
+      return this.memberDirectory(video) || '未知目录';
+    },
+    memberDirectory(video) {
+      return video?.directory?.trim() || video?.path?.match(/^(.+)[/\\][^/\\]+$/)?.[1] || '';
     },
     cleanupKindLabel(kind) {
       if (kind === 'same-source') return '疑似同源（不会默认选中）';
@@ -1329,13 +1420,36 @@ export default {
     },
     selectionOptions(overrides = this.cleanupKeepOverrides) {
       const locked = overrides === this.cleanupKeepOverrides ? this.cleanupLockedIDs : new Set([...lockedIDs(this.cleanupGroups, overrides, this.cleanupSkippedGroups), ...this.consolidationExternalLocks]);
-      return { overrides, skipped: this.cleanupSkippedGroups, locked, excluded: this.cleanupTrashedIDs };
+      return { overrides, skipped: this.cleanupSkippedGroups, locked, excluded: this.cleanupTrashedIDs, sameDirOnly: this.sameDirOnly, directoryOf: id => this.memberDirectory(this.cleanupMembersByID.get(id)) };
     },
     entryGroup(entry) {
       return this.cleanupGroupByKey.get(entry.key) || null;
     },
     isEntryKeeper(entry, member) {
       return keeperOf(this.entryGroup(entry), this.cleanupKeepOverrides) === Number(member?.id);
+    },
+    comparisonKeeper(entry) {
+      const id = keeperOf(this.entryGroup(entry), this.cleanupKeepOverrides);
+      const keeper = this.cleanupMembersByID.get(id);
+      return keeper && !keeper.is_stale && !this.isCleanupTrashed(keeper) ? id : null;
+    },
+    memberDiffs(entry, member) {
+      const keeper = this.cleanupMembersByID.get(this.comparisonKeeper(entry));
+      if (!keeper || Number(member.id) === Number(keeper.id) || this.isCleanupTrashed(member)) return [];
+      const pixels = video => {
+        const dims = video.resolution?.match(/^(\d+)\s*[x×]\s*(\d+)$/i);
+        return video.width * video.height || (dims ? Number(dims[1]) * Number(dims[2]) : 0);
+      };
+      const diffs = [];
+      const area = pixels(member), keepArea = pixels(keeper);
+      if (area > 0 && keepArea > 0 && area !== keepArea) diffs.push(area < keepArea ? '分辨率更低' : '分辨率更高');
+      const sizeDelta = member.size > 0 && keeper.size > 0 ? Math.round((member.size / keeper.size - 1) * 100) : 0;
+      if (sizeDelta) diffs.push(`体积${sizeDelta < 0 ? '小' : '大'} ${Math.abs(sizeDelta)}%`);
+      if (member.duration > 0 && keeper.duration > 0 && Math.abs(member.duration - keeper.duration) >= 1) {
+        const direction = member.duration < keeper.duration ? '短' : '长';
+        diffs.push(`时长${Math.abs(member.duration / keeper.duration - 1) <= .05 ? '略' : '更'}${direction}`);
+      }
+      return diffs;
     },
     isCleanupLocked(videoID) {
       return this.cleanupLockedIDs.has(Number(videoID));
@@ -1362,24 +1476,33 @@ export default {
         ? clearGroupSelection(this.cleanupSelection, group)
         : applySuggestion(this.cleanupSelection, group, this.selectionOptions());
     },
+    applyDirectorySuggestion() {
+      if (!this.consolidationReviewTaskID) this.cleanupSelection = defaultSelection(this.cleanupGroups, this.selectionOptions());
+    },
+    togglePageSuggestion() {
+      if (this.pageFullySuggested) {
+        const ids = new Set(this.pageSuggestions.flatMap(item => item.group.memberIds));
+        this.cleanupSelection = this.cleanupSelection.filter(id => !ids.has(id));
+      } else {
+        this.cleanupSelection = [...new Set([...this.cleanupSelection, ...this.pageSuggestions.flatMap(item => item.ids)])];
+      }
+    },
     // 删除进行中不能换保留项（P-032 评审 I-1）：合并计划已按原保留项算好，这时换过去的新保留项
     // 可能正在被删。勾选、移出本组与各类忽略同理，按钮都禁用，这里再兜一次。
     setCleanupKeeper(entry, member) {
       const group = this.entryGroup(entry);
       if (!group || this.cleanupDialog.processing || this.isCleanupTrashed(member)) return;
       const next = setKeeper({
+        ...this.selectionOptions(),
         groups: this.cleanupGroups,
-        overrides: this.cleanupKeepOverrides,
-        selection: this.cleanupSelection,
-        excluded: this.cleanupTrashedIDs, skipped: this.cleanupSkippedGroups
+        selection: this.cleanupSelection
       }, group, member.id);
       this.cleanupKeepOverrides = next.overrides;
       this.cleanupSelection = pruneSelection(next.selection, this.cleanupGroups, this.selectionOptions());
     },
     selectedBytes(ids) {
-      const sizes = this.cleanupMemberSizes;
       let bytes = 0;
-      for (const id of new Set(ids)) bytes += sizes.get(id) || 0;
+      for (const id of new Set(ids)) bytes += Number(this.cleanupMembersByID.get(id)?.size || 0);
       return bytes;
     },
     applyCleanupStatus(status) {
@@ -1917,7 +2040,7 @@ export default {
       const names = Object.fromEntries(this.getAllCleanupCandidates()
         .filter(video => wanted.has(video.id))
         .map(video => [video.id, video.name]));
-      const summary = selectionSummary(this.cleanupGroups, selectedIDs, id => this.cleanupMemberSizes.get(id) || 0);
+      const summary = selectionSummary(this.cleanupGroups, selectedIDs, id => this.cleanupMembersByID.get(id)?.size);
 
       // 从确认框打开起就进入删除流程（P-032 复审 I-1）：勾选、「设为保留」「移出本组」与各类忽略
       // 按删除进行中的同一组规则禁用和拦截，直到整个流程结束。
@@ -2020,7 +2143,7 @@ export default {
 .cleanup-review { display: flex; flex-direction: column; gap: var(--space-3); color: var(--text-primary); font-size: var(--fs-body); }
 .cleanup-muted { color: var(--text-muted); font-size: var(--fs-caption); }
 
-/* 分类统计卡（共用 StatTile，与图片标签一致）：前四张是分类，最后一张「已忽略」。 */
+/* 分类统计卡与待删汇总（共用 StatTile，与图片标签一致）。 */
 .cleanup-tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(176px, 1fr)); gap: var(--space-3); }
 /* 没有结果时只有「已忽略」一张：保持卡片宽度，不铺满整行。 */
 .cleanup-tiles--single { grid-template-columns: minmax(176px, 264px); }
@@ -2058,6 +2181,8 @@ export default {
 .cleanup-area__stat { color: var(--text-secondary); font-size: var(--fs-caption); font-variant-numeric: tabular-nums; }
 .cleanup-area__stat b { color: var(--text-primary); font-family: var(--font-mono); }
 .cleanup-area__spacer { flex: 1; }
+.cleanup-area__switch { display: inline-flex; align-items: center; gap: var(--space-1); color: var(--text-secondary); font-size: var(--fs-caption); }
+.cleanup-area__switch input { accent-color: var(--accent-color); }
 
 /* 左侧目录承担分组（原型 A5），吸顶、自己滚；右侧是当前目录的候选流，随页面滚。 */
 .cleanup-split { display: grid; grid-template-columns: 276px minmax(0, 1fr); align-items: start; gap: var(--space-4); }
@@ -2264,9 +2389,11 @@ export default {
 .cleanup-item-text { display: flex; flex-direction: column; flex: 1 1 auto; min-width: 0; gap: 3px; }
 .cleanup-item-main { min-width: 0; color: var(--text-primary); font-size: var(--fs-secondary); font-weight: var(--fw-semibold); overflow-wrap: anywhere; }
 .cleanup-item-path { font-family: var(--font-mono); font-size: var(--fs-caption); color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cleanup-item-path--copy { text-align: left; cursor: copy; }
+.cleanup-member__diff { align-self: flex-start; padding: 1px 7px; border-radius: var(--radius-pill); background: var(--panel-muted-bg); color: var(--text-secondary); font-size: var(--fs-caption); }
 .cleanup-item-otherdir { display: block; font-size: var(--fs-caption); font-family: var(--font-mono); color: var(--danger-text); overflow-wrap: anywhere; }
 .cleanup-item-locked { color: var(--warning-text); font-size: var(--fs-caption); }
-.cleanup-item-actions { display: flex; flex-wrap: wrap; gap: 6px; flex: 0 0 auto; align-items: center; }
+.cleanup-item-actions { display: flex; flex-wrap: wrap; gap: 6px; flex: 0 1 auto; align-items: center; }
 .cleanup-keeper-label {
   display: inline-flex;
   align-items: center;

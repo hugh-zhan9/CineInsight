@@ -113,7 +113,9 @@ function normalizedOptions(groups, options = {}) {
     skipped,
     locked: options.locked || lockedIDs(groups, overrides, skipped),
     excluded: new Set(uniqueIDs(options.excluded || [])),
-    filter: typeof options.filter === 'function' ? options.filter : null
+    filter: typeof options.filter === 'function' ? options.filter : null,
+    sameDirOnly: options.sameDirOnly,
+    directoryOf: options.directoryOf
   };
 }
 
@@ -122,11 +124,13 @@ function normalizedOptions(groups, options = {}) {
 // options.locked 要用全部组算出的 lockedIDs 传进来；不传时只按本组的保留项锁定。
 export function suggestedIDs(group, options = {}) {
   if (!group) return [];
-  const { overrides, locked, excluded, filter } = normalizedOptions([group], options);
+  const { overrides, locked, excluded, filter, sameDirOnly, directoryOf } = normalizedOptions([group], options);
   const keeper = keeperOf(group, overrides);
+  const keeperDirectory = sameDirOnly && keeper !== null ? directoryOf(keeper) : '';
   return group.memberIds.filter(id => id !== keeper
     && !locked.has(id)
     && !excluded.has(id)
+    && (!sameDirOnly || keeper === null || (keeperDirectory && directoryOf(id) === keeperDirectory))
     && (!filter || filter(id, group, overrides)));
 }
 
@@ -164,13 +168,13 @@ export function toggleSuggestion(selection, group, options = {}) {
 
 // 切换保留项。groups 是全部组（锁定要跨组算），返回新的 overrides 与 selection，不改入参。
 // 原保留项只解除锁定、不自动勾上：它往往是整理成果最多的那份，删不删由用户自己决定（§9.2 裁决）。
-export function setKeeper({ groups, overrides = {}, selection = [], excluded = [], filter = null, skipped = [] }, group, id) {
+export function setKeeper({ groups, overrides = {}, selection = [], excluded = [], filter = null, skipped = [], sameDirOnly, directoryOf }, group, id) {
   const target = toID(id);
   if (!group || !group.switchable || target === null || !group.memberIds.includes(target)) {
     return { overrides, selection };
   }
   const previous = keeperOf(group, overrides);
-  const wasFull = isGroupFullySuggested(selection, group, { overrides, excluded, filter, locked: lockedIDs(groups, overrides, skipped) });
+  const wasFull = isGroupFullySuggested(selection, group, { overrides, excluded, filter, sameDirOnly, directoryOf, locked: lockedIDs(groups, overrides, skipped) });
   const nextOverrides = { ...overrides, [group.key]: target };
   const nextLocked = lockedIDs(groups, nextOverrides, skipped);
   let nextSelection = uniqueIDs(selection).filter(item => !nextLocked.has(item));
@@ -178,7 +182,7 @@ export function setKeeper({ groups, overrides = {}, selection = [], excluded = [
     // 本组按新保留项重算其余成员：先放掉本组成员，再按建议勾（filter 可能因保留项换目录而收窄），
     // 原保留项不在其中。
     nextSelection = applySuggestion(clearGroupSelection(nextSelection, group), group, {
-      overrides: nextOverrides, locked: nextLocked, excluded: [...(excluded || []), previous], filter
+      overrides: nextOverrides, locked: nextLocked, excluded: [...(excluded || []), previous], filter, sameDirOnly, directoryOf
     });
   }
   return { overrides: nextOverrides, selection: nextSelection };

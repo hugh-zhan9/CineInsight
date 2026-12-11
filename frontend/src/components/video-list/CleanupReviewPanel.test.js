@@ -26,8 +26,10 @@ const api = vi.hoisted(() => new Proxy({}, {
 }));
 
 vi.mock('../../../wailsjs/go/app/App', () => api);
+vi.mock('../../utils/versionCompare.js', () => ({ openVersionCompare: vi.fn() }));
 
 import CleanupReviewPanel from './CleanupReviewPanel.vue';
+import { openVersionCompare } from '../../utils/versionCompare.js';
 import { feedbackState, resetFeedback, runToastAction } from '../../utils/feedback.js';
 import * as recentOperations from '../../utils/recentOperations.js';
 
@@ -628,6 +630,68 @@ async function openWith(analysis, { status = {}, props = {} } = {}) {
   await flushPromises();
   return { wrapper, trashVideos };
 }
+
+it('比较当前保留项和候选画质、显示访达、复制路径，并显示差异与待删汇总', async () => {
+  const original = video(1, { size: 1000 });
+  const candidate = video(2, { size: 550, resolution: '1280x720', duration: 58 });
+  const { wrapper } = await openWith(baseAnalysis({ duplicate_groups: [{ original, candidates: [candidate] }] }));
+  const [, row] = wrapper.findAll('[data-test="cleanup-member-row"]');
+  const compare = row.get('[data-test="cleanup-compare-keeper"]');
+  expect(compare.text()).toBe('对比画质');
+  await compare.trigger('click');
+  expect(openVersionCompare).toHaveBeenCalledWith(1, 2);
+  await row.get('[data-test="cleanup-reveal"]').trigger('click');
+  expect(api.OpenDirectory).toHaveBeenCalledWith(2);
+
+  const clipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
+  const writeText = vi.fn().mockResolvedValue(undefined);
+  Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
+  try {
+    await row.get('.cleanup-item-path--copy').trigger('click');
+    expect(writeText).toHaveBeenCalledWith(candidate.path);
+  } finally {
+    if (clipboard) Object.defineProperty(navigator, 'clipboard', clipboard);
+    else delete navigator.clipboard;
+  }
+  expect(row.findAll('.cleanup-member__diff').map(badge => badge.text())).toEqual(['分辨率更低', '体积小 45%', '时长略短']);
+  const pending = wrapper.get('[data-test="cleanup-tile-pending"]');
+  expect(pending.get('[data-test="stat-tile-label"]').text()).toBe('待删');
+  expect(pending.get('[data-test="stat-tile-value"]').text()).toBe('1个');
+  expect(pending.get('[data-test="stat-tile-note"]').text()).toBe('合计 550 B');
+  await row.get('[data-test="cleanup-set-keeper"]').trigger('click');
+  await wrapper.get('[data-test="cleanup-compare-keeper"]').trigger('click');
+  expect(openVersionCompare).toHaveBeenLastCalledWith(2, 1);
+  expect(pending.get('[data-test="stat-tile-value"]').text()).toBe('0个');
+  wrapper.unmount();
+});
+
+it('目录筛选保留原近似类别，且本页建议不勾跨目录副本或其他页', async () => {
+  const groups = Array.from({ length: 41 }, (_, i) => ({
+    original: video(i * 3 + 1),
+    candidates: [video(i * 3 + 2), video(i * 3 + 3, i === 0 ? { directory: '/lib/b', path: '/lib/b/v3.mp4' } : {})]
+  }));
+  const { wrapper } = await openWith(baseAnalysis({ near_duplicate_groups: groups }));
+  expect(wrapper.vm.activeCleanupCategory).toBe('near');
+  expect(wrapper.vm.cleanupSelection).toEqual([]);
+  const cards = () => wrapper.findAll('[data-test="cleanup-group-card"]');
+  expect(cards()).toHaveLength(40);
+  const [, crossDir] = wrapper.get('[data-test="cleanup-directory-filter"]').findAll('[role="radio"]');
+  await crossDir.trigger('click');
+  expect(cards()).toHaveLength(1);
+  expect(cards()[0].attributes('data-kind')).toBe('near');
+  await wrapper.get('[data-test="cleanup-same-dir-only"]').setValue(true);
+  const suggest = wrapper.get('[data-test="cleanup-suggest-page"]');
+  await suggest.trigger('click');
+  expect(wrapper.vm.cleanupSelection).toEqual([2]);
+  expect(suggest.text()).toBe('取消本页勾选');
+  await suggest.trigger('click');
+  expect(wrapper.vm.cleanupSelection).toEqual([]);
+  await wrapper.get('[data-test="cleanup-directory-filter"]').findAll('[role="radio"]')[0].trigger('click');
+  await suggest.trigger('click');
+  expect(wrapper.vm.cleanupSelection).toHaveLength(79);
+  expect(wrapper.vm.cleanupSelection).not.toContain(122);
+  wrapper.unmount();
+});
 
 async function clickTrash(wrapper) {
   // 勾选刚改过时按钮的 disabled 要等下一次渲染才更新。

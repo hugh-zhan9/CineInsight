@@ -85,67 +85,99 @@ func (s *CleanupService) findFrameAlignedNearDuplicateGroups(ctx context.Context
 
 	matchedPairs := make(map[[2]uint]struct{})
 	adjacency := make(map[int]map[int]struct{})
-	skipped := make(map[[2]uint]struct{})
-
-	for left := 0; left < len(eligible); left++ {
+	skipped := 0
+	type verifyTask struct {
+		left int
+		hits []frameNearDupHit
+	}
+	tasks := make([]verifyTask, 0, videoVerifyBatchSize)
+	flush := func() error {
+		results := verifyVideoPairBatch(ctx, len(tasks), func(i int) (bool, float64, error) {
+			task := tasks[i]
+			longer, shorter := eligible[task.left], eligible[task.hits[0].right]
+			var firstErr error
+			for _, hit := range task.hits {
+				delta := hit.delta
+				startLonger, startShorter := max(0, delta), max(0, -delta)
+				overlap := frameAlignedOverlap(len(longer.hashes), len(shorter.hashes), delta)
+				positions := clipVerificationPositions(
+					longer.hashes[startLonger:startLonger+overlap],
+					shorter.hashes[startShorter:startShorter+overlap],
+					0, hit.mirrored,
+				)
+				if len(positions) < 3 {
+					continue
+				}
+				left, right := longer, shorter
+				if delta < 0 {
+					left, right = right, left
+				}
+				baseMS := int64(absInt(delta)) * int64(longer.intervalMS)
+				key := videoVerifyPairCacheKey{
+					kind: videoVerifyFrameAligned, leftID: left.video.ID, rightID: right.video.ID,
+					leftSize: left.sourceSize, leftMod: left.sourceMod, rightSize: right.sourceSize, rightMod: right.sourceMod,
+					mirrored: hit.mirrored, baseOffsetMS: baseMS,
+				}
+				matched, offset, err := s.verifyVideoPair(ctx, key, func(ctx context.Context) (bool, float64, error) {
+					return s.verifyAlignedSequenceFramesWithOptions(ctx, left, right, positions, float64(baseMS)/1000, videoVerifyOptions{Mirrored: hit.mirrored})
+				})
+				if matched && err == nil {
+					return true, offset, nil
+				}
+				if firstErr == nil {
+					firstErr = err
+				}
+			}
+			return false, 0, firstErr
+		})
 		if err := ctx.Err(); err != nil {
-			return nil, nil, 0, err
+			return err
 		}
+		for i, result := range results {
+			left, right := tasks[i].left, tasks[i].hits[0].right
+			leftID, rightID := eligible[left].video.ID, eligible[right].video.ID
+			if result.err != nil {
+				skipped++
+				log.Printf("[Cleanup] frame-aligned verification skipped left=%d right=%d: %v", leftID, rightID, result.err)
+			} else if result.matched {
+				matchedPairs[cleanupVideoPairKey(leftID, rightID)] = struct{}{}
+				if adjacency[left] == nil {
+					adjacency[left] = make(map[int]struct{})
+				}
+				if adjacency[right] == nil {
+					adjacency[right] = make(map[int]struct{})
+				}
+				adjacency[left][right] = struct{}{}
+				adjacency[right][left] = struct{}{}
+			}
+		}
+		clear(tasks)
+		tasks = tasks[:0]
+		return nil
+	}
+
+	for left := range eligible {
 		hits, err := pool.await(ctx, left)
 		if err != nil {
 			return nil, nil, 0, err
 		}
-		for _, hit := range hits {
-			if err := ctx.Err(); err != nil {
-				return nil, nil, 0, err
+		// Both orientations of one pair are alternatives, not independent jobs.
+		for len(hits) > 0 {
+			n := 1
+			for n < len(hits) && hits[n].right == hits[0].right {
+				n++
 			}
-			longer := eligible[left]
-			shorter := eligible[hit.right]
-			pair := cleanupVideoPairKey(longer.video.ID, shorter.video.ID)
-			if _, verified := matchedPairs[pair]; verified {
-				continue
-			}
-			delta := hit.delta
-			startLonger, startShorter := max(0, delta), max(0, -delta)
-			overlap := frameAlignedOverlap(len(longer.hashes), len(shorter.hashes), delta)
-			positions := clipVerificationPositions(
-				longer.hashes[startLonger:startLonger+overlap],
-				shorter.hashes[startShorter:startShorter+overlap],
-				0, hit.mirrored,
-			)
-			if len(positions) < 3 {
-				continue
-			}
-			intervalSeconds := clipFrameIntervalSeconds(longer.intervalMS)
-			var verified bool
-			opts := videoVerifyOptions{Mirrored: hit.mirrored}
-			if delta >= 0 {
-				verified, _, err = s.verifyAlignedSequenceFramesWithOptions(ctx, longer, shorter, positions, float64(delta)*intervalSeconds, opts)
-			} else {
-				verified, _, err = s.verifyAlignedSequenceFramesWithOptions(ctx, shorter, longer, positions, float64(-delta)*intervalSeconds, opts)
-			}
-			if err != nil {
-				if ctx.Err() != nil {
-					return nil, nil, 0, ctx.Err()
+			tasks = append(tasks, verifyTask{left, hits[:n]})
+			hits = hits[n:]
+			if len(tasks) == cap(tasks) {
+				if err := flush(); err != nil {
+					return nil, nil, 0, err
 				}
-				skipped[pair] = struct{}{}
-				log.Printf("[Cleanup] frame-aligned verification skipped left=%d right=%d: %v", longer.video.ID, shorter.video.ID, err)
-				continue
 			}
-			if !verified {
-				continue
-			}
-			delete(skipped, pair)
-			matchedPairs[pair] = struct{}{}
-			if adjacency[left] == nil {
-				adjacency[left] = make(map[int]struct{})
-			}
-			if adjacency[hit.right] == nil {
-				adjacency[hit.right] = make(map[int]struct{})
-			}
-			adjacency[left][hit.right] = struct{}{}
-			adjacency[hit.right][left] = struct{}{}
 		}
+	}
+	if err := flush(); err != nil {
+		return nil, nil, 0, err
 	}
 
 	groups := buildFrameNearDupCliqueGroups(eligible, adjacency)
@@ -155,7 +187,7 @@ func (s *CleanupService) findFrameAlignedNearDuplicateGroups(ctx context.Context
 	if err := attachCleanupGroupTags(ctx, groups); err != nil {
 		return nil, nil, 0, err
 	}
-	return groups, matchedPairs, len(skipped), nil
+	return groups, matchedPairs, skipped, nil
 }
 
 // hydrateFrameNearDupGroupVideos 为成组的轻剪辑视频补齐完整视频字段（Width/Height/收藏等），

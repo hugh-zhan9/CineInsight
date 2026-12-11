@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"math"
 	"math/bits"
 	"runtime"
 	"sort"
@@ -193,7 +194,7 @@ func (s *CleanupService) matchClipSequences(ctx context.Context, sequences []cli
 	//
 	// 用 5 段 MIH 倒排索引只索引每条片段前 k = allowMiss - lowInfo + 1（至多 5 个）
 	// 信息探针帧：鸽巢原理保证零漏检，同时把万级视频的全对全偏移扫描降到亚线性。
-	// 择优与画面复核（读盘、有期限）仍严格按原先的（完整片, 片段）顺序在这里逐对回放。
+	// 画面复核有界并行，择优仍按原先的（完整片, 片段）顺序回放。
 	mihByInterval := make(map[int]*clipProbeIndex)
 	for index := range sequences {
 		probe := newClipProbe(sequences[index].hashes)
@@ -226,44 +227,94 @@ func (s *CleanupService) matchClipSequences(ctx context.Context, sequences []cli
 
 	best := make(map[uint]CleanupClipGroup)
 	comparedPairs := 0
-	skipped := make(map[[2]uint]struct{})
-	for full := 0; full < len(sequences); full++ {
-		if ctx.Err() != nil {
-			return nil, 0, 0, ctx.Err()
+	skipped := 0
+	type verifyTask struct {
+		full     int
+		hits     []clipPairHit
+		minRate  float64
+		selected CleanupClipGroup
+	}
+	tasks := make([]verifyTask, 0, videoVerifyBatchSize)
+	pendingClips := make(map[int]struct{}, videoVerifyBatchSize)
+	flush := func() error {
+		results := verifyVideoPairBatch(ctx, len(tasks), func(i int) (bool, float64, error) {
+			task := &tasks[i]
+			full := sequences[task.full]
+			var firstErr error
+			for _, hit := range task.hits {
+				candidate := hit.candidate
+				if candidate.MatchRate <= task.minRate {
+					continue
+				}
+				clip := sequences[hit.clip]
+				key := videoVerifyPairCacheKey{
+					kind: videoVerifyClip, leftID: full.video.ID, rightID: clip.video.ID,
+					leftSize: full.sourceSize, leftMod: full.sourceMod, rightSize: clip.sourceSize, rightMod: clip.sourceMod,
+					mirrored: candidate.mirrored, baseOffsetMS: int64(math.Round(candidate.OffsetSeconds * 1000)),
+				}
+				matched, offset, err := s.verifyVideoPair(ctx, key, func(ctx context.Context) (bool, float64, error) {
+					return s.verifyClipPairWithOffset(ctx, full, clip, candidate)
+				})
+				if matched && err == nil {
+					task.selected = candidate
+					return true, offset, nil
+				}
+				if firstErr == nil {
+					firstErr = err
+				}
+			}
+			return false, 0, firstErr
+		})
+		if err := ctx.Err(); err != nil {
+			return err
 		}
+		for i, result := range results {
+			if result.err != nil {
+				skipped++
+				candidate := tasks[i].hits[0].candidate
+				log.Printf("[Cleanup] clip verification skipped full=%d clip=%d: %v", candidate.Full.ID, candidate.Clip.ID, result.err)
+			} else if result.matched {
+				candidate := tasks[i].selected
+				if result.refinedOffset >= 0 {
+					candidate.OffsetSeconds = result.refinedOffset
+				}
+				best[candidate.Clip.ID] = candidate
+			}
+		}
+		clear(tasks)
+		tasks = tasks[:0]
+		clear(pendingClips)
+		return nil
+	}
+
+	for full := range sequences {
 		hits, err := matches.await(ctx, full)
 		if err != nil {
 			return nil, 0, 0, err
 		}
 		comparedPairs += len(sequences) - clipCandidateStart(sequences, full)
-		for _, hit := range hits {
-			if ctx.Err() != nil {
-				return nil, 0, 0, ctx.Err()
+		for len(hits) > 0 {
+			clip := hits[0].clip
+			n := 1
+			for n < len(hits) && hits[n].clip == clip {
+				n++
 			}
-			clip, candidate := hit.clip, hit.candidate
-			pair := [2]uint{candidate.Full.ID, candidate.Clip.ID}
-			existing, exists := best[sequences[clip].video.ID]
-			if !exists || candidate.MatchRate > existing.MatchRate {
-				verified, alignedOffset, err := s.verifyClipPairWithOffset(ctx, sequences[full], sequences[clip], candidate)
-				if err != nil {
-					// 配对自己的期限/读盘失败不终止整轮；应用关闭仍要及时退出。
-					if ctx.Err() != nil {
-						return nil, 0, 0, ctx.Err()
-					}
-					skipped[pair] = struct{}{}
-					log.Printf("[Cleanup] clip verification skipped full=%d clip=%d: %v", candidate.Full.ID, candidate.Clip.ID, err)
-					continue
+			// Resolve any earlier full video for this clip before applying the score cutoff.
+			if _, pending := pendingClips[clip]; pending || len(tasks) == cap(tasks) {
+				if err := flush(); err != nil {
+					return nil, 0, 0, err
 				}
-				if !verified {
-					continue
-				}
-				if alignedOffset >= 0 {
-					candidate.OffsetSeconds = alignedOffset
-				}
-				delete(skipped, pair)
-				best[sequences[clip].video.ID] = candidate
 			}
+			minRate := best[sequences[clip].video.ID].MatchRate
+			if hits[0].candidate.MatchRate > minRate {
+				tasks = append(tasks, verifyTask{full: full, hits: hits[:n], minRate: minRate})
+				pendingClips[clip] = struct{}{}
+			}
+			hits = hits[n:]
 		}
+	}
+	if err := flush(); err != nil {
+		return nil, 0, 0, err
 	}
 
 	groups := make([]CleanupClipGroup, 0, len(best))
@@ -276,7 +327,7 @@ func (s *CleanupService) matchClipSequences(ctx context.Context, sequences []cli
 		}
 		return groups[i].Clip.ID < groups[j].Clip.ID
 	})
-	return groups, comparedPairs, len(skipped), nil
+	return groups, comparedPairs, skipped, nil
 }
 
 // clipPairHit 是一对通过逐帧匹配的配对；clip 是片段在排序后序列中的下标。

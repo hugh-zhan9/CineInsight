@@ -167,6 +167,7 @@ type CleanupService struct {
 	clipTimeout          time.Duration // 为零时使用默认的配对复核期限。
 	mu                   sync.Mutex
 	fullHashCache        map[videoFullHashCacheKey]string
+	verifyPairCache      map[videoVerifyPairCacheKey]videoVerifyPairCacheValue
 	status               CleanupStatus
 	invalidatedDuringRun bool
 	// runID 每次启动分析自增。后台 goroutine 写完状态到发出 done 事件之间没有持锁，
@@ -434,8 +435,6 @@ func (s *CleanupService) analyzeCleanupCandidates(ctx context.Context, criteria 
 	if err := ctx.Err(); err != nil {
 		return nil, 0, err
 	}
-	// This cache lives only for the current analysis; all pixel checks run serially.
-	ctx = context.WithValue(ctx, videoVerifyCropCacheKey{}, make(map[videoVerifyCropSource]videoContentCropRect))
 	var videos []models.Video
 	// 只分析扫描根之内的视频：改窄扫描目录后留下的范围外记录在列表里已经看不见，
 	// 再把它们列成清理候选会让用户对着一批"不存在"的东西做决定。
@@ -701,6 +700,12 @@ func (s *CleanupService) analyzeCleanupCandidates(ctx context.Context, criteria 
 	for pair := range dismissed {
 		excludedPairs[pair] = struct{}{}
 	}
+	cropSources := make([]videoVerifyCropSource, 0, len(presentVideoIDs))
+	for id := range presentVideoIDs {
+		snapshot := files[id]
+		cropSources = append(cropSources, videoVerifyCropSource{id, snapshot.size, snapshot.modTimeNS})
+	}
+	ctx = context.WithValue(ctx, videoVerifyCropCacheKey{}, loadPersistedVideoCropMap(ctx, cropSources))
 	nearDuplicateGroups, nearPairs, staleHashCount, skippedNearVerification, err := s.loadCleanupNearDuplicateGroups(ctx, excludedPairs, presentVideoIDs, files)
 	if err != nil {
 		return nil, 0, err

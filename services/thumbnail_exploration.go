@@ -18,16 +18,22 @@ import (
 	"time"
 )
 
-const explorationThumbnailBudget int64 = 128 << 20
+const (
+	explorationThumbnailBudget int64 = 128 << 20
+	explorationThumbnailSlots        = 4
+)
 
-// One owner and cold slot for both media types; original thumbnail caches remain
-// untouched. This is disposable, bounded image data, not exploration history.
+// Both media types share one bounded derivative cache and cold-generation limit.
+// Original thumbnail caches and exploration history remain untouched.
 type explorationThumbnailCache struct {
-	mu       sync.Mutex
-	accessed map[string]time.Time
-	dir      string
-	budget   int64
-	slot     chan struct{}
+	mu         sync.Mutex
+	indexed    bool
+	sizes      map[string]int64
+	totalBytes int64
+	accessed   map[string]time.Time
+	dir        string
+	budget     int64
+	slot       chan struct{}
 }
 
 // ResolveExplorationThumbnail adds small size tiers without changing old routes.
@@ -92,7 +98,7 @@ func (s *ThumbnailService) resolveExplorationThumbnailUnderPathRead(ctx context.
 		return nil, ErrExplorationUnavailable
 	}
 	s.explorationOnce.Do(func() {
-		s.explorationCache = &explorationThumbnailCache{dir: filepath.Join(s.cacheDir, "exploration"), budget: explorationThumbnailBudget, slot: make(chan struct{}, 1)}
+		s.explorationCache = &explorationThumbnailCache{dir: filepath.Join(s.cacheDir, "exploration"), budget: explorationThumbnailBudget, slot: make(chan struct{}, explorationThumbnailSlots)}
 	})
 	key := fmt.Sprintf("%s:%d:%d:%d:%d", kind, id, before.Size(), before.ModTime().UnixNano(), edge)
 	return s.explorationCache.resolve(ctx, key, edge, load, func() error {
@@ -104,34 +110,44 @@ func (s *ThumbnailService) resolveExplorationThumbnailUnderPathRead(ctx context.
 			return ErrBookmarkSourceChanged
 		}
 		return nil
-	})
+	}, IsExternalOrRemotePath(sourcePath))
 }
 
-func (c *explorationThumbnailCache) resolve(ctx context.Context, key string, edge int, load func() (string, error), validate func() error) (*ThumbnailMedia, error) {
+func (c *explorationThumbnailCache) resolve(ctx context.Context, key string, edge int, load func() (string, error), validate func() error, external bool) (*ThumbnailMedia, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	hash := sha256.Sum256([]byte(key))
 	path := filepath.Join(c.dir, fmt.Sprintf("%x.jpg", hash))
 	if stat, err := os.Stat(path); err == nil && stat.Mode().IsRegular() && stat.Size() > 0 {
-		if err := validate(); err != nil {
-			return nil, err
+		if !external {
+			if err := validate(); err != nil {
+				return nil, err
+			}
 		}
 		c.touch(path)
 		return &ThumbnailMedia{Path: path, ModTime: stat.ModTime()}, nil
 	}
+	c.mu.Lock()
+	if c.slot == nil {
+		c.slot = make(chan struct{}, explorationThumbnailSlots)
+	}
+	slot := c.slot
+	c.mu.Unlock()
 	select {
-	case c.slot <- struct{}{}:
+	case slot <- struct{}{}:
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	}
-	defer func() { <-c.slot }()
+	defer func() { <-slot }()
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if stat, err := os.Stat(path); err == nil && stat.Size() > 0 {
-		if err := validate(); err != nil {
-			return nil, err
+	if stat, err := os.Stat(path); err == nil && stat.Mode().IsRegular() && stat.Size() > 0 {
+		if !external {
+			if err := validate(); err != nil {
+				return nil, err
+			}
 		}
 		c.touch(path)
 		return &ThumbnailMedia{Path: path, ModTime: stat.ModTime()}, nil
@@ -159,39 +175,38 @@ func (c *explorationThumbnailCache) resolve(ctx context.Context, key string, edg
 	if config.Width < 1 || config.Height < 1 || config.Width > 4096 || config.Height > 4096 {
 		return nil, ErrExplorationUnavailable
 	}
-	decoded, _, err := image.Decode(bytes.NewReader(data))
-	if err != nil {
-		return nil, err
-	}
-	resized := resizeExplorationThumbnail(decoded, edge)
-	var output bytes.Buffer
-	if err := jpeg.Encode(&output, resized, &jpeg.Options{Quality: 80}); err != nil {
-		return nil, err
-	}
-	if err := validate(); err != nil {
-		return nil, err
-	}
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
 	if err := os.MkdirAll(c.dir, 0700); err != nil {
-		return nil, err
-	}
-	if err := c.makeRoom(int64(output.Len())); err != nil {
 		return nil, err
 	}
 	tmp, err := os.CreateTemp(c.dir, ".thumbnail-*")
 	if err != nil {
 		return nil, err
 	}
-	defer os.Remove(tmp.Name())
-	_, writeErr := tmp.Write(output.Bytes())
-	closeErr := tmp.Close()
-	if writeErr != nil {
-		return nil, writeErr
+	tmpPath := tmp.Name()
+	defer os.Remove(tmpPath)
+	if err := tmp.Close(); err != nil {
+		return nil, err
 	}
-	if closeErr != nil {
-		return nil, closeErr
+	if err := nativeFastImageThumbnail(ctx, input, tmpPath, edge); err != nil {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		decoded, _, err := image.Decode(bytes.NewReader(data))
+		if err != nil {
+			return nil, err
+		}
+		resized := resizeExplorationThumbnail(decoded, edge)
+		var output bytes.Buffer
+		if err := jpeg.Encode(&output, resized, &jpeg.Options{Quality: 80}); err != nil {
+			return nil, err
+		}
+		if err := os.WriteFile(tmpPath, output.Bytes(), 0600); err != nil {
+			return nil, err
+		}
+	}
+	stat, err := os.Stat(tmpPath)
+	if err != nil {
+		return nil, err
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -199,14 +214,19 @@ func (c *explorationThumbnailCache) resolve(ctx context.Context, key string, edg
 	if err := validate(); err != nil {
 		return nil, err
 	}
-	if err := os.Rename(tmp.Name(), path); err != nil {
+	// Eviction and publication share the lock so concurrent misses cannot spend the same room.
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	stat, err := os.Stat(path)
-	if err != nil {
+	if err := c.makeRoom(stat.Size()); err != nil {
 		return nil, err
 	}
-	c.touch(path)
+	if err := os.Rename(tmpPath, path); err != nil {
+		return nil, err
+	}
+	c.record(path, stat.Size(), stat.ModTime())
 	return &ThumbnailMedia{Path: path, ModTime: stat.ModTime()}, nil
 }
 
@@ -219,53 +239,76 @@ func (c *explorationThumbnailCache) touch(path string) {
 	c.accessed[path] = time.Now()
 }
 
-func (c *explorationThumbnailCache) makeRoom(incoming int64) error {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if incoming > c.budget {
-		return ErrExplorationUnavailable
+func (c *explorationThumbnailCache) ensureIndexedLocked() error {
+	if c.indexed {
+		return nil
 	}
 	entries, err := os.ReadDir(c.dir)
-	if err != nil {
+	if err != nil && !os.IsNotExist(err) {
 		return err
 	}
-	type cached struct {
-		name string
-		info os.FileInfo
+	sizes := make(map[string]int64)
+	var total int64
+	if c.accessed == nil {
+		c.accessed = make(map[string]time.Time)
 	}
-	files := []cached{}
-	total := incoming
 	for _, entry := range entries {
 		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".jpg") {
 			continue
 		}
 		info, err := entry.Info()
+		if os.IsNotExist(err) {
+			continue
+		}
 		if err != nil {
 			return err
 		}
+		path := filepath.Join(c.dir, entry.Name())
+		sizes[path] = info.Size()
 		total += info.Size()
-		files = append(files, cached{entry.Name(), info})
-	}
-	access := func(file cached) time.Time {
-		if at, ok := c.accessed[filepath.Join(c.dir, file.name)]; ok {
-			return at
+		if _, ok := c.accessed[path]; !ok {
+			c.accessed[path] = info.ModTime()
 		}
-		return file.info.ModTime()
 	}
-	sort.Slice(files, func(i, j int) bool { return access(files[i]).Before(access(files[j])) })
-	remainingFiles := len(files) + 1
-	for _, file := range files {
-		if total <= c.budget && remainingFiles <= 4096 {
+	c.sizes, c.totalBytes, c.indexed = sizes, total, true
+	return nil
+}
+
+// makeRoom and record run under c.mu with the rename between them.
+func (c *explorationThumbnailCache) makeRoom(incoming int64) error {
+	if incoming > c.budget {
+		return ErrExplorationUnavailable
+	}
+	if err := c.ensureIndexedLocked(); err != nil {
+		return err
+	}
+	if c.totalBytes+incoming <= c.budget && len(c.sizes)+1 <= 4096 {
+		return nil
+	}
+	files := make([]string, 0, len(c.sizes))
+	for path := range c.sizes {
+		files = append(files, path)
+	}
+	sort.Slice(files, func(i, j int) bool { return c.accessed[files[i]].Before(c.accessed[files[j]]) })
+	targetBytes := c.budget * 9 / 10
+	for _, path := range files {
+		if c.totalBytes+incoming <= targetBytes && len(c.sizes)+1 <= 4096 {
 			break
 		}
-		if err := os.Remove(filepath.Join(c.dir, file.name)); err != nil && !os.IsNotExist(err) {
+		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
 			return err
 		}
-		total -= file.info.Size()
-		remainingFiles--
-		delete(c.accessed, filepath.Join(c.dir, file.name))
+		c.totalBytes -= c.sizes[path]
+		delete(c.sizes, path)
+		delete(c.accessed, path)
 	}
 	return nil
+}
+
+func (c *explorationThumbnailCache) record(path string, size int64, modTime time.Time) {
+	c.totalBytes += size - c.sizes[path]
+	c.sizes[path] = size
+	c.accessed[path] = modTime
 }
 
 // Bilinear sampling bounds decoded output pixels, including large-DPR displays.

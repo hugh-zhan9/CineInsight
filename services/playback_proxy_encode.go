@@ -16,7 +16,7 @@ import (
 	"gorm.io/gorm"
 )
 
-// 转封装可用的编码（D-003）。首个视频流与首个音频流都在名单里才走 remux。
+// 转封装可用的编码（D-003）。首个视频流与首个音频流都在名单里，且不超出移动端上限才走 remux。
 var (
 	playbackProxyRemuxableVideoCodecs = map[string]struct{}{"h264": {}, "hevc": {}}
 	playbackProxyRemuxableAudioCodecs = map[string]struct{}{"aac": {}, "mp3": {}}
@@ -57,6 +57,8 @@ type playbackProxySnapshot struct {
 	HasAudio         bool
 	VideoStreamIndex int
 	AudioStreamIndex int
+	VideoWidth       int
+	VideoHeight      int
 	VideoBitRate     int64
 	TotalBitRate     int64
 	// FormatName 是 ffprobe 的 format_name（如 "mov,mp4,m4a,3gp,3g2,mj2"）。代理策略不用它，
@@ -87,7 +89,7 @@ type playbackProxyPlan struct {
 
 // planPlaybackProxy 按技术快照选 remux 或 transcode（D-003）。
 //
-// remux：源已经是 H.264/HEVC + AAC/MP3（或无音频），只换容器加 faststart，秒级完成。
+// remux：源已经是 H.264/HEVC + AAC/MP3（或无音频）且符合移动端上限，只换容器加 faststart。
 // transcode：其余一切，经 VideoToolbox 重编码到 H.264 + AAC，长边收到 1920 以内。
 //
 // 两条路都只保留一路视频与一路音频：代理只服务预览与手机端，多音轨和字幕流没有用，
@@ -122,6 +124,10 @@ func planPlaybackProxy(snapshot playbackProxySnapshot, sourcePath, outputPath st
 
 func playbackProxyRemuxable(snapshot playbackProxySnapshot) bool {
 	if !snapshot.HasVideo {
+		return false
+	}
+	if max(snapshot.VideoWidth, snapshot.VideoHeight) > ShortFeedMobileMaxLongSide ||
+		max(snapshot.TotalBitRate, snapshot.VideoBitRate) > ShortFeedMobileMaxBitRate {
 		return false
 	}
 	if _, ok := playbackProxyRemuxableVideoCodecs[snapshot.VideoCodec]; !ok {
@@ -203,6 +209,12 @@ func loadPlaybackProxySnapshot(video models.Video) (playbackProxySnapshot, bool,
 			snapshot.VideoStreamIndex = stream.StreamIndex
 			snapshot.VideoCodecTag = strings.ToLower(stream.CodecTag)
 			snapshot.VideoPixelFormat = strings.ToLower(stream.PixelFormat)
+			if stream.Width != nil {
+				snapshot.VideoWidth = *stream.Width
+			}
+			if stream.Height != nil {
+				snapshot.VideoHeight = *stream.Height
+			}
 			if stream.BitRate != nil {
 				snapshot.VideoBitRate = *stream.BitRate
 			}
@@ -218,6 +230,21 @@ func loadPlaybackProxySnapshot(video models.Video) (playbackProxySnapshot, bool,
 	if !snapshot.HasVideo {
 		// 快照存在但里面没有可用视频流：这不是"缺快照"，再探一次也是同样结果。
 		return snapshot, false, nil
+	}
+	if snapshot.VideoWidth == 0 && video.Width > 0 {
+		snapshot.VideoWidth = video.Width
+	}
+	if snapshot.VideoHeight == 0 && video.Height > 0 {
+		snapshot.VideoHeight = video.Height
+	}
+	if snapshot.TotalBitRate == 0 && snapshot.VideoBitRate == 0 {
+		sourceSize := video.Size
+		if metadata.SuccessfulSourceSize != nil && *metadata.SuccessfulSourceSize > 0 {
+			sourceSize = *metadata.SuccessfulSourceSize
+		}
+		if estimated := SourceBitRateForMobile(video, sourceSize, 0); estimated > 0 {
+			snapshot.TotalBitRate = estimated
+		}
 	}
 	return snapshot, true, nil
 }

@@ -617,7 +617,7 @@ func runThumbnailFFmpeg(ctx context.Context, binary, sourcePath, destinationPath
 	return nil
 }
 
-func runSeekSpriteFFmpeg(ctx context.Context, binary, sourcePath, destinationPath string, descriptor SeekSpriteDescriptor) error {
+func seekSpriteFFmpegArgs(sourcePath, destinationPath string, descriptor SeekSpriteDescriptor) []string {
 	interval := strconv.FormatFloat(descriptor.IntervalSeconds, 'f', 6, 64)
 	filter := fmt.Sprintf(
 		"fps=1/%s,scale=%d:%d:force_original_aspect_ratio=decrease,pad=%d:%d:(ow-iw)/2:(oh-ih)/2,tile=%dx%d:nb_frames=%d",
@@ -630,8 +630,11 @@ func runSeekSpriteFFmpeg(ctx context.Context, binary, sourcePath, destinationPat
 		descriptor.Rows,
 		descriptor.FrameCount,
 	)
-	cmd := exec.CommandContext(ctx, binary,
-		"-v", "error",
+	args := []string{"-v", "error"}
+	if descriptor.IntervalSeconds >= 4.0 {
+		args = append(args, "-skip_frame", "nokey")
+	}
+	return append(args,
 		"-i", sourcePath,
 		"-an",
 		"-vf", filter,
@@ -639,6 +642,10 @@ func runSeekSpriteFFmpeg(ctx context.Context, binary, sourcePath, destinationPat
 		"-q:v", "5",
 		"-y", destinationPath,
 	)
+}
+
+func runSeekSpriteFFmpeg(ctx context.Context, binary, sourcePath, destinationPath string, descriptor SeekSpriteDescriptor) error {
+	cmd := exec.CommandContext(ctx, binary, seekSpriteFFmpegArgs(sourcePath, destinationPath, descriptor)...)
 	if output, err := cmd.CombinedOutput(); err != nil {
 		return fmt.Errorf("ffmpeg: %w: %s", err, truncateLogSnippet(string(output), 400))
 	}

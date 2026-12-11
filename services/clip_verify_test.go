@@ -125,9 +125,10 @@ func TestCleanupClipRequiresStructureVerification(t *testing.T) {
 	if err != nil || len(result.ClipGroups) != 0 {
 		t.Fatalf("unrelated structure: %+v, %v", result, err)
 	}
-	svc.clipFrame = func(context.Context, string, float64) ([]byte, error) {
+	// Use a cold cache to exercise the decoder error for the same source pair.
+	svc = &CleanupService{clipFrame: func(context.Context, string, float64) ([]byte, error) {
 		return nil, errors.New("decoder error with /private/media/path")
-	}
+	}}
 	result, err = svc.AnalyzeCleanupCandidates(CleanupCriteria{})
 	if err != nil || len(result.ClipGroups) != 0 || result.SkippedClipVerification != 1 {
 		t.Fatalf("verification error must skip without unchecked candidates: %+v %v", result, err)
@@ -257,7 +258,9 @@ func TestVerifyClipPairSubGridPhaseTolerance(t *testing.T) {
 
 	for _, shift := range []float64{-0.25, 0.25} {
 		t.Run("aligned_with_shift", func(t *testing.T) {
+			reads := 0
 			svc := &CleanupService{clipFrame: func(_ context.Context, path string, second float64) ([]byte, error) {
+				reads++
 				if path == clip.video.Path {
 					return same, nil
 				}
@@ -281,6 +284,11 @@ func TestVerifyClipPairSubGridPhaseTolerance(t *testing.T) {
 			}
 			if math.Abs(groups[0].OffsetSeconds-(20+shift)) > 1e-6 {
 				t.Fatalf("matchClipSequences offset got %.2f, want %.2f", groups[0].OffsetSeconds, 20+shift)
+			}
+			reads = 0
+			cached, _, skipped, err := svc.matchClipSequences(context.Background(), []clipSequence{full, clip}, nil, nil)
+			if err != nil || skipped != 0 || len(cached) != 1 || cached[0].OffsetSeconds != groups[0].OffsetSeconds || reads != 0 {
+				t.Fatalf("cached clip offset: groups=%+v skipped=%d reads=%d err=%v", cached, skipped, reads, err)
 			}
 		})
 	}

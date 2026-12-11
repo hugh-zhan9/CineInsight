@@ -31,7 +31,7 @@
         <template #actions><button type="button" class="btn btn--secondary btn--sm" :disabled="locked" @click="reshuffle">重新洗牌</button></template>
       </AppBanner>
       <div v-if="pageActive && !frozen" class="explore-content" :inert="frozen || busy || !!preview" :class="{ 'is-busy': busy }">
-        <MediaWall v-if="view.mode === 'wall'" ref="wall" :entries="snapshot.entries" :cards="cards" :loader="loader" :retry-signal="retrySignal" @failed="setImageFailure" :view="view" :selected-id="view.selected_id" @visible="loadCards" @view="cameraChanged" @select="select" @exposure="exposure" @open="openPreview" />
+        <MediaWall v-if="view.mode === 'wall'" ref="wall" :entries="snapshot.entries" :cards="cards" :loader="loader" :retry-signal="retrySignal" :exposure-active="exposureActive" @failed="setImageFailure" :view="view" :selected-id="view.selected_id" @visible="loadCards" @view="cameraChanged" @select="select" @exposure="exposure" @open="openPreview" />
         <RandomGallery v-else :entries="galleryEntries" :cards="cards" :loader="loader" :retry-signal="retrySignal" @failed="setImageFailure" :selected-id="view.selected_id" @visible="loadCards" @exposure="exposure" @open="openPreview" />
       </div>
       <p v-if="notice" class="explore-status" role="status">{{ notice }}</p>
@@ -83,6 +83,7 @@ export default {
   computed: {
     modeOptions() { return [{ value: 'gallery', label: '随机画廊', disabled: this.locked, dataTest: 'explore-gallery' }, { value: 'wall', label: '媒体墙', disabled: this.locked, dataTest: 'explore-wall' }]; },
     locked() { return this.busy || this.loading || this.frozen || !!this.preview; },
+    exposureActive() { return this.pageActive && this.focused && !this.preview && !this.frozen && !this.busy; },
     galleryEntries() { const ids = this.view.gallery_entry_ids || []; return ids.length ? ids.map(id => this.snapshot?.entries.find(e => e.entry_id === id)).filter(Boolean) : (this.snapshot?.entries || []).slice(0, 24); },
     previewIndex() { return this.snapshot?.entries.findIndex(e => e.entry_id === this.preview?.entry.entry_id) ?? -1; },
     previewRange() { const row = this.snapshot?.entries.find(e => e.entry_id === this.preview?.entry.entry_id); const point = row?.samples?.at(-1); if (!point || point.source_version !== this.previewSession?.source_version) return null; return { videoID: row.media_id, startMS: point.start_ms, endMS: point.end_ms, sourceToken: point.source_version, requestID: `${row.entry_id}:${point.start_ms}:${point.source_version}` }; },
@@ -181,11 +182,13 @@ export default {
     },
     setView(patch) { this.view = { ...this.view, ...patch }; this._controller.view({ ...this.view }); },
     setImageFailure(id, failed) { this.failedCards[id] = failed; },
-    cameraChanged(camera) { this.setView(camera); },
+    cameraChanged(camera) {
+      if (camera.scale !== this.view.scale || camera.x !== this.view.x || camera.y !== this.view.y) this.setView(camera);
+    },
     select(id) { this.setView({ selected_id: id }); },
     changeMode(mode) { if (this.locked) return; this.setView({ mode }); this._tracker.update([], { active: false }); },
     exposure(items) {
-      const ids = this._tracker.update(items.map(item => ({ ...item, loaded: item.loaded && item.unobscured !== false })), { active: this.pageActive && this.focused && !this.preview && !this.frozen && !this.busy && !hasOpenModalLayer() });
+      const ids = this._tracker.update(items.map(item => ({ ...item, loaded: item.loaded && item.unobscured !== false })), { active: this.exposureActive && !hasOpenModalLayer() });
       if (ids.length) this._controller.presented(ids);
     },
     loadCards(ids) {

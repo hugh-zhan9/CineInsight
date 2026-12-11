@@ -7,6 +7,8 @@ import (
 	"video-master/database"
 	"video-master/internal/dbtest"
 	"video-master/models"
+
+	"gorm.io/gorm"
 )
 
 func TestSearchSubtitleMatchesFindsVideoBySegmentText(t *testing.T) {
@@ -259,4 +261,83 @@ func setupSubtitleSearchTestDB(t *testing.T) {
 	t.Helper()
 	db := dbtest.Open(t)
 	database.DB = db
+}
+
+func TestSubtitleIndexSyncSkipsUnchangedMissingSRTWrites(t *testing.T) {
+	setupSubtitleSearchTestDB(t)
+	root := t.TempDir()
+	videos := []models.Video{
+		{Name: "movie.mp4", Path: filepath.Join(root, "movie.mp4"), Directory: root},
+		{Name: "other.mp4", Path: filepath.Join(root, "other.mp4"), Directory: root},
+	}
+	db := database.DB
+	if err := db.Create(&videos).Error; err != nil {
+		t.Fatal(err)
+	}
+	svc := &SubtitleSearchService{}
+	syncNow := func() {
+		t.Helper()
+		if _, err := svc.SyncSubtitleIndexNow(); err != nil {
+			t.Fatal(err)
+		}
+		waitSubtitleIndexSyncIdle(t)
+		if status := svc.GetSubtitleIndexSyncStatus(); status.Error != "" || status.Checked != len(videos) {
+			t.Fatalf("unexpected sync status: %+v", status)
+		}
+	}
+	syncNow()
+
+	writes := 0
+	countWrite := func(tx *gorm.DB) {
+		if tx.Statement.Table == "subtitle_index_states" || tx.Statement.Table == "subtitle_segments" {
+			writes++
+		}
+	}
+	for _, err := range []error{
+		db.Callback().Create().Before("gorm:create").Register("test:subtitle_writes", countWrite),
+		db.Callback().Update().Before("gorm:update").Register("test:subtitle_writes", countWrite),
+		db.Callback().Delete().Before("gorm:delete").Register("test:subtitle_writes", countWrite),
+	} {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	syncNow()
+	if writes != 0 {
+		t.Fatalf("repeated sync performed %d subtitle writes, want 0", writes)
+	}
+
+	srt := filepath.Join(root, "movie.srt")
+	ass := filepath.Join(root, "movie.en.ass")
+	if err := os.WriteFile(srt, []byte("1\n00:00:01,000 --> 00:00:02,000\nnew subtitle\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(ass, []byte("[Script Info]\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	syncNow()
+	var state models.SubtitleIndexState
+	if err := db.First(&state, "video_id = ?", videos[0].ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if state.SegmentCount != 1 || !state.HasSidecar {
+		t.Fatalf("added SRT and ASS were not indexed: %+v", state)
+	}
+
+	for _, path := range []string{srt, ass} {
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+	}
+	syncNow()
+	if err := db.First(&state, state.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	var segments int64
+	if err := db.Model(&models.SubtitleSegment{}).Where("video_id = ?", videos[0].ID).Count(&segments).Error; err != nil {
+		t.Fatal(err)
+	}
+	if state.SegmentCount != 0 || state.HasSidecar || segments != 0 {
+		t.Fatalf("removed SRT and ASS were not cleared: state=%+v segments=%d", state, segments)
+	}
 }

@@ -1,23 +1,52 @@
 package database
 
 import (
+	"database/sql"
+	"errors"
 	"fmt"
 	"log"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"video-master/internal/appdata"
 	"video-master/models"
 
 	"github.com/joho/godotenv"
+	"github.com/mattn/go-sqlite3"
 	"gorm.io/driver/postgres"
 	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
 )
 
 var DB *gorm.DB
+
+const (
+	sqliteDriverName              = "cineinsight_sqlite3"
+	videoEditItemsChangedCallback = "cineinsight:video_edit_items_changed"
+)
+
+var (
+	registerSQLiteDriver  sync.Once
+	videoEditItemsVersion atomic.Uint64
+)
+
+// VideoEditItemsVersion is the generation used to invalidate replacement candidate caches.
+func VideoEditItemsVersion() uint64 {
+	return videoEditItemsVersion.Load()
+}
+
+// BumpVideoEditItemsVersion advances the replacement candidate cache generation.
+func BumpVideoEditItemsVersion() {
+	videoEditItemsVersion.Add(1)
+}
+
+// TracksVideoEditItemChanges reports whether ApplySchema installed the change callbacks.
+func TracksVideoEditItemChanges(db *gorm.DB) bool {
+	return db.Callback().Create().Get(videoEditItemsChangedCallback) != nil
+}
 
 // DefaultImageExtensions 是新库初始化时写入 Settings.ImageExtensions 的默认图片扩展名清单；
 // 老库该字段为零值时由使用方回退到本清单（设计 6.2）。
@@ -92,16 +121,35 @@ func openBackend(backend Backend, dataDir string) (*gorm.DB, error) {
 		if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
 			return nil, fmt.Errorf("创建 SQLite 库目录失败 path=%s: %w", path, err)
 		}
-		db, err := gorm.Open(sqlite.Open(SQLiteDSN(path)), &gorm.Config{})
+		registerSQLiteDriver.Do(func() {
+			sql.Register(sqliteDriverName, &sqlite3.SQLiteDriver{ConnectHook: func(conn *sqlite3.SQLiteConn) error {
+				for _, pragma := range []string{
+					"PRAGMA synchronous = NORMAL",
+					"PRAGMA temp_store = MEMORY",
+					"PRAGMA cache_size = -32768",
+					"PRAGMA mmap_size = 268435456",
+				} {
+					if _, err := conn.Exec(pragma, nil); err != nil {
+						return err
+					}
+				}
+				return nil
+			}})
+		})
+		db, err := gorm.Open(sqlite.Dialector{DriverName: sqliteDriverName, DSN: SQLiteDSN(path)}, &gorm.Config{})
 		if err != nil {
 			return nil, fmt.Errorf("打开 SQLite 数据库失败 path=%s: %w", path, err)
 		}
-		// WAL 模式下 synchronous=NORMAL 兼顾安全与吞吐；32MiB 页缓存与 256MiB mmap
-		// 让常规片库的热元数据索引常驻内存，减少主线程读写等待。
-		_ = db.Exec("PRAGMA synchronous = NORMAL").Error
-		_ = db.Exec("PRAGMA temp_store = MEMORY").Error
-		_ = db.Exec("PRAGMA cache_size = -32768").Error
-		_ = db.Exec("PRAGMA mmap_size = 268435456").Error
+		pool, err := db.DB()
+		if err != nil {
+			return nil, fmt.Errorf("打开 SQLite 数据库失败 path=%s: %w", path, err)
+		}
+		limit := 8
+		if path == ":memory:" || strings.Contains(path, "mode=memory") {
+			limit = 1
+		}
+		pool.SetMaxOpenConns(limit)
+		pool.SetMaxIdleConns(limit)
 		return db, nil
 	case BackendPostgres:
 		dsn, err := postgresDSNFromEnv()
@@ -694,6 +742,21 @@ func ApplySchema(db *gorm.DB) error {
 	}
 	if err := registerMaintenanceCallbacks(db); err != nil {
 		return fmt.Errorf("注册数据库维护屏障失败: %w", err)
+	}
+	bumpVideoEditItemsVersion := func(tx *gorm.DB) {
+		if tx.Statement.Table == "video_edit_items" && tx.Error == nil && tx.RowsAffected > 0 {
+			videoEditItemsVersion.Add(1)
+		}
+	}
+	callbacks := db.Callback()
+	if !TracksVideoEditItemChanges(db) {
+		if err := errors.Join(
+			callbacks.Create().After("gorm:commit_or_rollback_transaction").Register(videoEditItemsChangedCallback, bumpVideoEditItemsVersion),
+			callbacks.Update().After("gorm:commit_or_rollback_transaction").Register(videoEditItemsChangedCallback, bumpVideoEditItemsVersion),
+			callbacks.Delete().After("gorm:commit_or_rollback_transaction").Register(videoEditItemsChangedCallback, bumpVideoEditItemsVersion),
+		); err != nil {
+			return fmt.Errorf("注册视频编辑项变更回调失败: %w", err)
+		}
 	}
 	if err := initializeStructureCutoff(db); err != nil {
 		return err

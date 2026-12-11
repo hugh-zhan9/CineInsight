@@ -8,8 +8,11 @@ import (
 	"math"
 	"math/bits"
 	"os/exec"
+	"slices"
 	"strconv"
 	"time"
+	"video-master/database"
+	"video-master/models"
 )
 
 const (
@@ -119,6 +122,55 @@ type videoContentCropRect struct {
 	Applied                        bool
 }
 
+func cropRectFromPersisted(applied bool, x, y, w, h, displayW, displayH int) videoContentCropRect {
+	return videoContentCropRect{X: x, Y: y, W: w, H: h, DisplayW: displayW, DisplayH: displayH, Applied: applied}
+}
+
+func loadPersistedVideoCropRect(ctx context.Context, videoID uint, size, modTimeNS int64) (videoContentCropRect, bool) {
+	source := videoVerifyCropSource{videoID, size, modTimeNS}
+	crop, ok := loadPersistedVideoCropMap(ctx, []videoVerifyCropSource{source})[source]
+	return crop, ok
+}
+
+func loadPersistedVideoCropMap(ctx context.Context, sources []videoVerifyCropSource) map[videoVerifyCropSource]videoContentCropRect {
+	crops := make(map[videoVerifyCropSource]videoContentCropRect)
+	for batch := range slices.Chunk(sources, 256) {
+		if ctx.Err() != nil {
+			break
+		}
+		wanted := make(map[videoVerifyCropSource]struct{}, len(batch))
+		ids := make([]uint, 0, len(batch))
+		for _, source := range batch {
+			wanted[source] = struct{}{}
+			ids = append(ids, source.id)
+		}
+		for _, model := range []any{&models.VideoPerceptualHash{}, &models.VideoFrameHashSequence{}} {
+			// Both tables share these columns. Do not load the frame hash BLOB.
+			var rows []models.VideoPerceptualHash
+			if err := database.DB.WithContext(ctx).Model(model).
+				Select("video_id", "source_size", "source_mod_time_ns", "crop_applied", "crop_x", "crop_y", "crop_w", "crop_h", "crop_display_w", "crop_display_h").
+				Where("video_id IN ? AND crop_detected = ?", ids, true).Find(&rows).Error; err != nil {
+				continue
+			}
+			for _, row := range rows {
+				source := videoVerifyCropSource{row.VideoID, row.SourceSize, row.SourceModTimeNS}
+				if _, ok := wanted[source]; ok {
+					crops[source] = cropRectFromPersisted(row.CropApplied, row.CropX, row.CropY, row.CropW, row.CropH, row.CropDisplayW, row.CropDisplayH)
+					delete(wanted, source)
+				}
+			}
+			if len(wanted) == 0 {
+				break
+			}
+			ids = ids[:0]
+			for source := range wanted {
+				ids = append(ids, source.id)
+			}
+		}
+	}
+	return crops
+}
+
 func (r videoContentCropRect) contentAspect() float64 {
 	if r.Applied && r.W > 0 && r.H > 0 {
 		return float64(r.W) / float64(r.H)
@@ -145,40 +197,41 @@ func (r videoContentCropRect) ffmpegSARCropPrefix() string {
 	return ""
 }
 
-func detectVideoContentCrop(ctx context.Context, path string, duration float64) videoContentCropRect {
+func detectVideoContentCrop(ctx context.Context, path string, duration float64) (videoContentCropRect, bool) {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	var crop videoContentCropRect
 	ffprobe, err := findFFProbeBinary()
 	if err != nil {
-		return crop
+		return crop, false
 	}
 	cmd := exec.CommandContext(ctx, ffprobe, "-v", "error", "-show_streams", "-show_format", "-of", "json", path)
 	stdout := &boundedCapture{limit: mediaProbeMaxOutputBytes}
 	cmd.Stdout = stdout
 	if err := cmd.Run(); err != nil || stdout.overflow {
-		return crop
+		return crop, false
 	}
 	probe, err := parseEditProbe(stdout.buf.Bytes())
 	if err != nil {
-		return crop
+		return crop, false
 	}
 	crop.DisplayW, crop.DisplayH = editDisplaySize(probe.Video)
 	if duration <= 0 {
 		duration = float64(probe.DurationMS) / 1000
 	}
 	if crop.DisplayW == 0 || crop.DisplayH == 0 || duration <= 0 {
-		return crop
+		return crop, false
 	}
 	ffmpeg, err := findThumbnailFFmpeg()
 	if err != nil {
-		return crop
+		return crop, false
 	}
 	scale := min(1.0, 320.0/float64(max(crop.DisplayW, crop.DisplayH)))
 	sw := max(64, int(math.Round(float64(crop.DisplayW)*scale/2))*2)
 	sh := max(64, int(math.Round(float64(crop.DisplayH)*scale/2))*2)
 	filter := fmt.Sprintf("scale=%d:%d:flags=area:out_range=full,setsar=1,format=yuv420p", sw, sh)
 	observations := make([]editCropWindowObservation, 0, 5)
+	samplesRead := 0
 	for _, percent := range [...]int{12, 31, 50, 69, 88} {
 		second := strconv.FormatFloat(duration*float64(percent)/100, 'f', 6, 64)
 		raw, err := exec.CommandContext(ctx, ffmpeg, "-nostdin", "-hide_banner", "-v", "error", "-ss", second, "-i", path,
@@ -186,10 +239,14 @@ func detectVideoContentCrop(ctx context.Context, path string, duration float64) 
 			"-frames:v", "1", "-threads:v", "1", "-f", "rawvideo", "pipe:1").Output()
 		if err != nil {
 			if ctx.Err() != nil {
-				return crop
+				return crop, false
 			}
 			continue
 		}
+		if len(raw) != sw*sh*3/2 {
+			continue
+		}
+		samplesRead++
 		if obs := editCropWindowObs(string(raw), sw, sh); obs != nil {
 			observations = append(observations, *obs)
 		}
@@ -198,5 +255,6 @@ func detectVideoContentCrop(ctx context.Context, path string, duration float64) 
 	if status, rect := editCropResolve(observations, sw, sh, crop.DisplayW, crop.DisplayH); status == "detected" {
 		crop.X, crop.Y, crop.W, crop.H, crop.Applied = rect.X, rect.Y, rect.Width, rect.Height, true
 	}
-	return crop
+	// A decoded dark frame can be uninformative without making the read fail.
+	return crop, ctx.Err() == nil && samplesRead >= 4
 }

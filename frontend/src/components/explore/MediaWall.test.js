@@ -3,6 +3,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import MediaWall from './MediaWall.vue';
 import RandomGallery from './RandomGallery.vue';
 import MediaTile from './MediaTile.vue';
+import { createMediaExposureTracker } from '../../utils/mediaExposure.js';
 
 const mounted = [];
 afterEach(() => { for (const wrapper of mounted.splice(0)) wrapper.unmount(); vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
@@ -34,6 +35,91 @@ it('requests on-screen cells before overscan without changing their slots', () =
   expect(firstOverscan).toBeGreaterThan(0);
   expect(ordered.slice(firstOverscan).every(item => !wrapper.vm.visibleIDs.has(item.entry_id))).toBe(true);
   expect(entries[0].slot).toBe(0);
+});
+
+it('checks the first idle tick and a newly loaded tile, but not unchanged or moving views', async () => {
+  vi.useFakeTimers(); offscreenGeometry();
+  const wrapper = mount(MediaWall, { props: { entries: [entry], loader: {}, view: { scale: 1, x: 0, y: 0 } }, global: { stubs: { MediaTile: true } } }); mounted.push(wrapper);
+  const report = vi.spyOn(wrapper.vm, 'reportExposure');
+  await vi.advanceTimersByTimeAsync(100);
+  expect(report).toHaveBeenCalledTimes(1);
+  expect(wrapper.emitted('exposure')).toHaveLength(1);
+  await vi.advanceTimersByTimeAsync(200);
+  expect(report).toHaveBeenCalledTimes(1);
+
+  wrapper.vm.setLoaded(1, true);
+  await wrapper.vm.$nextTick();
+  expect(report).toHaveBeenCalledTimes(2);
+  wrapper.vm.pointerDown({ button: 0, pointerId: 1, clientX: 0, clientY: 0 });
+  wrapper.vm.pointerMove({ pointerId: 1, clientX: 30, clientY: 0, preventDefault() {} });
+  await vi.advanceTimersByTimeAsync(300);
+  expect(report).toHaveBeenCalledTimes(2);
+  wrapper.vm.pointerUp({ pointerId: 1 });
+  await wrapper.vm.$nextTick();
+  expect(report).toHaveBeenCalledTimes(3);
+  wrapper.vm.wheel({ deltaX: 0, deltaY: 50 });
+  await vi.advanceTimersByTimeAsync(100);
+  wrapper.vm.zoom(1.2);
+  await vi.advanceTimersByTimeAsync(179);
+  expect(report).toHaveBeenCalledTimes(3);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(report).toHaveBeenCalledTimes(4);
+});
+
+it('keeps an equivalent camera and changes the tile edge only after crossing and settling', async () => {
+  vi.useFakeTimers(); offscreenGeometry();
+  const entries = Array.from({ length: 1024 }, (_, slot) => ({ ...entry, entry_id: slot + 1, slot }));
+  const wrapper = mount(MediaWall, { props: { entries, loader: {}, view: { scale: .5, x: -300, y: -300 } }, global: { stubs: { MediaTile: true } } }); mounted.push(wrapper);
+  const camera = wrapper.vm.camera;
+  await wrapper.setProps({ view: { scale: .50005, x: -300.4, y: -299.6 } });
+  expect(wrapper.vm.camera).toBe(camera);
+  await wrapper.setProps({ view: { scale: .55, x: -300, y: -300 } });
+  expect(wrapper.vm.camera.scale).toBe(.55);
+  await vi.advanceTimersByTimeAsync(140);
+  expect(wrapper.getComponent(MediaTile).props('edge')).toBe(96);
+  wrapper.vm.zoom(.6);
+  await wrapper.vm.$nextTick();
+  await vi.advanceTimersByTimeAsync(100);
+  wrapper.vm.zoom(.65);
+  await wrapper.vm.$nextTick();
+  await vi.advanceTimersByTimeAsync(139);
+  expect(wrapper.getComponent(MediaTile).props('edge')).toBe(96);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(wrapper.getComponent(MediaTile).props('edge')).toBe(256);
+  wrapper.vm.zoom(.45);
+  await wrapper.vm.$nextTick();
+  await vi.advanceTimersByTimeAsync(140);
+  expect(wrapper.getComponent(MediaTile).props('edge')).toBe(256);
+  wrapper.vm.zoom(.4);
+  await wrapper.vm.$nextTick();
+  await vi.advanceTimersByTimeAsync(140);
+  expect(wrapper.getComponent(MediaTile).props('edge')).toBe(96);
+});
+
+it('continues idle dwell from cached measurements without extra hit tests', async () => {
+  vi.useFakeTimers(); offscreenGeometry();
+  vi.mocked(HTMLElement.prototype.getBoundingClientRect).mockReturnValue({
+    x: 0, y: 0, left: 0, top: 0, right: 160, bottom: 160, width: 160, height: 160
+  });
+  const hit = vi.fn(() => document.getElementById('wall-entry-1'));
+  Object.defineProperty(document, 'elementFromPoint', { configurable: true, value: hit });
+  try {
+    const tracker = createMediaExposureTracker(), presented = [];
+    const wrapper = mount(MediaWall, {
+      attachTo: document.body,
+      props: { entries: [entry], loader: {}, view: { scale: 1, x: 0, y: 0 }, onExposure: items => presented.push(...tracker.update(items, { now: Date.now() })) },
+      global: { stubs: { MediaTile: true } }
+    }); mounted.push(wrapper);
+    wrapper.vm.setLoaded(1, true);
+    await wrapper.vm.$nextTick();
+    await vi.advanceTimersByTimeAsync(299);
+    expect(presented).toEqual([]);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(presented).toEqual([1]);
+    expect(hit).toHaveBeenCalledTimes(1);
+  } finally {
+    delete document.elementFromPoint;
+  }
 });
 
 it('updates an existing tile request priority without fetching the image again', async () => {
