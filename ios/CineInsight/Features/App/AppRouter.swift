@@ -94,8 +94,9 @@ final class AppRouter {
     var libraryRefreshToken: Int = 0
     var deletedVideoIDs: Set<Int> = []
     var deletedImageIDs: Set<Int> = []
+    var imageCacheVersions: [Int: String] = [:]
 
-    // Persisted per-image viewer rotation angles (90 / 180 / 270 degrees clockwise)
+    // Legacy viewer angles are cleared after the file is rotated.
     private static let imageRotationsStorageKey = "com.cineinsight.ios.imageRotations.v1"
     var imageRotations: [Int: Int] = [:]
 
@@ -138,22 +139,23 @@ final class AppRouter {
         imageRotations[imageID] ?? 0
     }
 
-    @discardableResult
-    func rotateImage90CW(_ imageID: Int) -> Int {
-        guard imageID > 0 else { return 0 }
-        let next = ((imageRotations[imageID] ?? 0) + 90) % 360
-        if next == 0 {
-            imageRotations.removeValue(forKey: imageID)
+    func bumpImageVersion(for imageID: Int, version: String?) {
+        if let version, !version.isEmpty {
+            imageCacheVersions[imageID] = version
         } else {
-            imageRotations[imageID] = next
+            imageCacheVersions[imageID] = String(Date().timeIntervalSince1970)
         }
-        var encoded: [String: Int] = [:]
-        encoded.reserveCapacity(imageRotations.count)
-        for (id, deg) in imageRotations {
-            encoded[String(id)] = deg
+        if imageRotations.removeValue(forKey: imageID) != nil {
+            let encoded = Dictionary(uniqueKeysWithValues: imageRotations.map { (String($0.key), $0.value) })
+            UserDefaults.standard.set(encoded, forKey: Self.imageRotationsStorageKey)
         }
-        UserDefaults.standard.set(encoded, forKey: Self.imageRotationsStorageKey)
-        return next
+        libraryRefreshToken += 1
+    }
+
+    func versionedImagePath(_ basePath: String, imageID: Int) -> String {
+        guard let version = imageCacheVersions[imageID], !version.isEmpty else { return basePath }
+        let separator = basePath.contains("?") ? "&" : "?"
+        return "\(basePath)\(separator)v=\(version)"
     }
 
     func markVideoDeleted(_ id: Int) {

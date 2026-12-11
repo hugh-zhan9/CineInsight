@@ -102,7 +102,10 @@ struct PersonDetailView: View {
                                         Color.clear
                                             .aspectRatio(1, contentMode: .fit)
                                             .overlay {
-                                                PinnedAsyncImage(path: image.effectiveThumbPath, contentMode: .fill)
+                                                PinnedAsyncImage(
+                                                    path: router.versionedImagePath(image.effectiveThumbPath, imageID: image.id),
+                                                    contentMode: .fill
+                                                )
                                             }
                                             .clipped()
                                             .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))

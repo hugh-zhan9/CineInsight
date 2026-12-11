@@ -123,7 +123,10 @@ struct PhotoMapView: View {
                                 .foregroundStyle(CinemaTheme.amber)
                         }
                     } else {
-                        PinnedAsyncImage(path: thumb, contentMode: .fill)
+                        PinnedAsyncImage(
+                            path: router.versionedImagePath(thumb, imageID: cluster.coverImageID),
+                            contentMode: .fill
+                        )
                     }
                 }
                 .frame(width: 48, height: 48)
@@ -188,7 +191,10 @@ struct PhotoMapView: View {
                                     Color.clear
                                         .aspectRatio(1, contentMode: .fit)
                                         .overlay {
-                                            PinnedAsyncImage(path: img.effectiveThumbPath, contentMode: .fill)
+                                            PinnedAsyncImage(
+                                                path: router.versionedImagePath(img.effectiveThumbPath, imageID: img.id),
+                                                contentMode: .fill
+                                            )
                                         }
                                         .clipped()
                                 }

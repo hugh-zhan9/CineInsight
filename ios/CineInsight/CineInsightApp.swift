@@ -47,7 +47,7 @@ struct CineInsightApp: App {
     }
 
     private func configureSSEHandler() {
-        sse.onEvent = { [weak router] event in
+        sse.onEvent = { [weak router, weak api] event in
             if case .mediaState(let state) = event {
                 Task { @MainActor in
                     guard let router else { return }
@@ -72,6 +72,19 @@ struct CineInsightApp: App {
                         } else {
                             router.deletedVideoIDs.subtract(state.ids)
                         }
+                    }
+                    if state.kind == "image", actionLower.contains("rotate"), !state.ids.isEmpty {
+                        for id in state.ids {
+                            let media = "/api/ios/v1/media/image/\(id)"
+                            let thumb = "/api/ios/v1/thumb/image/\(id)"
+                            api?.imageCache.invalidate(paths: [
+                                media, thumb,
+                                router.versionedImagePath(media, imageID: id),
+                                router.versionedImagePath(thumb, imageID: id),
+                            ])
+                            router.bumpImageVersion(for: id, version: nil)
+                        }
+                        return
                     }
                     router.libraryRefreshToken += 1
                 }

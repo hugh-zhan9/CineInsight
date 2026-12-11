@@ -283,9 +283,18 @@ struct LibraryView: View {
             .presentationDragIndicator(.visible)
         }
         .fullScreenCover(item: $photoViewerPresentation) { presentation in
-            PhotoViewerSheet(images: presentation.images, initialIndex: presentation.initialIndex) { updated in
-                photos = updated
-            }
+            PhotoViewerSheet(
+                images: presentation.images,
+                initialIndex: presentation.initialIndex,
+                onImagesChanged: { photos = $0 },
+                onRequestMoreImages: {
+                    guard photosHasMore else { return [] }
+                    let beforeCount = photos.count
+                    await loadMorePhotos()
+                    guard photos.count > beforeCount else { return [] }
+                    return Array(photos[beforeCount...])
+                }
+            )
         }
         .alert("保存当前筛选视图", isPresented: $showSaveViewAlert) {
             TextField("视图名称", text: $newViewName)
@@ -860,7 +869,10 @@ struct LibraryView: View {
                                 Color.clear
                                     .aspectRatio(1, contentMode: .fit)
                                     .overlay {
-                                        PinnedAsyncImage(path: img.effectiveThumbPath, contentMode: .fill)
+                                        PinnedAsyncImage(
+                                            path: router.versionedImagePath(img.effectiveThumbPath, imageID: img.id),
+                                            contentMode: .fill
+                                        )
                                     }
                                     .overlay(alignment: .topTrailing) {
                                         if img.isFavorite {

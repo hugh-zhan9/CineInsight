@@ -2754,6 +2754,7 @@ public struct ImageQueryRequest: Codable, Hashable, Sendable {
     public var tagIDs: [Int]?
     public var personID: Int?
     public var hasLocation: Bool?
+    public var directory: String? = nil
     public var offset: Int?
     public var limit: Int?
 
@@ -2766,6 +2767,7 @@ public struct ImageQueryRequest: Codable, Hashable, Sendable {
         tagIDs: [Int]? = nil,
         personID: Int? = nil,
         hasLocation: Bool? = nil,
+        directory: String? = nil,
         offset: Int? = nil,
         limit: Int? = nil
     ) {
@@ -2777,6 +2779,7 @@ public struct ImageQueryRequest: Codable, Hashable, Sendable {
         self.tagIDs = tagIDs
         self.personID = personID
         self.hasLocation = hasLocation
+        self.directory = directory
         self.offset = offset
         self.limit = limit
     }
@@ -2790,6 +2793,7 @@ public struct ImageQueryRequest: Codable, Hashable, Sendable {
         case tagIDs = "tag_ids"
         case personID = "person_id"
         case hasLocation = "has_location"
+        case directory
         case offset
         case limit
     }
@@ -2806,6 +2810,7 @@ public struct ImageQueryRequest: Codable, Hashable, Sendable {
         }
         if let personID { items.append(URLQueryItem(name: "person_id", value: String(personID))) }
         if let hasLocation { items.append(URLQueryItem(name: "has_location", value: hasLocation ? "1" : "0")) }
+        if let directory, !directory.isEmpty { items.append(URLQueryItem(name: "directory", value: directory)) }
         if let offset { items.append(URLQueryItem(name: "offset", value: String(offset))) }
         if let limit { items.append(URLQueryItem(name: "limit", value: String(limit))) }
         return items
@@ -2863,6 +2868,7 @@ public struct ImageDetailResponse: Codable, Identifiable, Hashable, Sendable {
     public var name: String
     public var description: String
     public var path: String
+    public var directory: String
     public var width: Int
     public var height: Int
     public var size: Int64
@@ -2890,6 +2896,7 @@ public struct ImageDetailResponse: Codable, Identifiable, Hashable, Sendable {
         name: String = "",
         description: String = "",
         path: String = "",
+        directory: String = "",
         width: Int = 0,
         height: Int = 0,
         size: Int64 = 0,
@@ -2916,6 +2923,7 @@ public struct ImageDetailResponse: Codable, Identifiable, Hashable, Sendable {
         self.name = name.isEmpty ? title : name
         self.description = description
         self.path = path
+        self.directory = directory
         self.width = width
         self.height = height
         self.size = size
@@ -2942,10 +2950,16 @@ public struct ImageDetailResponse: Codable, Identifiable, Hashable, Sendable {
     public var effectiveMediaPath: String { mediaPath.isEmpty ? "/api/ios/v1/media/image/\(id)" : mediaPath }
     public var formattedSize: String { MediaFormatting.fileSizeString(bytes: size) }
 
+    public var folderName: String {
+        let trimmed = directory.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? "" : (trimmed as NSString).lastPathComponent
+    }
+
 private struct NestedGoImageModel: Decodable {
     let id: Int
     let name: String
     let path: String
+    let directory: String
     let width: Int
     let height: Int
     let size: Int64
@@ -2968,6 +2982,7 @@ private struct NestedGoImageModel: Decodable {
         case id
         case name
         case path
+        case directory
         case width
         case height
         case size
@@ -2992,6 +3007,7 @@ private struct NestedGoImageModel: Decodable {
         id = c.decodeInt(.id)
         name = c.decodeString(.name)
         path = c.decodeString(.path)
+        directory = c.decodeString(.directory)
         width = c.decodeInt(.width)
         height = c.decodeInt(.height)
         size = c.decodeInt64(.size)
@@ -3036,6 +3052,7 @@ private struct NestedGoImageDetail: Decodable {
         case name
         case description
         case path
+        case directory
         case width
         case height
         case size
@@ -3079,6 +3096,10 @@ private struct NestedGoImageDetail: Decodable {
 
         let topPath = c.decodeString(.path)
         path = !topPath.isEmpty ? topPath : (rawImg?.path ?? "")
+        let topDir = c.decodeString(.directory)
+        let rawDir = rawImg?.directory ?? ""
+        let fallbackDir = path.isEmpty ? "" : (path as NSString).deletingLastPathComponent
+        directory = !topDir.isEmpty ? topDir : (!rawDir.isEmpty ? rawDir : fallbackDir)
 
         let topW = c.decodeInt(.width)
         width = topW > 0 ? topW : (card?.width ?? rawImg?.width ?? 0)
@@ -3149,6 +3170,7 @@ private struct NestedGoImageDetail: Decodable {
         try c.encode(name, forKey: .name)
         try c.encode(description, forKey: .description)
         try c.encode(path, forKey: .path)
+        try c.encode(directory, forKey: .directory)
         try c.encode(width, forKey: .width)
         try c.encode(height, forKey: .height)
         try c.encode(size, forKey: .size)
@@ -3170,6 +3192,19 @@ private struct NestedGoImageDetail: Decodable {
         try c.encode(tags, forKey: .tags)
         try c.encode(people, forKey: .people)
     }
+}
+
+struct ImageRotateRequest: Encodable {
+    let degrees: Int
+}
+
+public struct ImageRotateResponse: Decodable, Sendable {
+    public let image: ImageCard
+    public let width: Int
+    public let height: Int
+    public let size: Int64
+    public let version: String
+    public let lossless: Bool
 }
 
 public struct ImagePatchRequest: Codable, Hashable, Sendable {

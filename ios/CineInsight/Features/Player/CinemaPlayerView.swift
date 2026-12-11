@@ -1,3 +1,4 @@
+import AVFoundation
 import MediaPlayer
 import SwiftUI
 import UIKit
@@ -34,15 +35,19 @@ struct CinemaPlayerView: View {
         case scrub
         case brightness
         case volume
+        case dismissDown
+        case dismissRight
     }
 
     @State private var dragMode: ActiveDragMode = .none
+    @State private var dismissDragOffset: CGSize = .zero
     @State private var dragStartTime: Double = 0
     @State private var scrubTargetTime: Double?
     @State private var dragStartBrightness: CGFloat = 0.5
     @State private var dragStartVolume: Float = 0.5
     @State private var brightnessHUD: CGFloat?
     @State private var volumeHUD: Float?
+    @State private var volumeHUDHideTask: Task<Void, Never>?
     @State private var doubleTapSeekFeedback: (delta: Int, id: UUID)?
     @State private var volumeBridge = SystemVolumeBridge()
 
@@ -72,11 +77,28 @@ struct CinemaPlayerView: View {
 
     var body: some View {
         GeometryReader { geo in
+            let safe = geo.safeAreaInsets
+            let fullW = geo.size.width + safe.leading + safe.trailing
+            let fullH = geo.size.height + safe.top + safe.bottom
+            let angle = mpv.rotationDegrees
+            let isQuarter = (angle % 180) != 0
+            let stageSize = CGSize(width: isQuarter ? fullH : fullW, height: isQuarter ? fullW : fullH)
+            let stageSafe = rotatedSafeInsets(safe, degrees: angle)
+            let centerX = (fullW / 2) - safe.leading
+            let centerY = (fullH / 2) - safe.top
+            let dismissProgress = min(1, max(dismissDragOffset.width, dismissDragOffset.height) / 200)
+            let dismissScale = max(0.88, 1.0 - dismissProgress * 0.12)
+            // libmpv rotates the video itself, so its surface needs the screen-space offset.
+            let videoOffset = CGPoint(x: dismissDragOffset.width, y: dismissDragOffset.height)
+                .applying(CGAffineTransform(rotationAngle: CGFloat(angle) * .pi / 180))
+
             ZStack {
                 Color.black.ignoresSafeArea()
 
                 MPVVideoSurfaceView(controller: mpv)
                     .ignoresSafeArea()
+                    .scaleEffect(dismissScale)
+                    .offset(x: videoOffset.x, y: videoOffset.y)
 
                 // Hidden MPVolumeView bridge for clean hardware volume control without system popup jitter
                 VolumeViewHolder(bridge: volumeBridge)
@@ -84,40 +106,49 @@ struct CinemaPlayerView: View {
                     .opacity(0.001)
                     .allowsHitTesting(false)
 
-                // Interactive Gesture Canvas
-                gestureLayer(in: geo.size)
+                ZStack {
+                    gestureLayer(in: stageSize)
 
-                // Upright Bilingual Subtitle Overlay (remains upright regardless of mpv video-rotate)
-                if let subtitle = mpv.activeSubtitleText, !subtitle.isEmpty {
-                    subtitleOverlay(text: subtitle)
-                        .allowsHitTesting(false)
+                    if let subtitle = mpv.activeSubtitleText, !subtitle.isEmpty {
+                        subtitleOverlay(text: subtitle)
+                            .padding(.bottom, stageSafe.bottom)
+                            .padding(.leading, stageSafe.leading)
+                            .padding(.trailing, stageSafe.trailing)
+                            .allowsHitTesting(false)
+                    }
+
+                    centerStatusOverlay
+                    gestureHUDOverlays
+
+                    if showControls {
+                        chromeOverlay(in: stageSize, safeInsets: stageSafe)
+                            .transition(.opacity.animation(.easeInOut(duration: 0.22)))
+                    }
                 }
-
-                // Buffering or Error Center Indicator
-                centerStatusOverlay
-
-                // Gesture HUDs (Scrub / Brightness / Volume / Double-Tap Ripple)
-                gestureHUDOverlays
-
-                // Top & Bottom Cinema Chrome
-                if showControls {
-                    chromeOverlay(in: geo.size)
-                        .transition(.opacity.animation(.easeInOut(duration: 0.22)))
-                }
+                .frame(width: stageSize.width, height: stageSize.height)
+                .scaleEffect(dismissScale)
+                .offset(dismissDragOffset)
+                .coordinateSpace(.named("cinemaStage"))
+                .rotationEffect(.degrees(Double(angle)))
+                .position(x: centerX, y: centerY)
             }
         }
         .background(Color.black)
         .preferredColorScheme(.dark)
-        .statusBarHidden(!showControls)
+        .statusBarHidden(!showControls || mpv.rotationDegrees != 0)
         .persistentSystemOverlays(showControls ? .automatic : .hidden)
         .task(id: currentVideoID) {
             await loadCurrentVideo(useRequestStartPosition: currentVideoID == request.videoID)
         }
         .onAppear {
+            volumeBridge.onHardwareVolumeChange = { showHardwareVolumeHUD($0) }
+            volumeBridge.startObserving()
             scheduleAutoHide()
             startProgressSyncLoop()
         }
         .onDisappear {
+            volumeHUDHideTask?.cancel()
+            volumeBridge.stopObserving()
             hideControlsTask?.cancel()
             progressSyncTask?.cancel()
             let pos = mpv.timePos
@@ -171,6 +202,19 @@ struct CinemaPlayerView: View {
         }
     }
 
+    private func rotatedSafeInsets(_ safe: EdgeInsets, degrees: Int) -> EdgeInsets {
+        switch degrees {
+        case 90:
+            EdgeInsets(top: safe.trailing, leading: safe.top, bottom: safe.leading, trailing: safe.bottom)
+        case 180:
+            EdgeInsets(top: safe.bottom, leading: safe.trailing, bottom: safe.top, trailing: safe.leading)
+        case 270:
+            EdgeInsets(top: safe.leading, leading: safe.bottom, bottom: safe.trailing, trailing: safe.top)
+        default:
+            safe
+        }
+    }
+
     // MARK: - Gesture Layer
 
     private func gestureLayer(in size: CGSize) -> some View {
@@ -189,7 +233,7 @@ struct CinemaPlayerView: View {
                 }
             }
 
-        let drag = DragGesture(minimumDistance: 16)
+        let drag = DragGesture(minimumDistance: 16, coordinateSpace: .named("cinemaStage"))
             .onChanged { value in
                 handleDragChanged(value, in: size)
             }
@@ -241,15 +285,22 @@ struct CinemaPlayerView: View {
 
         if dragMode == .none {
             guard abs(dx) > 12 || abs(dy) > 12 else { return }
-            if abs(dx) >= abs(dy) {
+            if value.startLocation.x < 36 && dx > 0 && abs(dx) > abs(dy) * 1.35 {
+                dragMode = .dismissRight
+                hideControlsTask?.cancel()
+            } else if abs(dx) >= abs(dy) {
                 dragMode = .scrub
                 dragStartTime = scrubTargetTime ?? mpv.timePos
-            } else if value.startLocation.x < size.width * 0.5 {
+            } else if value.startLocation.x < size.width * 0.30 {
                 dragMode = .brightness
                 dragStartBrightness = currentScreenBrightness()
-            } else {
+            } else if value.startLocation.x > size.width * 0.70 {
                 dragMode = .volume
+                volumeHUDHideTask?.cancel()
                 dragStartVolume = volumeBridge.currentVolume
+            } else if dy > 0 {
+                dragMode = .dismissDown
+                hideControlsTask?.cancel()
             }
         }
 
@@ -271,20 +322,49 @@ struct CinemaPlayerView: View {
             let next = max(0.0, min(1.0, dragStartVolume + delta))
             volumeBridge.setVolume(next)
             volumeHUD = next
+        case .dismissDown:
+            dismissDragOffset = CGSize(width: 0, height: max(0, dy))
+        case .dismissRight:
+            dismissDragOffset = CGSize(width: max(0, dx), height: 0)
         }
     }
 
     private func handleDragEnded(_ value: DragGesture.Value) {
+        if (dragMode == .dismissDown && (dismissDragOffset.height > 100 || value.predictedEndTranslation.height > 200)) ||
+            (dragMode == .dismissRight && (dismissDragOffset.width > 95 || value.predictedEndTranslation.width > 180)) {
+            dragMode = .none
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            dismiss()
+            return
+        }
         if dragMode == .scrub, let target = scrubTargetTime {
             mpv.seek(to: target, exact: false)
         }
-        dragMode = .none
         withAnimation(.easeOut(duration: 0.2)) {
             scrubTargetTime = nil
             brightnessHUD = nil
+            if dragMode == .volume {
+                volumeHUD = nil
+            }
+        }
+        withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
+            dismissDragOffset = .zero
+        }
+        dragMode = .none
+        scheduleAutoHide()
+    }
+
+    private func showHardwareVolumeHUD(_ value: Float) {
+        guard dragMode != .volume else { return }
+        volumeHUDHideTask?.cancel()
+        withAnimation(.easeOut(duration: 0.12)) {
+            volumeHUD = value
+        }
+        volumeHUDHideTask = Task { @MainActor in
+            try? await Task.sleep(for: .seconds(1.3))
+            guard !Task.isCancelled, dragMode != .volume else { return }
             volumeHUD = nil
         }
-        scheduleAutoHide()
     }
 
     // MARK: - Subtitles & Status & HUDs
@@ -420,6 +500,20 @@ struct CinemaPlayerView: View {
                 )
             }
 
+            if dragMode == .dismissDown || dragMode == .dismissRight {
+                let pastThreshold = dismissDragOffset.height > 100 || dismissDragOffset.width > 95
+                Label(
+                    pastThreshold ? "松手退出播放" : "继续拖动退出",
+                    systemImage: dragMode == .dismissDown ? "chevron.down" : "chevron.right"
+                )
+                .font(CinemaTheme.caption(13))
+                .foregroundStyle(CinemaTheme.inkPrimary)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 10)
+                .background(.ultraThinMaterial, in: Capsule())
+                .allowsHitTesting(false)
+            }
+
             if let feedback = doubleTapSeekFeedback {
                 HStack {
                     if feedback.delta > 0 { Spacer() }
@@ -467,7 +561,7 @@ struct CinemaPlayerView: View {
 
     // MARK: - Top & Bottom Chrome
 
-    private func chromeOverlay(in size: CGSize) -> some View {
+    private func chromeOverlay(in size: CGSize, safeInsets: EdgeInsets) -> some View {
         VStack(spacing: 0) {
             topChromeBar
             if showTelemetry {
@@ -477,6 +571,11 @@ struct CinemaPlayerView: View {
             Spacer()
             bottomChromeBar
         }
+        .padding(.top, safeInsets.top)
+        .padding(.bottom, safeInsets.bottom)
+        .padding(.leading, safeInsets.leading)
+        .padding(.trailing, safeInsets.trailing)
+        .frame(width: size.width, height: size.height)
         .background(
             VStack(spacing: 0) {
                 LinearGradient(
@@ -493,7 +592,7 @@ struct CinemaPlayerView: View {
                 )
                 .frame(height: 170)
             }
-            .ignoresSafeArea()
+            .frame(maxWidth: .infinity)
             .allowsHitTesting(false)
         )
     }
@@ -543,13 +642,14 @@ struct CinemaPlayerView: View {
             .buttonStyle(.plain)
             .accessibilityLabel("推送到 Mac 播放")
 
-            // Rotate 90° CCW
             Button {
-                mpv.rotate90CCW()
+                withAnimation(.easeInOut(duration: 0.22)) {
+                    mpv.rotate90CW()
+                }
                 scheduleAutoHide()
             } label: {
                 ZStack(alignment: .bottomTrailing) {
-                    Image(systemName: "rotate.left")
+                    Image(systemName: "rotate.right")
                         .font(.system(size: 14.5, weight: .semibold))
                         .foregroundStyle(mpv.rotationDegrees == 0 ? CinemaTheme.inkPrimary : CinemaTheme.amberBright)
                         .frame(width: 36, height: 36)
@@ -568,7 +668,7 @@ struct CinemaPlayerView: View {
                 }
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("逆时针旋转 90 度")
+            .accessibilityLabel("顺时针旋转 90 度")
 
             // Aspect Mode Menu
             Menu {
@@ -1286,8 +1386,24 @@ private struct PlayerChaptersSheet: View {
 // MARK: - Hidden MPVolumeView Bridge
 
 @MainActor
-private final class SystemVolumeBridge {
-    weak var volumeView: MPVolumeView?
+private final class SystemVolumeBridge: NSObject {
+    weak var volumeView: MPVolumeView? {
+        didSet {
+            guard oldValue !== volumeView, volumeObservation != nil else { return }
+            if let slider = oldValue?.subviews.compactMap({ $0 as? UISlider }).first {
+                slider.removeTarget(self, action: #selector(handleSliderValueChanged(_:)), for: .valueChanged)
+            }
+            volumeSlider?.addTarget(self, action: #selector(handleSliderValueChanged(_:)), for: .valueChanged)
+        }
+    }
+    var onHardwareVolumeChange: ((Float) -> Void)?
+    private var volumeObservation: NSKeyValueObservation?
+    private var lastObservedVolume: Float?
+    private var suppressHardwareHUDUntil: Date = .distantPast
+
+    isolated deinit {
+        stopObserving()
+    }
 
     var currentVolume: Float {
         if let slider = volumeSlider {
@@ -1298,7 +1414,40 @@ private final class SystemVolumeBridge {
 
     func setVolume(_ value: Float) {
         let clamped = max(0.0, min(1.0, value))
+        suppressHardwareHUDUntil = Date().addingTimeInterval(0.35)
         volumeSlider?.value = clamped
+    }
+
+    func startObserving() {
+        guard volumeObservation == nil else { return }
+        let session = AVAudioSession.sharedInstance()
+        try? session.setActive(true)
+        lastObservedVolume = session.outputVolume
+        volumeObservation = session.observe(\.outputVolume, options: [.old, .new]) { [weak self] _, change in
+            guard let value = change.newValue else { return }
+            Task { @MainActor in
+                self?.reportVolumeChange(value)
+            }
+        }
+        volumeSlider?.addTarget(self, action: #selector(handleSliderValueChanged(_:)), for: .valueChanged)
+    }
+
+    func stopObserving() {
+        volumeObservation?.invalidate()
+        volumeObservation = nil
+        volumeSlider?.removeTarget(self, action: #selector(handleSliderValueChanged(_:)), for: .valueChanged)
+        onHardwareVolumeChange = nil
+    }
+
+    @objc private func handleSliderValueChanged(_ slider: UISlider) {
+        reportVolumeChange(slider.value)
+    }
+
+    private func reportVolumeChange(_ value: Float) {
+        guard volumeObservation != nil, lastObservedVolume != value else { return }
+        lastObservedVolume = value
+        guard Date() >= suppressHardwareHUDUntil else { return }
+        onHardwareVolumeChange?(value)
     }
 
     private var volumeSlider: UISlider? {

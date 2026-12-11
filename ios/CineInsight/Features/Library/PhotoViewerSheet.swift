@@ -1,10 +1,12 @@
 import SwiftUI
+import UIKit
 
 /// Full-screen Obsidian Cinema photo viewer with swipe paging, pinch/double-tap zoom,
 /// HUD auto-hide, bottom filmstrip thumbnails, and metadata/tagging/trash actions.
 struct PhotoViewerSheet: View {
     let initialImages: [ImageCard]
     let initialIndex: Int
+    let initialOpenSameDirectory: Bool
     var onImagesChanged: (([ImageCard]) -> Void)? = nil
     var onCurrentImageChanged: ((ImageCard) -> Void)? = nil
     var onRequestMoreImages: (() async -> [ImageCard])? = nil
@@ -17,7 +19,18 @@ struct PhotoViewerSheet: View {
     @State private var currentIndex: Int
     @State private var showHUD: Bool = true
     @State private var isZoomed: Bool = false
+    @State private var dismissDragY: CGFloat = 0
+    @State private var isDismissDragging: Bool = false
     @State private var isLoadingMoreImages: Bool = false
+    @State private var isRotatingImage: Bool = false
+
+    @State private var showSameDirectorySheet: Bool = false
+    @State private var originalSession: (images: [ImageCard], index: Int)? = nil
+    @State private var directoryPath: String = ""
+    @State private var directoryNextCursor: String? = nil
+    @State private var directoryHasMore: Bool = false
+    @State private var isLoadingMoreDirectory: Bool = false
+    @State private var didTriggerInitialDirectory: Bool = false
 
     @State private var detail: ImageDetailResponse?
     @State private var isLoadingDetail: Bool = false
@@ -30,6 +43,7 @@ struct PhotoViewerSheet: View {
     init(
         images: [ImageCard],
         initialIndex: Int = 0,
+        initialOpenSameDirectory: Bool = false,
         onImagesChanged: (([ImageCard]) -> Void)? = nil,
         onCurrentImageChanged: ((ImageCard) -> Void)? = nil,
         onRequestMoreImages: (() async -> [ImageCard])? = nil
@@ -37,6 +51,7 @@ struct PhotoViewerSheet: View {
         self.initialImages = images
         let clamped = images.isEmpty ? 0 : max(0, min(initialIndex, images.count - 1))
         self.initialIndex = clamped
+        self.initialOpenSameDirectory = initialOpenSameDirectory
         self.onImagesChanged = onImagesChanged
         self.onCurrentImageChanged = onCurrentImageChanged
         self.onRequestMoreImages = onRequestMoreImages
@@ -49,9 +64,21 @@ struct PhotoViewerSheet: View {
         return images[currentIndex]
     }
 
+    private var effectiveCurrentDirectory: String {
+        if let detail, detail.id == currentImage?.id, !detail.directory.isEmpty {
+            return detail.directory
+        }
+        if !directoryPath.isEmpty && originalSession != nil {
+            return directoryPath
+        }
+        return ""
+    }
+
     var body: some View {
         ZStack {
-            Color.black.ignoresSafeArea()
+            Color.black
+                .opacity(max(0.25, 1.0 - Double(min(dismissDragY, 260) / 260.0) * 0.72))
+                .ignoresSafeArea()
 
             if images.isEmpty {
                 CinemaEmptyState(
@@ -66,7 +93,7 @@ struct PhotoViewerSheet: View {
                 TabView(selection: $currentIndex) {
                     ForEach(Array(images.enumerated()), id: \.element.id) { index, img in
                         ZoomableCinemaPhotoPage(
-                            path: img.effectiveMediaPath,
+                            path: router.versionedImagePath(img.effectiveMediaPath, imageID: img.id),
                             isActive: index == currentIndex,
                             rotationDegrees: router.imageRotation(for: img.id),
                             onSingleTap: {
@@ -83,9 +110,11 @@ struct PhotoViewerSheet: View {
                 }
                 .tabViewStyle(.page(indexDisplayMode: .never))
                 .ignoresSafeArea()
+                .scaleEffect(max(0.86, 1.0 - (min(dismissDragY, 260) / 260.0) * 0.14))
+                .offset(y: dismissDragY)
             }
 
-            if showHUD, let img = currentImage {
+            if showHUD && !isDismissDragging, let img = currentImage {
                 VStack(spacing: 0) {
                     topHUD(img)
                     Spacer()
@@ -94,14 +123,52 @@ struct PhotoViewerSheet: View {
                 .transition(.opacity)
             }
         }
+        .simultaneousGesture(pullDownDismissGesture)
+        .overlay(alignment: .top) {
+            if let toast = router.toast {
+                Text(toast.text)
+                    .font(CinemaTheme.caption(13))
+                    .foregroundStyle(toast.isError ? CinemaTheme.crimson : CinemaTheme.inkPrimary)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 10)
+                    .background(.ultraThinMaterial, in: Capsule())
+                    .padding(.horizontal, 16)
+                    .padding(.top, 66)
+                    .transition(.opacity)
+                    .allowsHitTesting(false)
+            }
+        }
+        .animation(.easeOut(duration: 0.2), value: router.toast?.id)
         .preferredColorScheme(.dark)
         .statusBarHidden(!showHUD)
         .task(id: currentImage?.id) {
-            if let img = currentImage {
+            if initialOpenSameDirectory && !didTriggerInitialDirectory && currentImage != nil {
+                didTriggerInitialDirectory = true
+                showSameDirectorySheet = true
+            }
+            if originalSession == nil, let img = currentImage {
                 onCurrentImageChanged?(img)
             }
             await loadCurrentDetail()
-            await prefetchMoreImagesIfNeeded()
+        }
+        .onChange(of: currentImage?.id, initial: true) { _, _ in
+            Task { await prefetchMoreImagesIfNeeded() }
+        }
+        .onChange(of: showSameDirectorySheet) { _, isPresented in
+            if !isPresented {
+                Task { await prefetchMoreImagesIfNeeded() }
+            }
+        }
+        .sheet(isPresented: $showSameDirectorySheet) {
+            if let img = currentImage {
+                SameDirectoryPhotosSheet(
+                    anchorImageID: img.id,
+                    initialDirectory: effectiveCurrentDirectory,
+                    onSelectPhoto: enterDirectoryExcursion
+                )
+                .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
+            }
         }
         .sheet(isPresented: $showTagsSheet) {
             if let img = currentImage {
@@ -158,6 +225,32 @@ struct PhotoViewerSheet: View {
         }
     }
 
+    private var pullDownDismissGesture: some Gesture {
+        DragGesture(minimumDistance: 12)
+            .onChanged { value in
+                guard !isZoomed && !showSameDirectorySheet && !showTagsSheet && !showInfoSheet && !showRatingSheet && !showTrashConfirm else { return }
+                let y = value.translation.height
+                if !isDismissDragging && y > 12 && y > abs(value.translation.width) * 1.35 {
+                    isDismissDragging = true
+                }
+                if isDismissDragging {
+                    dismissDragY = max(0, y)
+                }
+            }
+            .onEnded { value in
+                if isDismissDragging && !isZoomed && !showSameDirectorySheet && !showTagsSheet && !showInfoSheet && !showRatingSheet && !showTrashConfirm &&
+                    (dismissDragY > 105 || value.predictedEndTranslation.height > 220) {
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    dismiss()
+                } else {
+                    withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
+                        dismissDragY = 0
+                        isDismissDragging = false
+                    }
+                }
+            }
+    }
+
     // MARK: - HUD Chrome
 
     private func topHUD(_ img: ImageCard) -> some View {
@@ -185,6 +278,11 @@ struct PhotoViewerSheet: View {
                         Text("\(currentIndex + 1) / \(images.count)")
                             .font(CinemaTheme.metadata(11))
                             .foregroundStyle(CinemaTheme.amberBright)
+                        if isLoadingMoreImages || isLoadingMoreDirectory {
+                            ProgressView()
+                                .controlSize(.mini)
+                                .tint(CinemaTheme.amber)
+                        }
                         if img.width > 0 && img.height > 0 {
                             Text("\(img.width)×\(img.height)")
                                 .font(CinemaTheme.caption(11))
@@ -204,32 +302,49 @@ struct PhotoViewerSheet: View {
                     CinemaRatingBadge(rating: img.rating)
                 }
 
-                let angle = router.imageRotation(for: img.id)
                 Button {
-                    withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
-                        _ = router.rotateImage90CW(img.id)
-                    }
+                    guard !isRotatingImage else { return }
+                    isRotatingImage = true
+                    Task { await rotateImage(img) }
                 } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: "rotate.right")
-                            .font(.system(size: 14, weight: .semibold))
-                        if angle > 0 {
-                            Text("\(angle)°")
-                                .font(CinemaTheme.metadata(11))
+                    Group {
+                        if isRotatingImage {
+                            ProgressView()
+                                .controlSize(.small)
+                        } else {
+                            Image(systemName: "rotate.right")
+                                .font(.system(size: 14, weight: .semibold))
                         }
                     }
-                    .foregroundStyle(angle > 0 ? CinemaTheme.amberBright : CinemaTheme.inkPrimary)
-                    .padding(.horizontal, angle > 0 ? 10 : 0)
-                    .frame(minWidth: 36, minHeight: 36)
+                    .foregroundStyle(CinemaTheme.inkPrimary)
+                    .frame(width: 36, height: 36)
                     .background(.ultraThinMaterial)
-                    .clipShape(Capsule())
-                    .overlay(Capsule().stroke(angle > 0 ? CinemaTheme.amber.opacity(0.6) : CinemaTheme.hairlineBright, lineWidth: 1))
+                    .clipShape(Circle())
+                    .overlay(Circle().stroke(CinemaTheme.hairlineBright, lineWidth: 1))
                 }
                 .buttonStyle(.plain)
+                .disabled(isRotatingImage)
+                .accessibilityLabel("顺时针旋转并保存原图")
             }
             .padding(.horizontal, 16)
             .padding(.top, 12)
             .padding(.bottom, 14)
+
+            if originalSession != nil {
+                Button(action: returnToOriginalBrowsing) {
+                    Label("返回原浏览", systemImage: "arrow.uturn.backward")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(CinemaTheme.amberBright)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
+                        .background(.ultraThinMaterial, in: Capsule())
+                        .overlay(Capsule().stroke(CinemaTheme.amber, lineWidth: 1))
+                }
+                .buttonStyle(.plain)
+                .frame(maxWidth: .infinity, alignment: .trailing)
+                .padding(.horizontal, 16)
+                .padding(.bottom, 8)
+            }
         }
         .background(CinemaTheme.topChromeGradient)
     }
@@ -280,7 +395,10 @@ struct PhotoViewerSheet: View {
                                 currentIndex = idx
                             }
                         } label: {
-                            PinnedAsyncImage(path: thumb.effectiveThumbPath, contentMode: .fill)
+                            PinnedAsyncImage(
+                                path: router.versionedImagePath(thumb.effectiveThumbPath, imageID: thumb.id),
+                                contentMode: .fill
+                            )
                                 .frame(width: selected ? 44 : 36, height: 48)
                                 .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                                 .overlay(
@@ -350,6 +468,14 @@ struct PhotoViewerSheet: View {
             }
 
             dockButton(
+                icon: "folder",
+                label: "同目录",
+                tint: originalSession != nil ? CinemaTheme.amberBright : CinemaTheme.inkPrimary
+            ) {
+                showSameDirectorySheet = true
+            }
+
+            dockButton(
                 icon: "trash",
                 label: "删除",
                 tint: CinemaTheme.crimson
@@ -385,34 +511,128 @@ struct PhotoViewerSheet: View {
 
     // MARK: - Actions
 
+    private func rotateImage(_ img: ImageCard) async {
+        defer { isRotatingImage = false }
+        let paths = [
+            "/api/ios/v1/media/image/\(img.id)",
+            "/api/ios/v1/thumb/image/\(img.id)",
+            img.effectiveMediaPath, img.effectiveThumbPath,
+        ]
+        let previousPaths = paths.map { router.versionedImagePath($0, imageID: img.id) }
+        do {
+            let response = try await api.rotateImage(id: img.id, degrees: 90)
+            let currentPaths = paths.map { router.versionedImagePath($0, imageID: img.id) }
+            api.imageCache.invalidate(paths: paths + previousPaths + currentPaths)
+            router.bumpImageVersion(for: img.id, version: response.version)
+
+            if let index = images.firstIndex(where: { $0.id == img.id }) {
+                var updated = response.image
+                updated.width = response.width
+                updated.height = response.height
+                updated.size = response.size
+                images[index] = updated
+                if originalSession == nil {
+                    onImagesChanged?(images)
+                }
+            }
+            if var detail, detail.id == img.id {
+                detail.width = response.width
+                detail.height = response.height
+                detail.size = response.size
+                self.detail = detail
+            }
+            router.showToast(response.lossless ? "已无损旋转并保存原图" : "已旋转并保存原图")
+        } catch {
+            router.showToast(error.localizedDescription, isError: true)
+        }
+    }
+
     private func loadCurrentDetail() async {
         guard let img = currentImage else { return }
         isLoadingDetail = true
         defer { isLoadingDetail = false }
-        if let fetched = try? await api.fetchImageDetail(id: img.id) {
+        if let fetched = try? await api.fetchImageDetail(id: img.id), !Task.isCancelled {
             detail = fetched
         }
     }
 
+    private func enterDirectoryExcursion(
+        _ directory: String, _ loaded: [ImageCard], _ selectedIndex: Int, _ nextCursor: String?, _ hasMore: Bool
+    ) {
+        if originalSession == nil {
+            originalSession = (images, currentIndex)
+        }
+        directoryPath = directory
+        images = loaded
+        currentIndex = selectedIndex
+        directoryNextCursor = nextCursor
+        directoryHasMore = hasMore
+    }
+
+    private func returnToOriginalBrowsing() {
+        guard let originalSession else { return }
+        images = originalSession.images
+        currentIndex = originalSession.index
+        self.originalSession = nil
+        directoryPath = ""
+        directoryNextCursor = nil
+        directoryHasMore = false
+        Task { await prefetchMoreImagesIfNeeded() }
+    }
+
     private func prefetchMoreImagesIfNeeded() async {
-        guard let onRequestMoreImages, !isLoadingMoreImages else { return }
-        guard images.count - currentIndex <= 2 else { return }
+        guard currentImage != nil, !showSameDirectorySheet,
+              !initialOpenSameDirectory || didTriggerInitialDirectory else { return }
+
+        if originalSession != nil {
+            guard directoryHasMore, !isLoadingMoreDirectory, images.count - 1 - currentIndex <= 5 else { return }
+            isLoadingMoreDirectory = true
+            defer { isLoadingMoreDirectory = false }
+
+            let path = directoryPath
+            let cursor = directoryNextCursor
+            do {
+                let page = try await api.queryDirectoryImages(directory: path, cursor: cursor, limit: 60)
+                guard originalSession != nil, directoryPath == path, directoryNextCursor == cursor else { return }
+                var existingIDs = Set(images.map(\.id))
+                images.append(contentsOf: page.items.filter {
+                    !router.deletedImageIDs.contains($0.id) && existingIDs.insert($0.id).inserted
+                })
+                directoryNextCursor = page.nextCursor
+                directoryHasMore = page.hasMore
+            } catch {
+                if originalSession != nil && directoryPath == path && directoryNextCursor == cursor {
+                    router.showToast(error.localizedDescription, isError: true)
+                }
+            }
+            return
+        }
+
+        guard let onRequestMoreImages, !isLoadingMoreImages, images.count - 1 - currentIndex <= 2 else { return }
         isLoadingMoreImages = true
         defer { isLoadingMoreImages = false }
 
         let incoming = await onRequestMoreImages()
-        guard !incoming.isEmpty else { return }
-        let existingIDs = Set(images.map(\.id))
-        let fresh = incoming.filter { !existingIDs.contains($0.id) }
+        var existingIDs = Set((originalSession?.images ?? images).map(\.id))
+        let fresh = incoming.filter {
+            !router.deletedImageIDs.contains($0.id) && existingIDs.insert($0.id).inserted
+        }
         guard !fresh.isEmpty else { return }
-        images.append(contentsOf: fresh)
-        onImagesChanged?(images)
+        if originalSession != nil {
+            // A host request started before the sheet opened belongs to the saved session.
+            originalSession?.images.append(contentsOf: fresh)
+        } else {
+            images.append(contentsOf: fresh)
+            onImagesChanged?(images)
+        }
     }
 
     private func updateCurrentImage(_ transform: (inout ImageCard) -> Void) {
         guard images.indices.contains(currentIndex) else { return }
         transform(&images[currentIndex])
-        onImagesChanged?(images)
+        if originalSession == nil {
+            onImagesChanged?(images)
+        }
     }
 
     private func toggleFavorite(_ img: ImageCard) async {
@@ -470,15 +690,27 @@ struct PhotoViewerSheet: View {
         defer { isBusy = false }
         do {
             try await api.trashImage(id: img.id, deleteFile: deleteFile)
-            let removedIdx = currentIndex
-            images.remove(at: removedIdx)
-            onImagesChanged?(images)
+            if let removedIdx = images.firstIndex(where: { $0.id == img.id }) {
+                images.remove(at: removedIdx)
+                currentIndex = max(0, min(currentIndex - (removedIdx < currentIndex ? 1 : 0), images.count - 1))
+            }
+            if var original = originalSession {
+                if let removedIdx = original.images.firstIndex(where: { $0.id == img.id }) {
+                    original.images.remove(at: removedIdx)
+                    original.index = max(0, min(original.index - (removedIdx < original.index ? 1 : 0), original.images.count - 1))
+                    originalSession = original
+                }
+            } else {
+                onImagesChanged?(images)
+            }
             router.markImageDeleted(img.id)
             router.showToast(deleteFile ? "已移入 Mac 废纸篓" : "已从片库移除")
             if images.isEmpty {
-                dismiss()
-            } else {
-                currentIndex = min(removedIdx, images.count - 1)
+                if let originalSession, !originalSession.images.isEmpty {
+                    returnToOriginalBrowsing()
+                } else {
+                    dismiss()
+                }
             }
         } catch {
             router.showToast(error.localizedDescription, isError: true)
@@ -576,7 +808,7 @@ private struct ZoomableCinemaPhotoPage: View {
                 resetZoom()
             }
         }
-        .onChange(of: rotationDegrees) { _, _ in
+        .onChange(of: path) { _, _ in
             if scale != 1.0 || offset != .zero {
                 resetZoom()
             }
@@ -590,6 +822,158 @@ private struct ZoomableCinemaPhotoPage: View {
             offset = .zero
             lastOffset = .zero
             onZoomStateChanged(false)
+        }
+    }
+}
+
+// MARK: - Same-directory Browser
+
+private struct SameDirectoryPhotosSheet: View {
+    let anchorImageID: Int
+    let initialDirectory: String
+    let onSelectPhoto: (_ directory: String, _ allLoaded: [ImageCard], _ selectedIndex: Int, _ nextCursor: String?, _ hasMore: Bool) -> Void
+
+    @Environment(APIClient.self) private var api
+    @Environment(AppRouter.self) private var router
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var directory = ""
+    @State private var items: [ImageCard] = []
+    @State private var nextCursor: String?
+    @State private var hasMore = false
+    @State private var isLoadingMore = false
+    @State private var loadError: String?
+
+    var body: some View {
+        VStack(spacing: 12) {
+            HStack(alignment: .top, spacing: 10) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(directory.isEmpty ? "查看同目录图片" : (directory as NSString).lastPathComponent)
+                        .font(CinemaTheme.sectionTitle(17))
+                        .foregroundStyle(CinemaTheme.inkPrimary)
+                        .lineLimit(1)
+                    if !directory.isEmpty {
+                        Text(directory)
+                            .font(CinemaTheme.caption(11))
+                            .foregroundStyle(CinemaTheme.inkSecondary)
+                            .lineLimit(2)
+                            .truncationMode(.middle)
+                    }
+                }
+                Spacer(minLength: 0)
+                Text("\(items.count) 张")
+                    .font(CinemaTheme.metadata(11))
+                    .foregroundStyle(CinemaTheme.amberBright)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 5)
+                    .background(CinemaTheme.surfaceElevated, in: Capsule())
+                if !items.isEmpty {
+                    Button {
+                        selectPhoto(at: items.firstIndex(where: { $0.id == anchorImageID }) ?? 0)
+                    } label: {
+                        Text("连续浏览")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(CinemaTheme.canvas)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .background(CinemaTheme.amber, in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 24)
+
+            ScrollView {
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 4), count: 3), spacing: 4) {
+                    ForEach(Array(items.enumerated()), id: \.element.id) { index, card in
+                        Button {
+                            selectPhoto(at: index)
+                        } label: {
+                            Color.clear
+                                .aspectRatio(1, contentMode: .fit)
+                                .overlay {
+                                    PinnedAsyncImage(
+                                        path: router.versionedImagePath(card.effectiveThumbPath, imageID: card.id),
+                                        contentMode: .fill
+                                    )
+                                }
+                                .clipped()
+                                .overlay(alignment: .topTrailing) {
+                                    if card.id == anchorImageID {
+                                        Rectangle().strokeBorder(CinemaTheme.amber, lineWidth: 2)
+                                        Text("当前")
+                                            .font(.system(size: 10, weight: .semibold))
+                                            .foregroundStyle(CinemaTheme.canvas)
+                                            .padding(.horizontal, 6)
+                                            .padding(.vertical, 3)
+                                            .background(CinemaTheme.amber, in: Capsule())
+                                            .padding(5)
+                                    }
+                                }
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(card.id == anchorImageID ? "\(card.title)，当前" : card.title)
+                        .onAppear {
+                            if card.id == items.last?.id && hasMore && !isLoadingMore && loadError == nil {
+                                Task { await loadPage() }
+                            }
+                        }
+                    }
+                }
+
+                if isLoadingMore {
+                    ProgressView()
+                        .tint(CinemaTheme.amber)
+                        .frame(maxWidth: .infinity)
+                        .padding()
+                } else if let loadError {
+                    CinemaEmptyState(icon: "exclamationmark.circle", title: "加载失败", message: loadError, actionTitle: "重试") {
+                        Task { await loadPage() }
+                    }
+                } else if items.isEmpty {
+                    CinemaEmptyState(
+                        icon: "photo.on.rectangle",
+                        title: "暂无同目录图片",
+                        message: directory.isEmpty ? "未找到这张照片的目录。" : "这个目录里没有可预览的照片。"
+                    )
+                }
+            }
+            .padding(.horizontal, 12)
+        }
+        .background(CinemaTheme.canvas)
+        .task { await loadPage() }
+    }
+
+    private func selectPhoto(at index: Int) {
+        onSelectPhoto(directory, items, index, nextCursor, hasMore)
+        dismiss()
+    }
+
+    private func loadPage() async {
+        guard !isLoadingMore else { return }
+        isLoadingMore = true
+        loadError = nil
+        defer { isLoadingMore = false }
+
+        do {
+            if directory.isEmpty {
+                if initialDirectory.isEmpty {
+                    directory = try await api.fetchImageDetail(id: anchorImageID).directory
+                } else {
+                    directory = initialDirectory
+                }
+            }
+            guard !directory.isEmpty else { return }
+            let page = try await api.queryDirectoryImages(directory: directory, cursor: nextCursor, limit: 60)
+            var existingIDs = Set(items.map(\.id))
+            nextCursor = page.nextCursor
+            hasMore = page.hasMore
+            items.append(contentsOf: page.items.filter {
+                !router.deletedImageIDs.contains($0.id) && existingIDs.insert($0.id).inserted
+            })
+        } catch {
+            loadError = error.localizedDescription
         }
     }
 }

@@ -272,6 +272,8 @@ type iosExploreCard struct {
 	ItemID      uint    `json:"item_id"`
 	Kind        string  `json:"kind"`
 	Title       string  `json:"title"`
+	Width       int     `json:"width,omitempty"`
+	Height      int     `json:"height,omitempty"`
 	Duration    float64 `json:"duration"`
 	IsFavorite  bool    `json:"is_favorite"`
 	ThumbPath   string  `json:"thumb_path"`
@@ -407,6 +409,42 @@ func (s *iosHTTPServer) buildIOSExploreCards(
 	if cardsRes.Status != "ok" || cardsRes.Data == nil {
 		return []iosExploreCard{}, eligibleTotal
 	}
+	type dim struct {
+		ID     uint
+		Width  int
+		Height int
+	}
+	videoIDs := make([]uint, 0, len(cardsRes.Data.Items))
+	imageIDs := make([]uint, 0, len(cardsRes.Data.Items))
+	for _, c := range cardsRes.Data.Items {
+		if c.UnavailableReason != "" {
+			continue
+		}
+		if c.Kind == "image" {
+			imageIDs = append(imageIDs, c.MediaID)
+		} else {
+			videoIDs = append(videoIDs, c.MediaID)
+		}
+	}
+	videoDims := make(map[uint][2]int, len(videoIDs))
+	if len(videoIDs) > 0 && database.DB != nil {
+		var rows []dim
+		if err := database.DB.Model(&models.Video{}).Select("id, width, height").Where("id IN ?", videoIDs).Scan(&rows).Error; err == nil {
+			for _, r := range rows {
+				videoDims[r.ID] = [2]int{r.Width, r.Height}
+			}
+		}
+	}
+	imageDims := make(map[uint][2]int, len(imageIDs))
+	if len(imageIDs) > 0 && database.DB != nil {
+		var rows []dim
+		if err := database.DB.Model(&models.Image{}).Select("id, width, height").Where("id IN ?", imageIDs).Scan(&rows).Error; err == nil {
+			for _, r := range rows {
+				imageDims[r.ID] = [2]int{r.Width, r.Height}
+			}
+		}
+	}
+
 	out := make([]iosExploreCard, 0, len(cardsRes.Data.Items))
 	for _, c := range cardsRes.Data.Items {
 		if c.UnavailableReason != "" {
@@ -418,6 +456,12 @@ func (s *iosHTTPServer) buildIOSExploreCards(
 		}
 		key := fmt.Sprintf("%s:%d", c.Kind, c.MediaID)
 		isFav := (c.Kind == "video" && favVideos[c.MediaID]) || (c.Kind == "image" && favImages[c.MediaID])
+		var dims [2]int
+		if c.Kind == "image" {
+			dims = imageDims[c.MediaID]
+		} else {
+			dims = videoDims[c.MediaID]
+		}
 		out = append(out, iosExploreCard{
 			ID:         key,
 			EntryID:    c.EntryID,
@@ -425,6 +469,8 @@ func (s *iosHTTPServer) buildIOSExploreCards(
 			ItemID:     c.MediaID,
 			Kind:       c.Kind,
 			Title:      c.Title,
+			Width:      dims[0],
+			Height:     dims[1],
 			Duration:   durSec,
 			IsFavorite: isFav,
 			ThumbPath:  fmt.Sprintf("/api/ios/v1/thumb/%s/%d", c.Kind, c.MediaID),

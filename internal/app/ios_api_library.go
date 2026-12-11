@@ -1,13 +1,16 @@
 package app
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"os"
 	"strings"
 	"unicode/utf8"
 	"video-master/database"
+	"video-master/internal/appdata"
 	"video-master/internal/mobile"
 	"video-master/models"
 	"video-master/services"
@@ -1045,6 +1048,12 @@ func (s *iosHTTPServer) handleImageByID(w http.ResponseWriter, r *http.Request, 
 	switch parts[1] {
 	case "tags":
 		s.handleImageTags(w, r, imageID, parts[2:])
+	case "rotate":
+		if len(parts) != 2 || r.Method != http.MethodPost {
+			writeIOSError(w, http.StatusMethodNotAllowed, "method_not_allowed", "不支持的请求方法")
+			return
+		}
+		s.handleRotateImage(w, r, imageID)
 	case "trash":
 		if len(parts) != 2 || r.Method != http.MethodPost {
 			writeIOSError(w, http.StatusMethodNotAllowed, "method_not_allowed", "不支持的请求方法")
@@ -1054,6 +1063,69 @@ func (s *iosHTTPServer) handleImageByID(w http.ResponseWriter, r *http.Request, 
 	default:
 		writeIOSError(w, http.StatusNotFound, "not_found", "接口不存在")
 	}
+}
+
+func (s *iosHTTPServer) handleRotateImage(w http.ResponseWriter, r *http.Request, imageID uint) {
+	var body struct {
+		Degrees int `json:"degrees"`
+	}
+	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, iosMaxRequestBodyBytes))
+	if err != nil {
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) {
+			writeIOSError(w, http.StatusRequestEntityTooLarge, "body_too_large", "请求体过大")
+			return
+		}
+		writeIOSError(w, http.StatusBadRequest, "invalid_json", "请求体格式无效")
+		return
+	}
+	if len(bytes.TrimSpace(raw)) != 0 && json.Unmarshal(raw, &body) != nil {
+		writeIOSError(w, http.StatusBadRequest, "invalid_json", "请求 JSON 格式无效")
+		return
+	}
+	if _, err := mobile.ResolveVisibleIOSMediaSource(r.Context(), "image", imageID); err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			writeIOSError(w, http.StatusNotFound, "image_not_found", "图片不存在或不可访问")
+			return
+		}
+		writeIOSError(w, http.StatusInternalServerError, "rotate_failed", services.WithoutAbsolutePaths(err).Error())
+		return
+	}
+	dataDir, err := appdata.Resolve()
+	if err != nil {
+		writeIOSError(w, http.StatusInternalServerError, "rotate_failed", services.WithoutAbsolutePaths(err).Error())
+		return
+	}
+	result, err := services.RotateImageFile(r.Context(), dataDir, imageID, body.Degrees)
+	if err != nil {
+		message := services.WithoutAbsolutePaths(err).Error()
+		code, reason, _ := strings.Cut(message, ": ")
+		var status int
+		switch code {
+		case "rotate_invalid":
+			status = http.StatusBadRequest
+		case "image_not_found":
+			status = http.StatusNotFound
+		case "source_changed":
+			status = http.StatusConflict
+		case "rotate_unsupported":
+			status = http.StatusUnprocessableEntity
+		default:
+			status, code, reason = http.StatusInternalServerError, "rotate_failed", message
+		}
+		writeIOSError(w, status, code, reason)
+		return
+	}
+	detail, err := s.app.GetImageDetail(imageID)
+	services.PublishMediaStateChange(services.MediaStateKindImage, "rotate", services.MediaStateSourceIOS, []uint{imageID}, nil)
+	if err != nil {
+		writeIOSError(w, http.StatusInternalServerError, "image_detail_failed", services.WithoutAbsolutePaths(err).Error())
+		return
+	}
+	writeIOSJSON(w, http.StatusOK, map[string]any{
+		"image": toIOSImageCard(detail.Image), "width": result.Width, "height": result.Height,
+		"size": result.Size, "version": result.Version, "lossless": result.Lossless,
+	})
 }
 
 func (s *iosHTTPServer) handlePatchImage(w http.ResponseWriter, r *http.Request, imageID uint) {

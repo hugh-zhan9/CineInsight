@@ -736,13 +736,8 @@ public final class MPVPlayerController {
         core?.setDouble("speed", value: clamped)
     }
 
-    public func rotate90CCW() {
-        switch rotationDegrees {
-        case 0: rotationDegrees = 270
-        case 270: rotationDegrees = 180
-        case 180: rotationDegrees = 90
-        default: rotationDegrees = 0
-        }
+    public func rotate90CW() {
+        rotationDegrees = (rotationDegrees + 90) % 360
         core?.setInt64("video-rotate", value: Int64(rotationDegrees))
     }
 

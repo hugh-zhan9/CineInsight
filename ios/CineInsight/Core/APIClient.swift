@@ -720,6 +720,7 @@ public final class APIClient {
     public func queryImages(_ req: ImageQueryRequest) async throws -> ImageQueryResponse {
         struct ImageQueryBody: Encodable {
             let keyword: String?
+            let directory: String?
             let tagIDs: [Int]?
             let personIDs: [Int]?
             let favoriteOnly: Bool?
@@ -729,6 +730,7 @@ public final class APIClient {
 
             enum CodingKeys: String, CodingKey {
                 case keyword
+                case directory
                 case tagIDs = "tag_ids"
                 case personIDs = "person_ids"
                 case favoriteOnly = "favorite_only"
@@ -738,7 +740,7 @@ public final class APIClient {
             }
         }
         let mappedSort = Self.mapImageSortMode(req.sort)
-        let cacheKey = "\(req.query ?? "")|\(mappedSort ?? "")|\(req.favorite == true)|\(req.tagIDs ?? [])|\(req.personID ?? 0)"
+        let cacheKey = "\(req.query ?? "")|\(mappedSort ?? "")|\(req.favorite == true)|\(req.tagIDs ?? [])|\(req.personID ?? 0)|\(req.directory ?? "")"
         let cursorValue: JSONValue?
         if (req.offset ?? 0) == 0 {
             imageQueryCursors.removeValue(forKey: cacheKey)
@@ -748,6 +750,7 @@ public final class APIClient {
         }
         let body = ImageQueryBody(
             keyword: req.query,
+            directory: req.directory,
             tagIDs: req.tagIDs,
             personIDs: req.personID.map { [$0] },
             favoriteOnly: req.favorite,
@@ -768,8 +771,30 @@ public final class APIClient {
         return response
     }
 
+    public func queryDirectoryImages(directory: String, cursor: String? = nil, limit: Int = 60) async throws -> ImageQueryResponse {
+        let body: [String: JSONValue] = [
+            "directory": .string(directory),
+            "sort_mode": .string("name_asc"),
+            "cursor": JSONValue.parse(jsonString: cursor) ?? .null,
+            "limit": .int(Int64(limit)),
+        ]
+        return try await requestJSON(
+            method: "POST",
+            path: "/api/ios/v1/images/query",
+            body: AnyEncodableBody(body)
+        )
+    }
+
     public func fetchImageDetail(id: Int) async throws -> ImageDetailResponse {
         try await requestJSON(path: "/api/ios/v1/images/\(id)")
+    }
+
+    public func rotateImage(id: Int, degrees: Int = 90) async throws -> ImageRotateResponse {
+        try await requestJSON(
+            method: "POST",
+            path: "/api/ios/v1/images/\(id)/rotate",
+            body: AnyEncodableBody(ImageRotateRequest(degrees: degrees))
+        )
     }
 
     public func patchImage(id: Int, body: ImagePatchRequest) async throws {

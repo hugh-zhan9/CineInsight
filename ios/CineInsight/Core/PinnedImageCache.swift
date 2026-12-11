@@ -58,7 +58,8 @@ public final class PinnedImageCache {
         let diskURL = diskFileURL(for: trimmed)
         let task = Task<UIImage?, Never> { [weak self, weak client] in
             // 1. Check disk cache off main actor.
-            if let diskImage = await Self.loadDecodedImageFromDisk(url: diskURL) {
+            if let diskImage = await self?.loadDecodedImageFromDisk(url: diskURL) {
+                guard !Task.isCancelled else { return nil }
                 if let self {
                     self.storeInMemory(diskImage, forKey: key)
                     self.touchDiskFile(at: diskURL)
@@ -67,12 +68,12 @@ public final class PinnedImageCache {
             }
 
             // 2. Fetch over pinned TLS session.
-            guard let client else { return nil }
+            guard !Task.isCancelled, let client else { return nil }
             guard let data = try? await client.authenticatedData(path: trimmed), !data.isEmpty else {
                 return nil
             }
 
-            guard let decoded = await Self.decodeImage(data: data) else {
+            guard let decoded = await Self.decodeImage(data: data), !Task.isCancelled else {
                 return nil
             }
 
@@ -85,12 +86,26 @@ public final class PinnedImageCache {
 
         inFlight[trimmed] = task
         let result = await task.value
-        inFlight.removeValue(forKey: trimmed)
+        if !task.isCancelled {
+            inFlight.removeValue(forKey: trimmed)
+        }
         return result
     }
 
     public func cachedImage(for path: String) -> UIImage? {
         memoryCache.object(forKey: path as NSString)
+    }
+
+    public func invalidate(paths: [String]) {
+        let keys = Set(paths.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) })
+        for key in keys where !key.isEmpty {
+            inFlight.removeValue(forKey: key)?.cancel()
+            memoryCache.removeObject(forKey: key as NSString)
+            let url = diskFileURL(for: key)
+            ioQueue.async {
+                try? FileManager.default.removeItem(at: url)
+            }
+        }
     }
 
     public func clearMemory() {
@@ -124,12 +139,14 @@ public final class PinnedImageCache {
         return diskDirectory.appendingPathComponent(hex + ".img")
     }
 
-    private nonisolated static func loadDecodedImageFromDisk(url: URL) async -> UIImage? {
-        await Task.detached(priority: .utility) {
-            guard let data = try? Data(contentsOf: url), !data.isEmpty else { return nil }
-            guard let raw = UIImage(data: data) else { return nil }
-            return raw.preparingForDisplay() ?? raw
-        }.value
+    private func loadDecodedImageFromDisk(url: URL) async -> UIImage? {
+        let data: Data? = await withCheckedContinuation { continuation in
+            ioQueue.async {
+                continuation.resume(returning: try? Data(contentsOf: url))
+            }
+        }
+        guard let data, !data.isEmpty else { return nil }
+        return await Self.decodeImage(data: data)
     }
 
     private nonisolated static func decodeImage(data: Data) async -> UIImage? {

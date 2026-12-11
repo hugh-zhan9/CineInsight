@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 /// Obsidian Dark Cinema Visual Discovery: Short Feed (随心刷), Gallery (画廊), and Zoom Wall (媒体墙).
 struct ExploreView: View {
@@ -41,19 +42,24 @@ struct ExploreView: View {
     @State private var exploreTotal: Int = 0
     @State private var exploreRemaining: Int = 0
     @State private var exploreCards: [ExploreCard] = []
+    @State private var latestExploreBatch: [ExploreCard] = []
     @State private var galleryIndex: Int = 0
     @State private var zoomColumns: Double = 3
     @State private var isLoadingExplore: Bool = false
     @State private var isAutoAdvancingExplore: Bool = false
+    @State private var zoomWallExhausted: Bool = false
     @State private var exploreError: String?
 
     @State private var photoViewerPresentation: PhotoViewerPresentation?
+
+    private enum PhotoViewerSource { case shortFeed, explore }
 
     private struct PhotoViewerPresentation: Identifiable {
         let id = UUID()
         let images: [ImageCard]
         let initialIndex: Int
-        var fromShortFeed: Bool = false
+        var source: PhotoViewerSource = .explore
+        var openSameDirectory: Bool = false
     }
 
     init() {}
@@ -138,14 +144,29 @@ struct ExploreView: View {
             PhotoViewerSheet(
                 images: presentation.images,
                 initialIndex: presentation.initialIndex,
-                onCurrentImageChanged: presentation.fromShortFeed ? { card in
-                    if let match = feedItems.first(where: { $0.kind == "image" && $0.itemID == card.id }) {
-                        activeFeedID = match.id
+                initialOpenSameDirectory: presentation.openSameDirectory,
+                onCurrentImageChanged: { card in
+                    switch presentation.source {
+                    case .shortFeed:
+                        if let match = feedItems.first(where: { $0.kind == "image" && $0.itemID == card.id }) {
+                            activeFeedID = match.id
+                        }
+                    case .explore:
+                        if let idx = exploreCards.firstIndex(where: { $0.kind == "image" && $0.itemID == card.id }) {
+                            galleryIndex = idx
+                            let match = exploreCards[idx]
+                            Task { await markExplorePresented(match) }
+                        }
                     }
-                } : nil,
-                onRequestMoreImages: presentation.fromShortFeed ? {
-                    await fetchMoreShortFeedImages(count: 3)
-                } : nil
+                },
+                onRequestMoreImages: {
+                    switch presentation.source {
+                    case .shortFeed:
+                        return await fetchMoreShortFeedImages(count: 3)
+                    case .explore:
+                        return await fetchMoreExploreImages()
+                    }
+                }
             )
         }
     }
@@ -158,9 +179,7 @@ struct ExploreView: View {
                 ForEach(ExploreMode.allCases) { item in
                     let active = mode == item
                     Button {
-                        withAnimation(.spring(response: 0.25, dampingFraction: 0.85)) {
-                            mode = item
-                        }
+                        switchMode(item)
                     } label: {
                         Text(item.title)
                             .font(.system(size: 13, weight: active ? .bold : .medium))
@@ -209,6 +228,7 @@ struct ExploreView: View {
                     ForEach(["all", "videos", "images", "favorites"], id: \.self) { scope in
                         Button {
                             exploreScope = scope
+                            zoomWallExhausted = false
                             Task { await openExploreSession(scope: scope) }
                         } label: {
                             HStack {
@@ -244,31 +264,40 @@ struct ExploreView: View {
         return "范围"
     }
 
+    private func switchMode(_ target: ExploreMode) {
+        guard target != mode else { return }
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
+            mode = target
+        }
+    }
+
     // MARK: - 1. Short Feed
 
     private var shortFeedView: some View {
         Group {
-            if isLoadingFeed && feedItems.isEmpty {
+            if feedItems.isEmpty {
                 VStack(spacing: 14) {
                     Spacer()
-                    ProgressView("正在挑选内容…")
-                        .tint(CinemaTheme.amber)
-                        .foregroundStyle(CinemaTheme.inkSecondary)
-                    Spacer()
-                }
-            } else if let feedError, feedItems.isEmpty {
-                VStack {
-                    Spacer()
-                    CinemaEmptyState(
-                        icon: "sparkles",
-                        title: "随心刷暂无内容",
-                        message: feedError,
-                        actionTitle: "重试"
-                    ) {
-                        Task { await loadInitialShortFeed() }
+                    if isLoadingFeed {
+                        ProgressView("正在挑选内容…")
+                            .tint(CinemaTheme.amber)
+                            .foregroundStyle(CinemaTheme.inkSecondary)
+                    } else if let feedError {
+                        CinemaEmptyState(
+                            icon: "sparkles",
+                            title: "随心刷暂无内容",
+                            message: feedError,
+                            actionTitle: "重试"
+                        ) {
+                            Task { await loadInitialShortFeed() }
+                        }
                     }
                     Spacer()
                 }
+                .frame(maxWidth: .infinity)
+                .contentShape(Rectangle())
+                .simultaneousGesture(shortFeedModeGesture)
             } else {
                 ScrollView(.vertical, showsIndicators: false) {
                     LazyVStack(spacing: 0) {
@@ -293,6 +322,16 @@ struct ExploreView: View {
         }
     }
 
+    private var shortFeedModeGesture: some Gesture {
+        DragGesture(minimumDistance: 24)
+            .onEnded { value in
+                let dx = value.translation.width
+                if dx < -70 && abs(dx) > abs(value.translation.height) * 1.7 {
+                    switchMode(.gallery)
+                }
+            }
+    }
+
     private func shortFeedPage(_ item: ShortFeedItem) -> some View {
         ZStack {
             // Constrained background canvas so landscape thumbnails with `.fill` never
@@ -304,7 +343,10 @@ struct ExploreView: View {
                         let angle = router.imageRotation(for: item.itemID)
                         GeometryReader { geo in
                             let isQuarterTurn = (angle % 180) != 0
-                            PinnedAsyncImage(path: item.effectiveMediaPath, contentMode: .fit) {
+                            PinnedAsyncImage(
+                                path: router.versionedImagePath(item.effectiveMediaPath, imageID: item.itemID),
+                                contentMode: .fit
+                            ) {
                                 CinemaShimmerBox()
                             }
                             .frame(
@@ -345,6 +387,7 @@ struct ExploreView: View {
                         )
                     }
                 }
+                .simultaneousGesture(shortFeedModeGesture)
 
             // Bottom readability gradient strictly ignores touches so it never blocks the center play trigger.
             VStack {
@@ -453,6 +496,12 @@ struct ExploreView: View {
                                 openShortFeedPhoto(item)
                             } else {
                                 router.openVideo(item.itemID)
+                            }
+                        }
+
+                        if item.kind == "image" {
+                            railButton(icon: "folder", label: "同目录", tint: CinemaTheme.inkPrimary) {
+                                openShortFeedPhoto(item, openSameDirectory: true)
                             }
                         }
 
@@ -580,6 +629,7 @@ struct ExploreView: View {
                 }
                 .tabViewStyle(.page(indexDisplayMode: .never))
                 .onChange(of: galleryIndex) { _, idx in
+                    guard photoViewerPresentation == nil else { return }
                     if exploreCards.indices.contains(idx) {
                         let card = exploreCards[idx]
                         Task { await markExplorePresented(card) }
@@ -626,15 +676,34 @@ struct ExploreView: View {
                 .padding(.bottom, 92)
             }
         }
+        .frame(maxWidth: .infinity)
+        .contentShape(Rectangle())
+        .simultaneousGesture(
+            DragGesture(minimumDistance: 24)
+                .onEnded { value in
+                    let dx = value.translation.width
+                    let dy = value.translation.height
+                    let fromLeftEdge = value.startLocation.x < 36 && dx > 55 && dx > abs(dy) * 1.4
+                    let fromFirstCard = galleryIndex == 0 && dx > 65 && dx > abs(dy) * 1.6
+                    if fromLeftEdge || fromFirstCard || (dy > 85 && dy > abs(dx) * 1.6) {
+                        switchMode(.shortFeed)
+                    } else if dy < -85 && abs(dy) > abs(dx) * 1.6 {
+                        switchMode(.zoomWall)
+                    }
+                }
+        )
     }
 
     private func gallerySpotlightCard(_ card: ExploreCard) -> some View {
-        ZStack(alignment: .bottomLeading) {
+        let thumbPath = card.kind == "image"
+            ? router.versionedImagePath(card.effectiveThumbPath, imageID: card.itemID)
+            : card.effectiveThumbPath
+        return ZStack(alignment: .bottomLeading) {
             Color.black
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .overlay {
                     ZStack {
-                        PinnedAsyncImage(path: card.effectiveThumbPath, contentMode: .fill) {
+                        PinnedAsyncImage(path: thumbPath, contentMode: .fill) {
                             CinemaShimmerBox()
                         }
                         .blur(radius: 24)
@@ -643,7 +712,7 @@ struct ExploreView: View {
                         let angle = card.kind == "image" ? router.imageRotation(for: card.itemID) : 0
                         GeometryReader { geo in
                             let isQuarterTurn = (angle % 180) != 0
-                            PinnedAsyncImage(path: card.effectiveThumbPath, contentMode: .fit) {
+                            PinnedAsyncImage(path: thumbPath, contentMode: .fit) {
                                 CinemaShimmerBox()
                             }
                             .frame(
@@ -725,16 +794,26 @@ struct ExploreView: View {
                     }
 
                     Button {
-                        openExploreCardDetail(card)
+                        if card.kind == "image" {
+                            openExploreCardSameDirectory(card)
+                        } else {
+                            openExploreCardDetail(card)
+                        }
                     } label: {
-                        Text(card.kind == "image" ? "查看大图" : "打开详情")
-                            .font(.system(size: 13, weight: .semibold))
-                            .foregroundStyle(CinemaTheme.inkPrimary)
-                            .padding(.horizontal, 16)
-                            .padding(.vertical, 9)
-                            .background(.ultraThinMaterial)
-                            .clipShape(Capsule())
-                            .overlay(Capsule().stroke(CinemaTheme.hairlineBright, lineWidth: 1))
+                        Group {
+                            if card.kind == "image" {
+                                Label("同目录", systemImage: "folder")
+                            } else {
+                                Text("打开详情")
+                            }
+                        }
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(CinemaTheme.inkPrimary)
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 9)
+                        .background(.ultraThinMaterial)
+                        .clipShape(Capsule())
+                        .overlay(Capsule().stroke(CinemaTheme.hairlineBright, lineWidth: 1))
                     }
                     .buttonStyle(.plain)
                 }
@@ -746,9 +825,37 @@ struct ExploreView: View {
             RoundedRectangle(cornerRadius: CinemaTheme.radiusXL, style: .continuous)
                 .stroke(CinemaTheme.hairlineBright, lineWidth: 1)
         )
+        .contentShape(Rectangle())
+        .onTapGesture { openExploreCardDetail(card) }
     }
 
     // MARK: - 3. Zoom Wall Mode
+
+    private func zoomWallAspectRatio(for card: ExploreCard) -> CGFloat {
+        if card.width > 0 && card.height > 0 {
+            var w = CGFloat(card.width)
+            var h = CGFloat(card.height)
+            if card.kind == "image" && (router.imageRotation(for: card.itemID) % 180) != 0 {
+                swap(&w, &h)
+            }
+            return min(1.85, max(0.55, w / h))
+        }
+        return card.kind == "image" ? 0.82 : 1.5
+    }
+
+    private func zoomWallMasonryColumns(count colCount: Int) -> [[ExploreCard]] {
+        var columns = Array(repeating: [ExploreCard](), count: colCount)
+        var heights = Array(repeating: CGFloat(0), count: colCount)
+        for card in exploreCards {
+            var minIdx = 0
+            for colIdx in 1..<colCount where heights[colIdx] < heights[minIdx] {
+                minIdx = colIdx
+            }
+            columns[minIdx].append(card)
+            heights[minIdx] += (1.0 / zoomWallAspectRatio(for: card)) + 0.08
+        }
+        return columns
+    }
 
     private var zoomWallView: some View {
         VStack(spacing: 12) {
@@ -788,61 +895,86 @@ struct ExploreView: View {
                     }
                 } else {
                     let colCount = max(2, min(4, Int(zoomColumns.rounded())))
-                    let gridColumns = Array(repeating: GridItem(.flexible(), spacing: 4), count: colCount)
-                    LazyVGrid(columns: gridColumns, spacing: 4) {
-                        ForEach(exploreCards) { card in
-                            Button {
-                                openExploreCardDetail(card)
-                            } label: {
-                                Color.clear
-                                    .aspectRatio(colCount <= 2 ? 0.78 : 1.0, contentMode: .fit)
-                                    .overlay {
-                                        PinnedAsyncImage(path: card.effectiveThumbPath, contentMode: .fill)
-                                    }
-                                    .overlay(alignment: .bottomTrailing) {
-                                        if card.kind != "image" && card.duration > 0 {
-                                            Text(card.formattedDuration)
-                                                .font(CinemaTheme.caption(9.5))
-                                                .foregroundStyle(CinemaTheme.inkPrimary)
-                                                .padding(.horizontal, 5)
-                                                .padding(.vertical, 2)
-                                                .background(CinemaTheme.canvas.opacity(0.78))
-                                                .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
-                                                .padding(4)
+                    let columns = zoomWallMasonryColumns(count: colCount)
+                    LazyVStack(spacing: 0) {
+                        HStack(alignment: .top, spacing: 6) {
+                            ForEach(0..<colCount, id: \.self) { colIdx in
+                                let colCards = columns[colIdx]
+                                LazyVStack(spacing: 6) {
+                                    ForEach(colCards) { card in
+                                        Button {
+                                            openExploreCardDetail(card)
+                                        } label: {
+                                            Color.clear
+                                                .aspectRatio(zoomWallAspectRatio(for: card), contentMode: .fit)
+                                                .overlay {
+                                                    let thumbPath = card.kind == "image"
+                                                        ? router.versionedImagePath(card.effectiveThumbPath, imageID: card.itemID)
+                                                        : card.effectiveThumbPath
+                                                    PinnedAsyncImage(path: thumbPath, contentMode: .fill)
+                                                }
+                                                .overlay(alignment: .bottomTrailing) {
+                                                    if card.kind != "image" && card.duration > 0 {
+                                                        Text(card.formattedDuration)
+                                                            .font(CinemaTheme.caption(9.5))
+                                                            .foregroundStyle(CinemaTheme.inkPrimary)
+                                                            .padding(.horizontal, 5)
+                                                            .padding(.vertical, 2)
+                                                            .background(CinemaTheme.canvas.opacity(0.78))
+                                                            .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+                                                            .padding(4)
+                                                    }
+                                                }
+                                                .clipShape(RoundedRectangle(cornerRadius: CinemaTheme.radiusSM, style: .continuous))
+                                        }
+                                        .buttonStyle(.plain)
+                                        .onAppear {
+                                            if colCards.suffix(2).contains(where: { $0.id == card.id }) {
+                                                Task { await autoAppendZoomWallBatch() }
+                                            }
                                         }
                                     }
-                                    .clipped()
-                                    .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+                                }
+                                .frame(maxWidth: .infinity)
                             }
-                            .buttonStyle(.plain)
+                        }
+
+                        VStack(spacing: 8) {
+                            if isLoadingExplore || isAutoAdvancingExplore {
+                                HStack(spacing: 8) {
+                                    ProgressView().controlSize(.small).tint(CinemaTheme.amber)
+                                    Text("正在加载更多…")
+                                }
+                            } else if zoomWallExhausted {
+                                Text("已浏览全部 \(exploreCards.count) 项")
+                                Button("开启新一轮") {
+                                    Task {
+                                        zoomWallExhausted = false
+                                        await advanceExploreBatch(action: "next_round")
+                                    }
+                                }
+                                .buttonStyle(.plain)
+                                .foregroundStyle(CinemaTheme.amberBright)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 6)
+                                .background(CinemaTheme.amber.opacity(0.12), in: Capsule())
+                            } else {
+                                Button("上滑加载更多") {
+                                    Task { await autoAppendZoomWallBatch() }
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                        .font(CinemaTheme.caption(12))
+                        .foregroundStyle(CinemaTheme.inkSecondary)
+                        .padding(.top, 20)
+                        .padding(.bottom, 96)
+                        .id(exploreCards.count)
+                        .onAppear {
+                            Task { await autoAppendZoomWallBatch() }
                         }
                     }
                     .padding(.horizontal, 12)
-
-                    Button {
-                        Task { await advanceExploreBatch(action: "advance") }
-                    } label: {
-                        HStack(spacing: 6) {
-                            if isLoadingExplore || isAutoAdvancingExplore {
-                                ProgressView().controlSize(.small).tint(CinemaTheme.canvas)
-                            } else {
-                                Image(systemName: "arrow.triangle.2.circlepath")
-                            }
-                            Text(isAutoAdvancingExplore ? "正在加载下一批…" : "换一批 / 下一轮")
-                        }
-                        .font(.system(size: 13.5, weight: .semibold))
-                        .foregroundStyle(CinemaTheme.canvas)
-                        .padding(.horizontal, 22)
-                        .padding(.vertical, 11)
-                        .background(CinemaTheme.amberGradient)
-                        .clipShape(Capsule())
-                    }
-                    .buttonStyle(.plain)
-                    .padding(.top, 20)
-                    .padding(.bottom, 120)
-                    .onAppear {
-                        Task { await autoAppendZoomWallBatch() }
-                    }
                 }
             }
             .refreshable {
@@ -852,6 +984,15 @@ struct ExploreView: View {
                     await advanceExploreBatch(action: "advance")
                 }
             }
+            .simultaneousGesture(
+                DragGesture(minimumDistance: 24)
+                    .onEnded { value in
+                        let dx = value.translation.width
+                        if dx > 65 && dx > abs(value.translation.height) * 1.6 {
+                            switchMode(.gallery)
+                        }
+                    }
+            )
         }
     }
 
@@ -1072,7 +1213,7 @@ struct ExploreView: View {
         )
     }
 
-    private func openShortFeedPhoto(_ item: ShortFeedItem) {
+    private func openShortFeedPhoto(_ item: ShortFeedItem, openSameDirectory: Bool = false) {
         let imageCards = feedItems
             .filter { $0.kind == "image" }
             .map(makeImageCard(from:))
@@ -1081,7 +1222,8 @@ struct ExploreView: View {
         photoViewerPresentation = PhotoViewerPresentation(
             images: list,
             initialIndex: initialIdx,
-            fromShortFeed: true
+            source: .shortFeed,
+            openSameDirectory: openSameDirectory
         )
     }
 
@@ -1109,6 +1251,7 @@ struct ExploreView: View {
     }
 
     private func openExploreSession(scope: String) async {
+        zoomWallExhausted = false
         isLoadingExplore = true
         exploreError = nil
         galleryIndex = 0
@@ -1129,6 +1272,7 @@ struct ExploreView: View {
             } else {
                 exploreCards = res.items
             }
+            latestExploreBatch = exploreCards
             if mode == .gallery, let first = exploreCards.first {
                 Task { await markExplorePresented(first) }
             }
@@ -1139,6 +1283,7 @@ struct ExploreView: View {
 
     private func advanceExploreBatch(action: String) async {
         guard !isLoadingExplore && !isAutoAdvancingExplore else { return }
+        zoomWallExhausted = false
         isLoadingExplore = true
         defer { isLoadingExplore = false }
         let displayedEntryIDs = exploreCards.map(\.entryID).filter { $0 > 0 }
@@ -1175,6 +1320,7 @@ struct ExploreView: View {
                 exploreCards = batch.items
                 exploreRemaining = batch.remaining
             }
+            latestExploreBatch = exploreCards
             galleryIndex = 0
             if mode == .gallery, let first = exploreCards.first {
                 Task { await markExplorePresented(first) }
@@ -1186,33 +1332,76 @@ struct ExploreView: View {
 
     /// Automatically marks the current Zoom Wall batch seen and appends the next fresh batch on scroll-to-bottom.
     private func autoAppendZoomWallBatch() async {
-        guard mode == .zoomWall, !exploreCards.isEmpty else { return }
-        guard !isLoadingExplore && !isAutoAdvancingExplore else { return }
+        guard mode == .zoomWall, !exploreCards.isEmpty, !isLoadingExplore,
+              !isAutoAdvancingExplore, !zoomWallExhausted else { return }
         isAutoAdvancingExplore = true
         defer { isAutoAdvancingExplore = false }
 
+        let scope = exploreScope
         let displayedEntryIDs = exploreCards.map(\.entryID).filter { $0 > 0 }
         let displayedKeys = exploreCards.map(\.itemKey)
+        var existingKeys = Set(displayedKeys)
+        let isFresh: (ExploreCard) -> Bool = { card in
+            let deleted = card.kind == "image"
+                ? router.deletedImageIDs.contains(card.itemID)
+                : router.deletedVideoIDs.contains(card.itemID)
+            return !deleted && existingKeys.insert(card.itemKey).inserted
+        }
+
         do {
             let updated = try await api.updateExplore(
                 ExploreUpdateRequest(
-                    scope: exploreScope,
+                    scope: scope,
                     action: "advance",
                     itemKeys: displayedKeys,
                     entryIDs: displayedEntryIDs,
                     sessionID: exploreSessionID
                 )
             )
+            guard exploreScope == scope else { return }
             exploreSessionID = updated.sessionID
+            exploreRound = max(exploreRound, updated.round)
             exploreTotal = updated.total
             exploreRemaining = updated.remaining
-            let existingKeys = Set(exploreCards.map(\.itemKey))
-            let fresh = updated.items.filter { !existingKeys.contains($0.itemKey) }
+            var batchItems = updated.items
+            var fresh = batchItems.filter(isFresh)
+
+            if fresh.isEmpty {
+                let batch = try await api.fetchExploreItems(
+                    ExploreItemsRequest(scope: scope, sessionID: exploreSessionID, count: 24, excludeKeys: displayedKeys)
+                )
+                guard exploreScope == scope else { return }
+                exploreRemaining = batch.remaining
+                batchItems = batch.items
+                fresh = batchItems.filter(isFresh)
+            }
+
+            if fresh.isEmpty && exploreRemaining == 0 {
+                if exploreTotal > 0 && exploreCards.count >= exploreTotal {
+                    zoomWallExhausted = true
+                } else {
+                    let nextRound = try await api.updateExplore(
+                        ExploreUpdateRequest(scope: scope, action: "next_round", sessionID: exploreSessionID)
+                    )
+                    guard exploreScope == scope else { return }
+                    exploreSessionID = nextRound.sessionID
+                    exploreRound = max(exploreRound + 1, nextRound.round)
+                    exploreTotal = nextRound.total
+                    exploreRemaining = nextRound.remaining
+                    batchItems = nextRound.items
+                    fresh = batchItems.filter(isFresh)
+                    zoomWallExhausted = fresh.isEmpty
+                }
+            }
+
+            latestExploreBatch = batchItems
             if !fresh.isEmpty {
                 exploreCards.append(contentsOf: fresh)
             }
         } catch {
-            // Silent on background auto-load; user can still tap "换一批".
+            if exploreScope == scope {
+                router.showToast(error.localizedDescription, isError: true)
+            }
         }
     }
 
@@ -1229,27 +1418,91 @@ struct ExploreView: View {
         )
     }
 
-    private func openExploreCardDetail(_ card: ExploreCard) {
+    private func fetchMoreExploreImages() async -> [ImageCard] {
+        guard !isLoadingExplore && !isAutoAdvancingExplore else { return [] }
+        isAutoAdvancingExplore = true
+        defer { isAutoAdvancingExplore = false }
+
+        do {
+            for _ in 0..<3 {
+                let displayedKeys = latestExploreBatch.map(\.itemKey)
+                let displayedEntryIDs = latestExploreBatch.map(\.entryID).filter { $0 > 0 }
+                var updated = try await api.updateExplore(
+                    ExploreUpdateRequest(
+                        scope: exploreScope,
+                        action: "advance",
+                        itemKeys: displayedKeys,
+                        entryIDs: displayedEntryIDs,
+                        sessionID: exploreSessionID
+                    )
+                )
+                if updated.items.isEmpty {
+                    let batch = try await api.fetchExploreItems(
+                        ExploreItemsRequest(scope: exploreScope, sessionID: updated.sessionID, excludeKeys: displayedKeys)
+                    )
+                    updated.items = batch.items
+                    updated.remaining = batch.remaining
+                    if updated.items.isEmpty && updated.remaining == 0 {
+                        updated = try await api.updateExplore(
+                            ExploreUpdateRequest(scope: exploreScope, action: "next_round", sessionID: updated.sessionID)
+                        )
+                        exploreRound += 1
+                    }
+                }
+                exploreSessionID = updated.sessionID
+                exploreRound = max(exploreRound, updated.round)
+                exploreTotal = updated.total
+                exploreRemaining = updated.remaining
+                latestExploreBatch = updated.items
+
+                var existingKeys = Set(exploreCards.map(\.itemKey))
+                let fresh = updated.items.filter { card in
+                    let deleted = card.kind == "image"
+                        ? router.deletedImageIDs.contains(card.itemID)
+                        : router.deletedVideoIDs.contains(card.itemID)
+                    return !deleted && existingKeys.insert(card.itemKey).inserted
+                }
+                exploreCards.append(contentsOf: fresh)
+                let newImages = fresh.filter { $0.kind == "image" }.map(makeImageCard(from:))
+                if !newImages.isEmpty {
+                    return newImages
+                }
+            }
+        } catch {
+            router.showToast(error.localizedDescription, isError: true)
+        }
+        return []
+    }
+
+    private func makeImageCard(from card: ExploreCard) -> ImageCard {
+        ImageCard(
+            id: card.itemID,
+            title: card.title,
+            name: card.title,
+            width: card.width,
+            height: card.height,
+            isFavorite: card.isFavorite,
+            thumbPath: card.thumbPath,
+            mediaPath: card.mediaPath
+        )
+    }
+
+    private func openExploreCardDetail(_ card: ExploreCard, openSameDirectory: Bool = false) {
         if card.kind == "image" {
             let imageCards = exploreCards
                 .filter { $0.kind == "image" }
-                .map {
-                    ImageCard(
-                        id: $0.itemID,
-                        title: $0.title,
-                        name: $0.title,
-                        width: $0.width,
-                        height: $0.height,
-                        isFavorite: $0.isFavorite,
-                        thumbPath: $0.thumbPath,
-                        mediaPath: $0.mediaPath
-                    )
-                }
+                .map(makeImageCard(from:))
             let idx = imageCards.firstIndex(where: { $0.id == card.itemID }) ?? 0
-            photoViewerPresentation = PhotoViewerPresentation(images: imageCards, initialIndex: idx)
+            photoViewerPresentation = PhotoViewerPresentation(
+                images: imageCards, initialIndex: idx, openSameDirectory: openSameDirectory
+            )
         } else {
             router.openVideo(card.itemID)
         }
+    }
+
+    private func openExploreCardSameDirectory(_ card: ExploreCard) {
+        openExploreCardDetail(card, openSameDirectory: true)
     }
 
     private func exploreScopeTitle(_ scope: String) -> String {

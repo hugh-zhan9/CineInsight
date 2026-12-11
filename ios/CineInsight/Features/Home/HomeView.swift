@@ -852,6 +852,7 @@ private struct AnniversarySheetView: View {
     let isLoading: Bool
     let onSelectVideo: (Int) -> Void
 
+    @Environment(AppRouter.self) private var router
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
@@ -894,7 +895,7 @@ private struct AnniversarySheetView: View {
                                             spacing: 8
                                         ) {
                                             ForEach(group.images) { image in
-                                                PinnedAsyncImage(path: image.effectiveThumbPath, contentMode: .fill)
+                                                PinnedAsyncImage(path: router.versionedImagePath(image.effectiveThumbPath, imageID: image.id), contentMode: .fill)
                                                     .frame(height: 108)
                                                     .clipShape(RoundedRectangle(cornerRadius: CinemaTheme.radiusSM, style: .continuous))
                                             }

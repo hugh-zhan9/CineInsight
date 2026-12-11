@@ -8,6 +8,8 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"image"
+	"image/png"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -494,6 +496,64 @@ func TestIOSLibraryMediaAndMutations(t *testing.T) {
 	}
 	if gotETag := rec.Header().Get("ETag"); !strings.Contains(gotETag, detailResp.SourceVersion) {
 		t.Fatalf("ETag=%q, want to contain %q", gotETag, detailResp.SourceVersion)
+	}
+}
+
+func TestIOSImageRotate(t *testing.T) {
+	h := newIOSTestHarness(t)
+	if err := database.DB.Create(&models.ImageDirectory{Path: h.scanDir}).Error; err != nil {
+		t.Fatal(err)
+	}
+	var raw bytes.Buffer
+	if err := png.Encode(&raw, image.NewNRGBA(image.Rect(0, 0, 4, 2))); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(h.scanDir, "photo.png")
+	if err := os.WriteFile(path, raw.Bytes(), 0600); err != nil {
+		t.Fatal(err)
+	}
+	img := models.Image{Name: "photo.png", Path: path, Directory: h.scanDir, Format: "png", Width: 4, Height: 2, Size: int64(raw.Len())}
+	if err := database.DB.Create(&img).Error; err != nil {
+		t.Fatal(err)
+	}
+	cacheDir := filepath.Join(os.Getenv("HOME"), ".CineInsight", "image-thumbnails")
+	if err := os.MkdirAll(cacheDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	cachePath := filepath.Join(cacheDir, fmt.Sprintf("%d.jpg", img.ID))
+	if err := os.WriteFile(cachePath, []byte("old"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	_, events, unsubscribe := services.AddMediaStateSubscriber()
+	defer unsubscribe()
+	endpoint := fmt.Sprintf("/api/ios/v1/images/%d/rotate", img.ID)
+	invalid := h.do(http.MethodPost, endpoint, map[string]int{"degrees": 45}, nil)
+	if invalid.Code != http.StatusBadRequest || !strings.Contains(invalid.Body.String(), `"code":"rotate_invalid"`) {
+		t.Fatalf("invalid rotation status=%d body=%s", invalid.Code, invalid.Body)
+	}
+	rec := h.do(http.MethodPost, endpoint, nil, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("rotation status=%d body=%s", rec.Code, rec.Body)
+	}
+	var response struct {
+		Image iosImageCard `json:"image"`
+		services.ImageRotateResult
+	}
+	decodeTestJSON(t, rec, &response)
+	if response.Width != 2 || response.Height != 4 || response.Version == "" || !response.Lossless || response.Size <= 0 ||
+		response.Image.ID != img.ID || response.Image.Width != 2 || response.Image.Height != 4 || response.Image.Size != response.Size {
+		t.Fatalf("unexpected rotation response: %+v", response)
+	}
+	if _, err := os.Stat(cachePath); !os.IsNotExist(err) {
+		t.Fatalf("thumbnail at test data root was not invalidated: %v", err)
+	}
+	select {
+	case ev := <-events:
+		if ev.Kind != "image" || ev.Action != "rotate" || ev.Source != "ios" || len(ev.IDs) != 1 || ev.IDs[0] != img.ID {
+			t.Fatalf("unexpected media event: %+v", ev)
+		}
+	default:
+		t.Fatal("missing rotation media event")
 	}
 }
 
