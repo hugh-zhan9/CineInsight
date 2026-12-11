@@ -307,6 +307,70 @@ func TestImageViewHeicTranscodeAndCacheHit(t *testing.T) {
 	}
 }
 
+func TestJXLImageViews(t *testing.T) {
+	if got := imageDecoderForFormat("jxl"); got != imageDecoderJXL {
+		t.Fatalf("jxl decoder = %v, want JXL", got)
+	}
+	if got := mimeByImageFormat("jxl"); got != "image/jxl" {
+		t.Fatalf("jxl MIME = %q, want image/jxl", got)
+	}
+	setupImageThumbnailTestDB(t)
+	sourcePath := filepath.Join(t.TempDir(), "photo.JXL")
+	if err := os.WriteFile(sourcePath, []byte("fake-jxl"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	img := imageThumbnailTestCreateImage(t, sourcePath, "")
+	svc := imageThumbnailTestService(t)
+	ctx := context.Background()
+	jpegBytes := imageThumbnailTestJPEGBytes(t, 3)
+	var convertedEdges []int
+	svc.convertJPEG = func(_ context.Context, src, dst string, maxEdge int) error {
+		if src != sourcePath {
+			t.Fatalf("conversion source = %q, want %q", src, sourcePath)
+		}
+		convertedEdges = append(convertedEdges, maxEdge)
+		return os.WriteFile(dst, jpegBytes, 0600)
+	}
+	svc.probeSips = func(_ context.Context, _ string) (int, int, error) { return 32, 24, nil }
+	if w, h, err := svc.probeImageDimensions(ctx, sourcePath, imageDecoderJXL); w != 32 || h != 24 || err != nil {
+		t.Fatalf("JXL dimensions = %d×%d, err = %v", w, h, err)
+	}
+	if _, err := svc.ResolveImageThumbnail(ctx, img.ID); err != nil {
+		t.Fatal(err)
+	}
+	wantCache := filepath.Join(svc.cacheDir, fmt.Sprintf("%d.view.jpg", img.ID))
+	desktopPath, desktopMIME := wantCache, "image/jpeg"
+	if runtime.GOOS == "darwin" {
+		desktopPath, desktopMIME = sourcePath, "image/jxl"
+	}
+	view, err := svc.ResolveImageView(ctx, img.ID)
+	if err != nil || view.Path != desktopPath || view.MIME != desktopMIME {
+		t.Fatalf("desktop view = %+v, err = %v, want %q (%s)", view, err, desktopPath, desktopMIME)
+	}
+	if runtime.GOOS == "darwin" && len(convertedEdges) != 1 {
+		t.Fatalf("desktop JXL view unexpectedly converted: %v", convertedEdges)
+	}
+	jpegView, err := svc.ResolveImageJPEGView(ctx, img.ID)
+	if err != nil || jpegView.Path != wantCache || jpegView.MIME != "image/jpeg" {
+		t.Fatalf("JPEG view = %+v, err = %v, want %q", jpegView, err, wantCache)
+	}
+	feedView, err := svc.ResolveImageFeedView(ctx, img.ID, 1<<20)
+	if err != nil || feedView.Path != wantCache || feedView.MIME != "image/jpeg" {
+		t.Fatalf("feed view = %+v, err = %v, want %q", feedView, err, wantCache)
+	}
+	if len(convertedEdges) != 2 || convertedEdges[0] != imageThumbnailMaxEdge || convertedEdges[1] != imageViewMaxEdge {
+		t.Fatalf("expected a thumbnail and one shared JPEG view conversion, got %v", convertedEdges)
+	}
+	file, err := os.Open(wantCache)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	if _, format, err := image.Decode(file); err != nil || format != "jpeg" {
+		t.Fatalf("cached JXL view did not decode as JPEG: format = %q, err = %v", format, err)
+	}
+}
+
 func TestImageThumbnailDHashBackfillAndStaleRecompute(t *testing.T) {
 	setupImageThumbnailTestDB(t)
 	root := t.TempDir()

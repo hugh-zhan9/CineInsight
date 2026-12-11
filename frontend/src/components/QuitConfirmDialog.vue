@@ -60,6 +60,7 @@ export default {
       if (keys.has('browser_download')) hints.push('浏览器下载会显示为「已中断」，需要回到浏览器重新推送。');
       if (keys.has('video_edit')) hints.push('视频工作台的导出会标为「已中断」，未发布的半成品会清掉；下次可在工作台「继续」未完成项。');
       if (keys.has('media_processing')) hints.push('尚未导出的图片修改和临时试处理结果不会保留；已经另存的副本和原文件不受影响。');
+      if (keys.has('image_jxl')) hints.push('JPG 无损转 JXL 会在当前图片处理完后停止；已完成替换的图片保持最新，尚未处理的原图不受影响。');
       return hints;
     }
   },

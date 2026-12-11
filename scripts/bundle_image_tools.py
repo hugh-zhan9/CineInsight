@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Bundle the JPEG coefficient-domain optimizer and its library, never install it globally."""
+"""Bundle the lossless JPEG and JPEG XL tools without installing them globally."""
 import argparse
 import os
 from pathlib import Path
@@ -15,12 +15,22 @@ def run(*args):
 
 def require_supported_macos(path):
     output = run('/usr/bin/xcrun', 'vtool', '-show-build', str(path))
-    versions = re.findall(r'\bminos\s+(\d+)\.(\d+)', output)
-    if 'platform MACOS' not in output or not versions or any((int(a), int(b)) > (15, 0) for a, b in versions):
-        raise ValueError('JPEG tools must target macOS 15 or earlier; rebuild with scripts/build_image_tools.sh')
+    platforms = re.findall(r'\bplatform\s+(\S+)', output)
+    versions = re.findall(r'\bminos\s+(\d+)\.(\d+)(?:\.(\d+))?', output)
+    if set(platforms) != {'MACOS'} or not versions or any(
+        (int(major), int(minor), int(patch or 0)) > (15, 0, 0) for major, minor, patch in versions
+    ):
+        raise ValueError(f'{path.name} must target macOS 15 or earlier; rebuild with scripts/build_image_tools.sh')
 
 
-def bundle(app, binary=None):
+def require_system_dependencies(path):
+    for line in run('/usr/bin/otool', '-L', str(path)).splitlines()[1:]:
+        dependency = line.strip().split(' (', 1)[0]
+        if dependency != str(path) and not dependency.startswith(('/usr/lib/', '/System/Library/')):
+            raise ValueError(f'Unexpected {path.name} dependency: {dependency}')
+
+
+def bundle(app, binary=None, cjxl=None, djxl=None):
     app = Path(app).resolve()
     if not app.is_dir() or app.suffix != '.app':
         raise ValueError('Expected an existing build .app directory')
@@ -50,6 +60,18 @@ def bundle(app, binary=None):
     licenses = [docs / name for name in ('LICENSE.md', 'README.ijg', 'README.md')]
     if not all(path.is_file() for path in licenses):
         raise ValueError('libjpeg-turbo redistribution notices are missing')
+    jxl_tools = {
+        name: Path(path or prefix / 'bin' / name).resolve()
+        for name, path in (('cjxl', cjxl), ('djxl', djxl))
+    }
+    for name, path in jxl_tools.items():
+        if not path.is_file() or not os.access(path, os.X_OK):
+            raise ValueError(f'Missing {name}; build image tools first: bash scripts/build_image_tools.sh')
+        require_supported_macos(path)
+        require_system_dependencies(path)
+    jxl_docs = prefix / 'share' / 'doc' / 'libjxl'
+    if not (jxl_docs / 'LICENSE').is_file():
+        raise ValueError('libjxl redistribution notices are missing')
     resources.mkdir(parents=True, exist_ok=True)
     target = resources / 'image-tools'
     with tempfile.TemporaryDirectory(prefix='.image-tools-', dir=resources) as temporary:
@@ -70,10 +92,17 @@ def bundle(app, binary=None):
         notice_dir.mkdir()
         for license_path in licenses:
             shutil.copyfile(license_path, notice_dir / license_path.name)
+        shutil.copytree(jxl_docs, notice_dir / 'libjxl')
         run('/usr/bin/codesign', '--force', '--sign', '-', str(executable))
         # install_name_tool invalidates the original signatures. The normal build
         # signs every Mach-O file again with the application's pinned identity.
         run(str(executable), '-version')
+        for name, path in jxl_tools.items():
+            copied = staged / name
+            shutil.copyfile(path, copied)
+            copied.chmod(0o755)
+            run('/usr/bin/codesign', '--force', '--sign', '-', str(copied))
+            run(str(copied), '--version')
         if target.is_symlink():
             target.unlink()
         elif target.exists():
@@ -86,12 +115,14 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('app', type=Path)
     parser.add_argument('--jpegtran', type=Path)
+    parser.add_argument('--cjxl', type=Path)
+    parser.add_argument('--djxl', type=Path)
     args = parser.parse_args()
     try:
-        target = bundle(args.app, args.jpegtran)
+        target = bundle(args.app, args.jpegtran, args.cjxl, args.djxl)
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
         parser.exit(1, 'Image tool packaging failed: ' + str(error) + '\n')
-    print('Bundled JPEG lossless optimizer: ' + str(target))
+    print('Bundled lossless JPEG and JPEG XL tools: ' + str(target))
 
 
 if __name__ == '__main__':

@@ -93,14 +93,19 @@ func (s *MediaProcessingService) enhanceImage(ctx context.Context, entry *proces
 	if !ok {
 		return errors.New("processing_invalid: 请选择普通真人或动漫模型")
 	}
-	file, err := os.Open(entry.source.path)
-	if err != nil {
-		return err
-	}
-	config, _, err := image.DecodeConfig(file)
-	file.Close()
-	if err != nil {
-		return errors.New("processing_unsupported: 局部增强暂支持可直接解码的JPEG与PNG图片")
+	decodePath := entry.source.path
+	isJXL := strings.EqualFold(filepath.Ext(decodePath), ".jxl")
+	config := image.Config{Width: entry.source.width, Height: entry.source.height}
+	if !isJXL {
+		file, err := os.Open(decodePath)
+		if err != nil {
+			return err
+		}
+		config, _, err = image.DecodeConfig(file)
+		file.Close()
+		if err != nil {
+			return errors.New("processing_unsupported: 局部增强暂支持可直接解码的JPEG与PNG图片")
+		}
 	}
 	if int64(config.Width)*int64(config.Height) > processingMaxPixels {
 		return errors.New("processing_too_large: 图片超过5000万像素")
@@ -112,7 +117,14 @@ func (s *MediaProcessingService) enhanceImage(ctx context.Context, entry *proces
 	if processingEnhancementWorkingBytes(config.Width, config.Height, request.Width, request.Height) > 1<<30 {
 		return errors.New("processing_too_large: 增强预计工作集超过1 GiB；可以先试较小选区")
 	}
-	file, err = os.Open(entry.source.path)
+	if isJXL {
+		decodePath = filepath.Join(entry.dir, "source.jpg")
+		defer os.Remove(decodePath)
+		if err := sipsConvertJPEG(ctx, entry.source.path, decodePath, max(config.Width, config.Height)); err != nil {
+			return err
+		}
+	}
+	file, err := os.Open(decodePath)
 	if err != nil {
 		return err
 	}
@@ -121,7 +133,8 @@ func (s *MediaProcessingService) enhanceImage(ctx context.Context, entry *proces
 	if err != nil {
 		return err
 	}
-	exif, err := ParseImageEXIF(entry.source.path)
+	// ImageIO applies orientation during conversion. Read only the JPEG's remaining EXIF.
+	exif, err := ParseImageEXIF(decodePath)
 	if err != nil {
 		return err
 	}

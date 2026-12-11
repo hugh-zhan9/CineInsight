@@ -45,6 +45,7 @@ type App struct {
 	processingMu                   sync.Mutex
 	processingPaused               bool
 	mediaProcessing                *services.MediaProcessingService
+	imageJXL                       *services.ImageJXLService
 	mediaExploration               *services.MediaExplorationService
 	explorationQuit                explorationQuitState
 	bt                             *appBTState
@@ -262,6 +263,7 @@ func NewApp() *App {
 		backgroundTasks:       services.NewBackgroundTaskRegistry(),
 		idleGate:              services.NewIdleGate(),
 	}
+	app.imageJXL = services.NewImageJXLService(dataDir, mediaWorkSlot, app.trashCenter())
 	app.desktopNotify = services.NewDesktopNotificationCenter(services.NewDesktopNotifier(), app.desktopNotificationsEnabled)
 	// 人脸识别（D-016、D-018）：运行时读设置里的镜像前缀，分析复用图片解码矩阵与
 	// 重媒体处理槽。构造在 wire* 之前，两个 wire 才接得到它。
@@ -362,6 +364,7 @@ func (a *App) wireBackgroundTaskRegistry() {
 	a.subtitleService.SetBackgroundTaskRegistry(a.backgroundTasks)
 	a.enhancement.SetBackgroundTaskRegistry(a.backgroundTasks)
 	a.videoEdit.SetBackgroundTaskRegistry(a.backgroundTasks)
+	a.imageJXL.SetBackgroundTaskRegistry(a.backgroundTasks)
 	a.backupService.SetBackgroundTaskRegistry(a.backgroundTasks)
 	a.collectionSuggestions.SetBackgroundTaskRegistry(a.backgroundTasks)
 	a.frameHash.SetBackgroundTaskRegistry(a.backgroundTasks)
@@ -729,6 +732,11 @@ func (a *App) wireStartupHooks(emit func(event string, data any)) {
 			emitTaskState(videoEditStateEvent, event)
 		})
 	}
+	if a.imageJXL != nil {
+		a.imageJXL.SetEventEmitter(func(status services.ImageJXLStatus) {
+			emitTaskState(services.ImageJXLStateEvent, status)
+		})
+	}
 	a.enhancementModels.SetEventEmitter(func(status services.EnhancementModelStatus) {
 		emit("enhancement-model-state", status)
 	})
@@ -847,6 +855,9 @@ func (a *App) shutdown(ctx context.Context) {
 	}
 	if a.videoEdit != nil {
 		a.videoEdit.StopAndWait()
+	}
+	if a.imageJXL != nil {
+		a.imageJXL.StopAndWait()
 	}
 	a.stopDataCare()
 	if a.perceptualHash != nil {

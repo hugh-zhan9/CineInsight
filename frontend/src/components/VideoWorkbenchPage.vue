@@ -1,6 +1,36 @@
 <template>
   <section class="page-content workbench-page" :class="{ 'workbench-page--crop': project?.kind === 'crop', 'workbench-page--projects': projectsOpen }" data-test="workbench-page">
-    <PageHeader title="视频工作台" :subtitle="project?.kind === 'crop' ? '调整裁剪画面与导出范围。' : '顺序合并、批量去片头、高清替换与画面裁剪。整片裁剪可按项目设置替换原文件，其他编辑成品另存入库。'" />
+    <PageHeader title="视频工作台" :subtitle="project?.kind === 'crop' ? '调整裁剪画面与导出范围。' : '顺序合并、批量去片头、高清替换与画面裁剪。整片裁剪可按项目设置替换原文件，其他编辑成品另存入库。'">
+      <template #actions>
+        <button type="button" class="btn btn--secondary btn--sm" data-test="workbench-short-merge-discover" @click="discoveryOpen = true">
+          <AppIcon name="folder" :size="16" />发现同目录短视频
+        </button>
+      </template>
+    </PageHeader>
+    <AppBanner
+      v-if="cleanupUndoBanner"
+      tone="success"
+      :title="`已将 ${cleanupUndoBanner.count} 个原短视频移入废纸篓`"
+      message="合并成品已保留。如需恢复原短视频，可点击右侧按钮整批从废纸篓还原。"
+      data-test="workbench-cleanup-undo-banner"
+    >
+      <template #actions>
+        <button
+          type="button"
+          class="btn btn--secondary btn--sm"
+          :disabled="cleanupUndoBanner.restoring"
+          data-test="workbench-cleanup-undo"
+          @click="undoMergeCleanup"
+        >{{ cleanupUndoBanner.restoring ? '正在恢复…' : '撤销清理' }}</button>
+        <button
+          type="button"
+          class="btn btn--ghost btn--sm"
+          :disabled="cleanupUndoBanner.restoring"
+          data-test="workbench-cleanup-dismiss"
+          @click="cleanupUndoBanner = null"
+        >关闭</button>
+      </template>
+    </AppBanner>
     <div class="workbench-layout">
       <EditProjectList
         v-show="project?.kind !== 'crop' || projectsOpen"
@@ -21,7 +51,13 @@
         @delete="deleteProject"
       />
       <div class="workbench-main">
-        <EmptyState v-if="!selectedId" icon="videos" title="从左侧选择一个编辑项目" message="在片库里多选视频后点「合并为新视频」或「批量去片头」，或在行菜单选「高清替换…」「裁剪画面…」，新项目会出现在左侧。" data-test="workbench-placeholder" />
+        <EmptyState v-if="!selectedId" icon="videos" title="从左侧选择一个编辑项目" message="在片库里多选视频后点「合并为新视频」或「批量去片头」，或在行菜单选「高清替换…」「裁剪画面…」，新项目会出现在左侧。" data-test="workbench-placeholder">
+          <template #actions>
+            <button type="button" class="btn btn--primary btn--sm" data-test="workbench-empty-short-merge-discover" @click="discoveryOpen = true">
+              <AppIcon name="folder" :size="16" />发现同目录短视频
+            </button>
+          </template>
+        </EmptyState>
         <div v-else-if="!project" class="workbench-loading" role="status" aria-label="正在读取项目"><SkeletonBlock :lines="4" /></div>
         <template v-else>
           <header class="workbench-project" data-test="workbench-project">
@@ -119,12 +155,17 @@
         </template>
       </div>
     </div>
+    <ShortVideoMergeDiscoveryDialog
+      v-if="discoveryOpen"
+      @close="discoveryOpen = false"
+      @created="onBatchMergeCreated"
+    />
   </section>
 </template>
 
 <script>
 import {
-  RetryEditReplacementRecovery, GetEditCropSource, NavigateEditFrame, AnalyzeEditProject, CancelEditAnalysis, CancelEditProject, DeleteEditProject, DuplicateEditProject, GetEditProject, GetVideoEditStatus, GetVideosByIDs,
+  DeleteVideosWithResult, RestoreTrashBatch, RetryEditReplacementRecovery, GetEditCropSource, NavigateEditFrame, AnalyzeEditProject, CancelEditAnalysis, CancelEditProject, DeleteEditProject, DuplicateEditProject, GetEditProject, GetVideoEditStatus, GetVideosByIDs,
   ListEditProjects, ListEditProjectsBefore, PreflightEditProject, QueueEditProject, RequeueEditProject, UpdateEditRecipe
 } from '../../wailsjs/go/app/App';
 import EditExportPanel from './video-workbench/EditExportPanel.vue';
@@ -132,15 +173,18 @@ import EditProjectList, { editProjectStatusTone } from './video-workbench/EditPr
 import EditResults from './video-workbench/EditResults.vue';
 import HDReplaceEditor from './video-workbench/HDReplaceEditor.vue';
 import MergeEditor from './video-workbench/MergeEditor.vue';
+import ShortVideoMergeDiscoveryDialog from './video-workbench/ShortVideoMergeDiscoveryDialog.vue';
 import CropEditor from './video-workbench/CropEditor.vue';
 import TrimIntroEditor from './video-workbench/TrimIntroEditor.vue';
 import AppBadge from './ui/AppBadge.vue';
+import AppBanner from './ui/AppBanner.vue';
 import AppIcon from './ui/AppIcon.vue';
 import EmptyState from './ui/EmptyState.vue';
 import PageHeader from './ui/PageHeader.vue';
 import SkeletonBlock from './ui/SkeletonBlock.vue';
 import { runtimeEventsMixin } from './video-list/runtimeEvents.js';
 import { confirmAction, notify, notifyError, notifySuccess } from '../utils/feedback.js';
+import { formatBytes } from '../utils/mediaDetails.js';
 import {
   EDIT_ACTIVE, EDIT_CANCELLABLE, EDIT_REQUEUEABLE, cloneRecipe, createRequestGeneration, editErrorCode, editErrorText, editKindLabel,
   editRecipeVideoIDs, editStatusLabel, isEditConflict, preflightFresh
@@ -166,6 +210,14 @@ function isFinishedCrop(project) {
 function replacementNeedsRecovery(project) {
   return project?.error_code === 'replace_recovery_pending' || asList(project?.items).some(item => item.error_code === 'replace_recovery_pending');
 }
+function newRequestID() {
+  if (globalThis.crypto?.getRandomValues) {
+    const bytes = globalThis.crypto.getRandomValues(new Uint8Array(16));
+    return Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('');
+  }
+  return Array.from({ length: 32 }, () => Math.floor(Math.random() * 16).toString(16)).join('');
+}
+
 const LIST_REFRESH_DELAY_MS = 800;
 
 // 视频工作台页（视频编辑合同「界面」）。左栏项目列表，右栏按类型编辑、预检导出与结果。
@@ -174,7 +226,7 @@ const LIST_REFRESH_DELAY_MS = 800;
 // 进度与状态跟 video-edit-state 事件走：同状态的进度事件就地更新，状态变化时重读。
 export default {
   name: 'VideoWorkbenchPage',
-  components: { AppBadge, AppIcon, EditExportPanel, EditProjectList, EditResults, EmptyState, HDReplaceEditor, MergeEditor, CropEditor, PageHeader, SkeletonBlock, TrimIntroEditor },
+  components: { AppBadge, AppBanner, AppIcon, EditExportPanel, EditProjectList, EditResults, EmptyState, HDReplaceEditor, MergeEditor, CropEditor, PageHeader, ShortVideoMergeDiscoveryDialog, SkeletonBlock, TrimIntroEditor },
   mixins: [runtimeEventsMixin],
   props: {
     pageActive: { type: Boolean, default: true },
@@ -210,6 +262,8 @@ export default {
       cropReady: false,
       cropInteracting: false,
       analysisProgress: 0,
+      discoveryOpen: false,
+      cleanupUndoBanner: null,
       busy: {}
     };
   },
@@ -299,9 +353,84 @@ export default {
     clearTimeout(this.listTimer);
   },
   methods: {
-    cleanupSafeSources(ids) {
+    onBatchMergeCreated(projects) {
+      this.discoveryOpen = false;
+      this.loadList();
+      const first = Array.isArray(projects) ? projects[0] : null;
+      if (first?.id) this.selectProject(first.id);
+    },
+    async cleanupSafeSources(ids) {
       const outputs = new Set((this.project?.items || []).map(item => Number(item.output_video_id)).filter(Boolean));
-      this.$emit('cleanup-sources', (ids || []).filter(id => !outputs.has(Number(id))));
+      if (this.project?.kind !== 'merge') {
+        this.$emit('cleanup-sources', (ids || []).filter(id => !outputs.has(Number(id))));
+        return;
+      }
+      const safeIDs = [...new Set((ids || []).map(Number).filter(id => id > 0 && !outputs.has(id)))];
+      if (!safeIDs.length) return;
+      let liveVideos = [];
+      try {
+        liveVideos = (await GetVideosByIDs(safeIDs)) || [];
+      } catch (err) {
+        notifyError(`读取原短视频信息失败：${editErrorText(err)}`);
+        return;
+      }
+      if (!liveVideos.length) {
+        notify('原短视频已不在片库中');
+        return;
+      }
+      const presentIDs = liveVideos.map(video => Number(video.id)).filter(Boolean);
+      const totalSize = liveVideos.reduce((sum, video) => sum + (Number(video.size) || 0), 0);
+      const ok = await confirmAction({
+        title: '清理原短视频',
+        message: `合并成品已安全入库保留。确定将这 ${liveVideos.length} 个原短视频（共 ${formatBytes(totalSize)}）移入系统废纸篓吗？`,
+        impact: '移入系统废纸篓后可在工作台内撤销恢复。',
+        confirmText: `移入废纸篓（${liveVideos.length} 个）`,
+        cancelText: '保留原片',
+        danger: true
+      });
+      if (!ok) return;
+      try {
+        const result = await DeleteVideosWithResult(presentIDs, true, newRequestID());
+        const items = Array.isArray(result?.items) ? result.items : [];
+        const succeededCount = items.length
+          ? items.filter(item => item.code === 'ok' || item.code === 'file_missing').length
+          : Number(result?.succeeded ?? presentIDs.length);
+        const failedItems = items.filter(item => item.code !== 'ok' && item.code !== 'file_missing' && item.code !== 'cancelled');
+        const batchID = String(result?.batch_id || '');
+        if (succeededCount > 0) {
+          notifySuccess(`已将 ${succeededCount} 个原短视频移入废纸篓`);
+          if (batchID) {
+            this.cleanupUndoBanner = { batchID, count: succeededCount, restoring: false };
+          }
+        }
+        if (failedItems.length > 0) {
+          notifyError(`有 ${failedItems.length} 个原短视频未能移入废纸篓`);
+        } else if (succeededCount === 0) {
+          notify('没有原短视频被移入废纸篓');
+        }
+      } catch (err) {
+        notifyError(`清理原短视频失败：${editErrorText(err)}`);
+      }
+    },
+    async undoMergeCleanup() {
+      const banner = this.cleanupUndoBanner;
+      if (!banner?.batchID || banner.restoring) return;
+      banner.restoring = true;
+      try {
+        const result = await RestoreTrashBatch('video', banner.batchID);
+        const items = Array.isArray(result?.items) ? result.items : [];
+        const restored = items.length ? items.filter(item => item.code === 'ok').length : Number(result?.succeeded || 0);
+        const failed = items.filter(item => item.code !== 'ok');
+        if (failed.length > 0) {
+          notifyError(`恢复 ${restored} 个，${failed.length} 个未能从废纸篓恢复`);
+        } else {
+          notifySuccess(restored > 0 ? `已恢复 ${restored} 个原短视频` : '已从废纸篓恢复原短视频');
+        }
+        this.cleanupUndoBanner = null;
+      } catch (err) {
+        notifyError(`撤销清理失败：${editErrorText(err)}`);
+        banner.restoring = false;
+      }
     },
     async retryReplacement(itemID) {
       try { this.acceptProject(await RetryEditReplacementRecovery(itemID)); }

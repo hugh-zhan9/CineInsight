@@ -52,7 +52,7 @@
         rows="3"
         class="text-input settings-textarea"
         data-test="image-extensions"
-        placeholder=".jpg,.jpeg,.png,.gif,.webp,.heic,.heif,.dng,.cr2,.cr3,.nef,.arw,.orf,.raf,.rw2"
+        placeholder=".jpg,.jpeg,.png,.gif,.webp,.heic,.heif,.dng,.cr2,.cr3,.nef,.arw,.orf,.raf,.rw2,.jxl"
       ></textarea>
       <p class="help-text">用逗号分隔，留空则回退默认清单。</p>
     </div>

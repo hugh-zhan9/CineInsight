@@ -308,6 +308,11 @@ func (s *VideoEditService) CreateProject(ctx context.Context, request EditProjec
 	if err != nil {
 		return nil, err
 	}
+	if recipe.Merge != nil {
+		recipe.Merge.WriteChapters = true
+		recipe.Merge.InheritTags = true
+		recipe.Merge.InheritCollections = true
+	}
 	videos, err := loadEditVideos(ctx, request.VideoIDs)
 	if err != nil {
 		return nil, err

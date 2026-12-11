@@ -3736,6 +3736,64 @@ export namespace services {
 	        this.message = source["message"];
 	    }
 	}
+	export class BatchMergeGroupSpec {
+	    title: string;
+	    output_base_name: string;
+	    mode: string;
+	    video_ids: number[];
+	    chapter_titles: Record<number, string>;
+	    spec_source_video_id: number;
+	    write_chapters: boolean;
+	    inherit_tags: boolean;
+	    inherit_collections: boolean;
+
+	    static createFrom(source: any = {}) {
+	        return new BatchMergeGroupSpec(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.title = source["title"];
+	        this.output_base_name = source["output_base_name"];
+	        this.mode = source["mode"];
+	        this.video_ids = source["video_ids"];
+	        this.chapter_titles = source["chapter_titles"];
+	        this.spec_source_video_id = source["spec_source_video_id"];
+	        this.write_chapters = source["write_chapters"];
+	        this.inherit_tags = source["inherit_tags"];
+	        this.inherit_collections = source["inherit_collections"];
+	    }
+	}
+	export class BatchMergeProjectCreateRequest {
+	    groups: BatchMergeGroupSpec[];
+
+	    static createFrom(source: any = {}) {
+	        return new BatchMergeProjectCreateRequest(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.groups = this.convertValues(source["groups"], BatchMergeGroupSpec);
+	    }
+
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
 	export class BatchResult {
 	    batch_id: string;
 	    requested: number;
@@ -8250,6 +8308,7 @@ export namespace services {
 	}
 	export class EditMergeSource {
 	    video_id: number;
+	    chapter_title?: string;
 	
 	    static createFrom(source: any = {}) {
 	        return new EditMergeSource(source);
@@ -8258,11 +8317,16 @@ export namespace services {
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.video_id = source["video_id"];
+	        this.chapter_title = source["chapter_title"];
 	    }
 	}
 	export class EditMergeRecipe {
 	    sources: EditMergeSource[];
 	    spec_source_video_id: number;
+	    output_base_name?: string;
+	    write_chapters?: boolean;
+	    inherit_tags?: boolean;
+	    inherit_collections?: boolean;
 	
 	    static createFrom(source: any = {}) {
 	        return new EditMergeRecipe(source);
@@ -8272,6 +8336,10 @@ export namespace services {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.sources = this.convertValues(source["sources"], EditMergeSource);
 	        this.spec_source_video_id = source["spec_source_video_id"];
+	        this.output_base_name = source["output_base_name"];
+	        this.write_chapters = source["write_chapters"];
+	        this.inherit_tags = source["inherit_tags"];
+	        this.inherit_collections = source["inherit_collections"];
 	    }
 
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
@@ -11119,11 +11187,11 @@ export namespace services {
 	    sort_mode: string;
 	    ai_tag_state: string;
 	    missing: string;
-	
+
 	    static createFrom(source: any = {}) {
 	        return new ImageFilter(source);
 	    }
-	
+
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.image_id = source["image_id"];
@@ -11147,11 +11215,11 @@ export namespace services {
 	    id: number;
 	    name: string;
 	    format: string;
-	
+
 	    static createFrom(source: any = {}) {
 	        return new ImageFolderCover(source);
 	    }
-	
+
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.id = source["id"];
@@ -11165,11 +11233,11 @@ export namespace services {
 	    count: number;
 	    total_size: number;
 	    covers: ImageFolderCover[];
-	
+
 	    static createFrom(source: any = {}) {
 	        return new ImageFolderGroup(source);
 	    }
-	
+
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.directory = source["directory"];
@@ -11177,6 +11245,236 @@ export namespace services {
 	        this.count = source["count"];
 	        this.total_size = source["total_size"];
 	        this.covers = this.convertValues(source["covers"], ImageFolderCover);
+	    }
+
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class ImageJXLDirOption {
+	    directory: string;
+	    name: string;
+	    count: number;
+	    total_bytes: number;
+
+	    static createFrom(source: any = {}) {
+	        return new ImageJXLDirOption(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.directory = source["directory"];
+	        this.name = source["name"];
+	        this.count = source["count"];
+	        this.total_bytes = source["total_bytes"];
+	    }
+	}
+	export class ImageJXLItemFailure {
+	    image_id: number;
+	    name: string;
+	    code: string;
+	    reason: string;
+
+	    static createFrom(source: any = {}) {
+	        return new ImageJXLItemFailure(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.image_id = source["image_id"];
+	        this.name = source["name"];
+	        this.code = source["code"];
+	        this.reason = source["reason"];
+	    }
+	}
+	export class ImageJXLPreviewRequest {
+	    directory: string;
+	    min_size_mb: number;
+	    image_ids: number[];
+	    include_subdirs: boolean;
+
+	    static createFrom(source: any = {}) {
+	        return new ImageJXLPreviewRequest(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.directory = source["directory"];
+	        this.min_size_mb = source["min_size_mb"];
+	        this.image_ids = source["image_ids"];
+	        this.include_subdirs = source["include_subdirs"];
+	    }
+	}
+	export class ImageJXLPreviewResult {
+	    tool_available: boolean;
+	    tool_error?: string;
+	    candidate_count: number;
+	    total_bytes: number;
+	    estimated_savings_min_bytes: number;
+	    estimated_savings_max_bytes: number;
+	    directories: ImageJXLDirOption[];
+	    sample_names: string[];
+
+	    static createFrom(source: any = {}) {
+	        return new ImageJXLPreviewResult(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.tool_available = source["tool_available"];
+	        this.tool_error = source["tool_error"];
+	        this.candidate_count = source["candidate_count"];
+	        this.total_bytes = source["total_bytes"];
+	        this.estimated_savings_min_bytes = source["estimated_savings_min_bytes"];
+	        this.estimated_savings_max_bytes = source["estimated_savings_max_bytes"];
+	        this.directories = this.convertValues(source["directories"], ImageJXLDirOption);
+	        this.sample_names = source["sample_names"];
+	    }
+
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class ImageJXLRestoreResult {
+	    image_id: number;
+	    name: string;
+	    path: string;
+	    size: number;
+	    replaced: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new ImageJXLRestoreResult(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.image_id = source["image_id"];
+	        this.name = source["name"];
+	        this.path = source["path"];
+	        this.size = source["size"];
+	        this.replaced = source["replaced"];
+	    }
+	}
+	export class ImageJXLSingleResult {
+	    image_id: number;
+	    name: string;
+	    bytes_before: number;
+	    bytes_after: number;
+	    bytes_saved: number;
+	    skipped: boolean;
+	    error_code: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new ImageJXLSingleResult(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.image_id = source["image_id"];
+	        this.name = source["name"];
+	        this.bytes_before = source["bytes_before"];
+	        this.bytes_after = source["bytes_after"];
+	        this.bytes_saved = source["bytes_saved"];
+	        this.skipped = source["skipped"];
+	        this.error_code = source["error_code"];
+	    }
+	}
+	export class ImageJXLStartRequest {
+	    directory: string;
+	    min_size_mb: number;
+	    image_ids: number[];
+	    include_subdirs: boolean;
+	    allow_permanent_delete_when_trash_unavailable: boolean;
+	    effort: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new ImageJXLStartRequest(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.directory = source["directory"];
+	        this.min_size_mb = source["min_size_mb"];
+	        this.image_ids = source["image_ids"];
+	        this.include_subdirs = source["include_subdirs"];
+	        this.allow_permanent_delete_when_trash_unavailable = source["allow_permanent_delete_when_trash_unavailable"];
+	        this.effort = source["effort"];
+	    }
+	}
+	export class ImageJXLStatus {
+	    running: boolean;
+	    preparing: boolean;
+	    finished: boolean;
+	    cancelled: boolean;
+	    tool_available: boolean;
+	    tool_error?: string;
+	    total: number;
+	    processed: number;
+	    succeeded: number;
+	    skipped: number;
+	    failed: number;
+	    trash_unsupported_count: number;
+	    bytes_before: number;
+	    bytes_after: number;
+	    bytes_saved: number;
+	    current_name: string;
+	    started_at?: string;
+	    finished_at?: string;
+	    failures: ImageJXLItemFailure[];
+
+	    static createFrom(source: any = {}) {
+	        return new ImageJXLStatus(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.running = source["running"];
+	        this.preparing = source["preparing"];
+	        this.finished = source["finished"];
+	        this.cancelled = source["cancelled"];
+	        this.tool_available = source["tool_available"];
+	        this.tool_error = source["tool_error"];
+	        this.total = source["total"];
+	        this.processed = source["processed"];
+	        this.succeeded = source["succeeded"];
+	        this.skipped = source["skipped"];
+	        this.failed = source["failed"];
+	        this.trash_unsupported_count = source["trash_unsupported_count"];
+	        this.bytes_before = source["bytes_before"];
+	        this.bytes_after = source["bytes_after"];
+	        this.bytes_saved = source["bytes_saved"];
+	        this.current_name = source["current_name"];
+	        this.started_at = source["started_at"];
+	        this.finished_at = source["finished_at"];
+	        this.failures = this.convertValues(source["failures"], ImageJXLItemFailure);
 	    }
 	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
@@ -18599,7 +18897,248 @@ export namespace services {
 		    return a;
 		}
 	}
+	export class ShortVideoMergeClipInfo {
+	    video_id: number;
+	    name: string;
+	    duration_seconds: number;
+	    size_bytes: number;
+	    width: number;
+	    height: number;
+	    display_width: number;
+	    display_height: number;
+	    rotation: number;
+	    orientation: string;
+	    codec: string;
+	    frame_rate: string;
+	    hdr: boolean;
+	    recorded_at: string;
+	    mod_time: string;
+	    chapter_title: string;
+
+	    static createFrom(source: any = {}) {
+	        return new ShortVideoMergeClipInfo(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.video_id = source["video_id"];
+	        this.name = source["name"];
+	        this.duration_seconds = source["duration_seconds"];
+	        this.size_bytes = source["size_bytes"];
+	        this.width = source["width"];
+	        this.height = source["height"];
+	        this.display_width = source["display_width"];
+	        this.display_height = source["display_height"];
+	        this.rotation = source["rotation"];
+	        this.orientation = source["orientation"];
+	        this.codec = source["codec"];
+	        this.frame_rate = source["frame_rate"];
+	        this.hdr = source["hdr"];
+	        this.recorded_at = source["recorded_at"];
+	        this.mod_time = source["mod_time"];
+	        this.chapter_title = source["chapter_title"];
+	    }
+	}
+	export class ShortVideoMergeGroupPreview {
+	    group_key: string;
+	    label: string;
+	    suggested_title: string;
+	    suggested_output_name: string;
+	    suggested_mode: string;
+	    orientation: string;
+	    hdr: boolean;
+	    width: number;
+	    height: number;
+	    frame_rate: string;
+	    video_ids: number[];
+	    total_duration_seconds: number;
+	    total_size_bytes: number;
+	    fast_eligible: boolean;
+	    fast_ineligible_reason: string;
+
+	    static createFrom(source: any = {}) {
+	        return new ShortVideoMergeGroupPreview(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.group_key = source["group_key"];
+	        this.label = source["label"];
+	        this.suggested_title = source["suggested_title"];
+	        this.suggested_output_name = source["suggested_output_name"];
+	        this.suggested_mode = source["suggested_mode"];
+	        this.orientation = source["orientation"];
+	        this.hdr = source["hdr"];
+	        this.width = source["width"];
+	        this.height = source["height"];
+	        this.frame_rate = source["frame_rate"];
+	        this.video_ids = source["video_ids"];
+	        this.total_duration_seconds = source["total_duration_seconds"];
+	        this.total_size_bytes = source["total_size_bytes"];
+	        this.fast_eligible = source["fast_eligible"];
+	        this.fast_ineligible_reason = source["fast_ineligible_reason"];
+	    }
+	}
+	export class ShortVideoMergeDirPreview {
+	    directory: string;
+	    dir_name: string;
+	    sort_by: string;
+	    descending: boolean;
+	    group_mode: string;
+	    clips: ShortVideoMergeClipInfo[];
+	    groups: ShortVideoMergeGroupPreview[];
+	    ungrouped_video_ids: number[];
+
+	    static createFrom(source: any = {}) {
+	        return new ShortVideoMergeDirPreview(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.directory = source["directory"];
+	        this.dir_name = source["dir_name"];
+	        this.sort_by = source["sort_by"];
+	        this.descending = source["descending"];
+	        this.group_mode = source["group_mode"];
+	        this.clips = this.convertValues(source["clips"], ShortVideoMergeClipInfo);
+	        this.groups = this.convertValues(source["groups"], ShortVideoMergeGroupPreview);
+	        this.ungrouped_video_ids = source["ungrouped_video_ids"];
+	    }
+
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class ShortVideoMergeDirPreviewRequest {
+	    directory: string;
+	    max_duration_seconds: number;
+	    sort_by: string;
+	    descending: boolean;
+	    group_mode: string;
+
+	    static createFrom(source: any = {}) {
+	        return new ShortVideoMergeDirPreviewRequest(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.directory = source["directory"];
+	        this.max_duration_seconds = source["max_duration_seconds"];
+	        this.sort_by = source["sort_by"];
+	        this.descending = source["descending"];
+	        this.group_mode = source["group_mode"];
+	    }
+	}
+	export class ShortVideoMergeDirSummary {
+	    directory: string;
+	    name: string;
+	    video_count: number;
+	    total_duration_seconds: number;
+	    total_size_bytes: number;
+	    landscape_count: number;
+	    portrait_count: number;
+	    square_count: number;
+	    unknown_orientation_count: number;
+
+	    static createFrom(source: any = {}) {
+	        return new ShortVideoMergeDirSummary(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.directory = source["directory"];
+	        this.name = source["name"];
+	        this.video_count = source["video_count"];
+	        this.total_duration_seconds = source["total_duration_seconds"];
+	        this.total_size_bytes = source["total_size_bytes"];
+	        this.landscape_count = source["landscape_count"];
+	        this.portrait_count = source["portrait_count"];
+	        this.square_count = source["square_count"];
+	        this.unknown_orientation_count = source["unknown_orientation_count"];
+	    }
+	}
+	export class ShortVideoMergeDiscoveryRequest {
+	    max_duration_seconds: number;
+	    min_count: number;
+	    keyword: string;
+
+	    static createFrom(source: any = {}) {
+	        return new ShortVideoMergeDiscoveryRequest(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.max_duration_seconds = source["max_duration_seconds"];
+	        this.min_count = source["min_count"];
+	        this.keyword = source["keyword"];
+	    }
+	}
+	export class ShortVideoMergeDiscoveryResult {
+	    max_duration_seconds: number;
+	    min_count: number;
+	    directories: ShortVideoMergeDirSummary[];
+
+	    static createFrom(source: any = {}) {
+	        return new ShortVideoMergeDiscoveryResult(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.max_duration_seconds = source["max_duration_seconds"];
+	        this.min_count = source["min_count"];
+	        this.directories = this.convertValues(source["directories"], ShortVideoMergeDirSummary);
+	    }
+
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+
+
+	export class SortEditMergeSourcesRequest {
+	    video_ids: number[];
+	    sort_by: string;
+	    descending: boolean;
 	
+	    static createFrom(source: any = {}) {
+	        return new SortEditMergeSourcesRequest(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.video_ids = source["video_ids"];
+	        this.sort_by = source["sort_by"];
+	        this.descending = source["descending"];
+	    }
+	}
 	export class StagedSourceFailure {
 	    id: number;
 	    error: string;

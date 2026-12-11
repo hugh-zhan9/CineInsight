@@ -50,7 +50,7 @@ func TracksVideoEditItemChanges(db *gorm.DB) bool {
 
 // DefaultImageExtensions 是新库初始化时写入 Settings.ImageExtensions 的默认图片扩展名清单；
 // 老库该字段为零值时由使用方回退到本清单（设计 6.2）。
-const DefaultImageExtensions = ".jpg,.jpeg,.png,.gif,.webp,.heic,.heif,.dng,.cr2,.cr3,.nef,.arw,.orf,.raf,.rw2"
+const DefaultImageExtensions = ".jpg,.jpeg,.png,.gif,.webp,.heic,.heif,.dng,.cr2,.cr3,.nef,.arw,.orf,.raf,.rw2,.jxl"
 
 // DefaultProxyCacheLimitBytes 是播放代理目录的默认体积上限（50 GiB，D-005）。
 // 0 表示不限，所以这一列不能带 gorm default 标签，默认值只由新库初始化行与
@@ -626,6 +626,9 @@ func ApplySchema(db *gorm.DB) error {
 	if err := migrateProxyCacheLimitSetting(db, settingsTableExisted, proxyCacheLimitColumnExisted); err != nil {
 		return fmt.Errorf("迁移播放代理上限设置失败: %w", err)
 	}
+	if err := migrateJXLImageExtension(db); err != nil {
+		return fmt.Errorf("迁移默认图片扩展名失败: %w", err)
+	}
 	// 以下三个迁移排在全部「列刚建出来」迁移之后（P-001 评审 Minor 1）：它们的判据都看数据本身（mode = ''、值 <= 0 / NULL、唯一索引是否在位），
 	// 不依赖 AutoMigrate 之前的观测，可以重复执行。
 	if err := migrateStructureSettings(db); err != nil {
@@ -858,6 +861,20 @@ func migrateProxyCacheLimitSetting(db *gorm.DB, settingsTableExisted, proxyCache
 		return nil
 	}
 	return db.Model(&models.Settings{}).Where("1 = 1").Update("proxy_cache_limit_bytes", DefaultProxyCacheLimitBytes).Error
+}
+
+func migrateJXLImageExtension(db *gorm.DB) error {
+	const legacyDefault = ".jpg,.jpeg,.png,.gif,.webp,.heic,.heif,.dng,.cr2,.cr3,.nef,.arw,.orf,.raf,.rw2"
+	var settings models.Settings
+	err := db.Select("id", "image_extensions").First(&settings).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil
+	}
+	if err != nil || strings.TrimSpace(settings.ImageExtensions) != legacyDefault {
+		return err
+	}
+	return db.Model(&settings).Where("image_extensions = ?", settings.ImageExtensions).
+		Update("image_extensions", DefaultImageExtensions).Error
 }
 
 func cleanupDuplicateVideos(db *gorm.DB) error {

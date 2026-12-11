@@ -91,7 +91,7 @@ describe('视频工作台入口', () => {
     wrapper.findComponent({ name: 'BatchActionBar' }).vm.$emit('batch-edit-merge');
     await flushPromises();
     expect(api.CreateEditProject).not.toHaveBeenCalled();
-    expect(feedback.notifyError).toHaveBeenCalledWith('合并为新视频需要选择 2–50 个视频');
+    expect(feedback.notifyError).toHaveBeenCalledWith('合并为新视频需要选择 2–500 个视频');
     wrapper.findComponent({ name: 'BatchActionBar' }).vm.$emit('batch-edit-trim');
     await flushPromises();
     expect(api.CreateEditProject).toHaveBeenCalledWith({ kind: 'trim_intro', title: '', video_ids: [4] });

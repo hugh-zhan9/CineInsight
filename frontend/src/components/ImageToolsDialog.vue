@@ -37,8 +37,35 @@
             <button type="button" class="btn btn--primary" :disabled="busy || !sourceImage" data-test="image-edit-export" @click="exportEdit">另存编辑结果…</button>
           </template>
           <template v-else-if="mode === 'compress'">
-            <p class="help-text">严格无损优化PNG与JPEG，保留像素、透明度和原有元数据；不调整质量或尺寸。是否能变小取决于原文件。</p>
-            <button type="button" class="btn btn--primary" :disabled="busy || !source" data-test="image-compress-start" @click="process('compress')">试压缩并对比</button>
+            <div v-if="isJpegImage" class="image-tools__jxl-card" data-test="image-jxl-section">
+              <strong class="image-tools__jxl-title">JPEG XL 无损重打包（推荐）</strong>
+              <p class="help-text">约省 20%–25% 体积；经逐字节 SHA-256 还原校验 100% 一致后才原位替换，保留全部标签/收藏/评分/EXIF，旧 JPG 移入废纸篓，随时可还原原 JPG。</p>
+              <label class="image-tools__jxl-check">
+                <input v-model="jxlAllowPermanentDelete" type="checkbox" :disabled="busy" data-test="image-jxl-permanent-delete" />
+                <span>不支持废纸篓时校验通过直接删除原图</span>
+              </label>
+              <button type="button" class="btn btn--primary" :disabled="busy" data-test="image-jxl-convert" @click="convertToJXL">
+                {{ jxlBusy ? '正在转换并校验…' : '无损转为 JXL（原位替换）' }}
+              </button>
+            </div>
+            <div v-else-if="isJxlImage" class="image-tools__jxl-card" data-test="image-jxl-restore-section">
+              <strong class="image-tools__jxl-title">JPEG XL 无损还原为原 JPG</strong>
+              <p class="help-text">使用 djxl 逐字节无损重构原始 JPEG 文件，保留全部标签/收藏/评分/EXIF。</p>
+              <label class="image-tools__jxl-check">
+                <input v-model="jxlAllowPermanentDelete" type="checkbox" :disabled="busy" data-test="image-jxl-permanent-delete" />
+                <span>不支持废纸篓时校验通过直接删除原图</span>
+              </label>
+              <button type="button" class="btn btn--primary" :disabled="busy" data-test="image-jxl-restore" @click="restoreFromJXL">
+                {{ jxlBusy ? '正在无损还原…' : '无损还原为原 JPG' }}
+              </button>
+            </div>
+            <AppBanner v-if="jxlResultBanner" :tone="jxlResultBanner.tone" :title="jxlResultBanner.title" :message="jxlResultBanner.message" data-test="image-jxl-result" />
+            <template v-if="!isJxlImage">
+              <p class="help-text">严格无损优化PNG与JPEG，保留像素、透明度和原有元数据；不调整质量或尺寸。是否能变小取决于原文件。</p>
+              <button type="button" :class="['btn', isJpegImage ? 'btn--secondary' : 'btn--primary']" :disabled="busy || !source" data-test="image-compress-start" @click="process('compress')">
+                {{ isJpegImage ? '保持 JPG 试压缩并对比' : '试压缩并对比' }}
+              </button>
+            </template>
           </template>
           <template v-else>
             <p class="help-text">对原图选区先试增强，按相同显示尺寸比较细节；满意后再处理整张。</p>
@@ -65,7 +92,7 @@
 
 <script>
 import { markRaw } from 'vue';
-import { GetEnhancementCapability, SaveMediaProcessing, SetMediaProcessingDirty } from '../../wailsjs/go/app/App';
+import { ConvertSingleImageToJXL, GetEnhancementCapability, RestoreImageJXLToJPEG, SaveMediaProcessing, SetMediaProcessingDirty } from '../../wailsjs/go/app/App';
 import DialogShell from './ui/DialogShell.vue';
 import AppBanner from './ui/AppBanner.vue';
 import ImageCompareDialog from './ImageCompareDialog.vue';
@@ -77,18 +104,28 @@ import { registerImageEditor } from '../utils/imageEditingGuard.js';
 
 export default {
   name: 'ImageToolsDialog', components: { DialogShell, AppBanner, ImageCompareDialog },
-  props: { image: { type: Object, required: true }, initialMode: { type: String, default: 'edit' } }, emits: ['close', 'review-source'],
+  props: { image: { type: Object, required: true }, initialMode: { type: String, default: 'edit' } }, emits: ['close', 'review-source', 'image-replaced'],
   data() {
     const params = originalImageRecipe();
     return { mode: this.initialMode, params, savedRecipe: JSON.stringify(params), history: [cloneImageRecipe(params)], historyIndex: 0, dirtyRevision: 0,
       source: null, sourceImage: null, enhanceCapability: null, loading: true, error: '', previewURL: '', previewWidth: 1, previewHeight: 1, stageWidth: 640, stageHeight: 480, cropActive: false, selection: { x: 0.25, y: 0.25, width: 0.5, height: 0.5 }, drag: null,
       showOriginal: false, result: null, resultOperation: '', fullResult: false, profile: 'general', resultProfile: '', exporting: false, starting: false, saving: false, savedPath: '', comparison: null, compared: false, renderGeneration: 0,
+      jxlBusy: false, jxlAllowPermanentDelete: false, jxlResultBanner: null,
       tabs: [{ value: 'edit', label: '编辑' }, { value: 'compress', label: '无损压缩' }, { value: 'enhance', label: '画质提升' }],
       controls: [{ key: 'straighten', label: '拉直', min: -15, max: 15, step: 0.1 }, { key: 'exposure', label: '曝光', min: -2, max: 2, step: 0.1 }, { key: 'shadows', label: '阴影', min: 0, max: 100 }, { key: 'contrast', label: '对比度', min: -100, max: 100 }, { key: 'temperature', label: '色温', min: -100, max: 100 }, { key: 'saturation', label: '饱和度', min: -100, max: 100 }] };
   },
   computed: {
     dirty() { return JSON.stringify(this.params) !== this.savedRecipe; },
-    busy() { return this.exporting || this.starting || this.saving || ['queued', 'running'].includes(this.result?.state); },
+    busy() { return this.jxlBusy || this.exporting || this.starting || this.saving || ['queued', 'running'].includes(this.result?.state); },
+    imageFormat() {
+      const fmt = String(this.image?.format || '').trim().toLowerCase();
+      if (fmt) return fmt;
+      const name = String(this.image?.name || this.image?.path || '').trim().toLowerCase();
+      const dot = name.lastIndexOf('.');
+      return dot >= 0 ? name.slice(dot + 1) : '';
+    },
+    isJpegImage() { return this.imageFormat === 'jpg' || this.imageFormat === 'jpeg'; },
+    isJxlImage() { return this.imageFormat === 'jxl'; },
     selecting() { return !this.showOriginal && (this.mode === 'enhance' || this.mode === 'edit' && this.cropActive); },
     pictureStyle() { const scale = Math.max(0.001, Math.min(Math.max(1, this.stageWidth - 40) / this.previewWidth, Math.max(1, this.stageHeight - (this.selecting ? 80 : 40)) / this.previewHeight)); return { width: `${this.previewWidth * scale}px`, height: `${this.previewHeight * scale}px` }; },
     activeSelection() { return this.mode === 'enhance' ? this.selection : this.params.crop; },
@@ -162,6 +199,52 @@ export default {
     },
     compareResult() { if (!this.result?.result_url) return; this.compared = true; const source = this.result.comparison_url ? { name: '原图选区', asset_url: this.result.comparison_url, width: this.result.width / 2, height: this.result.height / 2 } : { ...this.image, asset_url: this.source.source_url }; this.comparison = { left: source, right: { name: this.resultLabel, width: this.result.width, height: this.result.height, asset_url: this.result.result_url } }; },
     async saveResult() { if (!this.result?.result_url || this.saving) return; this.saving = true; try { const path = await SaveMediaProcessing(this.result.id); if (path) { this.savedPath = path; if (this.resultOperation === 'edit') this.savedRecipe = this._exportRecipe; } } catch (error) { this.error = mediaProcessingError(error); } finally { this.saving = false; } },
+    handleJXLError(error) {
+      const raw = String(error?.message || error || '');
+      if (raw.includes('trash_unsupported')) {
+        this.jxlResultBanner = { tone: 'warning', title: '当前磁盘不支持系统废纸篓，原图已安全保留', message: '可勾选上方「不支持废纸篓时校验通过直接删除原图」后重试。' };
+        return;
+      }
+      this.error = mediaProcessingError(error);
+    },
+    async convertToJXL() {
+      if (this.busy || !this.image?.id) return;
+      this.error = ''; this.jxlResultBanner = null; this.jxlBusy = true;
+      try {
+        const res = await ConvertSingleImageToJXL(Number(this.image.id), Boolean(this.jxlAllowPermanentDelete));
+        if (res?.skipped) {
+          this.jxlResultBanner = { tone: 'neutral', title: '没有进一步无损压缩空间', message: '原 JPG 已保留，未做替换。' };
+          return;
+        }
+        this.jxlResultBanner = {
+          tone: 'success',
+          title: '已无损转为 JXL（原位替换）',
+          message: `${res?.name || ''} · ${formatBytes(res?.bytes_before)} → ${formatBytes(res?.bytes_after)}，节省 ${formatBytes(res?.bytes_saved)}`
+        };
+        this.$emit('image-replaced', { id: Number(this.image.id), name: res?.name, format: 'jxl', size: res?.bytes_after });
+      } catch (error) {
+        this.handleJXLError(error);
+      } finally {
+        this.jxlBusy = false;
+      }
+    },
+    async restoreFromJXL() {
+      if (this.busy || !this.image?.id) return;
+      this.error = ''; this.jxlResultBanner = null; this.jxlBusy = true;
+      try {
+        const res = await RestoreImageJXLToJPEG(Number(this.image.id), Boolean(this.jxlAllowPermanentDelete));
+        if (res?.replaced) {
+          this.jxlResultBanner = { tone: 'success', title: '已无损还原为原 JPG', message: `${res?.name || ''} · ${formatBytes(res?.size)}` };
+          this.$emit('image-replaced', { id: Number(this.image.id), name: res?.name, path: res?.path, format: 'jpg', size: res?.size });
+        } else {
+          this.jxlResultBanner = { tone: 'success', title: '已无损还原 JPG 副本', message: res?.path || res?.name || '' };
+        }
+      } catch (error) {
+        this.handleJXLError(error);
+      } finally {
+        this.jxlBusy = false;
+      }
+    },
     async cancel() { this._exportGeneration = (this._exportGeneration || 0) + 1; this.exporting = false; this._controller.invalidate(); try { await this.discardResult(); } catch (error) { this.error = mediaProcessingError(error); } },
     async reviewSource() { if (await this.close()) this.$emit('review-source', this.image); },
     async close() { if (this.dirty && !await confirmAction({ title: '关闭图片处理', message: '放弃尚未导出的图片修改？', confirmText: '放弃修改' })) return false; try { this._closed = true; this.renderGeneration++; await this._controller.close(); await this._sourceController.close(); this._unregisterLeave?.(); this.$emit('close'); return true; } catch (error) { this._closed = false; this.error = '处理尚未停止，请重试关闭：' + error; return false; } }
@@ -181,5 +264,9 @@ export default {
 .image-tools__tabs, .image-tools__buttons { display: flex; flex-wrap: wrap; gap: 6px; }
 .image-tools__slider { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px; font-size: var(--fs-secondary); }
 .image-tools__slider input { width: 100%; accent-color: var(--accent-color); }
+.image-tools__jxl-card { display: grid; gap: var(--space-2); padding: var(--space-3); border: 1px solid var(--hairline); border-radius: var(--radius); background: var(--panel-subtle-bg); }
+.image-tools__jxl-title { font-size: var(--fs-secondary); font-weight: var(--fw-semibold); color: var(--text-primary); }
+.image-tools__jxl-check { display: flex; align-items: flex-start; gap: var(--space-2); font-size: var(--fs-caption); color: var(--text-secondary); cursor: pointer; }
+.image-tools__jxl-check input { margin-top: 2px; }
 @media (max-width: 760px) { .image-tools__workspace { grid-template-columns: 1fr; grid-template-rows: minmax(180px, 1fr) minmax(0, 45%); } }
 </style>

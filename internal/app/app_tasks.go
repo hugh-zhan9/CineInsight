@@ -269,11 +269,36 @@ var taskCenterAdapters = map[services.BackgroundTaskKey]taskCenterAdapter{
 	services.BackgroundTaskAutomationRules:      (*App).taskCenterAutomationRules,
 	services.BackgroundTaskDataHealth:           (*App).taskCenterDataHealth,
 	services.BackgroundTaskMediaProcessing:      (*App).taskCenterMediaProcessing,
+	services.BackgroundTaskImageJXL:             (*App).taskCenterImageJXL,
 }
 
 func (a *App) taskCenterMediaProcessing(src *taskCenterSources) taskCenterKeyState {
 	service := a.currentMediaProcessing()
 	return taskCenterKeyState{running: service != nil && len(service.ActiveViews(false)) > 0}
+}
+
+func (a *App) taskCenterImageJXL(_ *taskCenterSources) taskCenterKeyState {
+	if a.imageJXL == nil {
+		return taskCenterKeyState{}
+	}
+	status := a.imageJXL.Status()
+	failures := make([]string, 0, len(status.Failures))
+	for _, failure := range status.Failures {
+		failures = append(failures, taskFailure(failure.Name, failure.Reason))
+	}
+	run := batchRun{
+		running: status.Running, preparing: status.Preparing, finished: status.Finished,
+		cancelled: status.Cancelled, at: status.FinishedAt, total: status.Total, processed: status.Processed,
+		succeeded: status.Succeeded, skipped: status.Skipped, failed: status.Failed, failures: failures,
+	}
+	return taskCenterKeyState{
+		running:   run.running,
+		preparing: run.preparing,
+		progress:  run.progress(),
+		runCounts: run.runCounts(),
+		lastRun:   run.lastRun(),
+		canCancel: true,
+	}
 }
 
 // runningProgress 给运行中的批量任务报进度；总数还不知道（准备阶段）时为 nil。

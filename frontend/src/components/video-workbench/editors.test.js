@@ -1,8 +1,18 @@
-import { mount } from '@vue/test-utils';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { flushPromises, mount } from '@vue/test-utils';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+const api = vi.hoisted(() => new Proxy({}, {
+  get(target, prop) {
+    if (typeof prop === 'symbol' || prop === 'then') return undefined;
+    if (!target[prop]) target[prop] = vi.fn(() => Promise.resolve(null));
+    return target[prop];
+  }
+}));
+vi.mock('../../../wailsjs/go/app/App', () => api);
 
 import EditExportPanel from './EditExportPanel.vue';
 import HDReplaceEditor from './HDReplaceEditor.vue';
+import MergeEditor from './MergeEditor.vue';
 import TrimIntroEditor from './TrimIntroEditor.vue';
 import { feedbackState, resetFeedback } from '../../utils/feedback.js';
 
@@ -25,7 +35,10 @@ function hdRecipe() {
 
 const fps25 = { video: { frame_rate: '25/1' } };
 
-beforeEach(() => resetFeedback());
+beforeEach(() => {
+  vi.clearAllMocks();
+  resetFeedback();
+});
 
 describe('批量去片头编辑器', () => {
   it('统一区间应用到全部；未识别项明确标出且未填区间前不能确认', async () => {
@@ -127,5 +140,111 @@ describe('导出面板的轨道冲突', () => {
     const [stream, silence] = wrapper.emitted('change').map(([next]) => next.tracks.audio);
     expect(stream).toEqual([{ output: 1, video_id: 2, choice: 'stream', stream_index: 3 }]);
     expect(silence).toEqual([{ output: 1, video_id: 2, choice: 'silence', stream_index: 0 }]);
+  });
+});
+
+function mergeRecipe(ids = [11, 12, 13]) {
+  return {
+    v: 1,
+    merge: {
+      sources: ids.map(id => ({ video_id: id })),
+      spec_source_video_id: 0,
+      output_base_name: '',
+      write_chapters: false,
+      inherit_tags: false,
+      inherit_collections: false
+    },
+    tracks: tracks()
+  };
+}
+
+function mergeVideos(ids) {
+  return Object.fromEntries(ids.map(id => [id, { id, name: `clip_${id}.mp4`, duration: 15 }]));
+}
+
+describe('顺序合并编辑器', () => {
+  it('合并选项可编辑输出文件名、章节与标签/作品集继承，并支持行内改章节标题', async () => {
+    const ids = [11, 12, 13];
+    const wrapper = mount(MergeEditor, { props: { recipe: mergeRecipe(ids), editable: true, videos: mergeVideos(ids) } });
+
+    await wrapper.get('[data-test="merge-output-name"]').setValue('我的合并成品');
+    await wrapper.get('[data-test="merge-write-chapters"]').setValue(true);
+    await wrapper.get('[data-test="merge-inherit-tags"]').setValue(true);
+    await wrapper.get('[data-test="merge-inherit-collections"]').setValue(true);
+
+    const emitted = wrapper.emitted('change').map(([next]) => next.merge);
+    expect(emitted[0].output_base_name).toBe('我的合并成品');
+    expect(emitted[1].write_chapters).toBe(true);
+    expect(emitted[2].inherit_tags).toBe(true);
+    expect(emitted[3].inherit_collections).toBe(true);
+
+    await wrapper.setProps({ recipe: { ...mergeRecipe(ids), merge: { ...mergeRecipe(ids).merge, write_chapters: true } } });
+    const chapterInput = wrapper.get('[data-test="merge-chapter-11"]');
+    expect(chapterInput.attributes('placeholder')).toBe('clip_11');
+    await chapterInput.setValue('开场片段');
+    expect(wrapper.emitted('change').at(-1)[0].merge.sources[0]).toEqual({ video_id: 11, chapter_title: '开场片段' });
+  });
+
+  it('一键排序调用 SortEditMergeSources 并保留已有自定义章节标题', async () => {
+    const recipe = mergeRecipe([11, 12, 13]);
+    recipe.merge.sources[1].chapter_title = '手动命名第二段';
+    api.SortEditMergeSources.mockResolvedValue([
+      { video_id: 13, chapter_title: 'clip_13' },
+      { video_id: 12, chapter_title: 'clip_12' },
+      { video_id: 11, chapter_title: 'clip_11' }
+    ]);
+
+    const wrapper = mount(MergeEditor, { props: { recipe, editable: true, videos: mergeVideos([11, 12, 13]) } });
+    await wrapper.get('[data-test="merge-sort-by"]').setValue('duration');
+    await wrapper.get('[data-test="merge-sort-descending"]').setValue(true);
+    await wrapper.get('[data-test="merge-apply-sort"]').trigger('click');
+    await flushPromises();
+
+    expect(api.SortEditMergeSources).toHaveBeenCalledWith({
+      video_ids: [11, 12, 13],
+      sort_by: 'duration',
+      descending: true
+    });
+    expect(wrapper.emitted('change')[0][0].merge.sources).toEqual([
+      { video_id: 13, chapter_title: 'clip_13' },
+      { video_id: 12, chapter_title: '手动命名第二段' },
+      { video_id: 11, chapter_title: 'clip_11' }
+    ]);
+  });
+
+  it('支持置顶/置底与拖拽调整顺序', async () => {
+    const ids = [11, 12, 13];
+    const wrapper = mount(MergeEditor, { props: { recipe: mergeRecipe(ids), editable: true, videos: mergeVideos(ids) } });
+
+    await wrapper.get('[data-test="merge-top-13"]').trigger('click');
+    expect(wrapper.emitted('change')[0][0].merge.sources.map(s => s.video_id)).toEqual([13, 11, 12]);
+
+    await wrapper.get('[data-test="merge-bottom-11"]').trigger('click');
+    expect(wrapper.emitted('change')[1][0].merge.sources.map(s => s.video_id)).toEqual([12, 13, 11]);
+
+    await wrapper.get('[data-test="merge-source-11"]').trigger('dragstart');
+    await wrapper.get('[data-test="merge-source-13"]').trigger('dragover');
+    await wrapper.get('[data-test="merge-source-13"]').trigger('drop');
+    expect(wrapper.emitted('change')[2][0].merge.sources.map(s => s.video_id)).toEqual([12, 13, 11]);
+  });
+
+  it('不超过 20 段时默认展开全部接缝帧；超过 20 段时默认收起且支持单处按需展开与全部展开', async () => {
+    const smallIDs = [1, 2, 3];
+    const smallWrapper = mount(MergeEditor, { props: { recipe: mergeRecipe(smallIDs), editable: true, videos: mergeVideos(smallIDs) } });
+    expect(smallWrapper.find('[data-test="merge-toggle-all-seams"]').exists()).toBe(false);
+    expect(smallWrapper.findAll('[data-test="edit-frame"]')).toHaveLength(4);
+
+    const manyIDs = Array.from({ length: 21 }, (_, idx) => idx + 1);
+    const largeWrapper = mount(MergeEditor, { props: { recipe: mergeRecipe(manyIDs), editable: true, videos: mergeVideos(manyIDs) } });
+    expect(largeWrapper.find('[data-test="merge-toggle-all-seams"]').text()).toBe('展开全部接缝帧');
+    expect(largeWrapper.findAll('[data-test="edit-frame"]')).toHaveLength(0);
+
+    await largeWrapper.get('[data-test="merge-seam-toggle-1"]').trigger('click');
+    expect(largeWrapper.findAll('[data-test="edit-frame"]')).toHaveLength(2);
+    expect(largeWrapper.get('[data-test="merge-seam-toggle-1"]').text()).toBe('收起接缝帧');
+
+    await largeWrapper.get('[data-test="merge-toggle-all-seams"]').trigger('click');
+    expect(largeWrapper.get('[data-test="merge-toggle-all-seams"]').text()).toBe('收起全部接缝帧');
+    expect(largeWrapper.findAll('[data-test="edit-frame"]')).toHaveLength(40);
   });
 });

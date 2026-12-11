@@ -161,6 +161,13 @@ func (a *App) quitBlockingTasks() []QuitBlockingTask {
 			tasks = append(tasks, task)
 		}
 	}
+	if key := string(services.BackgroundTaskImageJXL); running[key] {
+		task := QuitBlockingTask{Key: key, Running: 1, Names: []string{}}
+		if a.imageJXL != nil {
+			task.Names = appendQuitName(task.Names, a.imageJXL.Status().CurrentName)
+		}
+		tasks = append(tasks, task)
+	}
 
 	if a.subtitleService != nil {
 		queue := a.subtitleService.GetSubtitleQueueState()

@@ -85,6 +85,7 @@ const (
 	imageEXIFSourceDirect
 	// imageEXIFSourceISOBMFF 表示 ISO-BMFF 容器，需先扫描 Exif 魔数定位 TIFF blob。
 	imageEXIFSourceISOBMFF
+	imageEXIFSourceJXL
 )
 
 // imageEXIFSourceForFormat 按小写扩展名（无点）分流提取方式；未收录格式一律不提取，
@@ -95,6 +96,8 @@ func imageEXIFSourceForFormat(format string) imageEXIFSource {
 		return imageEXIFSourceDirect
 	case "heic", "heif", "cr3":
 		return imageEXIFSourceISOBMFF
+	case "jxl":
+		return imageEXIFSourceJXL
 	default:
 		return imageEXIFSourceNone
 	}
@@ -117,7 +120,14 @@ func ParseImageEXIF(path string) (ImageEXIF, error) {
 	if err != nil {
 		return ImageEXIF{}, err
 	}
-	return parseImageEXIFFromHead(head, source), nil
+	data := parseImageEXIFFromHead(head, source)
+	if source == imageEXIFSourceJXL && data.IsEmpty() {
+		// JXL 可以用 brob 压缩 Exif box，交给 ImageIO 解读。
+		if native, ok := nativeFastImageEXIF(path); ok {
+			return native, nil
+		}
+	}
+	return data, nil
 }
 
 // parseImageEXIFFromHead 在已读入的文件头字节上做提取，便于测试直接喂字节。
@@ -222,6 +232,8 @@ func locateEXIFTIFFBlob(head []byte, source imageEXIFSource) ([]byte, bool) {
 	switch source {
 	case imageEXIFSourceISOBMFF:
 		return locateISOBMFFTIFFBlob(head)
+	case imageEXIFSourceJXL:
+		return locateJXLTIFFBlob(head)
 	case imageEXIFSourceDirect:
 		// TIFF 系 RAW 的文件头本身就是 TIFF blob。
 		if hasTIFFHeader(head) {
@@ -231,6 +243,43 @@ func locateEXIFTIFFBlob(head []byte, source imageEXIFSource) ([]byte, bool) {
 	default:
 		return nil, false
 	}
+}
+
+func locateJXLTIFFBlob(head []byte) ([]byte, bool) {
+	const signature = "\x00\x00\x00\x0cJXL \x0d\x0a\x87\x0a"
+	if !bytes.HasPrefix(head, []byte(signature)) {
+		return nil, false
+	}
+	for box := head[len(signature):]; len(box) >= 8; {
+		size := uint64(binary.BigEndian.Uint32(box[:4]))
+		headerSize := uint64(8)
+		switch size {
+		case 0:
+			size = uint64(len(box))
+		case 1:
+			headerSize = 16
+			if uint64(len(box)) < headerSize {
+				return nil, false
+			}
+			size = binary.BigEndian.Uint64(box[8:16])
+		}
+		if size < headerSize || size > uint64(len(box)) {
+			return nil, false
+		}
+		if string(box[4:8]) == "Exif" {
+			payload := box[headerSize:size]
+			if len(payload) >= 4 {
+				// TIFF header offset is relative to the end of the offset field.
+				offset := 4 + uint64(binary.BigEndian.Uint32(payload[:4]))
+				if offset <= uint64(len(payload)) && hasTIFFHeader(payload[offset:]) {
+					return payload[offset:], true
+				}
+			}
+			return nil, false
+		}
+		box = box[size:]
+	}
+	return nil, false
 }
 
 func hasTIFFHeader(data []byte) bool {
@@ -350,6 +399,10 @@ func exifTrimmedString(decoded *exif.Exif, name exif.FieldName, limit int) strin
 	if err != nil {
 		return ""
 	}
+	return sanitizeImageEXIFText(value, limit)
+}
+
+func sanitizeImageEXIFText(value string, limit int) string {
 	return truncateRunes(strings.TrimSpace(strings.TrimRight(value, "\x00")), limit)
 }
 

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"unicode/utf8"
 
 	"video-master/models"
 )
@@ -17,7 +18,7 @@ const (
 	videoEditRecipeVersion = 1
 
 	videoEditMergeMinSources = 2
-	videoEditMergeMaxSources = 50
+	videoEditMergeMaxSources = 500
 	videoEditTrimMaxItems    = 200
 	videoEditMaxSegments     = 500
 	videoEditTitleMaxRunes   = 200
@@ -68,12 +69,17 @@ type EditRecipe struct {
 
 // EditMergeRecipe：sources 按用户顺序；spec_source_video_id 为 0 表示取第一个来源。
 type EditMergeRecipe struct {
-	Sources           []EditMergeSource `json:"sources"`
-	SpecSourceVideoID uint              `json:"spec_source_video_id"`
+	Sources            []EditMergeSource `json:"sources"`
+	SpecSourceVideoID  uint              `json:"spec_source_video_id"`
+	OutputBaseName     string            `json:"output_base_name,omitempty"`
+	WriteChapters      bool              `json:"write_chapters,omitempty"`
+	InheritTags        bool              `json:"inherit_tags,omitempty"`
+	InheritCollections bool              `json:"inherit_collections,omitempty"`
 }
 
 type EditMergeSource struct {
-	VideoID uint `json:"video_id"`
+	VideoID      uint   `json:"video_id"`
+	ChapterTitle string `json:"chapter_title,omitempty"`
 }
 
 // EditTrimRecipe：每项单独产出一个成品。analysis_window_ms 为 0 时用默认 10 分钟。
@@ -298,10 +304,19 @@ func validateMergeStructure(merge *EditMergeRecipe) error {
 	if len(merge.Sources) < videoEditMergeMinSources || len(merge.Sources) > videoEditMergeMaxSources {
 		return editError("recipe_invalid", "顺序合并需要 %d–%d 个来源", videoEditMergeMinSources, videoEditMergeMaxSources)
 	}
+	merge.OutputBaseName = strings.TrimSpace(merge.OutputBaseName)
+	if utf8.RuneCountInString(merge.OutputBaseName) > 160 {
+		return editError("recipe_invalid", "合并文件名最多 160 个字符")
+	}
 	seen := map[uint]bool{}
-	for _, source := range merge.Sources {
+	for i := range merge.Sources {
+		source := &merge.Sources[i]
 		if source.VideoID == 0 || seen[source.VideoID] {
 			return editError("recipe_invalid", "合并来源为空或重复")
+		}
+		source.ChapterTitle = strings.TrimSpace(source.ChapterTitle)
+		if utf8.RuneCountInString(source.ChapterTitle) > 200 {
+			return editError("recipe_invalid", "合并章节标题最多 200 个字符")
 		}
 		seen[source.VideoID] = true
 	}
@@ -373,7 +388,7 @@ func validateHDStructure(hd *EditHDRecipe) error {
 	return nil
 }
 
-const videoEditMaxTrackChoices = 2000
+const videoEditMaxTrackChoices = 5000
 
 func validateTrackChoices(tracks EditTrackChoices) error {
 	if len(tracks.Audio)+len(tracks.Subtitle) > videoEditMaxTrackChoices {

@@ -18,26 +18,36 @@ import (
 const editPlanVersion = 1
 
 type editPlan struct {
-	V                int                   `json:"v"`
-	PublishMode      string                `json:"publish_mode,omitempty"`
-	ContainerProfile *editContainerProfile `json:"container_profile,omitempty"`
-	Seq              int                   `json:"seq"`
-	Kind             string                `json:"kind"`
-	Mode             string                `json:"mode"`
-	Container        string                `json:"container"`
-	OutputDir        string                `json:"output_dir"`
-	OutputBase       string                `json:"output_base"`
-	OutputExt        string                `json:"output_ext"`
-	Sources          []editPlanSource      `json:"sources"`
-	Video            editPlanVideo         `json:"video"`
-	Audio            []editPlanTrack       `json:"audio"`
-	Subtitles        []editPlanTrack       `json:"subtitles"`
-	Attachments      []editPlanAttachment  `json:"attachments"`
-	Segments         []editPlanSegment     `json:"segments"`
-	Sidecar          editPlanSidecar       `json:"sidecar"`
-	DurationMS       int64                 `json:"duration_ms"`
-	EstimatedBytes   int64                 `json:"estimated_bytes"`
-	WorkBytes        int64                 `json:"work_bytes"`
+	V                  int                   `json:"v"`
+	PublishMode        string                `json:"publish_mode,omitempty"`
+	ContainerProfile   *editContainerProfile `json:"container_profile,omitempty"`
+	Seq                int                   `json:"seq"`
+	Kind               string                `json:"kind"`
+	Mode               string                `json:"mode"`
+	Container          string                `json:"container"`
+	OutputDir          string                `json:"output_dir"`
+	OutputBase         string                `json:"output_base"`
+	OutputExt          string                `json:"output_ext"`
+	Sources            []editPlanSource      `json:"sources"`
+	Video              editPlanVideo         `json:"video"`
+	Audio              []editPlanTrack       `json:"audio"`
+	Subtitles          []editPlanTrack       `json:"subtitles"`
+	Attachments        []editPlanAttachment  `json:"attachments"`
+	Segments           []editPlanSegment     `json:"segments"`
+	WriteChapters      bool                  `json:"write_chapters,omitempty"`
+	Chapters           []editPlanChapter     `json:"chapters,omitempty"`
+	InheritTags        bool                  `json:"inherit_tags,omitempty"`
+	InheritCollections bool                  `json:"inherit_collections,omitempty"`
+	Sidecar            editPlanSidecar       `json:"sidecar"`
+	DurationMS         int64                 `json:"duration_ms"`
+	EstimatedBytes     int64                 `json:"estimated_bytes"`
+	WorkBytes          int64                 `json:"work_bytes"`
+}
+
+type editPlanChapter struct {
+	StartMS int64  `json:"start_ms"`
+	EndMS   int64  `json:"end_ms"`
+	Title   string `json:"title"`
 }
 
 type editPlanSource struct {
@@ -226,8 +236,9 @@ func editVideoFilter(video editPlanVideo) string {
 	if r := video.Crop; r != nil {
 		return fmt.Sprintf("scale=%d:%d,setsar=1,crop=%d:%d:%d:%d,setsar=1,fps=%s,tpad=stop_mode=clone:stop=-1,format=%s", video.CanvasWidth, video.CanvasHeight, r.Width, r.Height, r.X, r.Y, video.FrameRate, video.PixFmt)
 	}
-	return fmt.Sprintf("scale=%d:%d:force_original_aspect_ratio=decrease:force_divisible_by=2,pad=%d:%d:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=%s,tpad=stop_mode=clone:stop=-1,format=%s",
-		video.Width, video.Height, video.Width, video.Height, video.FrameRate, video.PixFmt)
+	// Fit the auto-rotated input by its display aspect ratio before setting square pixels.
+	return fmt.Sprintf("scale=w='max(2,trunc(round(min(%d,%d*dar))/2)*2)':h='max(2,trunc(round(min(%d,%d/dar))/2)*2)',pad=%d:%d:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=%s,tpad=stop_mode=clone:stop=-1,format=%s",
+		video.Width, video.Height, video.Height, video.Width, video.Width, video.Height, video.FrameRate, video.PixFmt)
 }
 
 // editFrameCount 是 durMS 在帧率 rate 下的整帧数（至少 1）。
@@ -293,10 +304,19 @@ func editAudioBitRate(channels int) int {
 
 // editConcatArgs 用 concat demuxer -c copy 拼接为工作目录内的 final.part（显式 -f 指定容器）。
 // 精确模式的 PCM 音频在这一步统一编码为 AAC；字体附件从来源按文件名去重后附加（仅 mkv）。
-func editConcatArgs(plan editPlan, listPath, stagingPath string) []string {
+func editConcatArgs(plan editPlan, listPath, chaptersPath, stagingPath string) []string {
 	args := []string{"-nostdin", "-hide_banner", "-v", "error", "-y", "-f", "concat", "-safe", "0", "-i", listPath}
 	attachInputs := map[int]int{}
+	chapterInput := "-1"
+	metadataMap := "-map_metadata"
 	next := 1
+	if chaptersPath != "" {
+		args = append(args, "-i", chaptersPath)
+		chapterInput = "1"
+		// Disable global metadata only so FFmpeg copies the mapped chapter titles.
+		metadataMap = "-map_metadata:g"
+		next++
+	}
 	for _, attachment := range plan.Attachments {
 		if _, ok := attachInputs[attachment.Source]; ok {
 			continue
@@ -341,7 +361,7 @@ func editConcatArgs(plan editPlan, listPath, stagingPath string) []string {
 		args = append(args, fmt.Sprintf("-metadata:s:t:%d", j), "filename="+attachment.Filename,
 			fmt.Sprintf("-metadata:s:t:%d", j), "mimetype="+attachment.MimeType)
 	}
-	args = append(args, "-map_metadata", "-1", "-map_chapters", "-1")
+	args = append(args, metadataMap, "-1", "-map_chapters", chapterInput)
 	if plan.Container == "mp4" {
 		if plan.Video.Codec == "hevc" {
 			args = append(args, "-tag:v", "hvc1")
@@ -455,12 +475,16 @@ func (s *VideoEditService) planVideoSpec(spec *editSourceCtx, mode string) editP
 	video.BitRate = min(max(bitRate, editMinBitRate), editMaxBitRate)
 	if mode == "fast" {
 		video.Encoder, video.Codec, video.PixFmt = "", stream.Codec, stream.PixFmt
+	} else if dw, dh := editStreamDisplaySize(stream); dw > 0 && dh > 0 {
+		video.Width, video.Height = dw&^1, dh&^1
 	}
 	return video
 }
 
 func editSameVideoSpec(a, b *editStream) bool {
-	return a.Width == b.Width && a.Height == b.Height &&
+	aw, ah := editStreamDisplaySize(a)
+	bw, bh := editStreamDisplaySize(b)
+	return aw == bw && ah == bh &&
 		math.Abs(editFrameRateValue(a.FrameRate)-editFrameRateValue(b.FrameRate)) < 0.01 && editStreamHDR(a) == editStreamHDR(b)
 }
 
@@ -508,7 +532,8 @@ func (s *VideoEditService) buildMergePlan(pre *EditPreflight, mode string, recip
 	if distinct {
 		for _, sc := range ordered {
 			v := sc.probe.Video
-			pre.SpecOptions = append(pre.SpecOptions, EditSpecOption{VideoID: sc.video.ID, Width: v.Width, Height: v.Height,
+			dw, dh := editStreamDisplaySize(v)
+			pre.SpecOptions = append(pre.SpecOptions, EditSpecOption{VideoID: sc.video.ID, Width: dw, Height: dh,
 				FrameRate: v.FrameRate, HDR: editStreamHDR(v), Selected: merge.SpecSourceVideoID == sc.video.ID})
 		}
 		if merge.SpecSourceVideoID == 0 {
@@ -517,6 +542,7 @@ func (s *VideoEditService) buildMergePlan(pre *EditPreflight, mode string, recip
 	}
 	builder := newEditPlanBuilder(1, models.VideoEditKindMerge, mode)
 	builder.plan.Video = s.planVideoSpec(spec, mode)
+	specDW, specDH := editStreamDisplaySize(spec.probe.Video)
 	others := []editMapSource{}
 	for _, sc := range ordered {
 		if sc == spec {
@@ -524,7 +550,7 @@ func (s *VideoEditService) buildMergePlan(pre *EditPreflight, mode string, recip
 		}
 		others = append(others, editMapSource{VideoID: sc.video.ID, Role: "source", Streams: sc.probe.Audio})
 		v := sc.probe.Video
-		if v.Width != spec.probe.Video.Width || v.Height != spec.probe.Video.Height {
+		if dw, dh := editStreamDisplaySize(v); dw != specDW || dh != specDH {
 			pre.addWarning("scale", fmt.Sprintf("scale:%d:%dx%d", sc.video.ID, builder.plan.Video.Width, builder.plan.Video.Height), sc.video.ID, 1,
 				"《%s》将按比例缩放到 %d×%d 并居中加黑边", sc.video.Name, builder.plan.Video.Width, builder.plan.Video.Height)
 		}
@@ -554,7 +580,24 @@ func (s *VideoEditService) buildMergePlan(pre *EditPreflight, mode string, recip
 		}
 	}
 	s.completeEditPlan(pre, builder, ordered, ordered[0], " (合并)", audio, subtitles)
-	return builder.plan, true
+	plan := &builder.plan
+	if name := strings.TrimSpace(merge.OutputBaseName); name != "" {
+		plan.OutputBase = sanitizeEditBaseName(name)
+	}
+	plan.WriteChapters, plan.InheritTags, plan.InheritCollections = merge.WriteChapters, merge.InheritTags, merge.InheritCollections
+	if plan.WriteChapters {
+		for i, segment := range plan.Segments {
+			title := strings.TrimSpace(merge.Sources[i].ChapterTitle)
+			if title == "" {
+				name := ordered[i].video.Name
+				title = strings.TrimSuffix(name, filepath.Ext(name))
+			}
+			plan.Chapters = append(plan.Chapters, editPlanChapter{
+				StartMS: segment.OutMS, EndMS: segment.OutMS + max(segment.DurMS, 1), Title: title,
+			})
+		}
+	}
+	return *plan, true
 }
 
 // completeEditPlan 填轨道、附件、容器、输出位置、旁挂字幕方式与空间估算。

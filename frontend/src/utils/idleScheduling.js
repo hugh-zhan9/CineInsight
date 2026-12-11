@@ -38,7 +38,8 @@ export const BACKGROUND_TASK_LABELS = {
   metadata_batch_edit: '批量编辑',
   automation_rules: '自动规则',
   data_health: '数据体检',
-  media_processing: '图片编辑与试处理'
+  media_processing: '图片编辑与试处理',
+  image_jxl: 'JPG 无损转 JXL'
 };
 
 // 后端新加了 key 而前端还没同步文案时的兜底说法。守卫测试保证正常情况下用不到它；

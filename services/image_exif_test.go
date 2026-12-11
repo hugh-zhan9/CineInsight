@@ -277,6 +277,46 @@ func TestImageExifParseISOBMFFContainerScansExifMagic(t *testing.T) {
 	}
 }
 
+func TestJXLLocateTIFFBlob(t *testing.T) {
+	if got := imageEXIFSourceForFormat("jxl"); got != imageEXIFSourceJXL {
+		t.Fatalf("JXL EXIF source = %v, want JXL", got)
+	}
+	prefix := []byte("\x00\x00\x00\x0cJXL \x0d\x0a\x87\x0a\x00\x00\x00\x14ftypjxl \x00\x00\x00\x00jxl ")
+	tiff := exifFixtureTIFF()
+	payload := append([]byte("\x00\x00\x00\x06Exif\x00\x00"), tiff...)
+	standard := binary.BigEndian.AppendUint32(nil, uint32(8+len(payload)))
+	standard = append(standard, "Exif"...)
+	standard = append(standard, payload...)
+	extended := binary.BigEndian.AppendUint64([]byte("\x00\x00\x00\x01Exif"), uint64(16+len(payload)))
+	extended = append(extended, payload...)
+	toEOF := append([]byte("\x00\x00\x00\x00Exif\x00\x00\x00\x00"), tiff...)
+	for name, box := range map[string][]byte{"standard": standard, "extended": extended, "to EOF": toEOF} {
+		t.Run(name, func(t *testing.T) {
+			head := append(bytes.Clone(prefix), box...)
+			if blob, ok := locateJXLTIFFBlob(head); !ok || !bytes.Equal(blob, tiff) {
+				t.Fatal("did not locate the TIFF payload")
+			}
+			data, err := ParseImageEXIF(writeTestFile(t, "fixture.jxl", head))
+			if err != nil {
+				t.Fatal(err)
+			}
+			assertFixtureEXIF(t, data)
+		})
+	}
+	badOffset := bytes.Clone(standard)
+	binary.BigEndian.PutUint32(badOffset[8:12], ^uint32(0))
+	for name, head := range map[string][]byte{
+		"no signature":        standard,
+		"truncated box":       append(bytes.Clone(prefix), standard[:len(standard)-1]...),
+		"truncated extended":  append(bytes.Clone(prefix), extended[:12]...),
+		"invalid TIFF offset": append(bytes.Clone(prefix), badOffset...),
+	} {
+		if _, ok := locateJXLTIFFBlob(head); ok {
+			t.Errorf("%s unexpectedly yielded a TIFF payload", name)
+		}
+	}
+}
+
 func TestImageExifParseTreatsMissingAndBrokenEXIFAsEmpty(t *testing.T) {
 	cases := map[string][]byte{
 		"plain.jpg":   exifTestBaseJPEG(t),              // 合法 JPEG，无 APP1

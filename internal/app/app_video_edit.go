@@ -59,6 +59,50 @@ func (a *App) CreateEditProject(request services.EditProjectCreateRequest) (*ser
 	return videoEditResult("CreateEditProject", view, err)
 }
 
+func (a *App) DiscoverShortVideoMergeDirs(req services.ShortVideoMergeDiscoveryRequest) (*services.ShortVideoMergeDiscoveryResult, error) {
+	service, ctx, cancel, err := a.videoEditCall(videoEditCallTimeout)
+	if err != nil {
+		return nil, err
+	}
+	defer cancel()
+	result, err := service.DiscoverShortVideoMergeDirs(ctx, req)
+	return videoEditResult("DiscoverShortVideoMergeDirs", result, err)
+}
+
+func (a *App) PreviewShortVideoMergeDirectory(req services.ShortVideoMergeDirPreviewRequest) (*services.ShortVideoMergeDirPreview, error) {
+	service, ctx, cancel, err := a.videoEditCall(videoEditPreflightTimeout)
+	if err != nil {
+		return nil, err
+	}
+	defer cancel()
+	result, err := service.PreviewShortVideoMergeDirectory(ctx, req)
+	return videoEditResult("PreviewShortVideoMergeDirectory", result, err)
+}
+
+func (a *App) SortEditMergeSources(req services.SortEditMergeSourcesRequest) ([]services.EditMergeSource, error) {
+	timeout := videoEditCallTimeout
+	if req.SortBy == "recorded_at" {
+		timeout = videoEditPreflightTimeout
+	}
+	service, ctx, cancel, err := a.videoEditCall(timeout)
+	if err != nil {
+		return nil, err
+	}
+	defer cancel()
+	sources, err := service.SortEditMergeSources(ctx, req)
+	return videoEditResult("SortEditMergeSources", sources, err)
+}
+
+func (a *App) CreateBatchMergeProjects(req services.BatchMergeProjectCreateRequest) ([]services.EditProjectView, error) {
+	service, ctx, cancel, err := a.videoEditCall(videoEditCallTimeout)
+	if err != nil {
+		return nil, err
+	}
+	defer cancel()
+	views, err := service.CreateBatchMergeProjects(ctx, req)
+	return videoEditResult("CreateBatchMergeProjects", views, err)
+}
+
 // DuplicateEditProject 以已有项目的配方新建草稿副本，供排队后无法原地修正的项目重新编辑。
 func (a *App) DuplicateEditProject(projectID uint) (*services.EditProjectView, error) {
 	service, ctx, cancel, err := a.videoEditCall(videoEditCallTimeout)

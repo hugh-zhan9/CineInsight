@@ -6,7 +6,7 @@
 
 import {
   CancelAIReviewApproval, CancelAutomationRuleRun, CancelCleanupConsolidation, CancelCleanupAnalysis, CancelCollectionSuggestionAnalysis, CancelDataHealthCheck, CancelFaceAnalysis, CancelImageAITagging,
-  CancelImageCleanupAnalysis, CancelImageEXIFBackfill, CancelImagePerceptualHashBackfill,
+  CancelImageCleanupAnalysis, CancelImageEXIFBackfill, CancelImageJXLBatch, CancelImagePerceptualHashBackfill,
   CancelImageSemanticIndex, CancelLocalMetadataBackfill, CancelLocalMetadataExport, CancelLostMediaTask, CancelMovieChartRefresh,
   CancelCropDetection, StartCropDetection,
   CancelFrameHashBackfill, CancelPerceptualHashBackfill, CancelPlaybackProxyTask, CancelSceneIndex, CancelSemanticIndex, CancelSubtitle, CancelTechnicalBackfill,
@@ -68,7 +68,9 @@ const TASK_BINDINGS = {
   // 数据体检只在数据维护页「体检」页签发起；在跑时（体检或修复）可取消。
   data_health: { cancel: () => CancelDataHealthCheck() },
   // 失联的找回 / 清除 / 孤儿回收只在数据维护页「失联」页签发起；在跑时可取消（已提交的条目保留）。
-  lost_media: { cancel: () => CancelLostMediaTask() }
+  lost_media: { cancel: () => CancelLostMediaTask() },
+  // JPG 无损转 JXL 批量任务从图片管理菜单或批量选择发起，运行中可在任务中心取消。
+  image_jxl: { cancel: () => CancelImageJXLBatch() }
 };
 
 // 「立即运行」恰好落在任务刚被放行之后会收到 idle_gate_task_not_waiting，

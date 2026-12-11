@@ -14,12 +14,15 @@ import (
 
 	"video-master/models"
 	"video-master/services/subtitleparser"
+
+	"golang.org/x/sync/errgroup"
 )
 
 // 预检（视频编辑合同「预检、规格与轨道映射」）：每个来源跑一次有界 ffprobe（30 秒期限、输出上限与
 // MediaProbeService 相同），不写技术快照表。
 
 const videoEditProbeTimeout = 30 * time.Second
+const videoEditProbeWorkers = 4
 
 // editStream 是预检读到的一条流。
 type editStream struct {
@@ -58,6 +61,7 @@ type editProbe struct {
 	// StartSeconds 是容器的 start_time：ffmpeg 在 -i 之前的 -ss 相对它，而 ffprobe 的 pts_time 是绝对时间戳。
 	StartSeconds float64
 	DurationMS   int64
+	CreationTime string
 	BitRate      int64
 	Video        *editStream
 	Audio        []editStream
@@ -108,6 +112,10 @@ type editProbeJSON struct {
 		Duration   string `json:"duration"`
 		BitRate    string `json:"bit_rate"`
 		StartTime  string `json:"start_time"`
+		Tags       struct {
+			CreationTime      string `json:"creation_time"`
+			QuickTimeCreation string `json:"com.apple.quicktime.creationdate"`
+		} `json:"tags"`
 	} `json:"format"`
 }
 
@@ -124,6 +132,12 @@ func parseEditProbe(raw []byte) (editProbe, error) {
 		return editProbe{}, fmt.Errorf("ffprobe 输出不可解析")
 	}
 	probe := editProbe{FormatName: payload.Format.FormatName}
+	for _, value := range []string{payload.Format.Tags.QuickTimeCreation, payload.Format.Tags.CreationTime} {
+		if parsed, ok := parseEditCreationTime(value); ok {
+			probe.CreationTime = parsed
+			break
+		}
+	}
 	if seconds, err := strconv.ParseFloat(strings.TrimSpace(payload.Format.Duration), 64); err == nil && seconds > 0 {
 		probe.DurationMS = int64(math.Round(seconds * 1000))
 	}
@@ -190,6 +204,36 @@ func editFrameRateValue(rate string) float64 {
 		return 0
 	}
 	return n / d
+}
+
+func parseEditCreationTime(raw string) (string, bool) {
+	value := strings.TrimSpace(raw)
+	if value == "" {
+		return "", false
+	}
+	for _, layout := range []string{time.RFC3339, "2006-01-02T15:04:05-0700", "2006-01-02T15:04:05.999999999-0700"} {
+		if parsed, err := time.Parse(layout, value); err == nil {
+			return parsed.Format(time.RFC3339Nano), true
+		}
+	}
+	if parsed, err := time.ParseInLocation("2006-01-02 15:04:05", value, time.Local); err == nil {
+		return parsed.Format(time.RFC3339Nano), true
+	}
+	return "", false
+}
+
+func editNormalizedSAR(sar string) string {
+	sar = strings.TrimSpace(sar)
+	switch sar {
+	case "", "0:1", "1:1", "N/A":
+		return "1:1"
+	default:
+		return sar
+	}
+}
+
+func editStreamDisplaySize(video *editStream) (int, int) {
+	return editDisplaySize(video)
 }
 
 func editStreamHDR(stream *editStream) bool {
@@ -599,18 +643,51 @@ func (s *VideoEditService) collectEditSources(ctx context.Context, pre *EditPref
 	for _, video := range videos {
 		byID[video.ID] = video
 	}
-	sources := map[uint]*editSourceCtx{}
-	for _, id := range ids {
-		sc := &editSourceCtx{}
-		sources[id] = sc
-		info := EditPreflightSource{VideoID: id, Audio: []EditStreamInfo{}, Subtitles: []EditStreamInfo{}, SidecarOther: []string{}}
-		info.Error = s.inspectEditSource(ctx, pre, id, byID, sc)
-		if sc.infrastructureErr != nil {
-			return nil, sc.infrastructureErr
-		}
+	type inspection struct {
+		source  editSourceCtx
+		issues  EditPreflight
+		message string
+	}
+	inspections := make([]inspection, len(ids))
+	inspect := func(ctx context.Context, i int) error {
 		if err := ctx.Err(); err != nil {
+			return err
+		}
+		result := &inspections[i]
+		result.message = s.inspectEditSource(ctx, &result.issues, ids[i], byID, &result.source)
+		return result.source.infrastructureErr
+	}
+	if len(ids) > videoEditProbeWorkers {
+		group, probeCtx := errgroup.WithContext(ctx)
+		group.SetLimit(videoEditProbeWorkers)
+		for i := range ids {
+			if probeCtx.Err() != nil {
+				break
+			}
+			group.Go(func() error { return inspect(probeCtx, i) })
+		}
+		if err := group.Wait(); err != nil {
 			return nil, err
 		}
+	} else {
+		for i := range ids {
+			if err := inspect(ctx, i); err != nil {
+				return nil, err
+			}
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	sources := make(map[uint]*editSourceCtx, len(ids))
+	for i, id := range ids {
+		result := &inspections[i]
+		sc := &result.source
+		sources[id] = sc
+		pre.Errors = append(pre.Errors, result.issues.Errors...)
+		pre.Warnings = append(pre.Warnings, result.issues.Warnings...)
+		info := EditPreflightSource{VideoID: id, Audio: []EditStreamInfo{}, Subtitles: []EditStreamInfo{}, SidecarOther: []string{}}
+		info.Error = result.message
 		if sc.ok {
 			probe := sc.probe
 			info.DisplayWidth, info.DisplayHeight = editDisplaySize(probe.Video)

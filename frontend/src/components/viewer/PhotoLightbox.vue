@@ -15,11 +15,11 @@
         <div class="photo-lightbox__stage" @click.self="$emit('close')">
           <ImageViewport
             v-if="!imageFailed"
-            :key="progressive ? 'scoped' : 'default'"
+            :key="`${progressive ? 'scoped' : 'default'}-${previewRevision}`"
             ref="viewport"
             :src="originalURL"
             :progressive="progressive"
-            :thumbnail-src="progressive ? thumbnailAssetUrl : `/preview/image-thumbnail/${Number(image.id)}`"
+            :thumbnail-src="thumbnailURL"
             @load="imageLoaded = true; scheduleViewRecord(Number(image.id))"
             :name="image.name"
             :image-width="Number(image.width) || 1"
@@ -120,7 +120,7 @@
     <ImageLibraryPicker v-if="comparePicker" title="选择另一张图片进行对比" hint="选择后可同步缩放和拖动，两张原图保持不变。" selection-label="选择"
       :exclude-ids="[Number(image.id)]" @close="comparePicker = false" @select="selectComparison" />
     <ImageCompareDialog v-if="compareImage" :left="comparisonLeft" :right="compareImage" @close="compareImage = null" />
-    <ImageToolsDialog v-if="toolsOpen" :image="image" @close="toolsOpen = false" @review-source="$emit('open-cleanup')" />
+    <ImageToolsDialog v-if="toolsOpen" :image="image" @close="toolsOpen = false" @review-source="$emit('open-cleanup')" @image-replaced="handleImageReplaced" />
   </Teleport>
 </template>
 
@@ -210,11 +210,12 @@ export default {
     neighbors: { type: Array, default: () => [] },
     preloadUrlBuilder: { type: Function, default: item => photoOriginalURL(item.id) }
   },
-  emits: ['delete-image', 'close', 'prev', 'next', 'patch', 'changed', 'open-person', 'open-in-manage', 'select-neighbor', 'open-cleanup'],
+  emits: ['delete-image', 'close', 'prev', 'next', 'patch', 'changed', 'open-person', 'open-in-manage', 'select-neighbor', 'open-cleanup', 'image-replaced'],
   data() {
     return {
       imageFailed: false,
       imageLoaded: false,
+      previewRevision: 0,
       showInfo: true,
       comparePicker: false,
       compareImage: null,
@@ -226,7 +227,18 @@ export default {
     };
   },
   computed: {
-    originalURL() { return this.assetUrl || photoOriginalURL(this.image.id); },
+    originalURL() {
+      const base = this.assetUrl || photoOriginalURL(this.image.id);
+      if (!this.previewRevision) return base;
+      const sep = base.includes('?') ? '&' : '?';
+      return `${base}${sep}v=${this.previewRevision}`;
+    },
+    thumbnailURL() {
+      const base = this.progressive ? this.thumbnailAssetUrl : `/preview/image-thumbnail/${Number(this.image.id)}`;
+      if (!this.previewRevision || !base) return base;
+      const sep = base.includes('?') ? '&' : '?';
+      return `${base}${sep}v=${this.previewRevision}`;
+    },
     comparisonLeft() { return { ...this.image, asset_url: this.originalURL }; },
     preloadURLs() {
       const index = this.neighbors.findIndex(item => Number(item.id) === Number(this.image.id));
@@ -246,6 +258,7 @@ export default {
       handler(id) {
         this.imageFailed = false;
         this.imageLoaded = false;
+        this.previewRevision = 0;
         this.comparePicker = false; this.compareImage = null; this.toolsOpen = false;
         this.actionError = '';
         this.loadDetail(Number(id));
@@ -270,6 +283,20 @@ export default {
   },
   methods: {
     selectComparison(image) { if (Number(image.id) !== Number(this.image.id)) { this.compareImage = image; this.comparePicker = false; } },
+    async handleImageReplaced(payload) {
+      const id = Number(this.image?.id || 0);
+      if (!id) return;
+      this.previewRevision += 1;
+      this.imageFailed = false;
+      this.imageLoaded = false;
+      if (payload && typeof payload === 'object') {
+        const changes = { ...payload, id };
+        this.$emit('patch', changes);
+        this.$emit('changed', changes);
+      }
+      this.$emit('image-replaced', payload);
+      await this.loadDetail(id);
+    },
     updateNestedView() { if (this.comparePicker || this.compareImage || this.toolsOpen) clearTimeout(this._viewTimer); else this.scheduleViewRecord(Number(this.image.id)); },
     handleKeyup(event) { if (event.code === 'Space' || event.key === ' ') this.$refs.viewport?.restoreTemporary(); },
     async loadDetail(id) {

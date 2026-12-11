@@ -270,7 +270,7 @@
             <template v-for="cover in (folder.covers || [])" :key="cover.id">
               <img
                 v-if="!folderCoverFailed(folder, cover)"
-                :src="`/preview/image-thumbnail/${cover.id}`"
+                :src="imageThumbURL(cover.id)"
                 :alt="cover.name"
                 loading="lazy"
                 @error="markFolderCoverFailed(folder, cover)"
@@ -338,7 +338,7 @@
             <button type="button" class="btn-link photo-card__media" :title="image.name" @click="activateImage(row.startIndex + offset)">
               <img
                 v-if="!failedThumbs[image.id]"
-                :src="`/preview/image-thumbnail/${image.id}`"
+                :src="imageThumbURL(image.id)"
                 :alt="image.name"
                 loading="lazy"
                 @error="markThumbFailed(image.id)"
@@ -515,6 +515,7 @@
           </div>
         </div>
         <button type="button" class="btn btn--secondary btn--sm" :disabled="batchBusy" data-test="photo-batch-metadata-edit" @click="openMetadataBatchEdit">批量编辑…</button>
+        <button type="button" class="btn btn--secondary btn--sm" :disabled="batchBusy" data-test="photo-batch-jxl" @click="openJXLBatchDialog(selectedImageIDs)">无损转 JXL</button>
         <button type="button" class="btn btn--danger btn--sm" :disabled="batchBusy" data-test="photo-batch-delete" @click="requestBatchDelete">{{ deleteActionLabel }}</button>
       </template>
     </SelectionBar>
@@ -527,8 +528,8 @@
         <ImageViewport
           v-if="!viewerImageError"
           ref="imageViewport"
-          :src="`/preview/image/${viewerImage.id}`"
-          :thumbnail-src="`/preview/image-thumbnail/${viewerImage.id}`"
+          :src="imagePreviewURL(viewerImage.id)"
+          :thumbnail-src="imageThumbURL(viewerImage.id)"
           @load="viewerImageLoaded = true; scheduleViewRecord(viewerImage.id)"
           :name="viewerImage.name"
           :image-width="Number(viewerImage.width) || 1"
@@ -762,7 +763,14 @@
     </DialogShell>
 
     <ImageCompareDialog v-if="comparisonImages && pageActive" :left="comparisonImages[0]" :right="comparisonImages[1]" @close="comparisonImages = null" />
-    <ImageToolsDialog v-if="toolsImage && pageActive" :image="toolsImage" @close="toolsImage = null" @review-source="$emit('open-cleanup')" />
+    <ImageToolsDialog v-if="toolsImage && pageActive" :image="toolsImage" @close="toolsImage = null" @review-source="$emit('open-cleanup')" @image-replaced="handleSingleImageReplaced" />
+    <ImageJXLBatchDialog
+      v-if="jxlBatchDialog"
+      :initial-image-ids="jxlBatchDialog.imageIds"
+      :initial-directory="jxlBatchDialog.directory"
+      @close="jxlBatchDialog = null"
+      @changed="handleJXLBatchChanged"
+    />
 
     <MetadataBatchEditDialog
       v-if="metadataBatchEdit"
@@ -836,6 +844,7 @@ import ImageAITagReviewPanel from './ImageAITagReviewPanel.vue';
 import MetadataBatchEditDialog from './MetadataBatchEditDialog.vue';
 import ImageViewport from './ImageViewport.vue';
 import ImageCompareDialog from './ImageCompareDialog.vue';
+import ImageJXLBatchDialog from './ImageJXLBatchDialog.vue';
 import ImageToolsDialog from './ImageToolsDialog.vue';
 import { formatBytes } from '../utils/mediaDetails.js';
 import { createImagePreloadCache } from '../utils/imagePreloadCache.js';
@@ -889,7 +898,7 @@ export default {
   components: {
     AppBadge, AppBanner, AppIcon, BaseMenu, BasePopover, DialogShell, EmptyState, FilterChip, ImageAITagReviewPanel,
     MetadataBatchEditDialog, PageHeader, SegmentedControl, SelectionBar, SkeletonBlock, TrashUndoBanner,
-    WallpaperButton, ImageViewport, ImageCompareDialog, ImageToolsDialog
+    WallpaperButton, ImageViewport, ImageCompareDialog, ImageJXLBatchDialog, ImageToolsDialog
   },
   props: {
     settings: { type: Object, required: true },
@@ -904,6 +913,8 @@ export default {
       viewerDirectoryError: '',
       comparisonImages: null,
       toolsImage: null,
+      jxlBatchDialog: null,
+      replacedImageRevisions: {},
       deletingImageIDs: [],
       photoMenu: null,
       photoMenuAnchor: null,
@@ -1039,6 +1050,7 @@ export default {
         { heading: '维护' },
         { id: 'cleanup', label: cleanup },
         { id: 'ai-tags', label: this.aiTagPending > 0 ? `AI 标签审阅（待审 ${this.aiTagPending}）` : 'AI 标签审阅' },
+        { id: 'jxl-batch', label: 'JPG 无损转 JXL 批量瘦身…' },
         { id: 'trash', label: '回收站' }
       ];
     },
@@ -1084,7 +1096,7 @@ export default {
     gridActive() { return this.pageActive; },
     canRefreshExternalImages() {
       return !this.batchBusy && !this.selectedImageIDs.length && !this.batchDeletePending && !this.deleteTarget && !this.folderDeleting
-        && !this.toolsImage && !this.comparisonImages && this.searchMode !== 'semantic';
+        && !this.toolsImage && !this.jxlBatchDialog && !this.comparisonImages && this.searchMode !== 'semantic';
     },
     layout() {
       return buildPhotoLayout({
@@ -1368,6 +1380,7 @@ export default {
         case 'cleanup': this.$emit('open-cleanup'); break;
         case 'ai-tags': this.openAITagReview(); break;
         case 'trash': this.openTrashDialog(); break;
+        case 'jxl-batch': this.openJXLBatchDialog([]); break;
         case 'batch-edit-filter': this.openMetadataBatchEditForFilter(); break;
         default: break;
       }
@@ -2189,6 +2202,61 @@ export default {
     openMetadataBatchEditForFilter() {
       if (!this.metadataBatchFilterUsable) return;
       this.metadataBatchEdit = { ids: [], filter: this.buildFilter() };
+    },
+    imageThumbURL(id) {
+      const rev = this.replacedImageRevisions[Number(id)];
+      return rev ? `/preview/image-thumbnail/${id}?v=${rev}` : `/preview/image-thumbnail/${id}`;
+    },
+    imagePreviewURL(id) {
+      const rev = this.replacedImageRevisions[Number(id)];
+      return rev ? `/preview/image/${id}?v=${rev}` : `/preview/image/${id}`;
+    },
+    openJXLBatchDialog(imageIds = []) {
+      const ids = [...new Set((imageIds || []).map(Number).filter(id => Number.isInteger(id) && id > 0))];
+      const directory = ids.length === 0 && this.folderModeActive && this.activeFolder?.directory
+        ? this.activeFolder.directory
+        : '';
+      this.jxlBatchDialog = { imageIds: ids, directory };
+    },
+    async handleJXLBatchChanged() {
+      this.folderLoadedOnce = false;
+      this.replacedImageRevisions = {};
+      this.$emit('images-changed');
+      await this.reload();
+    },
+    async handleSingleImageReplaced(payload) {
+      const id = Number(payload?.id || 0);
+      if (!id) return;
+      const nextRevision = (this.replacedImageRevisions[id] || 0) + 1;
+      this.replacedImageRevisions = { ...this.replacedImageRevisions, [id]: nextRevision };
+      if (this.failedThumbs[id]) {
+        const nextFailed = { ...this.failedThumbs };
+        delete nextFailed[id];
+        this.failedThumbs = nextFailed;
+      }
+      if (Number(this.viewerImage?.id) === id) {
+        this.viewerImageError = false;
+      }
+      if (payload && typeof payload === 'object') {
+        this.patchImage(payload);
+        if (Number(this.toolsImage?.id) === id) {
+          this.toolsImage = { ...this.toolsImage, ...payload };
+        }
+      }
+      this.folderLoadedOnce = false;
+      this.$emit('images-changed');
+      try {
+        const detail = await GetImageDetail(id);
+        if (detail?.image && Number(detail.image.id) === id) {
+          this.patchImage(detail.image);
+          if (Number(this.toolsImage?.id) === id) {
+            this.toolsImage = { ...this.toolsImage, ...detail.image };
+          }
+        }
+      } catch (_err) {}
+      if (!this.viewerImage) {
+        await this.reload();
+      }
     },
     // 图片元数据被批量改过（这里的批量编辑与撤销，或数据维护 · 完整度里的撤销）：亮出「图片库有更新」
     // 提示条，由用户决定何时重载（自动重载会冲掉滚动位置）；标签筛选栏随之重取。

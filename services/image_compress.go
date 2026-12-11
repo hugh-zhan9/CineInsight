@@ -205,21 +205,48 @@ func losslessJPEGEqual(ctx context.Context, before, after []byte) error {
 	return nil
 }
 
-func findJPEGTran() (string, error) {
+var errJXLToolUnavailable = errors.New("jxl_tool_unavailable: JPEG XL 无损工具（cjxl/djxl）不可用")
+
+func findImageTool(name string) (string, error) {
+	isExecutable := func(path string) bool {
+		info, err := os.Stat(path)
+		return err == nil && info.Mode().IsRegular() && info.Mode()&0111 != 0
+	}
 	executable, _ := os.Executable()
-	if index := strings.Index(executable, ".app/Contents/"); index >= 0 {
-		path := filepath.Join(executable[:index+len(".app/Contents/")], "Resources", "image-tools", "jpegtran")
-		if info, err := os.Stat(path); err == nil && info.Mode()&0111 != 0 {
+	marker := filepath.FromSlash(".app/Contents/")
+	if index := strings.LastIndex(executable, marker); index >= 0 {
+		path := filepath.Join(executable[:index+len(marker)], "Resources", "image-tools", name)
+		if isExecutable(path) {
 			return path, nil
 		}
-		return "", errors.New("compression_tool_unavailable: JPEG无损压缩组件未随应用安装")
+		if name == "jpegtran" {
+			return "", errors.New("compression_tool_unavailable: JPEG无损压缩组件未随应用安装")
+		}
+		return "", errJXLToolUnavailable
 	}
-	path, err := exec.LookPath("jpegtran")
-	if err != nil {
+	// jpegtran's existing development lookup uses the installed tool. The
+	// staging copy can require dylibs that are only relocated during bundling.
+	if dir, err := os.Getwd(); err == nil && name != "jpegtran" {
+		for level := 0; level <= 3; level++ {
+			path := filepath.Join(dir, "build", "image-tools", "bin", name)
+			if isExecutable(path) {
+				return path, nil
+			}
+			dir = filepath.Dir(dir)
+		}
+	}
+	if path, err := exec.LookPath(name); err == nil {
+		return path, nil
+	}
+	if name == "jpegtran" {
 		return "", errors.New("compression_tool_unavailable: JPEG无损压缩组件不可用")
 	}
-	return path, nil
+	return "", errJXLToolUnavailable
 }
+
+func findJPEGTran() (string, error) { return findImageTool("jpegtran") }
+func findCJXL() (string, error)     { return findImageTool("cjxl") }
+func findDJXL() (string, error)     { return findImageTool("djxl") }
 
 func (s *MediaProcessingService) compressImage(ctx context.Context, entry *processingEntry) error {
 	file, err := os.Open(entry.source.path)

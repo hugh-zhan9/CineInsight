@@ -21,6 +21,7 @@ import (
 	"video-master/services/subtitleparser"
 
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 // 执行与发布（合同「执行与发布」1–6 步）。
@@ -342,15 +343,35 @@ func (s *VideoEditService) encodeEditSegments(ctx context.Context, ffmpeg string
 	if err := os.WriteFile(list, []byte(editConcatList(names)), 0o644); err != nil {
 		return "", editError("encode_failed", "无法写入拼接列表")
 	}
+	chaptersPath := ""
+	if plan.WriteChapters && len(plan.Chapters) > 0 {
+		chaptersPath = filepath.Join(workdir, "chapters.ffmeta")
+		if err := os.WriteFile(chaptersPath, []byte(buildFFMetadataChapters(plan.Chapters)), 0o644); err != nil {
+			return "", editError("encode_failed", "无法写入章节元数据")
+		}
+	}
 	staging := filepath.Join(workdir, "final.part")
 	reporter.report(ctx, models.VideoEditPhaseConcat, 0.85, true)
-	tail, err := s.runProgress(ctx, ffmpeg, editConcatArgs(plan, list, staging), func(outMS int64) {
+	tail, err := s.runProgress(ctx, ffmpeg, editConcatArgs(plan, list, chaptersPath, staging), func(outMS int64) {
 		reporter.report(ctx, models.VideoEditPhaseConcat, 0.85+0.1*float64(min(outMS, total))/float64(total), false)
 	})
 	if err != nil {
 		return "", editFFmpegError(ctx, err, tail, "encode_failed")
 	}
 	return staging, nil
+}
+
+func buildFFMetadataChapters(chapters []editPlanChapter) string {
+	escape := strings.NewReplacer("\\", "\\\\", "=", "\\=", ";", "\\;", "#", "\\#", "\n", "\\\n", "\r", "\\\r")
+	var text strings.Builder
+	text.WriteString(";FFMETADATA1\n")
+	for _, chapter := range chapters {
+		if chapter.EndMS > chapter.StartMS {
+			fmt.Fprintf(&text, "[CHAPTER]\nTIMEBASE=1/1000\nSTART=%d\nEND=%d\ntitle=%s\n",
+				chapter.StartMS, chapter.EndMS, escape.Replace(chapter.Title))
+		}
+	}
+	return text.String()
 }
 
 // editFFmpegError 把 ffmpeg 失败翻成错误码：取消原样返回 ctx 错误，空间不足为 disk_full。
@@ -435,7 +456,7 @@ func (s *VideoEditService) publishEditOutput(ctx context.Context, item models.Vi
 	cancel()
 	bg, cancel = context.WithTimeout(context.WithoutCancel(ctx), s.publishTimeout)
 	defer cancel()
-	output, err := s.ingestEditOutput(bg, item.ID, target, name, info.Size())
+	output, err := s.ingestEditOutput(bg, item.ID, plan, target, name, info.Size())
 	if err != nil {
 		if moveErr := os.Rename(target, staging); moveErr != nil {
 			_ = os.Remove(target)
@@ -448,8 +469,8 @@ func (s *VideoEditService) publishEditOutput(ctx context.Context, item models.Vi
 	return nil
 }
 
-// ingestEditOutput 是发布的单一事务：建 videos 行、同步短视频标签、项置 completed。不建同源关系、不复制元数据。
-func (s *VideoEditService) ingestEditOutput(ctx context.Context, itemID uint, target, name string, size int64) (models.Video, error) {
+// ingestEditOutput 建视频行、同步自动标签、继承所选关系并置 completed（一笔事务）。
+func (s *VideoEditService) ingestEditOutput(ctx context.Context, itemID uint, plan editPlan, target, name string, size int64) (models.Video, error) {
 	output := models.Video{Name: name, Path: target, Directory: filepath.Dir(target), Size: size}
 	now := s.now()
 	err := database.TransactionWithContext(ctx, func(tx *gorm.DB) error {
@@ -458,6 +479,11 @@ func (s *VideoEditService) ingestEditOutput(ctx context.Context, itemID uint, ta
 		}
 		if err := syncShortVideoTagForVideo(tx, output.ID); err != nil {
 			return err
+		}
+		if (plan.InheritTags || plan.InheritCollections) && len(plan.Sources) > 0 {
+			if err := inheritEditMergeRelations(tx, plan, output.ID); err != nil {
+				return err
+			}
 		}
 		if s.publishTxHook != nil {
 			if err := s.publishTxHook(tx); err != nil {
@@ -478,6 +504,46 @@ func (s *VideoEditService) ingestEditOutput(ctx context.Context, itemID uint, ta
 		return nil
 	})
 	return output, err
+}
+
+func inheritEditMergeRelations(tx *gorm.DB, plan editPlan, outputID uint) error {
+	sourceIDs := make([]uint, 0, len(plan.Sources))
+	for _, source := range plan.Sources {
+		sourceIDs = append(sourceIDs, source.VideoID)
+	}
+	if plan.InheritTags {
+		if err := tx.Exec(`INSERT INTO video_tags (video_id, tag_id)
+			SELECT DISTINCT CAST(? AS BIGINT), video_tags.tag_id FROM video_tags
+			JOIN tags ON tags.id = video_tags.tag_id
+			WHERE video_tags.video_id IN ? AND COALESCE(tags.automatic_kind, '') = '' AND tags.deleted_at IS NULL
+			ON CONFLICT DO NOTHING`, outputID, sourceIDs).Error; err != nil {
+			return fmt.Errorf("继承合并标签失败: %w", err)
+		}
+	}
+	if plan.InheritCollections {
+		var ids []uint
+		if err := tx.Model(&models.CollectionVideo{}).Distinct("collection_videos.collection_id").
+			Joins("JOIN media_collections ON media_collections.id = collection_videos.collection_id").
+			Where("collection_videos.video_id IN ? AND media_collections.deleted_at IS NULL", sourceIDs).
+			Order("collection_videos.collection_id").Pluck("collection_videos.collection_id", &ids).Error; err != nil {
+			return err
+		}
+		for _, id := range ids {
+			if err := claimCollectionMutation(tx, id); err != nil {
+				return err
+			}
+			var position int
+			if err := tx.Model(&models.CollectionVideo{}).Where("collection_id = ?", id).
+				Select("COALESCE(MAX(position), 0) + 1").Scan(&position).Error; err != nil {
+				return err
+			}
+			member := models.CollectionVideo{CollectionID: id, VideoID: outputID, Position: position}
+			if err := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&member).Error; err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 // afterEditPublish 在事务外刷新技术快照（再同步短视频标签）、写旁挂字幕（失败只写警告）并删工作目录。
@@ -528,7 +594,7 @@ func (s *VideoEditService) reconcilePublishedItem(ctx context.Context, item mode
 		release()
 		return false
 	}
-	output, err := s.ingestEditOutput(ctx, item.ID, item.PublishTarget, filepath.Base(item.PublishTarget), info.Size())
+	output, err := s.ingestEditOutput(ctx, item.ID, plan, item.PublishTarget, filepath.Base(item.PublishTarget), info.Size())
 	release()
 	if err != nil {
 		logVideoEdit("item=%d reconcile ingest failed: %s", item.ID, scrubEditMessage(err.Error()))

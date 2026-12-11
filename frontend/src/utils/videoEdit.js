@@ -183,6 +183,68 @@ export function setMergeSpec(recipe, videoID) {
   return next;
 }
 
+export function reorderMergeSource(recipe, fromIndex, toIndex) {
+  const next = cloneRecipe(recipe);
+  next.merge = next.merge || { sources: [] };
+  const sources = next.merge.sources || [];
+  if (
+    fromIndex < 0 || fromIndex >= sources.length ||
+    toIndex < 0 || toIndex >= sources.length ||
+    fromIndex === toIndex
+  ) {
+    return next;
+  }
+  const [moved] = sources.splice(fromIndex, 1);
+  sources.splice(toIndex, 0, moved);
+  return next;
+}
+
+export function replaceMergeSources(recipe, orderedSources) {
+  const next = cloneRecipe(recipe);
+  next.merge = next.merge || { sources: [] };
+  const existingTitles = new Map();
+  for (const source of next.merge.sources || []) {
+    const id = Number(source?.video_id || 0);
+    if (id > 0 && source?.chapter_title) existingTitles.set(id, source.chapter_title);
+  }
+  const nextSources = [];
+  for (const entry of orderedSources || []) {
+    const id = Number(entry?.video_id ?? entry);
+    if (!(id > 0)) continue;
+    const chapterTitle = existingTitles.has(id)
+      ? existingTitles.get(id)
+      : String(entry?.chapter_title ?? '');
+    nextSources.push(chapterTitle ? { video_id: id, chapter_title: chapterTitle } : { video_id: id });
+  }
+  next.merge.sources = nextSources;
+  if (Number(next.merge.spec_source_video_id) > 0 && !nextSources.some(s => Number(s.video_id) === Number(next.merge.spec_source_video_id))) {
+    next.merge.spec_source_video_id = 0;
+  }
+  return next;
+}
+
+const ALLOWED_MERGE_OPTION_KEYS = ['output_base_name', 'write_chapters', 'inherit_tags', 'inherit_collections'];
+
+export function updateMergeOptions(recipe, patch) {
+  const next = cloneRecipe(recipe);
+  next.merge = next.merge || { sources: [] };
+  if (!patch || typeof patch !== 'object') return next;
+  for (const key of ALLOWED_MERGE_OPTION_KEYS) {
+    if (!Object.prototype.hasOwnProperty.call(patch, key)) continue;
+    if (key === 'output_base_name') next.merge.output_base_name = String(patch.output_base_name ?? '');
+    else next.merge[key] = Boolean(patch[key]);
+  }
+  return next;
+}
+
+export function setMergeChapterTitle(recipe, videoID, title) {
+  const next = cloneRecipe(recipe);
+  const targetID = Number(videoID);
+  const source = (next.merge?.sources || []).find(item => Number(item.video_id) === targetID);
+  if (source) source.chapter_title = String(title ?? '');
+  return next;
+}
+
 // 规格选项之间分辨率、帧率或动态范围有差别时才需要用户选（合同「顺序合并」）。
 export function specOptionsDiffer(options) {
   const list = options || [];

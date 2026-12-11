@@ -109,6 +109,8 @@ export function CancelImageCleanupAnalysis():Promise<void>;
 
 export function CancelImageEXIFBackfill():Promise<void>;
 
+export function CancelImageJXLBatch():Promise<void>;
+
 export function CancelImagePerceptualHashBackfill():Promise<void>;
 
 export function CancelImageSemanticIndex():Promise<void>;
@@ -199,11 +201,15 @@ export function ControlBTTask(arg1:bt.BTControlRequest):Promise<bt.BTTaskView>;
 
 export function ControlPlaybackQueue(arg1:string,arg2:string):Promise<void>;
 
+export function ConvertSingleImageToJXL(arg1:number,arg2:boolean):Promise<services.ImageJXLSingleResult>;
+
 export function ConvertSubtitleToUTF8(arg1:number,arg2:string):Promise<services.SubtitleConvertResult>;
 
 export function ConvertTagToPerson(arg1:services.TagPersonConversionRequest):Promise<services.TagPersonConversionResult>;
 
 export function CountLibraryVideos(arg1:services.LibraryFilter):Promise<number>;
+
+export function CreateBatchMergeProjects(arg1:services.BatchMergeProjectCreateRequest):Promise<Array<services.EditProjectView>>;
 
 export function CreateBlankSubtitleDocument(arg1:number):Promise<services.SubtitleEditDocument>;
 
@@ -282,6 +288,8 @@ export function DiscardEnhancementProgress(arg1:number):Promise<services.Enhance
 export function DiscardInterruptedFilesRestore():Promise<void>;
 
 export function DiscardPendingSubtitle(arg1:number):Promise<void>;
+
+export function DiscoverShortVideoMergeDirs(arg1:services.ShortVideoMergeDiscoveryRequest):Promise<services.ShortVideoMergeDiscoveryResult>;
 
 export function DismissCleanupVideo(arg1:number,arg2:string):Promise<void>;
 
@@ -424,6 +432,8 @@ export function GetImageDetail(arg1:number):Promise<services.ImageDetail>;
 export function GetImageEXIFBackfillStatus():Promise<services.ImageEXIFBackfillStatus>;
 
 export function GetImageInsights():Promise<services.ImageStats>;
+
+export function GetImageJXLStatus():Promise<services.ImageJXLStatus>;
 
 export function GetImagePerceptualHashBackfillStatus():Promise<services.ImagePerceptualHashBackfillStatus>;
 
@@ -787,6 +797,8 @@ export function PreviewExternally(arg1:number):Promise<void>;
 
 export function PreviewFaceClusterUnlink(arg1:number):Promise<Array<services.FaceUnlinkMediaView>>;
 
+export function PreviewImageJXLBatch(arg1:services.ImageJXLPreviewRequest):Promise<services.ImageJXLPreviewResult>;
+
 export function PreviewLocalMetadataBatch(arg1:Array<number>):Promise<services.LocalMetadataBatchPreview>;
 
 export function PreviewLostPurge(arg1:services.LostPurgeRequest):Promise<services.LostPurgePreview>;
@@ -798,6 +810,8 @@ export function PreviewLostRelinkSearch(arg1:services.LostRelinkSearchRequest):P
 export function PreviewMetadataBatchEdit(arg1:services.MetadataBatchEditRequest):Promise<services.MetadataBatchEditPreview>;
 
 export function PreviewSearchClips(arg1:services.SearchClipRequest):Promise<services.ClipQueuePreviewResult>;
+
+export function PreviewShortVideoMergeDirectory(arg1:services.ShortVideoMergeDirPreviewRequest):Promise<services.ShortVideoMergeDirPreview>;
 
 export function PreviewSubtitleExtraction(arg1:services.SubtitleExtractRequest):Promise<services.SubtitleExtractPreview>;
 
@@ -914,6 +928,8 @@ export function ResolveVisibleVideoForPlayback(arg1:number):Promise<services.Vis
 export function RestoreDatabaseBackup(arg1:services.BackupRestoreRequest):Promise<void>;
 
 export function RestoreFaceCluster(arg1:number):Promise<void>;
+
+export function RestoreImageJXLToJPEG(arg1:number,arg2:boolean):Promise<services.ImageJXLRestoreResult>;
 
 export function RestoreSubtitleBackup(arg1:number,arg2:string):Promise<services.SubtitleRestoreResult>;
 
@@ -1055,6 +1071,8 @@ export function SetWallpaper(arg1:string,arg2:number):Promise<services.Wallpaper
 
 export function SetWindowForeground(arg1:boolean):Promise<void>;
 
+export function SortEditMergeSources(arg1:services.SortEditMergeSourcesRequest):Promise<Array<services.EditMergeSource>>;
+
 export function StartAIReviewApproval(arg1:string,arg2:string):Promise<services.ReviewApprovalState>;
 
 export function StartChapterDraft(arg1:services.StartChapterRequest):Promise<services.ChapterStartResult>;
@@ -1080,6 +1098,8 @@ export function StartImageAITagging():Promise<services.ImageAITaggingStatus>;
 export function StartImageCleanupAnalysis():Promise<services.ImageCleanupStatus>;
 
 export function StartImageEXIFBackfill():Promise<services.ImageEXIFBackfillStatus>;
+
+export function StartImageJXLBatch(arg1:services.ImageJXLStartRequest):Promise<services.ImageJXLStatus>;
 
 export function StartImagePerceptualHashBackfill():Promise<services.ImagePerceptualHashBackfillStatus>;
 

@@ -165,7 +165,7 @@ func NewFaceAnalysisService(dataDir string, runtime *FaceRuntime, thumbnails *Im
 		if thumbnails == nil {
 			return "", errors.New("图片解码服务未初始化")
 		}
-		media, err := thumbnails.ResolveImageView(ctx, imageID)
+		media, err := thumbnails.ResolveImageJPEGView(ctx, imageID)
 		if err != nil {
 			return "", err
 		}

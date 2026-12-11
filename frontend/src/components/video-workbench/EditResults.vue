@@ -34,7 +34,7 @@
               class="btn btn--danger btn--sm"
               :data-test="`edit-result-cleanup-${item.id}`"
               @click="$emit('cleanup-sources', [...(item.source_video_ids || [])])"
-            >清理原片…</button>
+            >{{ cleanupLabel(item) }}</button>
             <button
               v-if="canLinkVersion"
               type="button"
@@ -112,6 +112,11 @@ export default {
     },
     statusText(item) {
       return editStatusLabel(item.status);
+    },
+    cleanupLabel(item) {
+      const count = (item?.source_video_ids || []).length;
+      if (this.project?.kind === 'merge' && count > 0) return `清理 ${count} 个原短视频…`;
+      return '清理原片…';
     },
     statusTone(status) {
       return STATUS_TONES[status] || 'neutral';

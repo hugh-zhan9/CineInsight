@@ -147,7 +147,8 @@ func loadProcessingSource(ctx context.Context, kind string, id uint) (processing
 		if configErr == nil {
 			source.width, source.height = config.Width, config.Height
 		} else {
-			if imageDecoderForFormatAndPath(source.format, source.path) == imageDecoderSips {
+			decoder := imageDecoderForFormatAndPath(source.format, source.path)
+			if decoder == imageDecoderSips || decoder == imageDecoderJXL {
 				source.width, source.height, err = sipsProbeDimensions(ctx, source.path)
 			} else {
 				source.width, source.height, err = probeImageDimensionsFFprobe(ctx, source.path)

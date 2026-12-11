@@ -13,6 +13,41 @@ import (
 	"gorm.io/gorm"
 )
 
+func TestJXLImageExtensionsSeedAndMigration(t *testing.T) {
+	const legacy = ".jpg,.jpeg,.png,.gif,.webp,.heic,.heif,.dng,.cr2,.cr3,.nef,.arw,.orf,.raf,.rw2"
+	const wantDefault = legacy + ",.jxl"
+	db := openImageSchemaTestDB(t)
+	if err := ApplySchema(db); err != nil {
+		t.Fatal(err)
+	}
+	var settings models.Settings
+	if err := db.First(&settings).Error; err != nil {
+		t.Fatal(err)
+	}
+	if settings.ImageExtensions != wantDefault {
+		t.Fatalf("fresh settings extensions = %q, want %q", settings.ImageExtensions, wantDefault)
+	}
+	for _, tc := range []struct{ input, want string }{
+		{" \t" + legacy + "\n", wantDefault},
+		{wantDefault, wantDefault},
+		{legacy + ",.tiff", legacy + ",.tiff"},
+		{"", ""},
+	} {
+		if err := db.Model(&settings).Update("image_extensions", tc.input).Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := ApplySchema(db); err != nil {
+			t.Fatal(err)
+		}
+		if err := db.First(&settings, settings.ID).Error; err != nil {
+			t.Fatal(err)
+		}
+		if settings.ImageExtensions != tc.want {
+			t.Fatalf("extensions after migrating %q = %q, want %q", tc.input, settings.ImageExtensions, tc.want)
+		}
+	}
+}
+
 func TestMaintenanceGateWaitsForTransactionsAndRejectsNewOperations(t *testing.T) {
 	db, err := gorm.Open(sqlite.Open(filepath.Join(t.TempDir(), "maintenance.db")), &gorm.Config{})
 	if err != nil {

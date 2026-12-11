@@ -171,5 +171,8 @@ func (a *App) serveProcessingAsset(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
+	if strings.EqualFold(filepath.Ext(file.Name()), ".jxl") {
+		w.Header().Set("Content-Type", "image/jxl")
+	}
 	http.ServeContent(w, r, filepath.Base(file.Name()), info.ModTime(), file)
 }

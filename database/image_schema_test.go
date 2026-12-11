@@ -251,7 +251,7 @@ func TestPrepareImageSemanticVectorStorageDoesNotReturnAvailableWhenExtensionCre
 }
 
 func TestFreshSettingsPersistImageExtensionsDefault(t *testing.T) {
-	if DefaultImageExtensions != ".jpg,.jpeg,.png,.gif,.webp,.heic,.heif,.dng,.cr2,.cr3,.nef,.arw,.orf,.raf,.rw2" {
+	if DefaultImageExtensions != ".jpg,.jpeg,.png,.gif,.webp,.heic,.heif,.dng,.cr2,.cr3,.nef,.arw,.orf,.raf,.rw2,.jxl" {
 		t.Fatalf("default image extensions drifted: %s", DefaultImageExtensions)
 	}
 	db := openImageSchemaTestDB(t)

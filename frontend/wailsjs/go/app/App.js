@@ -198,6 +198,10 @@ export function CancelImageEXIFBackfill() {
   return window['go']['app']['App']['CancelImageEXIFBackfill']();
 }
 
+export function CancelImageJXLBatch() {
+  return window['go']['app']['App']['CancelImageJXLBatch']();
+}
+
 export function CancelImagePerceptualHashBackfill() {
   return window['go']['app']['App']['CancelImagePerceptualHashBackfill']();
 }
@@ -378,6 +382,10 @@ export function ControlPlaybackQueue(arg1, arg2) {
   return window['go']['app']['App']['ControlPlaybackQueue'](arg1, arg2);
 }
 
+export function ConvertSingleImageToJXL(arg1, arg2) {
+  return window['go']['app']['App']['ConvertSingleImageToJXL'](arg1, arg2);
+}
+
 export function ConvertSubtitleToUTF8(arg1, arg2) {
   return window['go']['app']['App']['ConvertSubtitleToUTF8'](arg1, arg2);
 }
@@ -388,6 +396,10 @@ export function ConvertTagToPerson(arg1) {
 
 export function CountLibraryVideos(arg1) {
   return window['go']['app']['App']['CountLibraryVideos'](arg1);
+}
+
+export function CreateBatchMergeProjects(arg1) {
+  return window['go']['app']['App']['CreateBatchMergeProjects'](arg1);
 }
 
 export function CreateBlankSubtitleDocument(arg1) {
@@ -544,6 +556,10 @@ export function DiscardInterruptedFilesRestore() {
 
 export function DiscardPendingSubtitle(arg1) {
   return window['go']['app']['App']['DiscardPendingSubtitle'](arg1);
+}
+
+export function DiscoverShortVideoMergeDirs(arg1) {
+  return window['go']['app']['App']['DiscoverShortVideoMergeDirs'](arg1);
 }
 
 export function DismissCleanupVideo(arg1, arg2) {
@@ -828,6 +844,10 @@ export function GetImageEXIFBackfillStatus() {
 
 export function GetImageInsights() {
   return window['go']['app']['App']['GetImageInsights']();
+}
+
+export function GetImageJXLStatus() {
+  return window['go']['app']['App']['GetImageJXLStatus']();
 }
 
 export function GetImagePerceptualHashBackfillStatus() {
@@ -1554,6 +1574,10 @@ export function PreviewFaceClusterUnlink(arg1) {
   return window['go']['app']['App']['PreviewFaceClusterUnlink'](arg1);
 }
 
+export function PreviewImageJXLBatch(arg1) {
+  return window['go']['app']['App']['PreviewImageJXLBatch'](arg1);
+}
+
 export function PreviewLocalMetadataBatch(arg1) {
   return window['go']['app']['App']['PreviewLocalMetadataBatch'](arg1);
 }
@@ -1576,6 +1600,10 @@ export function PreviewMetadataBatchEdit(arg1) {
 
 export function PreviewSearchClips(arg1) {
   return window['go']['app']['App']['PreviewSearchClips'](arg1);
+}
+
+export function PreviewShortVideoMergeDirectory(arg1) {
+  return window['go']['app']['App']['PreviewShortVideoMergeDirectory'](arg1);
 }
 
 export function PreviewSubtitleExtraction(arg1) {
@@ -1808,6 +1836,10 @@ export function RestoreDatabaseBackup(arg1) {
 
 export function RestoreFaceCluster(arg1) {
   return window['go']['app']['App']['RestoreFaceCluster'](arg1);
+}
+
+export function RestoreImageJXLToJPEG(arg1, arg2) {
+  return window['go']['app']['App']['RestoreImageJXLToJPEG'](arg1, arg2);
 }
 
 export function RestoreSubtitleBackup(arg1, arg2) {
@@ -2090,6 +2122,10 @@ export function SetWindowForeground(arg1) {
   return window['go']['app']['App']['SetWindowForeground'](arg1);
 }
 
+export function SortEditMergeSources(arg1) {
+  return window['go']['app']['App']['SortEditMergeSources'](arg1);
+}
+
 export function StartAIReviewApproval(arg1, arg2) {
   return window['go']['app']['App']['StartAIReviewApproval'](arg1, arg2);
 }
@@ -2140,6 +2176,10 @@ export function StartImageCleanupAnalysis() {
 
 export function StartImageEXIFBackfill() {
   return window['go']['app']['App']['StartImageEXIFBackfill']();
+}
+
+export function StartImageJXLBatch(arg1) {
+  return window['go']['app']['App']['StartImageJXLBatch'](arg1);
 }
 
 export function StartImagePerceptualHashBackfill() {

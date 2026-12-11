@@ -68,6 +68,7 @@ const (
 	imageDecoderUnsupported imageDecoderKind = iota
 	imageDecoderFFmpeg
 	imageDecoderSips
+	imageDecoderJXL
 )
 
 // imageDecoderForFormat 按小写扩展名（无点）分流解码器；未收录格式一律降级为
@@ -92,6 +93,8 @@ func imageDecoderForFormatAndPath(format, path string) imageDecoderKind {
 		return imageDecoderFFmpeg
 	case "heic", "heif", "dng", "cr2", "cr3", "nef", "arw", "orf", "raf", "rw2":
 		return imageDecoderSips
+	case "jxl":
+		return imageDecoderJXL
 	default:
 		return imageDecoderUnsupported
 	}
@@ -116,6 +119,8 @@ func mimeByImageFormatAndPath(format, path string) string {
 		return "image/gif"
 	case "webp":
 		return "image/webp"
+	case "jxl":
+		return "image/jxl"
 	default:
 		return ""
 	}
@@ -316,9 +321,17 @@ func (s *ImageThumbnailService) revalidateExternalImageThumbnailAsync(img *model
 	}()
 }
 
-// ResolveImageView 返回查看大图：常规格式原文件直出；HEIC/RAW 在 darwin 转码为
-// <id>.view.jpg（长边 2560），其余平台经 stub 返回 ErrImageDecodeUnsupported。
+// ResolveImageView 返回桌面大图，JXL 在 darwin 原文件直出。
 func (s *ImageThumbnailService) ResolveImageView(ctx context.Context, imageID uint) (*ImageMedia, error) {
+	return s.resolveImageView(ctx, imageID, runtime.GOOS == "darwin")
+}
+
+// ResolveImageJPEGView 为需要 Go 解码的调用方将 JXL 转为 JPEG，其余格式保持桌面查看行为。
+func (s *ImageThumbnailService) ResolveImageJPEGView(ctx context.Context, imageID uint) (*ImageMedia, error) {
+	return s.resolveImageView(ctx, imageID, false)
+}
+
+func (s *ImageThumbnailService) resolveImageView(ctx context.Context, imageID uint, allowOriginalJXL bool) (*ImageMedia, error) {
 	img, err := loadImageForAsset(imageID)
 	if err != nil {
 		return nil, err
@@ -334,16 +347,14 @@ func (s *ImageThumbnailService) ResolveImageView(ctx context.Context, imageID ui
 	if sourceInfo.IsDir() {
 		return nil, fmt.Errorf("图片源路径不是文件")
 	}
-	if decoder == imageDecoderFFmpeg {
+	if decoder == imageDecoderFFmpeg || (decoder == imageDecoderJXL && allowOriginalJXL) {
 		return &ImageMedia{Path: img.Path, ModTime: sourceInfo.ModTime(), MIME: mimeByImageFormatAndPath(img.Format, img.Path)}, nil
 	}
 	return s.resolveViewCache(ctx, img, decoder, sourceInfo)
 }
 
-// ResolveImageFeedView 手机端（局域网 Feed）用的大图。与桌面端的区别只有一条：
-// 浏览器能直接解码的格式**不再直出原文件**——一张 30MB 的 JPEG 走 WiFi 要好几秒，
-// 而手机屏幕用不上那个分辨率。超过 inlineOriginalMaxBytes 的一律给降采样后的
-// JPEG 缓存（长边 imageViewMaxEdge）；生成失败时退回原文件，保证仍然能看。
+// ResolveImageFeedView 手机端（局域网 Feed）用的大图。JXL 一律转 JPEG；常规格式
+// 超过 inlineOriginalMaxBytes 时使用 JPEG 缓存（GIF 除外），生成失败时退回原文件。
 func (s *ImageThumbnailService) ResolveImageFeedView(ctx context.Context, imageID uint, inlineOriginalMaxBytes int64) (*ImageMedia, error) {
 	img, err := loadImageForAsset(imageID)
 	if err != nil {
@@ -501,7 +512,7 @@ func (s *ImageThumbnailService) generateJPEGCache(ctx context.Context, img *mode
 		if err := s.runFFmpeg(ctx, ffmpegPath, img.Path, tempPath, maxEdge); err != nil {
 			return fmt.Errorf("生成图片缩略图失败: %w", err)
 		}
-	case imageDecoderSips:
+	case imageDecoderSips, imageDecoderJXL:
 		if err := s.convertJPEG(ctx, img.Path, tempPath, maxEdge); err != nil {
 			if errors.Is(err, ErrImageDecodeUnsupported) {
 				return err
@@ -648,12 +659,12 @@ func (s *ImageThumbnailService) backfillImageMetadata(ctx context.Context, img *
 	}
 }
 
-// probeImageDimensions 按解码矩阵探测像素尺寸：常规格式 ffprobe，HEIC/RAW sips。
+// probeImageDimensions 按解码矩阵探测像素尺寸：常规格式 ffprobe，HEIC/RAW/JXL sips。
 func (s *ImageThumbnailService) probeImageDimensions(ctx context.Context, sourcePath string, decoder imageDecoderKind) (int, int, error) {
 	switch decoder {
 	case imageDecoderFFmpeg:
 		return s.probeFFprobe(ctx, sourcePath)
-	case imageDecoderSips:
+	case imageDecoderSips, imageDecoderJXL:
 		return s.probeSips(ctx, sourcePath)
 	default:
 		return 0, 0, ErrImageDecodeUnsupported

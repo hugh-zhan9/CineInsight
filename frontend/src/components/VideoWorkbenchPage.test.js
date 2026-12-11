@@ -540,17 +540,38 @@ describe('事件驱动刷新与列表动作', () => {
     expect(wrapper.find('[data-test="edit-project-delete-1"]').exists()).toBe(false);
   });
 
-  it('成品的预览与原片清理交给宿主（清理只发事件，不直接删除）', async () => {
-    const item = { ...runningItem, status: 'completed', progress: 1, output_video_id: 99 };
-    const wrapper = await mountPage(mergeProject({ status: 'completed', items: [item] }));
+  it('非合并成品的预览与原片清理交给宿主（清理只发事件，不直接删除）', async () => {
+    const item = { ...runningItem, status: 'completed', progress: 1, output_video_id: 99, source_video_ids: [21] };
+    const wrapper = await mountPage(trimProject({ status: 'completed', items: [item] }));
     await wrapper.get('[data-test="edit-result-preview-7"]').trigger('click');
     expect(wrapper.emitted('open-video')[0]).toEqual([99]);
     expect(wrapper.find('[data-test="edit-result-cleanup-7"]').exists()).toBe(false);
     await wrapper.get('[data-test="edit-result-confirm-7"]').setValue(true);
     await wrapper.get('[data-test="edit-result-cleanup-7"]').trigger('click');
-    expect(wrapper.emitted('cleanup-sources')[0]).toEqual([[11, 12, 13]]);
+    expect(wrapper.emitted('cleanup-sources')[0]).toEqual([[21]]);
     expect(api.DeleteVideosWithResult).not.toHaveBeenCalled();
+  });
+
+  it('合并成品确认后可在工作台内一键移入废纸篓并支持撤销', async () => {
+    const item = { ...runningItem, status: 'completed', progress: 1, output_video_id: 99, source_video_ids: [11, 12, 13, 99] };
+    api.GetVideosByIDs.mockImplementation(async ids => ids.map(id => ({ id, name: `clip-${id}.mp4`, size: 1024 * 1024 })));
+    api.DeleteVideosWithResult.mockResolvedValue({ succeeded: 3, failed: 0, skipped: 0, batch_id: 'merge-trash-1', failures: [] });
+    api.RestoreTrashBatch.mockResolvedValue({ succeeded: 3, failed: 0, skipped: 0, failures: [] });
+    const wrapper = await mountPage(mergeProject({ status: 'completed', items: [item] }));
     expect(wrapper.find('[data-test="edit-result-version-7"]').exists()).toBe(false);
+    await wrapper.get('[data-test="edit-result-confirm-7"]').setValue(true);
+    await wrapper.get('[data-test="edit-result-cleanup-7"]').trigger('click');
+    await flushPromises();
+    expect(feedbackState.confirm.title).toContain('原短视频');
+    resolveConfirm(true);
+    await flushPromises();
+    expect(api.DeleteVideosWithResult).toHaveBeenCalledTimes(1);
+    expect(api.DeleteVideosWithResult.mock.calls[0][0]).toEqual([11, 12, 13]);
+    expect(api.DeleteVideosWithResult.mock.calls[0][1]).toBe(true);
+    expect(wrapper.find('[data-test="workbench-cleanup-undo-banner"]').exists()).toBe(true);
+    await wrapper.get('[data-test="workbench-cleanup-undo"]').trigger('click');
+    await flushPromises();
+    expect(api.RestoreTrashBatch).toHaveBeenCalledWith('video', 'merge-trash-1');
   });
 });
 

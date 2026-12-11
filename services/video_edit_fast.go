@@ -55,12 +55,21 @@ func editFastReasons(plan editPlan, sources map[uint]*editSourceCtx) []string {
 		}
 		if firstVideo == nil {
 			firstVideo = &video
-		} else if video.Codec != firstVideo.Codec || video.Profile != firstVideo.Profile || video.Width != firstVideo.Width ||
-			video.Height != firstVideo.Height || video.PixFmt != firstVideo.PixFmt || video.FrameRate != firstVideo.FrameRate ||
-			video.TimeBase != firstVideo.TimeBase {
-			add("来源视频编码参数不一致")
+		} else {
+			if video.Codec != firstVideo.Codec || video.Profile != firstVideo.Profile || video.Width != firstVideo.Width ||
+				video.Height != firstVideo.Height || video.PixFmt != firstVideo.PixFmt || video.FrameRate != firstVideo.FrameRate ||
+				video.TimeBase != firstVideo.TimeBase {
+				add("来源视频编码参数不一致")
+			}
+			if video.Rotation != firstVideo.Rotation || editNormalizedSAR(video.SampleAspectRatio) != editNormalizedSAR(firstVideo.SampleAspectRatio) {
+				add("来源视频旋转角度或像素比例不一致")
+			}
 		}
-		if video.Width != plan.Video.Width || video.Height != plan.Video.Height {
+		w, h := video.Width, video.Height
+		if plan.Mode == "precise" {
+			w, h = editStreamDisplaySize(&video)
+		}
+		if w&^1 != plan.Video.Width || h&^1 != plan.Video.Height {
 			add("需要缩放画面")
 		}
 	}

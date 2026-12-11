@@ -1669,7 +1669,7 @@ describe('PhotoLibraryPage 工具栏收纳', () => {
   it('四个库维护动作收进「管理」菜单，一个都不少（另有「批量编辑当前筛选…」）', async () => {
     const wrapper = await mountPage();
     const ids = wrapper.vm.photoManageItems.filter(item => item.id).map(item => item.id);
-    expect(ids).toEqual(['scan', 'batch-edit-filter', 'cleanup', 'ai-tags', 'trash']);
+    expect(ids).toEqual(['scan', 'batch-edit-filter', 'cleanup', 'ai-tags', 'jxl-batch', 'trash']);
     wrapper.unmount();
   });
 
