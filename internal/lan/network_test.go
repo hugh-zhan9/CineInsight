@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"slices"
 	"testing"
 )
 
@@ -22,6 +23,7 @@ func TestRemoteAllowed(t *testing.T) {
 		{"[fe80::1]:443", true},
 		{"[fd00:1:2:3::1]:443", true},
 		{"192.168.1.20", true},
+		{"100.69.193.19:1234", false},
 		{"8.8.8.8:443", false},
 		{"203.0.113.10:8080", false},
 		{"[2001:db8::1]:8080", false},
@@ -31,6 +33,36 @@ func TestRemoteAllowed(t *testing.T) {
 	for _, tc := range cases {
 		if got := RemoteAllowed(tc.addr); got != tc.want {
 			t.Errorf("RemoteAllowed(%q) = %v, want %v", tc.addr, got, tc.want)
+		}
+	}
+}
+
+func TestTailnetIPv4(t *testing.T) {
+	cases := []struct {
+		addr string
+		want bool
+	}{
+		{"100.64.0.0", true},
+		{"100.64.0.1", true},
+		{"100.69.193.19", true},
+		{"100.127.255.254", true},
+		{"100.127.255.255", true},
+		{"100.63.255.255", false},
+		{"100.128.0.1", false},
+		{"192.168.1.2", false},
+		{"::ffff:100.70.0.1", true},
+		{"fd7a:115c:a1e0::1", false},
+		{"not-an-ip", false},
+	}
+	for _, tc := range cases {
+		addr, _ := netip.ParseAddr(tc.addr)
+		if got := IsTailnetIPv4(addr); got != tc.want {
+			t.Errorf("IsTailnetIPv4(%q) = %v, want %v", tc.addr, got, tc.want)
+		}
+		for _, remoteAddr := range []string{tc.addr, net.JoinHostPort(tc.addr, "1234")} {
+			if got := TailnetRemoteAllowed(remoteAddr); got != tc.want {
+				t.Errorf("TailnetRemoteAllowed(%q) = %v, want %v", remoteAddr, got, tc.want)
+			}
 		}
 	}
 }
@@ -128,5 +160,25 @@ func TestBuildLANHostsAndURLs(t *testing.T) {
 
 	if !IsVirtualInterfaceName("bridge100") || !IsVirtualInterfaceName("UTUN0") || IsVirtualInterfaceName("en0") {
 		t.Fatalf("unexpected IsVirtualInterfaceName results")
+	}
+}
+
+func TestBuildTailnetIPv4Hosts(t *testing.T) {
+	ifaces := []Interface{
+		{Name: "utun4", Flags: net.FlagUp | net.FlagPointToPoint, Addrs: []netip.Addr{netip.MustParseAddr("100.69.193.19")}},
+		{Name: "en0", Flags: net.FlagUp, Addrs: []netip.Addr{
+			netip.MustParseAddr("192.168.1.2"),
+			netip.MustParseAddr("::ffff:100.69.193.19"),
+			netip.MustParseAddr("100.64.0.1"),
+		}},
+		{Name: "en9", Flags: 0, Addrs: []netip.Addr{netip.MustParseAddr("100.70.0.1")}},
+		{Name: "lo0", Flags: net.FlagUp | net.FlagLoopback, Addrs: []netip.Addr{netip.MustParseAddr("100.70.0.2")}},
+	}
+	want := []string{"100.69.193.19", "100.64.0.1"}
+	if got := BuildTailnetIPv4Hosts(ifaces); !slices.Equal(got, want) {
+		t.Errorf("BuildTailnetIPv4Hosts = %v, want %v", got, want)
+	}
+	if got := BuildTailnetIPv4Hosts(nil); got == nil || len(got) != 0 {
+		t.Errorf("BuildTailnetIPv4Hosts(nil) = %#v, want a non-nil empty slice", got)
 	}
 }

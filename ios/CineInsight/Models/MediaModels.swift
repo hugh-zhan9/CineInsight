@@ -327,6 +327,7 @@ public struct PingResponse: Codable, Hashable, Sendable {
     public var pinRequired: Bool
     public var pinAuthenticated: Bool
     public var lanHosts: [String]
+    public var tailnetHosts: [String]
     public var capabilities: ServerCapabilities
     public var serverTime: String
 
@@ -337,6 +338,7 @@ public struct PingResponse: Codable, Hashable, Sendable {
         pinRequired: Bool = false,
         pinAuthenticated: Bool = true,
         lanHosts: [String] = [],
+        tailnetHosts: [String] = [],
         capabilities: ServerCapabilities = .default,
         serverTime: String = ""
     ) {
@@ -346,6 +348,7 @@ public struct PingResponse: Codable, Hashable, Sendable {
         self.pinRequired = pinRequired
         self.pinAuthenticated = pinAuthenticated
         self.lanHosts = lanHosts
+        self.tailnetHosts = tailnetHosts
         self.capabilities = capabilities
         self.serverTime = serverTime
     }
@@ -357,6 +360,7 @@ public struct PingResponse: Codable, Hashable, Sendable {
         case pinRequired = "pin_required"
         case pinAuthenticated = "pin_authenticated"
         case lanHosts = "lan_hosts"
+        case tailnetHosts = "tailnet_hosts"
         case capabilities
         case serverTime = "server_time"
     }
@@ -369,6 +373,7 @@ public struct PingResponse: Codable, Hashable, Sendable {
         pinRequired = c.decodeBool(.pinRequired)
         pinAuthenticated = c.decodeBool(.pinAuthenticated, default: !pinRequired)
         lanHosts = c.decodeArray(String.self, forKey: .lanHosts)
+        tailnetHosts = c.decodeArray(String.self, forKey: .tailnetHosts)
         capabilities = (try? c.decodeIfPresent(ServerCapabilities.self, forKey: .capabilities)) ?? .default
         serverTime = c.decodeString(.serverTime)
     }

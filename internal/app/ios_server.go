@@ -162,7 +162,7 @@ func (s *iosHTTPServer) Stop(ctx context.Context) error {
 
 func (s *iosHTTPServer) Handler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !lan.RemoteAllowed(r.RemoteAddr) {
+		if !lan.RemoteAllowed(r.RemoteAddr) && !lan.TailnetRemoteAllowed(r.RemoteAddr) {
 			writeIOSError(w, http.StatusForbidden, "lan_only", "仅允许局域网访问")
 			return
 		}
@@ -428,6 +428,7 @@ func (s *iosHTTPServer) handlePing(w http.ResponseWriter, r *http.Request) {
 		"pin_required":      pinRequired,
 		"pin_authenticated": pinAuthenticated,
 		"lan_hosts":         lanHosts,
+		"tailnet_hosts":     lan.TailnetIPv4Hosts(),
 		"server_time":       time.Now().UTC().Format(time.RFC3339),
 		"capabilities":      s.iosCapabilities(),
 	})

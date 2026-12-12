@@ -250,7 +250,7 @@ func TestIOSIdentityLifecycleAndTLSFingerprint(t *testing.T) {
 func TestIOSAuthPairingAndPINFlow(t *testing.T) {
 	h := newIOSTestHarness(t)
 
-	// 1. Non-LAN RemoteAddr -> 403 lan_only
+	// 1. Public RemoteAddr -> 403 lan_only
 	req := httptest.NewRequest(http.MethodGet, "/api/ios/v1/ping", nil)
 	req.RemoteAddr = "8.8.8.8:12345"
 	req.Header.Set("X-CineInsight-iOS", h.identity.Key)
@@ -284,6 +284,22 @@ func TestIOSAuthPairingAndPINFlow(t *testing.T) {
 	decodeTestJSON(t, rec, &ping)
 	if ping["version"] != "1.0" || ping["pin_required"] != false || ping["pin_authenticated"] != true {
 		t.Fatalf("unexpected ping response: %+v", ping)
+	}
+
+	req = httptest.NewRequest(http.MethodGet, "/api/ios/v1/ping", nil)
+	req.RemoteAddr = "100.101.102.103:5555"
+	req.Header.Set("X-CineInsight-iOS", h.identity.Key)
+	rec = httptest.NewRecorder()
+	h.handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("Tailnet ping status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var tailnetPing struct {
+		TailnetHosts []string `json:"tailnet_hosts"`
+	}
+	decodeTestJSON(t, rec, &tailnetPing)
+	if tailnetPing.TailnetHosts == nil {
+		t.Fatalf("tailnet_hosts must be a JSON array: %s", rec.Body.String())
 	}
 
 	// 4. Configure PIN -> protected routes return 401 pin_required; /ping & /auth/status remain accessible

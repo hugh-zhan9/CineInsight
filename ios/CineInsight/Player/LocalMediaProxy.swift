@@ -46,14 +46,19 @@ private actor MediaProxyEngine {
     static let minFreeDiskBytes: Int64 = 1 * 1024 * 1024 * 1024 // 1 GiB
 
     let cacheRoot: URL
+    private let refreshUpstream: (@Sendable (Int) async -> UpstreamSnapshot?)?
     private var metadataCache: [String: MediaFileMetadata] = [:]
     private var inFlightChunks: [String: Task<ChunkFetchResult, Error>] = [:]
     private var prefetchTasks: [String: Task<Void, Never>] = [:]
     private var lastEvictionAt: Date = .distantPast
     private var activeProtectedFolder: String?
 
-    init(cacheRoot: URL) {
+    init(
+        cacheRoot: URL,
+        refreshUpstream: (@Sendable (Int) async -> UpstreamSnapshot?)? = nil
+    ) {
         self.cacheRoot = cacheRoot
+        self.refreshUpstream = refreshUpstream
         try? FileManager.default.createDirectory(at: cacheRoot, withIntermediateDirectories: true)
     }
 
@@ -229,19 +234,21 @@ private actor MediaProxyEngine {
         }
 
         let dirURL = videoDirectory(videoID: videoID, version: version)
+        let refreshUpstream = self.refreshUpstream
         let task = Task<ChunkFetchResult, Error> {
-            var request = URLRequest(url: upstream.url)
-            request.httpMethod = "GET"
-            request.setValue("bytes=\(chunkStart)-\(chunkEnd)", forHTTPHeaderField: "Range")
-            for (header, value) in upstream.headers {
-                request.setValue(value, forHTTPHeaderField: header)
-            }
-
+            var activeUpstream = upstream
             var lastErr: Error?
             for attempt in 0..<2 {
+                var request = URLRequest(url: activeUpstream.url)
+                request.httpMethod = "GET"
+                request.setValue("bytes=\(chunkStart)-\(chunkEnd)", forHTTPHeaderField: "Range")
+                for (header, value) in activeUpstream.headers {
+                    request.setValue(value, forHTTPHeaderField: header)
+                }
+
                 do {
                     let start = CFAbsoluteTimeGetCurrent()
-                    let (data, response) = try await upstream.session.data(for: request)
+                    let (data, response) = try await activeUpstream.session.data(for: request)
                     let elapsed = max(0.001, CFAbsoluteTimeGetCurrent() - start)
 
                     guard let http = response as? HTTPURLResponse else {
@@ -273,6 +280,9 @@ private actor MediaProxyEngine {
                 } catch let urlErr as URLError where attempt == 0 && !Task.isCancelled {
                     lastErr = urlErr
                     try? await Task.sleep(for: .milliseconds(250))
+                    if let refreshed = await refreshUpstream?(videoID) {
+                        activeUpstream = refreshed
+                    }
                     continue
                 } catch {
                     throw error
@@ -525,7 +535,9 @@ public final class LocalMediaProxy {
         let cachesDir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
             ?? URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
         self.cacheRoot = cachesDir.appendingPathComponent("CineInsightMediaCache", isDirectory: true)
-        self.engine = MediaProxyEngine(cacheRoot: cacheRoot)
+        self.engine = MediaProxyEngine(cacheRoot: cacheRoot) { [weak apiClient] videoID in
+            await Self.refreshUpstreamSnapshot(client: apiClient, videoID: videoID)
+        }
 
         self.foregroundObserver = NotificationCenter.default.addObserver(
             forName: UIApplication.willEnterForegroundNotification,
@@ -969,14 +981,24 @@ public final class LocalMediaProxy {
 
     // MARK: - Telemetry & Upstream Snapshot
 
-    private func makeUpstreamSnapshot(videoID: Int) -> UpstreamSnapshot? {
-        guard let client = apiClient,
-              let session = client.urlSessionForProxy(),
+    private static func makeUpstreamSnapshot(client: APIClient, videoID: Int) -> UpstreamSnapshot? {
+        guard let session = client.urlSessionForProxy(),
               let url = client.endpointURL(path: "/api/ios/v1/media/video/\(videoID)")
         else {
             return nil
         }
         return UpstreamSnapshot(session: session, url: url, headers: client.authHeaders())
+    }
+
+    private static func refreshUpstreamSnapshot(client: APIClient?, videoID: Int) async -> UpstreamSnapshot? {
+        guard let client else { return nil }
+        _ = await client.reselectHost()
+        return makeUpstreamSnapshot(client: client, videoID: videoID)
+    }
+
+    private func makeUpstreamSnapshot(videoID: Int) -> UpstreamSnapshot? {
+        guard let client = apiClient else { return nil }
+        return Self.makeUpstreamSnapshot(client: client, videoID: videoID)
     }
 
     private func recordTelemetry(bytes: Int64, fromCache: Bool, elapsedSeconds: Double) {

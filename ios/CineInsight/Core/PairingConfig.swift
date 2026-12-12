@@ -32,24 +32,69 @@ public struct PairingConfig: Codable, Equatable, Hashable, Sendable {
     public var token: String
     public var fingerprint: String
     public var serverName: String
+    public var tailnetHosts: [String]
 
-    public init(host: String, port: Int, token: String, fingerprint: String, serverName: String) {
+    enum CodingKeys: String, CodingKey {
+        case host
+        case port
+        case token
+        case fingerprint
+        case serverName
+        case tailnetHosts
+    }
+
+    public init(
+        host: String,
+        port: Int,
+        token: String,
+        fingerprint: String,
+        serverName: String,
+        tailnetHosts: [String] = []
+    ) {
         self.host = host.trimmingCharacters(in: .whitespacesAndNewlines)
         self.port = port
         self.token = token.trimmingCharacters(in: .whitespacesAndNewlines)
         self.fingerprint = fingerprint.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         self.serverName = serverName.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.tailnetHosts = tailnetHosts
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
     }
 
-    public var baseURLString: String {
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.host = try container.decode(String.self, forKey: .host)
+        self.port = try container.decode(Int.self, forKey: .port)
+        self.token = try container.decode(String.self, forKey: .token)
+        self.fingerprint = try container.decode(String.self, forKey: .fingerprint)
+        self.serverName = try container.decode(String.self, forKey: .serverName)
+        self.tailnetHosts = try container.decodeIfPresent([String].self, forKey: .tailnetHosts) ?? []
+    }
+
+    public func baseURLString(host: String) -> String {
         if host.contains(":") && !host.hasPrefix("[") {
             return "https://[\(host)]:\(port)"
         }
         return "https://\(host):\(port)"
     }
 
+    public var baseURLString: String {
+        baseURLString(host: host)
+    }
+
     public var baseURL: URL? {
         URL(string: baseURLString)
+    }
+
+    public static func candidateHosts(primary: String, tailnet: [String]) -> [String] {
+        var seen = Set<String>()
+        var result: [String] = []
+        for raw in [primary] + tailnet {
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty, seen.insert(trimmed).inserted else { continue }
+            result.append(trimmed)
+        }
+        return result
     }
 
     /// Parses `cineinsight-ios://pair?host=<ip>&port=18445&token=<64-hex>&fp=<64-hex>&name=<name>`.

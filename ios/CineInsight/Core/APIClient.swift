@@ -1,5 +1,7 @@
 import Foundation
+import Network
 import Observation
+import UIKit
 
 public enum APIError: LocalizedError, Sendable {
     case notPaired
@@ -81,6 +83,7 @@ private struct AnyEncodableBody: Encodable {
 @Observable
 public final class APIClient {
     public private(set) var pairing: PairingConfig?
+    public private(set) var activeHost: String?
     public private(set) var sessionToken: String?
     public var pinRequired: Bool = false
     public var isConnected: Bool = false
@@ -98,12 +101,66 @@ public final class APIClient {
     @ObservationIgnored private let encoder = JSONEncoder()
     @ObservationIgnored private var imageQueryCursors: [String: String] = [:]
     @ObservationIgnored private var lastPhotoMapQuery: PhotoMapPostBody?
+    @ObservationIgnored private var reselectTask: Task<Bool, Never>?
+    @ObservationIgnored private let pathMonitor = NWPathMonitor()
+    @ObservationIgnored private let pathMonitorQueue = DispatchQueue(label: "com.cineinsight.ios.pathmonitor")
+    @ObservationIgnored private var lastPathStatus: NWPath.Status?
+    @ObservationIgnored private var lastInterfaceTypes: Set<NWInterface.InterfaceType> = []
+    @ObservationIgnored private nonisolated(unsafe) var foregroundObserver: NSObjectProtocol?
 
     public init(keychain: KeychainStore = .shared) {
         self.keychain = keychain
-        self.pairing = keychain.loadPairing()
+        let loaded = keychain.loadPairing()
+        self.pairing = loaded
+        self.activeHost = loaded?.host
         self.sessionToken = keychain.loadSessionToken()
         rebuildSessions()
+        startNetworkMonitoring()
+    }
+
+    deinit {
+        pathMonitor.cancel()
+        if let observer = foregroundObserver {
+            NotificationCenter.default.removeObserver(observer)
+        }
+    }
+
+    private func startNetworkMonitoring() {
+        pathMonitor.pathUpdateHandler = { [weak self] path in
+            let status = path.status
+            let types = Set(path.availableInterfaces.map(\.type))
+            Task { @MainActor [weak self] in
+                self?.handlePathUpdate(status: status, interfaceTypes: types)
+            }
+        }
+        pathMonitor.start(queue: pathMonitorQueue)
+
+        foregroundObserver = NotificationCenter.default.addObserver(
+            forName: UIApplication.willEnterForegroundNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self, self.pairing != nil else { return }
+                _ = await self.reselectHost()
+            }
+        }
+    }
+
+    private func handlePathUpdate(status: NWPath.Status, interfaceTypes: Set<NWInterface.InterfaceType>) {
+        let previousStatus = lastPathStatus
+        let previousTypes = lastInterfaceTypes
+        lastPathStatus = status
+        lastInterfaceTypes = interfaceTypes
+
+        guard pairing != nil, status == .satisfied else { return }
+
+        // 首次回调（冷启动）也要选一次：在外面打开 App 时不必先等局域网地址超时。
+        if previousStatus == nil || previousStatus != .satisfied || previousTypes != interfaceTypes {
+            Task { @MainActor [weak self] in
+                _ = await self?.reselectHost()
+            }
+        }
     }
 
     // MARK: - Pairing & Session Management
@@ -112,6 +169,7 @@ public final class APIClient {
         try keychain.savePairing(config)
         keychain.clearSessionToken()
         self.pairing = config
+        self.activeHost = config.host
         self.sessionToken = nil
         self.pinRequired = false
         self.isConnected = false
@@ -125,6 +183,7 @@ public final class APIClient {
         keychain.clearPairing()
         keychain.clearSessionToken()
         self.pairing = nil
+        self.activeHost = nil
         self.sessionToken = nil
         self.pinRequired = false
         self.isConnected = false
@@ -139,10 +198,12 @@ public final class APIClient {
     public func updateHost(_ newHost: String) {
         let trimmed = newHost.trimmingCharacters(in: .whitespacesAndNewlines)
         guard PairingConfig.isValidHost(trimmed), var current = pairing else { return }
-        guard current.host != trimmed else { return }
-        current.host = trimmed
-        self.pairing = current
-        try? keychain.savePairing(current)
+        if current.host != trimmed {
+            current.host = trimmed
+            self.pairing = current
+            try? keychain.savePairing(current)
+        }
+        self.activeHost = trimmed
         self.lastError = nil
     }
 
@@ -217,7 +278,8 @@ public final class APIClient {
         let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
         let normalizedPath = trimmed.hasPrefix("/") ? trimmed : "/" + trimmed
-        return URL(string: pairing.baseURLString + normalizedPath)
+        let host = activeHost ?? pairing.host
+        return URL(string: pairing.baseURLString(host: host) + normalizedPath)
     }
 
     private func buildURL(path: String, queryItems: [URLQueryItem] = []) throws -> URL {
@@ -239,6 +301,107 @@ public final class APIClient {
 
     // MARK: - Core HTTP Engine
 
+    /// 非 GET 只在请求确定没发出去时才换地址重发，避免超时/断连后重复执行写操作。
+    private static func isHostSwitchableURLError(_ code: URLError.Code, method: String) -> Bool {
+        switch code {
+        case .cannotConnectToHost, .cannotFindHost, .notConnectedToInternet:
+            return true
+        case .timedOut, .networkConnectionLost:
+            return method.uppercased() == "GET"
+        default:
+            return false
+        }
+    }
+
+    public func reselectHost() async -> Bool {
+        if let existing = reselectTask {
+            return await existing.value
+        }
+        let task = Task<Bool, Never> { @MainActor [weak self] in
+            guard let self else { return false }
+            let ok = await self.performReselectHost()
+            self.reselectTask = nil
+            return ok
+        }
+        reselectTask = task
+        return await task.value
+    }
+
+    private func performReselectHost() async -> Bool {
+        guard let pairing, let session = pinnedSession else { return false }
+        let candidates = PairingConfig.candidateHosts(primary: pairing.host, tailnet: pairing.tailnetHosts)
+        guard !candidates.isEmpty else { return false }
+
+        let headers = authHeaders()
+        let probes: [(index: Int, host: String, url: URL)] = candidates.enumerated().compactMap { idx, host in
+            guard let url = URL(string: pairing.baseURLString(host: host) + "/api/ios/v1/ping") else { return nil }
+            return (idx, host, url)
+        }
+        guard !probes.isEmpty else { return false }
+
+        struct ProbeSuccess: Sendable {
+            let index: Int
+            let host: String
+            let data: Data
+            let elapsedMs: Int
+        }
+
+        let winner = await withTaskGroup(of: (Int, ProbeSuccess?).self, returning: ProbeSuccess?.self) { group in
+            for probe in probes {
+                group.addTask {
+                    var request = URLRequest(url: probe.url)
+                    request.httpMethod = "GET"
+                    request.timeoutInterval = 3
+                    request.setValue("application/json", forHTTPHeaderField: "Accept")
+                    for (key, value) in headers {
+                        request.setValue(value, forHTTPHeaderField: key)
+                    }
+                    let start = CFAbsoluteTimeGetCurrent()
+                    guard let (data, response) = try? await session.data(for: request),
+                          let http = response as? HTTPURLResponse,
+                          (200...299).contains(http.statusCode)
+                    else {
+                        return (probe.index, nil)
+                    }
+                    let elapsedMs = max(1, Int(((CFAbsoluteTimeGetCurrent() - start) * 1000.0).rounded()))
+                    return (probe.index, ProbeSuccess(index: probe.index, host: probe.host, data: data, elapsedMs: elapsedMs))
+                }
+            }
+
+            var failed = Set<Int>()
+            var hits: [Int: ProbeSuccess] = [:]
+            let orderedIndices = probes.map(\.index)
+            for await (idx, outcome) in group {
+                if let outcome {
+                    hits[idx] = outcome
+                } else {
+                    failed.insert(idx)
+                }
+                for candidateIdx in orderedIndices {
+                    if let hit = hits[candidateIdx] {
+                        group.cancelAll()
+                        return hit
+                    }
+                    if !failed.contains(candidateIdx) {
+                        break
+                    }
+                }
+            }
+            return nil
+        }
+
+        guard let winner else { return false }
+        guard self.pairing?.token == pairing.token, self.pairing?.fingerprint == pairing.fingerprint else {
+            return false
+        }
+
+        self.activeHost = winner.host
+        if let pingResponse = try? decoder.decode(PingResponse.self, from: winner.data) {
+            applyPingResponse(pingResponse, elapsedMs: winner.elapsedMs)
+        }
+        return true
+    }
+
     private func performRawRequest(
         method: String,
         path: String,
@@ -246,45 +409,62 @@ public final class APIClient {
         body: AnyEncodableBody? = nil,
         accept: String = "application/json"
     ) async throws -> (Data, HTTPURLResponse) {
-        guard pairing != nil, let session = pinnedSession else {
+        guard pairing != nil, pinnedSession != nil else {
             throw APIError.notPaired
         }
 
-        let url = try buildURL(path: path, queryItems: queryItems)
-        var request = URLRequest(url: url)
-        request.httpMethod = method
-        request.setValue(accept, forHTTPHeaderField: "Accept")
-        for (key, value) in authHeaders() {
-            request.setValue(value, forHTTPHeaderField: key)
-        }
-        if let body {
-            request.setValue("application/json; charset=utf-8", forHTTPHeaderField: "Content-Type")
-            request.httpBody = try encoder.encode(body)
+        let encodedBody = try body.map { try encoder.encode($0) }
+
+        var fetched: (Data, URLResponse)?
+        for attempt in 0..<2 {
+            guard let currentPairing = pairing, let session = pinnedSession else {
+                throw APIError.notPaired
+            }
+            let attemptedHost = self.activeHost ?? currentPairing.host
+            let url = try buildURL(path: path, queryItems: queryItems)
+            var request = URLRequest(url: url)
+            request.httpMethod = method
+            request.setValue(accept, forHTTPHeaderField: "Accept")
+            for (key, value) in authHeaders() {
+                request.setValue(value, forHTTPHeaderField: key)
+            }
+            if let encodedBody {
+                request.setValue("application/json; charset=utf-8", forHTTPHeaderField: "Content-Type")
+                request.httpBody = encodedBody
+            }
+
+            do {
+                fetched = try await session.data(for: request)
+                break
+            } catch let cancellation as CancellationError {
+                throw cancellation
+            } catch let urlError as URLError {
+                if urlError.code == .cancelled {
+                    throw CancellationError()
+                }
+                if attempt == 0,
+                   Self.isHostSwitchableURLError(urlError.code, method: method),
+                   let latestPairing = pairing,
+                   PairingConfig.candidateHosts(primary: latestPairing.host, tailnet: latestPairing.tailnetHosts).count > 1 {
+                    let ok = await reselectHost()
+                    if ok, let updatedHost = self.activeHost, updatedHost != attemptedHost {
+                        continue
+                    }
+                }
+                let message = Self.describeURLError(urlError)
+                self.lastError = message
+                if urlError.code == .cannotConnectToHost || urlError.code == .timedOut || urlError.code == .networkConnectionLost || urlError.code == .notConnectedToInternet {
+                    self.isConnected = false
+                }
+                throw APIError.networkError(message)
+            } catch {
+                let message = error.localizedDescription
+                self.lastError = message
+                throw APIError.networkError(message)
+            }
         }
 
-        let data: Data
-        let response: URLResponse
-        do {
-            (data, response) = try await session.data(for: request)
-        } catch let cancellation as CancellationError {
-            throw cancellation
-        } catch let urlError as URLError {
-            if urlError.code == .cancelled {
-                throw CancellationError()
-            }
-            let message = Self.describeURLError(urlError)
-            self.lastError = message
-            if urlError.code == .cannotConnectToHost || urlError.code == .timedOut || urlError.code == .networkConnectionLost || urlError.code == .notConnectedToInternet {
-                self.isConnected = false
-            }
-            throw APIError.networkError(message)
-        } catch {
-            let message = error.localizedDescription
-            self.lastError = message
-            throw APIError.networkError(message)
-        }
-
-        guard let http = response as? HTTPURLResponse else {
+        guard let (data, response) = fetched, let http = response as? HTTPURLResponse else {
             throw APIError.networkError("无效的 HTTP 响应")
         }
 
@@ -346,9 +526,9 @@ public final class APIClient {
         case .serverCertificateUntrusted, .secureConnectionFailed, .clientCertificateRejected:
             return "TLS 证书指纹校验未通过，请确认连接的 Mac 或重新配对"
         case .timedOut:
-            return "连接 Mac 超时，请检查是否处于同一局域网"
+            return "连接 Mac 超时，请检查是否在同一局域网或已开启 Tailscale"
         case .cannotConnectToHost, .cannotFindHost:
-            return "无法连接到 Mac 服务端，可能 IP 已变化或桌面端未运行"
+            return "无法连接到 Mac 服务端，可能 IP 已变化、未开启 Tailscale 或桌面端未运行"
         case .notConnectedToInternet, .networkConnectionLost:
             return "网络连接已断开"
         default:
@@ -358,19 +538,37 @@ public final class APIClient {
 
     // MARK: - Auth & Health
 
-    public func ping() async throws -> PingResponse {
-        let start = CFAbsoluteTimeGetCurrent()
-        let response: PingResponse = try await requestJSON(path: "/api/ios/v1/ping")
-        let elapsedMs = max(1, Int(((CFAbsoluteTimeGetCurrent() - start) * 1000.0).rounded()))
+    private func applyPingResponse(_ response: PingResponse, elapsedMs: Int) {
         self.latencyMs = elapsedMs
         self.isConnected = response.ok
         self.pinRequired = response.pinRequired && !response.pinAuthenticated
         self.serverCapabilities = response.capabilities
-        if !response.serverName.isEmpty, var current = pairing, current.serverName != response.serverName {
-            current.serverName = response.serverName
-            self.pairing = current
-            try? keychain.savePairing(current)
+        self.lastError = nil
+        if var current = pairing {
+            var changed = false
+            if !response.serverName.isEmpty && current.serverName != response.serverName {
+                current.serverName = response.serverName
+                changed = true
+            }
+            let normalizedTailnet = response.tailnetHosts
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+            if !normalizedTailnet.isEmpty && current.tailnetHosts != normalizedTailnet {
+                current.tailnetHosts = normalizedTailnet
+                changed = true
+            }
+            if changed {
+                self.pairing = current
+                try? keychain.savePairing(current)
+            }
         }
+    }
+
+    public func ping() async throws -> PingResponse {
+        let start = CFAbsoluteTimeGetCurrent()
+        let response: PingResponse = try await requestJSON(path: "/api/ios/v1/ping")
+        let elapsedMs = max(1, Int(((CFAbsoluteTimeGetCurrent() - start) * 1000.0).rounded()))
+        applyPingResponse(response, elapsedMs: elapsedMs)
         return response
     }
 

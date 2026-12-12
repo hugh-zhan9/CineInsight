@@ -23,6 +23,8 @@ var virtualInterfacePrefixes = []string{
 	"anpi", "ap", "awdl", "bridge", "docker", "llw", "tap", "tun", "utun", "vboxnet", "veth", "vmnet",
 }
 
+var tailnetIPv4Prefix = netip.MustParsePrefix("100.64.0.0/10")
+
 // RemoteAllowed reports whether remoteAddr is a loopback, private LAN, or link-local IP.
 func RemoteAllowed(remoteAddr string) bool {
 	host := remoteAddr
@@ -34,6 +36,21 @@ func RemoteAllowed(remoteAddr string) bool {
 		return false
 	}
 	return addr.IsLoopback() || addr.IsPrivate() || addr.IsLinkLocalUnicast()
+}
+
+// IsTailnetIPv4 reports whether addr is in the Tailscale CGNAT IPv4 range.
+func IsTailnetIPv4(addr netip.Addr) bool {
+	return tailnetIPv4Prefix.Contains(addr.Unmap())
+}
+
+// TailnetRemoteAllowed reports whether remoteAddr is in the Tailscale CGNAT IPv4 range.
+func TailnetRemoteAllowed(remoteAddr string) bool {
+	host := remoteAddr
+	if h, _, err := net.SplitHostPort(remoteAddr); err == nil {
+		host = h
+	}
+	addr, err := netip.ParseAddr(host)
+	return err == nil && IsTailnetIPv4(addr)
 }
 
 // SameOriginMutation verifies that Origin and Referer headers (when present) match r.Host.
@@ -182,6 +199,35 @@ func BuildLANIPv4Hosts(interfaces []Interface, primary netip.Addr) []string {
 // physical interfaces, with the default-route outbound address first.
 func LANIPv4Hosts() []string {
 	return BuildLANIPv4Hosts(CollectLANInterfaces(), primaryOutboundIPv4Addr())
+}
+
+// BuildTailnetIPv4Hosts collects unique Tailnet IPv4 addresses in traversal order,
+// including addresses on point-to-point interfaces such as macOS utun.
+func BuildTailnetIPv4Hosts(interfaces []Interface) []string {
+	hosts := make([]string, 0, len(interfaces))
+	seen := make(map[string]struct{})
+	for _, iface := range interfaces {
+		if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 {
+			continue
+		}
+		for _, ip := range iface.Addrs {
+			if !IsTailnetIPv4(ip) {
+				continue
+			}
+			host := ip.Unmap().String()
+			if _, exists := seen[host]; exists {
+				continue
+			}
+			seen[host] = struct{}{}
+			hosts = append(hosts, host)
+		}
+	}
+	return hosts
+}
+
+// TailnetIPv4Hosts returns the local Tailnet IPv4 addresses.
+func TailnetIPv4Hosts() []string {
+	return BuildTailnetIPv4Hosts(CollectLANInterfaces())
 }
 
 // BuildLANURLs formats reachable LAN IPv4 hosts as http://<host>:<port><path> URLs,

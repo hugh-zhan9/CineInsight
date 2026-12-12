@@ -91,7 +91,7 @@ struct ConsoleView: View {
             }
             Button("取消", role: .cancel) {}
         } message: {
-            Text("当 Mac 路由器分配新局域网 IP 时可直接更新，无需重新扫码配对。")
+            Text("当 Mac 路由器分配新局域网 IP 时可直接更新，无需重新扫码配对。离开局域网时会自动经 Tailscale 连接（需 Mac 与 iPhone 都登录同一 tailnet）。")
         }
         .confirmationDialog("断开与当前 Mac 的配对？", isPresented: $showUnpairConfirm, titleVisibility: .visible) {
             Button("断开配对", role: .destructive) {
@@ -130,6 +130,12 @@ struct ConsoleView: View {
                         Text("\(pairing.host):\(pairing.port)")
                             .font(CinemaTheme.metadata(12.5))
                             .foregroundStyle(CinemaTheme.inkSecondary)
+
+                        let currentHost = api.activeHost ?? pairing.host
+                        let isTailscale = pairing.tailnetHosts.contains(currentHost)
+                        Text(isTailscale ? "Tailscale · \(currentHost)" : "局域网 · \(currentHost)")
+                            .font(CinemaTheme.metadata(11.5))
+                            .foregroundStyle(isTailscale ? CinemaTheme.amberBright : CinemaTheme.inkSecondary)
                     }
                 }
 
