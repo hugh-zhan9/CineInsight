@@ -3,9 +3,9 @@ import Network
 import Observation
 import UIKit
 
-/// Feature flag hiding merged-view settings and forcing `.single` mode until S4 completes.
+/// Feature flag for merged-view settings; when false, settings are hidden and mode is forced to `.single`.
 public enum MergedViewFeature {
-    public static let isEnabled: Bool = false
+    public static let isEnabled: Bool = true
 }
 
 public struct MacStatusIssue: Identifiable, Equatable, Sendable {
