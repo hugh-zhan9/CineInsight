@@ -80,6 +80,9 @@ struct MainTabView: View {
         .sheet(isPresented: $bindableRouter.showPairingSheet) {
             PairingView(isPresentedAsSheet: true)
         }
+        .sheet(isPresented: $bindableRouter.showMacSwitcherSheet) {
+            MacSwitcherSheet()
+        }
         .fullScreenCover(item: $bindableRouter.activePlayer) { req in
             CinemaPlayerView(request: req)
         }

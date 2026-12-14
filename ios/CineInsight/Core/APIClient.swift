@@ -82,6 +82,8 @@ private struct AnyEncodableBody: Encodable {
 @MainActor
 @Observable
 public final class APIClient {
+    public private(set) var pairedMacs: [PairingConfig] = []
+    public private(set) var currentMacID: String?
     public private(set) var pairing: PairingConfig?
     public private(set) var activeHost: String?
     public private(set) var sessionToken: String?
@@ -94,7 +96,12 @@ public final class APIClient {
 
     public let imageCache = PinnedImageCache()
 
+    private static let currentMacIDKey = "com.cineinsight.ios.currentMacID"
+
     @ObservationIgnored private let keychain: KeychainStore
+    @ObservationIgnored private var macList = PairedMacList()
+    @ObservationIgnored private var switchGeneration: UInt64 = 0
+    @ObservationIgnored internal var onRemoveMacMediaCache: ((String) -> Void)?
     @ObservationIgnored private var pinnedSession: URLSession?
     @ObservationIgnored private var proxySession: URLSession?
     @ObservationIgnored private let decoder = JSONDecoder()
@@ -110,12 +117,124 @@ public final class APIClient {
 
     public init(keychain: KeychainStore = .shared) {
         self.keychain = keychain
-        let loaded = keychain.loadPairing()
-        self.pairing = loaded
-        self.activeHost = loaded?.host
-        self.sessionToken = keychain.loadSessionToken()
+        let fallbackLegacy = migrateLegacyStorageIfNeeded()
+
+        let loadedItems: [PairingConfig]
+        let loadedSessionToken: String?
+        if let fallback = fallbackLegacy {
+            loadedItems = [fallback.pairing]
+            self.macList = PairedMacList(items: loadedItems, currentMacID: fallback.pairing.macID)
+            loadedSessionToken = fallback.sessionToken
+        } else {
+            loadedItems = keychain.loadPairings() ?? []
+            let savedID = UserDefaults.standard.string(forKey: Self.currentMacIDKey)
+            self.macList = PairedMacList(items: loadedItems, currentMacID: savedID)
+            if macList.currentMacID != savedID {
+                persistCurrentMacID(macList.currentMacID)
+            }
+            loadedSessionToken = macList.currentMacID.flatMap { keychain.loadSessionToken(macID: $0) }
+        }
+
+        syncFromMacList()
+        self.activeHost = pairing?.host
+        self.sessionToken = loadedSessionToken
+        imageCache.setNamespace(currentMacID)
         rebuildSessions()
         startNetworkMonitoring()
+    }
+
+    private func migrateLegacyStorageIfNeeded() -> (pairing: PairingConfig, sessionToken: String?)? {
+        let hasV2 = keychain.hasPairingsV2()
+        let legacyPairing = keychain.loadLegacyPairing()
+
+        if !hasV2, let legacy = legacyPairing {
+            let macID = legacy.macID
+            let legacyToken = keychain.loadLegacySessionToken()
+            do {
+                if let legacyToken {
+                    try keychain.saveSessionToken(legacyToken, macID: macID)
+                }
+                try keychain.savePairings([legacy])
+            } catch {
+                // Keep legacy entries untouched so a future launch can retry migration cleanly.
+                return (legacy, legacyToken)
+            }
+            persistCurrentMacID(macID)
+            imageCache.migrateLegacyFiles(toMacID: macID)
+            LocalMediaProxy.migrateLegacyCache(toMacID: macID)
+            AppRouter.migrateLegacyStorage(toMacID: macID)
+            keychain.clearLegacyPairing()
+            keychain.clearLegacySessionToken()
+            return nil
+        }
+
+        if hasV2, let legacy = legacyPairing {
+            // Finish cleanup if a prior launch crashed after writing pairings_v2.
+            let macID = legacy.macID
+            if keychain.loadSessionToken(macID: macID) == nil,
+               let legacyToken = keychain.loadLegacySessionToken() {
+                try? keychain.saveSessionToken(legacyToken, macID: macID)
+            }
+            imageCache.migrateLegacyFiles(toMacID: macID)
+            LocalMediaProxy.migrateLegacyCache(toMacID: macID)
+            AppRouter.migrateLegacyStorage(toMacID: macID)
+            keychain.clearLegacyPairing()
+            keychain.clearLegacySessionToken()
+            return nil
+        }
+
+        // No legacy pairing exists: purge any unowned legacy caches/UserDefaults keys.
+        imageCache.migrateLegacyFiles(toMacID: nil)
+        LocalMediaProxy.migrateLegacyCache(toMacID: nil)
+        AppRouter.migrateLegacyStorage(toMacID: nil)
+        keychain.clearLegacySessionToken()
+        return nil
+    }
+
+    private func persistCurrentMacID(_ macID: String?) {
+        if let macID, !macID.isEmpty {
+            UserDefaults.standard.set(macID, forKey: Self.currentMacIDKey)
+        } else {
+            UserDefaults.standard.removeObject(forKey: Self.currentMacIDKey)
+        }
+    }
+
+    private func syncFromMacList() {
+        self.pairedMacs = macList.items
+        self.currentMacID = macList.currentMacID
+        self.pairing = macList.current
+    }
+
+    private func activateCurrentMac() {
+        switchGeneration &+= 1
+        reselectTask?.cancel()
+        reselectTask = nil
+
+        syncFromMacList()
+        self.activeHost = pairing?.host
+        self.sessionToken = currentMacID.flatMap { keychain.loadSessionToken(macID: $0) }
+        self.isConnected = false
+        self.latencyMs = nil
+        self.serverCapabilities = .default
+        self.lastError = nil
+        self.activeTaskCount = 0
+        self.pinRequired = false
+        self.imageQueryCursors.removeAll()
+        self.lastPhotoMapQuery = nil
+        rebuildSessions()
+        imageCache.setNamespace(currentMacID)
+    }
+
+    private func probeCurrentMacConnection() {
+        let gen = switchGeneration
+        Task { @MainActor [weak self] in
+            guard let self, self.switchGeneration == gen, self.pairing != nil else { return }
+            let reselected = await self.reselectHost()
+            guard self.switchGeneration == gen else { return }
+            if !reselected || !self.isConnected {
+                _ = try? await self.ping()
+            }
+        }
     }
 
     deinit {
@@ -165,34 +284,61 @@ public final class APIClient {
 
     // MARK: - Pairing & Session Management
 
-    public func setPairing(_ config: PairingConfig) throws {
-        try keychain.savePairing(config)
-        keychain.clearSessionToken()
-        self.pairing = config
-        self.activeHost = config.host
-        self.sessionToken = nil
-        self.pinRequired = false
-        self.isConnected = false
-        self.latencyMs = nil
-        self.lastError = nil
-        imageCache.clearMemory()
-        rebuildSessions()
+    public func switchToMac(_ macID: String) {
+        guard currentMacID != macID, macList.select(macID) else { return }
+        persistCurrentMacID(macList.currentMacID)
+        activateCurrentMac()
+        probeCurrentMacConnection()
+    }
+
+    @discardableResult
+    public func pairAndActivate(_ config: PairingConfig) async throws -> PingResponse {
+        let (response, elapsedMs) = try await probePing(for: config)
+
+        let previousList = macList
+        macList.upsertAndSelect(config)
+        do {
+            try keychain.savePairings(macList.items)
+        } catch {
+            macList = previousList
+            throw error
+        }
+
+        keychain.clearSessionToken(macID: config.macID)
+        persistCurrentMacID(config.macID)
+        activateCurrentMac()
+        applyPingResponse(response, elapsedMs: elapsedMs)
+        return response
+    }
+
+    public func removeMac(_ macID: String) {
+        let (removed, currentChanged) = macList.remove(macID)
+        guard removed != nil else { return }
+
+        try? keychain.savePairings(macList.items)
+        persistCurrentMacID(macList.currentMacID)
+        keychain.clearSessionToken(macID: macID)
+        imageCache.removeNamespace(macID)
+        if let onRemoveMacMediaCache {
+            onRemoveMacMediaCache(macID)
+        } else {
+            LocalMediaProxy.removeDiskCache(forMacID: macID)
+        }
+        AppRouter.clearPersistedState(forMacID: macID)
+
+        if currentChanged {
+            activateCurrentMac()
+            if currentMacID != nil {
+                probeCurrentMacConnection()
+            }
+        } else {
+            syncFromMacList()
+        }
     }
 
     public func clearPairing() {
-        keychain.clearPairing()
-        keychain.clearSessionToken()
-        self.pairing = nil
-        self.activeHost = nil
-        self.sessionToken = nil
-        self.pinRequired = false
-        self.isConnected = false
-        self.latencyMs = nil
-        self.serverCapabilities = .default
-        self.lastError = nil
-        self.activeTaskCount = 0
-        imageCache.clearMemory()
-        rebuildSessions()
+        guard let currentMacID else { return }
+        removeMac(currentMacID)
     }
 
     public func updateHost(_ newHost: String) {
@@ -200,22 +346,92 @@ public final class APIClient {
         guard PairingConfig.isValidHost(trimmed), var current = pairing else { return }
         if current.host != trimmed {
             current.host = trimmed
-            self.pairing = current
-            try? keychain.savePairing(current)
+            macList.update(current)
+            syncFromMacList()
+            try? keychain.savePairings(macList.items)
         }
         self.activeHost = trimmed
         self.lastError = nil
     }
 
     public func setSessionToken(_ token: String?) {
+        guard let macID = currentMacID else { return }
         let trimmed = token?.trimmingCharacters(in: .whitespacesAndNewlines)
         if let trimmed, !trimmed.isEmpty {
             self.sessionToken = trimmed
-            try? keychain.saveSessionToken(trimmed)
+            try? keychain.saveSessionToken(trimmed, macID: macID)
         } else {
             self.sessionToken = nil
-            keychain.clearSessionToken()
+            keychain.clearSessionToken(macID: macID)
         }
+    }
+
+    private func probePing(for config: PairingConfig) async throws -> (PingResponse, Int) {
+        guard let url = URL(string: config.baseURLString(host: config.host) + "/api/ios/v1/ping") else {
+            throw APIError.invalidURL
+        }
+        let sessionConfig = URLSessionConfiguration.ephemeral
+        sessionConfig.timeoutIntervalForRequest = 20
+        sessionConfig.timeoutIntervalForResource = 60
+        sessionConfig.waitsForConnectivity = false
+        sessionConfig.httpShouldSetCookies = false
+        sessionConfig.httpCookieAcceptPolicy = .never
+        sessionConfig.urlCache = nil
+        sessionConfig.requestCachePolicy = .reloadIgnoringLocalCacheData
+
+        let tempSession = URLSession(
+            configuration: sessionConfig,
+            delegate: TLSPinningDelegate(expectedFingerprint: config.fingerprint),
+            delegateQueue: nil
+        )
+        defer { tempSession.invalidateAndCancel() }
+
+        var request = URLRequest(url: url)
+        request.httpMethod = "GET"
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        request.setValue(config.token, forHTTPHeaderField: "X-CineInsight-iOS")
+
+        let start = CFAbsoluteTimeGetCurrent()
+        let data: Data
+        let response: URLResponse
+        do {
+            (data, response) = try await tempSession.data(for: request)
+        } catch let cancellation as CancellationError {
+            throw cancellation
+        } catch let urlError as URLError {
+            if urlError.code == .cancelled {
+                throw CancellationError()
+            }
+            throw APIError.networkError(Self.describeURLError(urlError))
+        } catch {
+            throw APIError.networkError(error.localizedDescription)
+        }
+
+        guard let http = response as? HTTPURLResponse else {
+            throw APIError.networkError("无效的 HTTP 响应")
+        }
+
+        if (200...299).contains(http.statusCode) {
+            let elapsedMs = max(1, Int(((CFAbsoluteTimeGetCurrent() - start) * 1000.0).rounded()))
+            do {
+                let decoded = try decoder.decode(PingResponse.self, from: data)
+                return (decoded, elapsedMs)
+            } catch {
+                throw APIError.networkError("解析服务端数据失败：\(error.localizedDescription)")
+            }
+        }
+
+        let envelope = try? decoder.decode(ErrorEnvelope.self, from: data)
+        let code = (envelope?.code ?? envelope?.error ?? "").lowercased()
+        let message = envelope?.message ?? ""
+
+        if http.statusCode == 401 && (code.isEmpty || code == "pin_required" || code == "unauthorized") {
+            throw APIError.pinRequired
+        }
+        if http.statusCode == 403 && (code == "pair_required" || code.isEmpty) {
+            throw APIError.pairRequired
+        }
+        throw APIError.httpStatus(http.statusCode, code, message)
     }
 
     private func rebuildSessions() {
@@ -329,6 +545,7 @@ public final class APIClient {
 
     private func performReselectHost() async -> Bool {
         guard let pairing, let session = pinnedSession else { return false }
+        let gen = switchGeneration
         let candidates = PairingConfig.candidateHosts(primary: pairing.host, tailnet: pairing.tailnetHosts)
         guard !candidates.isEmpty else { return false }
 
@@ -391,7 +608,9 @@ public final class APIClient {
         }
 
         guard let winner else { return false }
-        guard self.pairing?.token == pairing.token, self.pairing?.fingerprint == pairing.fingerprint else {
+        guard self.switchGeneration == gen,
+              self.pairing?.token == pairing.token,
+              self.pairing?.fingerprint == pairing.fingerprint else {
             return false
         }
 
@@ -413,10 +632,14 @@ public final class APIClient {
             throw APIError.notPaired
         }
 
+        let gen = switchGeneration
         let encodedBody = try body.map { try encoder.encode($0) }
 
         var fetched: (Data, URLResponse)?
         for attempt in 0..<2 {
+            guard switchGeneration == gen else {
+                throw CancellationError()
+            }
             guard let currentPairing = pairing, let session = pinnedSession else {
                 throw APIError.notPaired
             }
@@ -435,11 +658,14 @@ public final class APIClient {
 
             do {
                 fetched = try await session.data(for: request)
+                guard switchGeneration == gen else {
+                    throw CancellationError()
+                }
                 break
             } catch let cancellation as CancellationError {
                 throw cancellation
             } catch let urlError as URLError {
-                if urlError.code == .cancelled {
+                if urlError.code == .cancelled || switchGeneration != gen {
                     throw CancellationError()
                 }
                 if attempt == 0,
@@ -447,6 +673,9 @@ public final class APIClient {
                    let latestPairing = pairing,
                    PairingConfig.candidateHosts(primary: latestPairing.host, tailnet: latestPairing.tailnetHosts).count > 1 {
                     let ok = await reselectHost()
+                    guard switchGeneration == gen else {
+                        throw CancellationError()
+                    }
                     if ok, let updatedHost = self.activeHost, updatedHost != attemptedHost {
                         continue
                     }
@@ -458,10 +687,17 @@ public final class APIClient {
                 }
                 throw APIError.networkError(message)
             } catch {
+                if switchGeneration != gen {
+                    throw CancellationError()
+                }
                 let message = error.localizedDescription
                 self.lastError = message
                 throw APIError.networkError(message)
             }
+        }
+
+        guard switchGeneration == gen else {
+            throw CancellationError()
         }
 
         guard let (data, response) = fetched, let http = response as? HTTPURLResponse else {
@@ -558,8 +794,9 @@ public final class APIClient {
                 changed = true
             }
             if changed {
-                self.pairing = current
-                try? keychain.savePairing(current)
+                macList.update(current)
+                syncFromMacList()
+                try? keychain.savePairings(macList.items)
             }
         }
     }
@@ -956,15 +1193,18 @@ public final class APIClient {
             cursor: cursorValue,
             limit: req.limit
         )
+        let gen = switchGeneration
         let response: ImageQueryResponse = try await requestJSON(
             method: "POST",
             path: "/api/ios/v1/images/query",
             body: AnyEncodableBody(body)
         )
-        if let nextCursor = response.nextCursor, !nextCursor.isEmpty {
-            imageQueryCursors[cacheKey] = nextCursor
-        } else {
-            imageQueryCursors.removeValue(forKey: cacheKey)
+        if switchGeneration == gen {
+            if let nextCursor = response.nextCursor, !nextCursor.isEmpty {
+                imageQueryCursors[cacheKey] = nextCursor
+            } else {
+                imageQueryCursors.removeValue(forKey: cacheKey)
+            }
         }
         return response
     }

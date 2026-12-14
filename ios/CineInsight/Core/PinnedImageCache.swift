@@ -7,8 +7,10 @@ import UIKit
 @Observable
 public final class PinnedImageCache {
     @ObservationIgnored private let memoryCache: NSCache<NSString, UIImage>
-    @ObservationIgnored private let diskDirectory: URL
+    @ObservationIgnored private let rootDirectory: URL
     @ObservationIgnored private let maxDiskBytes: Int64
+    @ObservationIgnored private var namespace: String?
+    @ObservationIgnored private var generation: UInt64 = 0
     @ObservationIgnored private var inFlight: [String: Task<UIImage?, Never>] = [:]
     @ObservationIgnored private nonisolated(unsafe) var memoryWarningObserver: NSObjectProtocol?
     @ObservationIgnored private let ioQueue = DispatchQueue(label: "com.cineinsight.ios.thumbcache", qos: .utility)
@@ -22,8 +24,8 @@ public final class PinnedImageCache {
 
         let cachesDir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
             ?? URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
-        self.diskDirectory = cachesDir.appendingPathComponent("CineInsightThumbCache", isDirectory: true)
-        try? FileManager.default.createDirectory(at: diskDirectory, withIntermediateDirectories: true)
+        self.rootDirectory = cachesDir.appendingPathComponent("CineInsightThumbCache", isDirectory: true)
+        try? FileManager.default.createDirectory(at: rootDirectory, withIntermediateDirectories: true)
 
         memoryWarningObserver = NotificationCenter.default.addObserver(
             forName: UIApplication.didReceiveMemoryWarningNotification,
@@ -42,9 +44,82 @@ public final class PinnedImageCache {
         }
     }
 
+    private var activeDiskDirectory: URL? {
+        guard let namespace, !namespace.isEmpty else { return nil }
+        return rootDirectory.appendingPathComponent(namespace, isDirectory: true)
+    }
+
+    public func setNamespace(_ macID: String?) {
+        for task in inFlight.values {
+            task.cancel()
+        }
+        inFlight.removeAll()
+        generation &+= 1
+        memoryCache.removeAllObjects()
+        namespace = macID
+
+        if let dir = activeDiskDirectory {
+            ioQueue.async {
+                try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            }
+        }
+    }
+
+    public func removeNamespace(_ macID: String) {
+        guard !macID.isEmpty else { return }
+        if namespace == macID {
+            for task in inFlight.values {
+                task.cancel()
+            }
+            inFlight.removeAll()
+            generation &+= 1
+            memoryCache.removeAllObjects()
+        }
+        let dir = rootDirectory.appendingPathComponent(macID, isDirectory: true)
+        ioQueue.async {
+            try? FileManager.default.removeItem(at: dir)
+        }
+    }
+
+    public func migrateLegacyFiles(toMacID macID: String?) {
+        let root = rootDirectory
+        ioQueue.sync {
+            let fm = FileManager.default
+            let keys: [URLResourceKey] = [.isRegularFileKey]
+            guard let items = try? fm.contentsOfDirectory(at: root, includingPropertiesForKeys: keys, options: [.skipsHiddenFiles]) else {
+                return
+            }
+            let legacyFiles = items.filter { url in
+                (try? url.resourceValues(forKeys: Set(keys)).isRegularFile) == true
+            }
+            guard !legacyFiles.isEmpty else { return }
+
+            if let macID, !macID.isEmpty {
+                let targetDir = root.appendingPathComponent(macID, isDirectory: true)
+                try? fm.createDirectory(at: targetDir, withIntermediateDirectories: true)
+                for file in legacyFiles {
+                    if file.pathExtension == "img" {
+                        let dst = targetDir.appendingPathComponent(file.lastPathComponent)
+                        if fm.fileExists(atPath: dst.path) {
+                            try? fm.removeItem(at: file)
+                        } else {
+                            try? fm.moveItem(at: file, to: dst)
+                        }
+                    } else {
+                        try? fm.removeItem(at: file)
+                    }
+                }
+            } else {
+                for file in legacyFiles {
+                    try? fm.removeItem(at: file)
+                }
+            }
+        }
+    }
+
     public func image(for path: String, using client: APIClient) async -> UIImage? {
         let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return nil }
+        guard !trimmed.isEmpty, let dir = activeDiskDirectory else { return nil }
 
         let key = trimmed as NSString
         if let cached = memoryCache.object(forKey: key) {
@@ -55,16 +130,18 @@ public final class PinnedImageCache {
             return await existingTask.value
         }
 
-        let diskURL = diskFileURL(for: trimmed)
+        let requestGen = generation
+        let diskURL = Self.diskFileURL(for: trimmed, in: dir)
         let task = Task<UIImage?, Never> { [weak self, weak client] in
             // 1. Check disk cache off main actor.
             if let diskImage = await self?.loadDecodedImageFromDisk(url: diskURL) {
                 guard !Task.isCancelled else { return nil }
-                if let self {
+                if let self, self.generation == requestGen {
                     self.storeInMemory(diskImage, forKey: key)
                     self.touchDiskFile(at: diskURL)
+                    return diskImage
                 }
-                return diskImage
+                return nil
             }
 
             // 2. Fetch over pinned TLS session.
@@ -77,16 +154,17 @@ public final class PinnedImageCache {
                 return nil
             }
 
-            if let self {
+            if let self, self.generation == requestGen {
                 self.storeInMemory(decoded, forKey: key)
-                self.writeDiskFile(data: data, to: diskURL)
+                self.writeDiskFile(data: data, to: diskURL, directory: dir)
+                return decoded
             }
-            return decoded
+            return nil
         }
 
         inFlight[trimmed] = task
         let result = await task.value
-        if !task.isCancelled {
+        if generation == requestGen && !task.isCancelled {
             inFlight.removeValue(forKey: trimmed)
         }
         return result
@@ -97,11 +175,12 @@ public final class PinnedImageCache {
     }
 
     public func invalidate(paths: [String]) {
+        guard let dir = activeDiskDirectory else { return }
         let keys = Set(paths.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) })
         for key in keys where !key.isEmpty {
             inFlight.removeValue(forKey: key)?.cancel()
             memoryCache.removeObject(forKey: key as NSString)
-            let url = diskFileURL(for: key)
+            let url = Self.diskFileURL(for: key, in: dir)
             ioQueue.async {
                 try? FileManager.default.removeItem(at: url)
             }
@@ -113,7 +192,7 @@ public final class PinnedImageCache {
     }
 
     public func clearDisk() {
-        let dir = diskDirectory
+        guard let dir = activeDiskDirectory else { return }
         ioQueue.async {
             try? FileManager.default.removeItem(at: dir)
             try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -133,10 +212,10 @@ public final class PinnedImageCache {
         memoryCache.setObject(image, forKey: key, cost: cost)
     }
 
-    private func diskFileURL(for path: String) -> URL {
+    private nonisolated static func diskFileURL(for path: String, in directory: URL) -> URL {
         let digest = SHA256.hash(data: Data(path.utf8))
         let hex = digest.map { String(format: "%02x", $0) }.joined()
-        return diskDirectory.appendingPathComponent(hex + ".img")
+        return directory.appendingPathComponent(hex + ".img")
     }
 
     private func loadDecodedImageFromDisk(url: URL) async -> UIImage? {
@@ -162,13 +241,13 @@ public final class PinnedImageCache {
         }
     }
 
-    private func writeDiskFile(data: Data, to url: URL) {
-        let dir = diskDirectory
+    private func writeDiskFile(data: Data, to url: URL, directory: URL) {
+        let root = rootDirectory
         let limit = maxDiskBytes
         ioQueue.async {
             let fm = FileManager.default
-            try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
-            let tmp = dir.appendingPathComponent(UUID().uuidString + ".tmp")
+            try? fm.createDirectory(at: directory, withIntermediateDirectories: true)
+            let tmp = directory.appendingPathComponent(UUID().uuidString + ".tmp")
             do {
                 try data.write(to: tmp, options: .atomic)
                 if fm.fileExists(atPath: url.path) {
@@ -178,20 +257,21 @@ public final class PinnedImageCache {
             } catch {
                 try? fm.removeItem(at: tmp)
             }
-            Self.pruneDiskCacheIfNeeded(directory: dir, maxBytes: limit)
+            Self.pruneDiskCacheIfNeeded(rootDirectory: root, maxBytes: limit)
         }
     }
 
-    private nonisolated static func pruneDiskCacheIfNeeded(directory: URL, maxBytes: Int64) {
+    private nonisolated static func pruneDiskCacheIfNeeded(rootDirectory: URL, maxBytes: Int64) {
         let fm = FileManager.default
         let keys: [URLResourceKey] = [.fileSizeKey, .contentModificationDateKey, .isRegularFileKey]
-        guard let urls = try? fm.contentsOfDirectory(at: directory, includingPropertiesForKeys: keys, options: [.skipsHiddenFiles]) else {
+        guard let enumerator = fm.enumerator(at: rootDirectory, includingPropertiesForKeys: keys, options: [.skipsHiddenFiles]) else {
             return
         }
         var entries: [(url: URL, size: Int64, date: Date)] = []
         var total: Int64 = 0
-        for url in urls {
-            guard let values = try? url.resourceValues(forKeys: Set(keys)),
+        for case let url as URL in enumerator {
+            guard url.pathExtension == "img",
+                  let values = try? url.resourceValues(forKeys: Set(keys)),
                   values.isRegularFile == true
             else { continue }
             let size = Int64(values.fileSize ?? 0)

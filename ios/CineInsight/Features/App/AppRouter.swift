@@ -75,6 +75,7 @@ final class AppRouter {
     var selectedTab: CinemaTab = .home
     var showSearchSheet: Bool = false
     var showPairingSheet: Bool = false
+    var showMacSwitcherSheet: Bool = false
     var activePlayer: PlayerLaunchRequest?
     var toast: ToastMessage?
 
@@ -96,17 +97,92 @@ final class AppRouter {
     var deletedImageIDs: Set<Int> = []
     var imageCacheVersions: [Int: String] = [:]
 
+    @ObservationIgnored private var currentMacID: String?
+
     // Legacy viewer angles are cleared after the file is rotated.
-    private static let imageRotationsStorageKey = "com.cineinsight.ios.imageRotations.v1"
+    private static let legacyImageRotationsKey = "com.cineinsight.ios.imageRotations.v1"
     var imageRotations: [Int: Int] = [:]
 
     // Rolling history of recently seen Short Feed item keys so reopening never repeats the same items
-    private static let shortFeedSeenStorageKey = "com.cineinsight.ios.shortFeedSeen.v1"
+    private static let legacyShortFeedSeenKey = "com.cineinsight.ios.shortFeedSeen.v1"
     private static let maxShortFeedSeenKeys = 120
     var recentShortFeedKeys: [String] = []
 
-    init() {
-        if let raw = UserDefaults.standard.dictionary(forKey: Self.imageRotationsStorageKey) {
+    private static func imageRotationsKey(for macID: String) -> String {
+        "\(legacyImageRotationsKey).\(macID)"
+    }
+
+    private static func shortFeedSeenKey(for macID: String) -> String {
+        "\(legacyShortFeedSeenKey).\(macID)"
+    }
+
+    static func migrateLegacyStorage(toMacID macID: String?) {
+        let defaults = UserDefaults.standard
+        if let rawRot = defaults.dictionary(forKey: legacyImageRotationsKey) {
+            if let macID, !macID.isEmpty {
+                let targetKey = imageRotationsKey(for: macID)
+                if defaults.object(forKey: targetKey) == nil {
+                    defaults.set(rawRot, forKey: targetKey)
+                }
+            }
+            defaults.removeObject(forKey: legacyImageRotationsKey)
+        }
+        if let rawSeen = defaults.stringArray(forKey: legacyShortFeedSeenKey) {
+            if let macID, !macID.isEmpty {
+                let targetKey = shortFeedSeenKey(for: macID)
+                if defaults.object(forKey: targetKey) == nil {
+                    defaults.set(rawSeen, forKey: targetKey)
+                }
+            }
+            defaults.removeObject(forKey: legacyShortFeedSeenKey)
+        }
+    }
+
+    static func clearPersistedState(forMacID macID: String) {
+        guard !macID.isEmpty else { return }
+        let defaults = UserDefaults.standard
+        defaults.removeObject(forKey: imageRotationsKey(for: macID))
+        defaults.removeObject(forKey: shortFeedSeenKey(for: macID))
+    }
+
+    init(macID: String? = nil) {
+        loadPerMacState(for: macID)
+    }
+
+    func resetForMacSwitch(macID: String?) {
+        homePath = NavigationPath()
+        libraryPath = NavigationPath()
+        explorePath = NavigationPath()
+        listsPath = NavigationPath()
+        consolePath = NavigationPath()
+
+        deletedVideoIDs.removeAll()
+        deletedImageIDs.removeAll()
+        imageCacheVersions.removeAll()
+
+        pendingLibraryTagID = nil
+        pendingLibrarySmartView = nil
+        pendingLibrarySegment = nil
+
+        activePlayer = nil
+        showPairingSheet = false
+        showSearchSheet = false
+        showMacSwitcherSheet = false
+
+        loadPerMacState(for: macID)
+        libraryRefreshToken += 1
+    }
+
+    private func loadPerMacState(for macID: String?) {
+        currentMacID = macID
+        guard let macID, !macID.isEmpty else {
+            imageRotations = [:]
+            recentShortFeedKeys = []
+            return
+        }
+
+        let defaults = UserDefaults.standard
+        if let raw = defaults.dictionary(forKey: Self.imageRotationsKey(for: macID)) {
             var loaded: [Int: Int] = [:]
             for (k, v) in raw {
                 if let id = Int(k), let deg = v as? Int {
@@ -117,9 +193,14 @@ final class AppRouter {
                 }
             }
             self.imageRotations = loaded
+        } else {
+            self.imageRotations = [:]
         }
-        if let savedSeen = UserDefaults.standard.stringArray(forKey: Self.shortFeedSeenStorageKey) {
+
+        if let savedSeen = defaults.stringArray(forKey: Self.shortFeedSeenKey(for: macID)) {
             self.recentShortFeedKeys = Array(savedSeen.suffix(Self.maxShortFeedSeenKeys))
+        } else {
+            self.recentShortFeedKeys = []
         }
     }
 
@@ -132,7 +213,9 @@ final class AppRouter {
         if recentShortFeedKeys.count > Self.maxShortFeedSeenKeys {
             recentShortFeedKeys.removeFirst(recentShortFeedKeys.count - Self.maxShortFeedSeenKeys)
         }
-        UserDefaults.standard.set(recentShortFeedKeys, forKey: Self.shortFeedSeenStorageKey)
+        if let macID = currentMacID, !macID.isEmpty {
+            UserDefaults.standard.set(recentShortFeedKeys, forKey: Self.shortFeedSeenKey(for: macID))
+        }
     }
 
     func imageRotation(for imageID: Int) -> Int {
@@ -146,8 +229,10 @@ final class AppRouter {
             imageCacheVersions[imageID] = String(Date().timeIntervalSince1970)
         }
         if imageRotations.removeValue(forKey: imageID) != nil {
-            let encoded = Dictionary(uniqueKeysWithValues: imageRotations.map { (String($0.key), $0.value) })
-            UserDefaults.standard.set(encoded, forKey: Self.imageRotationsStorageKey)
+            if let macID = currentMacID, !macID.isEmpty {
+                let encoded = Dictionary(uniqueKeysWithValues: imageRotations.map { (String($0.key), $0.value) })
+                UserDefaults.standard.set(encoded, forKey: Self.imageRotationsKey(for: macID))
+            }
         }
         libraryRefreshToken += 1
     }

@@ -143,9 +143,9 @@ struct PINLockView: View {
                 .cinemaCard(cornerRadius: CinemaTheme.radiusLG)
 
                 Button {
-                    api.clearPairing()
+                    router.showMacSwitcherSheet = true
                 } label: {
-                    Label("切换或重新配对", systemImage: "qrcode")
+                    Label("切换或重新配对", systemImage: "arrow.left.arrow.right")
                         .font(.system(size: 13.5, weight: .medium))
                         .foregroundStyle(CinemaTheme.inkSecondary)
                         .padding(.horizontal, 16)

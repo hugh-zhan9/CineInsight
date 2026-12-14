@@ -8,6 +8,7 @@ struct PairingView: View {
 
     @Environment(APIClient.self) private var api
     @Environment(AppRouter.self) private var router
+    @Environment(SSEService.self) private var sse
     @Environment(\.dismiss) private var dismiss
 
     enum PairingMode: String, CaseIterable, Identifiable {
@@ -532,21 +533,27 @@ struct PairingView: View {
         isConnecting = true
         defer { isConnecting = false }
 
-        let previousPairing = api.pairing
+        let previousMacID = api.currentMacID
         do {
-            try api.setPairing(config)
-            _ = try await api.ping()
+            _ = try await api.pairAndActivate(config)
+            if previousMacID == config.macID {
+                sse.reconnect()
+            }
             router.libraryRefreshToken += 1
-            router.showToast("已连接 \(config.serverName)")
+            router.showMacSwitcherSheet = false
+            let toastText: String
+            if previousMacID == config.macID {
+                toastText = "已重新配对 \(config.serverName)"
+            } else if isPresentedAsSheet {
+                toastText = "已添加并切换到 \(config.serverName)"
+            } else {
+                toastText = "已连接 \(config.serverName)"
+            }
+            router.showToast(toastText)
             if isPresentedAsSheet {
                 dismiss()
             }
         } catch {
-            if let previousPairing {
-                try? api.setPairing(previousPairing)
-            } else {
-                api.clearPairing()
-            }
             scannerPaused = false
             errorMessage = error.localizedDescription
         }

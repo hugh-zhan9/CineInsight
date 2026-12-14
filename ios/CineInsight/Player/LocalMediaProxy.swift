@@ -45,18 +45,21 @@ private actor MediaProxyEngine {
     static let maxCacheBytes: Int64 = 6 * 1024 * 1024 * 1024 // 6 GiB
     static let minFreeDiskBytes: Int64 = 1 * 1024 * 1024 * 1024 // 1 GiB
 
+    let baseCacheRoot: URL
     let cacheRoot: URL
     private let refreshUpstream: (@Sendable (Int) async -> UpstreamSnapshot?)?
     private var metadataCache: [String: MediaFileMetadata] = [:]
     private var inFlightChunks: [String: Task<ChunkFetchResult, Error>] = [:]
     private var prefetchTasks: [String: Task<Void, Never>] = [:]
     private var lastEvictionAt: Date = .distantPast
-    private var activeProtectedFolder: String?
+    private var activeProtectedFolderPath: String?
 
     init(
+        baseCacheRoot: URL,
         cacheRoot: URL,
         refreshUpstream: (@Sendable (Int) async -> UpstreamSnapshot?)? = nil
     ) {
+        self.baseCacheRoot = baseCacheRoot
         self.cacheRoot = cacheRoot
         self.refreshUpstream = refreshUpstream
         try? FileManager.default.createDirectory(at: cacheRoot, withIntermediateDirectories: true)
@@ -126,7 +129,16 @@ private actor MediaProxyEngine {
     }
 
     func setActiveProtectedVideo(videoID: Int, version: String) {
-        activeProtectedFolder = Self.folderName(videoID: videoID, version: version)
+        activeProtectedFolderPath = videoDirectory(videoID: videoID, version: version).path
+    }
+
+    func cancelAllTasks() {
+        for task in inFlightChunks.values { task.cancel() }
+        inFlightChunks.removeAll()
+        for task in prefetchTasks.values { task.cancel() }
+        prefetchTasks.removeAll()
+        metadataCache.removeAll()
+        activeProtectedFolderPath = nil
     }
 
     // MARK: - Metadata Probe
@@ -396,22 +408,22 @@ private actor MediaProxyEngine {
         lastEvictionAt = now
 
         let fm = FileManager.default
-        let availableBytes = Self.availableDiskSpace(at: cacheRoot)
+        let availableBytes = Self.availableDiskSpace(at: baseCacheRoot)
         let neededForFreeSpace: Int64 = availableBytes < Self.minFreeDiskBytes
             ? (Self.minFreeDiskBytes - availableBytes) + (128 * 1024 * 1024)
             : 0
 
-        let files = Self.enumerateCachedChunks(root: cacheRoot)
+        let files = Self.enumerateCachedChunks(root: baseCacheRoot)
         var totalBytes = files.reduce(Int64(0)) { $0 + $1.size }
         let excessOverLimit = max(Int64(0), totalBytes - Self.maxCacheBytes)
         var bytesToFree = max(excessOverLimit, neededForFreeSpace)
         guard bytesToFree > 0 else { return }
 
         // Sort oldest-modified first; defer active video's folder unless disk space is critically low.
-        let protected = activeProtectedFolder
+        let protected = activeProtectedFolderPath
         let sorted = files.sorted { lhs, rhs in
-            let lhsProtected = lhs.folder == protected
-            let rhsProtected = rhs.folder == protected
+            let lhsProtected = lhs.folderPath == protected
+            let rhsProtected = rhs.folderPath == protected
             if lhsProtected != rhsProtected {
                 return !lhsProtected
             }
@@ -419,7 +431,7 @@ private actor MediaProxyEngine {
         }
 
         for entry in sorted where bytesToFree > 0 {
-            if entry.folder == protected && neededForFreeSpace == 0 {
+            if entry.folderPath == protected && neededForFreeSpace == 0 {
                 continue
             }
             if (try? fm.removeItem(at: entry.url)) != nil {
@@ -428,11 +440,14 @@ private actor MediaProxyEngine {
             }
         }
 
-        // Clean empty subdirectories
-        if let folders = try? fm.contentsOfDirectory(at: cacheRoot, includingPropertiesForKeys: nil) {
-            for folder in folders {
-                if let contents = try? fm.contentsOfDirectory(atPath: folder.path), contents.isEmpty {
-                    try? fm.removeItem(at: folder)
+        // Clean empty <videoID>_<version> subdirectories under each Mac namespace
+        if let macDirs = try? fm.contentsOfDirectory(at: baseCacheRoot, includingPropertiesForKeys: nil) {
+            for macDir in macDirs {
+                guard let videoDirs = try? fm.contentsOfDirectory(at: macDir, includingPropertiesForKeys: nil) else { continue }
+                for folder in videoDirs {
+                    if let contents = try? fm.contentsOfDirectory(atPath: folder.path), contents.isEmpty {
+                        try? fm.removeItem(at: folder)
+                    }
                 }
             }
         }
@@ -462,13 +477,13 @@ private actor MediaProxyEngine {
         try? fm.createDirectory(at: cacheRoot, withIntermediateDirectories: true)
     }
 
-    nonisolated static func enumerateCachedChunks(root: URL) -> [(url: URL, folder: String, size: Int64, modified: Date)] {
+    nonisolated static func enumerateCachedChunks(root: URL) -> [(url: URL, folderPath: String, size: Int64, modified: Date)] {
         let fm = FileManager.default
         let keys: [URLResourceKey] = [.isRegularFileKey, .fileSizeKey, .contentModificationDateKey]
         guard let enumerator = fm.enumerator(at: root, includingPropertiesForKeys: keys, options: [.skipsHiddenFiles]) else {
             return []
         }
-        var results: [(url: URL, folder: String, size: Int64, modified: Date)] = []
+        var results: [(url: URL, folderPath: String, size: Int64, modified: Date)] = []
         for case let fileURL as URL in enumerator {
             guard fileURL.pathExtension == "bin",
                   let values = try? fileURL.resourceValues(forKeys: Set(keys)),
@@ -478,8 +493,8 @@ private actor MediaProxyEngine {
             }
             let size = Int64(values.fileSize ?? 0)
             let modified = values.contentModificationDate ?? .distantPast
-            let folder = fileURL.deletingLastPathComponent().lastPathComponent
-            results.append((fileURL, folder, size, modified))
+            let folderPath = fileURL.deletingLastPathComponent().path
+            results.append((fileURL, folderPath, size, modified))
         }
         return results
     }
@@ -510,10 +525,13 @@ public final class LocalMediaProxy {
     public private(set) var lastDiagnostic: ProxyDiagnosticSnapshot?
 
     @ObservationIgnored private weak var apiClient: APIClient?
-    @ObservationIgnored private let nonce: String
-    @ObservationIgnored private let nonceBytes: [UInt8]
-    @ObservationIgnored private let cacheRoot: URL
-    @ObservationIgnored private let engine: MediaProxyEngine
+    @ObservationIgnored private let baseCacheRoot: URL
+    @ObservationIgnored private var currentMacID: String?
+    @ObservationIgnored private var switchGeneration: UInt64 = 0
+    @ObservationIgnored private nonisolated(unsafe) var nonce: String = ""
+    @ObservationIgnored private nonisolated(unsafe) var nonceBytes: [UInt8] = []
+    @ObservationIgnored private nonisolated(unsafe) var engine: MediaProxyEngine?
+    @ObservationIgnored private nonisolated(unsafe) var activeClientConnections: [UUID: (fd: Int32, task: Task<Void, Never>)] = [:]
     @ObservationIgnored private let listenerQueue = DispatchQueue(label: "com.cineinsight.ios.mediaproxy.listener", qos: .userInitiated)
     @ObservationIgnored private let clientIOQueue = DispatchQueue(label: "com.cineinsight.ios.mediaproxy.io", qos: .userInitiated, attributes: .concurrent)
     @ObservationIgnored private let stateLock = NSLock()
@@ -523,20 +541,137 @@ public final class LocalMediaProxy {
     @ObservationIgnored private var fullCacheTasks: [Int: Task<Void, Never>] = [:]
     @ObservationIgnored private nonisolated(unsafe) var foregroundObserver: NSObjectProtocol?
 
-    public init(apiClient: APIClient) {
-        self.apiClient = apiClient
+    public static func baseCacheDirectory() -> URL {
+        let cachesDir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
+            ?? URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
+        return cachesDir.appendingPathComponent("CineInsightMediaCache", isDirectory: true)
+    }
 
+    public static func macCacheDirectory(forMacID macID: String) -> URL {
+        baseCacheDirectory().appendingPathComponent(macID, isDirectory: true)
+    }
+
+    public nonisolated static func removeDiskCache(forMacID macID: String) {
+        guard !macID.isEmpty else { return }
+        let cachesDir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
+            ?? URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
+        let dir = cachesDir
+            .appendingPathComponent("CineInsightMediaCache", isDirectory: true)
+            .appendingPathComponent(macID, isDirectory: true)
+        try? FileManager.default.removeItem(at: dir)
+    }
+
+    public nonisolated static func migrateLegacyCache(toMacID macID: String?) {
+        let fm = FileManager.default
+        let cachesDir = fm.urls(for: .cachesDirectory, in: .userDomainMask).first
+            ?? URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
+        let baseRoot = cachesDir.appendingPathComponent("CineInsightMediaCache", isDirectory: true)
+        guard let entries = try? fm.contentsOfDirectory(at: baseRoot, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]) else {
+            return
+        }
+        let legacyEntries = entries.filter { !PairingConfig.isValidHex64($0.lastPathComponent) }
+        guard !legacyEntries.isEmpty else { return }
+
+        if let macID, !macID.isEmpty {
+            let targetDir = baseRoot.appendingPathComponent(macID, isDirectory: true)
+            try? fm.createDirectory(at: targetDir, withIntermediateDirectories: true)
+            for item in legacyEntries {
+                let dst = targetDir.appendingPathComponent(item.lastPathComponent)
+                if fm.fileExists(atPath: dst.path) {
+                    try? fm.removeItem(at: item)
+                } else {
+                    try? fm.moveItem(at: item, to: dst)
+                }
+            }
+        } else {
+            for item in legacyEntries {
+                try? fm.removeItem(at: item)
+            }
+        }
+    }
+
+    private static func generateNonce() -> (String, [UInt8]) {
         var randomBytes = [UInt8](repeating: 0, count: 32)
         _ = SecRandomCopyBytes(kSecRandomDefault, randomBytes.count, &randomBytes)
         let hexNonce = randomBytes.map { String(format: "%02x", $0) }.joined()
-        self.nonce = hexNonce
-        self.nonceBytes = Array(hexNonce.utf8)
+        return (hexNonce, Array(hexNonce.utf8))
+    }
 
-        let cachesDir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
-            ?? URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
-        self.cacheRoot = cachesDir.appendingPathComponent("CineInsightMediaCache", isDirectory: true)
-        self.engine = MediaProxyEngine(cacheRoot: cacheRoot) { [weak apiClient] videoID in
-            await Self.refreshUpstreamSnapshot(client: apiClient, videoID: videoID)
+    private func makeEngine(forMacID macID: String) -> MediaProxyEngine {
+        let macRoot = baseCacheRoot.appendingPathComponent(macID, isDirectory: true)
+        return MediaProxyEngine(baseCacheRoot: baseCacheRoot, cacheRoot: macRoot) { [weak apiClient] videoID in
+            await Self.refreshUpstreamSnapshot(client: apiClient, expectedMacID: macID, videoID: videoID)
+        }
+    }
+
+    private nonisolated func currentEngine() -> MediaProxyEngine? {
+        stateLock.lock()
+        let current = engine
+        stateLock.unlock()
+        return current
+    }
+
+    private nonisolated func currentNonce() -> (String, [UInt8]) {
+        stateLock.lock()
+        let pair = (nonce, nonceBytes)
+        stateLock.unlock()
+        return pair
+    }
+
+    @discardableResult
+    private func swapEngine(to newEngine: MediaProxyEngine?) -> MediaProxyEngine? {
+        stateLock.lock()
+        let old = engine
+        engine = newEngine
+        stateLock.unlock()
+        return old
+    }
+
+    private func rotateNonce() {
+        let (hex, bytes) = Self.generateNonce()
+        stateLock.lock()
+        nonce = hex
+        nonceBytes = bytes
+        stateLock.unlock()
+    }
+
+    private nonisolated func unregisterClientConnection(_ id: UUID) {
+        stateLock.withLock {
+            _ = activeClientConnections.removeValue(forKey: id)
+        }
+    }
+
+    private func cancelActiveClientConnections() {
+        let conns: [(fd: Int32, task: Task<Void, Never>)] = stateLock.withLock {
+            let values = Array(activeClientConnections.values)
+            activeClientConnections.removeAll()
+            for entry in values {
+                _ = Darwin.shutdown(entry.fd, SHUT_RDWR)
+            }
+            return values
+        }
+        for entry in conns {
+            entry.task.cancel()
+        }
+    }
+
+    public init(apiClient: APIClient) {
+        self.apiClient = apiClient
+
+        let (hexNonce, bytes) = Self.generateNonce()
+        self.nonce = hexNonce
+        self.nonceBytes = bytes
+
+        self.baseCacheRoot = Self.baseCacheDirectory()
+        try? FileManager.default.createDirectory(at: baseCacheRoot, withIntermediateDirectories: true)
+
+        if let macID = apiClient.currentMacID {
+            self.currentMacID = macID
+            self.engine = makeEngine(forMacID: macID)
+        }
+
+        apiClient.onRemoveMacMediaCache = { [weak self] macID in
+            self?.removeCache(forMacID: macID)
         }
 
         self.foregroundObserver = NotificationCenter.default.addObserver(
@@ -545,12 +680,57 @@ public final class LocalMediaProxy {
             queue: .main
         ) { [weak self] _ in
             Task { @MainActor [weak self] in
-                guard let self else { return }
+                guard let self, self.currentMacID != nil else { return }
                 _ = self.ensureListeningPort()
             }
         }
 
-        start()
+        if currentMacID != nil {
+            start()
+        }
+    }
+
+    public func switchMac(to macID: String?) {
+        let hasEngine = (currentEngine() != nil)
+        if currentMacID == macID && hasEngine == (macID != nil) {
+            return
+        }
+        switchGeneration &+= 1
+        cancelAllFullCaches()
+        cancelActiveClientConnections()
+        networkMbps = 0
+        cachedHitBytes = 0
+        totalServedBytes = 0
+        lastDiagnostic = nil
+        rotateNonce()
+
+        currentMacID = macID
+        let newEngine = macID.map { makeEngine(forMacID: $0) }
+        if let oldEngine = swapEngine(to: newEngine) {
+            Task { await oldEngine.cancelAllTasks() }
+        }
+    }
+
+    public func removeCache(forMacID macID: String) {
+        guard !macID.isEmpty else { return }
+        if currentMacID == macID {
+            switchGeneration &+= 1
+            cancelAllFullCaches()
+            cancelActiveClientConnections()
+            networkMbps = 0
+            cachedHitBytes = 0
+            totalServedBytes = 0
+            lastDiagnostic = nil
+            rotateNonce()
+            currentMacID = nil
+            let oldEngine = swapEngine(to: nil)
+            Task {
+                await oldEngine?.cancelAllTasks()
+                Self.removeDiskCache(forMacID: macID)
+            }
+        } else {
+            Self.removeDiskCache(forMacID: macID)
+        }
     }
 
     deinit {
@@ -668,6 +848,7 @@ public final class LocalMediaProxy {
 
     public func stop() {
         cancelAllFullCaches()
+        cancelActiveClientConnections()
         stateLock.lock()
         let activeSource = listenSource
         listenSource = nil
@@ -680,16 +861,17 @@ public final class LocalMediaProxy {
     }
 
     public func proxyURL(forVideoID id: Int, sourceVersion: String) -> URL? {
-        guard id > 0 else { return nil }
+        guard id > 0, currentMacID != nil else { return nil }
         let port = ensureListeningPort()
         guard port > 0 else { return nil }
 
+        let (activeNonce, _) = currentNonce()
         let safeVer = MediaProxyEngine.sanitizedVersion(sourceVersion)
         var components = URLComponents()
         components.scheme = "http"
         components.host = "127.0.0.1"
         components.port = Int(port)
-        components.path = "/v1/\(nonce)/video/\(id)"
+        components.path = "/v1/\(activeNonce)/video/\(id)"
         components.queryItems = [URLQueryItem(name: "v", value: safeVer)]
         return components.url
     }
@@ -788,7 +970,7 @@ public final class LocalMediaProxy {
     }
 
     public func primeMetadata(videoID: Int, version: String, totalSize: Int64, contentType: String = "video/mp4") async {
-        guard videoID > 0, totalSize > 0 else { return }
+        guard videoID > 0, totalSize > 0, let engine = currentEngine() else { return }
         let safeVersion = MediaProxyEngine.sanitizedVersion(version)
         await engine.primeMetadata(videoID: videoID, version: safeVersion, totalSize: totalSize, contentType: contentType)
     }
@@ -810,18 +992,20 @@ public final class LocalMediaProxy {
     // MARK: - Explicit Full-Video Pre-Cache ("先缓存整片")
 
     public func startFullCache(videoID: Int, version: String, totalSize: Int64) {
-        guard videoID > 0 else { return }
+        guard videoID > 0, let activeEngine = currentEngine() else { return }
         fullCacheTasks[videoID]?.cancel()
         activeFullCaches[videoID] = 0.0
 
+        let gen = switchGeneration
         let safeVersion = MediaProxyEngine.sanitizedVersion(version)
         let upstream = makeUpstreamSnapshot(videoID: videoID)
 
         fullCacheTasks[videoID] = Task(priority: .utility) { [weak self] in
             guard let self, let upstream else {
                 await MainActor.run {
-                    self?.activeFullCaches.removeValue(forKey: videoID)
-                    self?.fullCacheTasks.removeValue(forKey: videoID)
+                    guard let self, self.switchGeneration == gen else { return }
+                    self.activeFullCaches.removeValue(forKey: videoID)
+                    self.fullCacheTasks.removeValue(forKey: videoID)
                 }
                 return
             }
@@ -830,21 +1014,22 @@ public final class LocalMediaProxy {
                 let resolvedSize: Int64
                 if totalSize > 0 {
                     resolvedSize = totalSize
-                    await self.engine.primeMetadata(videoID: videoID, version: safeVersion, totalSize: totalSize)
+                    await activeEngine.primeMetadata(videoID: videoID, version: safeVersion, totalSize: totalSize)
                 } else {
-                    let meta = try await self.engine.resolveMetadata(videoID: videoID, version: safeVersion, upstream: upstream)
+                    let meta = try await activeEngine.resolveMetadata(videoID: videoID, version: safeVersion, upstream: upstream)
                     resolvedSize = meta.totalSize
                 }
 
                 guard resolvedSize > 0 else {
                     await MainActor.run {
+                        guard self.switchGeneration == gen else { return }
                         self.activeFullCaches.removeValue(forKey: videoID)
                         self.fullCacheTasks.removeValue(forKey: videoID)
                     }
                     return
                 }
 
-                await self.engine.setActiveProtectedVideo(videoID: videoID, version: safeVersion)
+                await activeEngine.setActiveProtectedVideo(videoID: videoID, version: safeVersion)
                 let totalChunks = Int((resolvedSize + MediaProxyEngine.chunkSize - 1) / MediaProxyEngine.chunkSize)
                 var completedChunks = 0
 
@@ -854,7 +1039,7 @@ public final class LocalMediaProxy {
                 for idx in 0..<totalChunks {
                     let chunkStart = Int64(idx) * MediaProxyEngine.chunkSize
                     let expectedLen = Int(min(resolvedSize - 1, chunkStart + MediaProxyEngine.chunkSize - 1) - chunkStart + 1)
-                    let fileURL = self.engine.chunkFileURL(videoID: videoID, version: safeVersion, chunkIndex: idx)
+                    let fileURL = activeEngine.chunkFileURL(videoID: videoID, version: safeVersion, chunkIndex: idx)
                     if MediaProxyEngine.chunkExistsWithSize(at: fileURL, expectedLength: expectedLen) {
                         completedChunks += 1
                     } else {
@@ -863,6 +1048,7 @@ public final class LocalMediaProxy {
                 }
 
                 await MainActor.run {
+                    guard self.switchGeneration == gen else { return }
                     self.activeFullCaches[videoID] = totalChunks > 0 ? Double(completedChunks) / Double(totalChunks) : 1.0
                 }
 
@@ -874,7 +1060,7 @@ public final class LocalMediaProxy {
                         let idx = pendingIndices[nextPos]
                         nextPos += 1
                         group.addTask {
-                            try await self.engine.fetchChunk(
+                            try await activeEngine.fetchChunk(
                                 videoID: videoID,
                                 version: safeVersion,
                                 chunkIndex: idx,
@@ -889,6 +1075,7 @@ public final class LocalMediaProxy {
                         completedChunks += 1
                         let progress = Double(completedChunks) / Double(totalChunks)
                         await MainActor.run {
+                            guard self.switchGeneration == gen else { return }
                             self.recordTelemetry(bytes: Int64(result.data.count), fromCache: result.fromCache, elapsedSeconds: result.elapsedSeconds)
                             self.activeFullCaches[videoID] = min(1.0, progress)
                         }
@@ -897,7 +1084,7 @@ public final class LocalMediaProxy {
                             let idx = pendingIndices[nextPos]
                             nextPos += 1
                             group.addTask {
-                                try await self.engine.fetchChunk(
+                                try await activeEngine.fetchChunk(
                                     videoID: videoID,
                                     version: safeVersion,
                                     chunkIndex: idx,
@@ -909,13 +1096,15 @@ public final class LocalMediaProxy {
                     }
                 }
 
-                await self.engine.evictIfNeeded(force: true)
+                await activeEngine.evictIfNeeded(force: true)
                 await MainActor.run {
+                    guard self.switchGeneration == gen else { return }
                     self.activeFullCaches[videoID] = 1.0
                     self.fullCacheTasks.removeValue(forKey: videoID)
                 }
             } catch {
                 await MainActor.run {
+                    guard self.switchGeneration == gen else { return }
                     self.activeFullCaches.removeValue(forKey: videoID)
                     self.fullCacheTasks.removeValue(forKey: videoID)
                 }
@@ -942,7 +1131,7 @@ public final class LocalMediaProxy {
     }
 
     public func isFullyCached(videoID: Int, version: String, totalSize: Int64) -> Bool {
-        guard videoID > 0, totalSize > 0 else { return false }
+        guard videoID > 0, totalSize > 0, let activeEngine = currentEngine() else { return false }
         let safeVersion = MediaProxyEngine.sanitizedVersion(version)
         let totalChunks = Int((totalSize + MediaProxyEngine.chunkSize - 1) / MediaProxyEngine.chunkSize)
         guard totalChunks > 0 else { return false }
@@ -950,7 +1139,7 @@ public final class LocalMediaProxy {
         for idx in 0..<totalChunks {
             let chunkStart = Int64(idx) * MediaProxyEngine.chunkSize
             let expectedLen = Int(min(totalSize - 1, chunkStart + MediaProxyEngine.chunkSize - 1) - chunkStart + 1)
-            let url = engine.chunkFileURL(videoID: videoID, version: safeVersion, chunkIndex: idx)
+            let url = activeEngine.chunkFileURL(videoID: videoID, version: safeVersion, chunkIndex: idx)
             if !MediaProxyEngine.chunkExistsWithSize(at: url, expectedLength: expectedLen) {
                 return false
             }
@@ -960,8 +1149,9 @@ public final class LocalMediaProxy {
 
     public func clearCache(videoID: Int) {
         cancelFullCache(videoID: videoID)
+        guard let activeEngine = currentEngine() else { return }
         Task {
-            await engine.clearVideoCache(videoID: videoID)
+            await activeEngine.clearVideoCache(videoID: videoID)
         }
     }
 
@@ -970,13 +1160,16 @@ public final class LocalMediaProxy {
         cachedHitBytes = 0
         totalServedBytes = 0
         networkMbps = 0
+        guard let activeEngine = currentEngine() else { return }
         Task {
-            await engine.clearAll()
+            await activeEngine.clearAll()
         }
     }
 
     public func totalCacheBytes() -> Int64 {
-        MediaProxyEngine.enumerateCachedChunks(root: cacheRoot).reduce(Int64(0)) { $0 + $1.size }
+        guard let macID = currentMacID else { return 0 }
+        return MediaProxyEngine.enumerateCachedChunks(root: Self.macCacheDirectory(forMacID: macID))
+            .reduce(Int64(0)) { $0 + $1.size }
     }
 
     // MARK: - Telemetry & Upstream Snapshot
@@ -990,9 +1183,10 @@ public final class LocalMediaProxy {
         return UpstreamSnapshot(session: session, url: url, headers: client.authHeaders())
     }
 
-    private static func refreshUpstreamSnapshot(client: APIClient?, videoID: Int) async -> UpstreamSnapshot? {
-        guard let client else { return nil }
+    private static func refreshUpstreamSnapshot(client: APIClient?, expectedMacID: String, videoID: Int) async -> UpstreamSnapshot? {
+        guard let client, client.currentMacID == expectedMacID else { return nil }
         _ = await client.reselectHost()
+        guard client.currentMacID == expectedMacID else { return nil }
         return makeUpstreamSnapshot(client: client, videoID: videoID)
     }
 
@@ -1030,17 +1224,22 @@ public final class LocalMediaProxy {
         _ = Darwin.setsockopt(clientFD, SOL_SOCKET, SO_RCVTIMEO, &recvTimeout, socklen_t(MemoryLayout<timeval>.size))
         _ = Darwin.setsockopt(clientFD, SOL_SOCKET, SO_SNDTIMEO, &sendTimeout, socklen_t(MemoryLayout<timeval>.size))
 
-        Task.detached(priority: .userInitiated) { [weak self] in
-            guard let self else {
-                Darwin.close(clientFD)
-                return
+        let connID = UUID()
+        stateLock.withLock {
+            let task = Task.detached(priority: .userInitiated) { [weak self] in
+                guard let self else {
+                    Darwin.close(clientFD)
+                    return
+                }
+                await self.serveClientFD(clientFD, connectionID: connID)
             }
-            await self.serveClientFD(clientFD)
+            activeClientConnections[connID] = (clientFD, task)
         }
     }
 
-    private nonisolated func serveClientFD(_ fd: Int32) async {
+    private nonisolated func serveClientFD(_ fd: Int32, connectionID: UUID) async {
         defer {
+            unregisterClientConnection(connectionID)
             Darwin.close(fd)
         }
 
@@ -1075,18 +1274,24 @@ public final class LocalMediaProxy {
             return
         }
 
-        let upstream = await MainActor.run { self.makeUpstreamSnapshot(videoID: target.videoID) }
-        guard let upstream else {
-            await MainActor.run {
+        let snapshotInfo: (engine: MediaProxyEngine, upstream: UpstreamSnapshot, gen: UInt64)? = await MainActor.run {
+            guard let activeEngine = self.currentEngine(),
+                  let upstream = self.makeUpstreamSnapshot(videoID: target.videoID)
+            else {
                 self.recordDiagnostic(videoID: target.videoID, stage: "proxy_503", detail: "未配对或上游连接不可用")
+                return nil
             }
+            return (activeEngine, upstream, self.switchGeneration)
+        }
+        guard let (activeEngine, upstream, gen) = snapshotInfo else {
             await sendSimpleResponse(fd, status: "503 Service Unavailable")
             await finishClientFD(fd)
             return
         }
 
-        await engine.setActiveProtectedVideo(videoID: target.videoID, version: target.version)
+        await activeEngine.setActiveProtectedVideo(videoID: target.videoID, version: target.version)
         await MainActor.run {
+            guard self.switchGeneration == gen else { return }
             self.recordDiagnostic(
                 videoID: target.videoID,
                 stage: "req_\(request.method.lowercased())",
@@ -1096,9 +1301,10 @@ public final class LocalMediaProxy {
 
         let metadata: MediaFileMetadata
         do {
-            metadata = try await engine.resolveMetadata(videoID: target.videoID, version: target.version, upstream: upstream)
+            metadata = try await activeEngine.resolveMetadata(videoID: target.videoID, version: target.version, upstream: upstream)
         } catch ProxyError.upstreamStatus(let code) {
             await MainActor.run {
+                guard self.switchGeneration == gen else { return }
                 self.recordDiagnostic(videoID: target.videoID, stage: "meta_http_\(code)", detail: "Mac 服务端返回 HTTP \(code)")
             }
             await sendSimpleResponse(fd, status: "\(code) Upstream Error")
@@ -1106,6 +1312,7 @@ public final class LocalMediaProxy {
             return
         } catch {
             await MainActor.run {
+                guard self.switchGeneration == gen else { return }
                 self.recordDiagnostic(videoID: target.videoID, stage: "meta_502", detail: "读取片源元数据失败：\(error.localizedDescription)")
             }
             await sendSimpleResponse(fd, status: "502 Bad Gateway")
@@ -1144,6 +1351,7 @@ public final class LocalMediaProxy {
 
         if request.method == "HEAD" {
             await MainActor.run {
+                guard self.switchGeneration == gen else { return }
                 self.recordDiagnostic(
                     videoID: target.videoID,
                     stage: "head_ok",
@@ -1162,7 +1370,7 @@ public final class LocalMediaProxy {
         for chunkIdx in firstChunk...lastChunk {
             if Task.isCancelled { break }
             do {
-                let chunkResult = try await engine.fetchChunk(
+                let chunkResult = try await activeEngine.fetchChunk(
                     videoID: target.videoID,
                     version: target.version,
                     chunkIndex: chunkIdx,
@@ -1170,7 +1378,7 @@ public final class LocalMediaProxy {
                     upstream: upstream
                 )
 
-                await engine.scheduleLookahead(
+                await activeEngine.scheduleLookahead(
                     videoID: target.videoID,
                     version: target.version,
                     afterChunkIndex: chunkIdx,
@@ -1185,6 +1393,7 @@ public final class LocalMediaProxy {
 
                 let slice = chunkResult.data.subdata(in: sliceStart..<sliceEndExclusive)
                 await MainActor.run {
+                    guard self.switchGeneration == gen else { return }
                     self.recordTelemetry(
                         bytes: Int64(slice.count),
                         fromCache: chunkResult.fromCache,
@@ -1196,6 +1405,7 @@ public final class LocalMediaProxy {
                 let step = 256 * 1024
                 var offset = 0
                 while offset < slice.count {
+                    if Task.isCancelled { return }
                     let end = min(slice.count, offset + step)
                     let part = slice.subdata(in: offset..<end)
                     let ok = await sendData(part, on: fd)
@@ -1205,6 +1415,7 @@ public final class LocalMediaProxy {
                 }
             } catch {
                 await MainActor.run {
+                    guard self.switchGeneration == gen else { return }
                     self.recordDiagnostic(
                         videoID: target.videoID,
                         stage: "chunk_\(chunkIdx)_failed",
@@ -1217,6 +1428,7 @@ public final class LocalMediaProxy {
 
         let finalBytesSent = bytesSentForRequest
         await MainActor.run {
+            guard self.switchGeneration == gen else { return }
             self.recordDiagnostic(
                 videoID: target.videoID,
                 stage: "stream_ok",
@@ -1259,7 +1471,8 @@ public final class LocalMediaProxy {
         }
 
         let providedNonce = Array(parts[1].utf8)
-        guard TLSPinningDelegate.constantTimeEquals(providedNonce, nonceBytes) else {
+        let (_, expectedNonceBytes) = currentNonce()
+        guard TLSPinningDelegate.constantTimeEquals(providedNonce, expectedNonceBytes) else {
             return nil
         }
 

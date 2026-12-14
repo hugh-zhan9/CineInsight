@@ -66,9 +66,15 @@ public struct PairingConfig: Codable, Equatable, Hashable, Sendable {
         self.host = try container.decode(String.self, forKey: .host)
         self.port = try container.decode(Int.self, forKey: .port)
         self.token = try container.decode(String.self, forKey: .token)
-        self.fingerprint = try container.decode(String.self, forKey: .fingerprint)
+        self.fingerprint = (try container.decode(String.self, forKey: .fingerprint))
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
         self.serverName = try container.decode(String.self, forKey: .serverName)
         self.tailnetHosts = try container.decodeIfPresent([String].self, forKey: .tailnetHosts) ?? []
+    }
+
+    public var macID: String {
+        fingerprint
     }
 
     public func baseURLString(host: String) -> String {

@@ -121,6 +121,7 @@ public final class SSEService {
 
         while !Task.isCancelled && shouldRun && !isInBackground {
             guard let client = apiClient,
+                  let targetMacID = client.currentMacID,
                   let session = client.urlSessionForProxy(),
                   let url = client.endpointURL(path: "/api/ios/v1/events")
             else {
@@ -141,6 +142,9 @@ public final class SSEService {
             var shouldStopAuth = false
             do {
                 let (bytes, response) = try await session.bytes(for: request)
+                guard !Task.isCancelled, shouldRun, client.currentMacID == targetMacID else {
+                    break
+                }
                 guard let http = response as? HTTPURLResponse else {
                     throw URLError(.badServerResponse)
                 }
@@ -155,7 +159,7 @@ public final class SSEService {
                     isConnected = true
                     client.isConnected = true
                     backoffSeconds = 1.0
-                    try await consumeEventLines(bytes)
+                    try await consumeEventLines(bytes, expectedMacID: targetMacID)
                 }
             } catch is CancellationError {
                 break
@@ -176,13 +180,18 @@ public final class SSEService {
         streamTask = nil
     }
 
-    private func consumeEventLines(_ bytes: URLSession.AsyncBytes) async throws {
+    private func consumeEventLines(_ bytes: URLSession.AsyncBytes, expectedMacID: String) async throws {
         var currentEventName = ""
         var dataLines: [String] = []
 
         func flushFrame() {
             guard !dataLines.isEmpty else {
                 currentEventName = ""
+                return
+            }
+            guard !Task.isCancelled, shouldRun, apiClient?.currentMacID == expectedMacID else {
+                currentEventName = ""
+                dataLines.removeAll(keepingCapacity: true)
                 return
             }
             let payload = dataLines.joined(separator: "\n")
@@ -197,7 +206,7 @@ public final class SSEService {
         lineBuffer.reserveCapacity(512)
 
         for try await byte in bytes {
-            if Task.isCancelled { break }
+            if Task.isCancelled || !shouldRun || apiClient?.currentMacID != expectedMacID { break }
             if byte == 0x0A { // \n
                 if lineBuffer.last == 0x0D { // strip \r
                     lineBuffer.removeLast()

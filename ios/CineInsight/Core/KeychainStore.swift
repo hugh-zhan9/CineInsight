@@ -23,42 +23,47 @@ public final class KeychainStore: Sendable {
     public static let shared = KeychainStore()
 
     private let service: String
-    private static let pairingAccount = "pairing_config"
-    private static let sessionTokenAccount = "session_token"
+    private static let legacyPairingAccount = "pairing_config"
+    private static let legacySessionTokenAccount = "session_token"
+    private static let pairingsAccount = "pairings_v2"
 
     public init(service: String = "com.cineinsight.ios.keychain") {
         self.service = service
     }
 
-    // MARK: - PairingConfig
+    private static func sessionTokenAccount(for macID: String) -> String {
+        "session_token.\(macID)"
+    }
 
-    public func savePairing(_ config: PairingConfig) throws {
-        guard let data = try? JSONEncoder().encode(config) else {
+    // MARK: - Paired Mac List (v2)
+
+    public func hasPairingsV2() -> Bool {
+        loadData(account: Self.pairingsAccount) != nil
+    }
+
+    public func savePairings(_ configs: [PairingConfig]) throws {
+        guard let data = try? JSONEncoder().encode(configs) else {
             throw KeychainError.encodingFailed
         }
-        try saveData(data, account: Self.pairingAccount)
+        try saveData(data, account: Self.pairingsAccount)
     }
 
-    public func loadPairing() -> PairingConfig? {
-        guard let data = loadData(account: Self.pairingAccount) else { return nil }
-        return try? JSONDecoder().decode(PairingConfig.self, from: data)
+    public func loadPairings() -> [PairingConfig]? {
+        guard let data = loadData(account: Self.pairingsAccount) else { return nil }
+        return try? JSONDecoder().decode([PairingConfig].self, from: data)
     }
 
-    public func clearPairing() {
-        deleteItem(account: Self.pairingAccount)
-    }
+    // MARK: - Per-Mac Session Token
 
-    // MARK: - Session Token
-
-    public func saveSessionToken(_ token: String) throws {
+    public func saveSessionToken(_ token: String, macID: String) throws {
         guard let data = token.data(using: .utf8) else {
             throw KeychainError.encodingFailed
         }
-        try saveData(data, account: Self.sessionTokenAccount)
+        try saveData(data, account: Self.sessionTokenAccount(for: macID))
     }
 
-    public func loadSessionToken() -> String? {
-        guard let data = loadData(account: Self.sessionTokenAccount),
+    public func loadSessionToken(macID: String) -> String? {
+        guard let data = loadData(account: Self.sessionTokenAccount(for: macID)),
               let token = String(data: data, encoding: .utf8),
               !token.isEmpty
         else {
@@ -67,8 +72,33 @@ public final class KeychainStore: Sendable {
         return token
     }
 
-    public func clearSessionToken() {
-        deleteItem(account: Self.sessionTokenAccount)
+    public func clearSessionToken(macID: String) {
+        deleteItem(account: Self.sessionTokenAccount(for: macID))
+    }
+
+    // MARK: - Legacy Single-Mac Entries (Migration Only)
+
+    public func loadLegacyPairing() -> PairingConfig? {
+        guard let data = loadData(account: Self.legacyPairingAccount) else { return nil }
+        return try? JSONDecoder().decode(PairingConfig.self, from: data)
+    }
+
+    public func clearLegacyPairing() {
+        deleteItem(account: Self.legacyPairingAccount)
+    }
+
+    public func loadLegacySessionToken() -> String? {
+        guard let data = loadData(account: Self.legacySessionTokenAccount),
+              let token = String(data: data, encoding: .utf8),
+              !token.isEmpty
+        else {
+            return nil
+        }
+        return token
+    }
+
+    public func clearLegacySessionToken() {
+        deleteItem(account: Self.legacySessionTokenAccount)
     }
 
     // MARK: - Low-level Security.framework Helpers

@@ -93,13 +93,17 @@ struct ConsoleView: View {
         } message: {
             Text("当 Mac 路由器分配新局域网 IP 时可直接更新，无需重新扫码配对。离开局域网时会自动经 Tailscale 连接（需 Mac 与 iPhone 都登录同一 tailnet）。")
         }
-        .confirmationDialog("断开与当前 Mac 的配对？", isPresented: $showUnpairConfirm, titleVisibility: .visible) {
-            Button("断开配对", role: .destructive) {
+        .confirmationDialog(
+            "移除「\(api.pairing?.serverName.isEmpty == false ? (api.pairing?.serverName ?? "这台 Mac") : "这台 Mac")」？",
+            isPresented: $showUnpairConfirm,
+            titleVisibility: .visible
+        ) {
+            Button("移除这台 Mac", role: .destructive) {
                 api.clearPairing()
             }
             Button("取消", role: .cancel) {}
         } message: {
-            Text("断开后需要重新扫描 Mac 端配对二维码才能访问片库。")
+            Text("会删除这台 Mac 在手机上的缩略图和离线视频缓存，之后需要重新扫码才能再连。")
         }
         .sheet(item: $activeBTDetailTarget) { item in
             BTResourceDetailSheet(result: item) {
@@ -229,24 +233,42 @@ struct ConsoleView: View {
                 .disabled(cacheBytes == 0)
             }
 
-            HStack(spacing: 10) {
-                Button {
-                    router.showPairingSheet = true
-                } label: {
-                    Label("重新扫码配对", systemImage: "qrcode.viewfinder")
+            VStack(spacing: 10) {
+                HStack(spacing: 10) {
+                    Button {
+                        router.showMacSwitcherSheet = true
+                    } label: {
+                        Label(
+                            api.pairedMacs.count > 1 ? "切换 Mac (\(api.pairedMacs.count))" : "切换 Mac",
+                            systemImage: "arrow.left.arrow.right"
+                        )
                         .font(.system(size: 12.5, weight: .semibold))
-                        .foregroundStyle(CinemaTheme.inkPrimary)
+                        .foregroundStyle(CinemaTheme.amberBright)
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 9)
-                        .background(CinemaTheme.surfaceElevated)
+                        .background(CinemaTheme.amber.opacity(0.14))
                         .clipShape(RoundedRectangle(cornerRadius: CinemaTheme.radiusSM + 2, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+
+                    Button {
+                        router.showPairingSheet = true
+                    } label: {
+                        Label("重新扫码配对", systemImage: "qrcode.viewfinder")
+                            .font(.system(size: 12.5, weight: .semibold))
+                            .foregroundStyle(CinemaTheme.inkPrimary)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 9)
+                            .background(CinemaTheme.surfaceElevated)
+                            .clipShape(RoundedRectangle(cornerRadius: CinemaTheme.radiusSM + 2, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
                 }
-                .buttonStyle(.plain)
 
                 Button {
                     showUnpairConfirm = true
                 } label: {
-                    Label("断开配对", systemImage: "link.badge.plus")
+                    Label("移除这台 Mac", systemImage: "trash")
                         .font(.system(size: 12.5, weight: .semibold))
                         .foregroundStyle(CinemaTheme.crimson)
                         .frame(maxWidth: .infinity)
@@ -1012,11 +1034,12 @@ struct ConsoleView: View {
             cacheBytes = mediaProxy.totalCacheBytes()
             return
         }
-        let cachesDir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
-        let cacheRoot = cachesDir?.appendingPathComponent("CineInsightMediaCache", isDirectory: true)
-        guard let cacheRoot,
-              let enumerator = FileManager.default.enumerator(at: cacheRoot, includingPropertiesForKeys: [.fileSizeKey])
-        else {
+        guard let macID = api.currentMacID else {
+            cacheBytes = 0
+            return
+        }
+        let cacheRoot = LocalMediaProxy.macCacheDirectory(forMacID: macID)
+        guard let enumerator = FileManager.default.enumerator(at: cacheRoot, includingPropertiesForKeys: [.fileSizeKey]) else {
             cacheBytes = 0
             return
         }
@@ -1032,9 +1055,8 @@ struct ConsoleView: View {
     private func clearPlayCache() {
         if let mediaProxy {
             mediaProxy.clearAllCache()
-        } else if let cachesDir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first {
-            let root = cachesDir.appendingPathComponent("CineInsightMediaCache", isDirectory: true)
-            try? FileManager.default.removeItem(at: root)
+        } else if let macID = api.currentMacID {
+            LocalMediaProxy.removeDiskCache(forMacID: macID)
         }
         cacheBytes = 0
         router.showToast("已清理本地播放缓存")
