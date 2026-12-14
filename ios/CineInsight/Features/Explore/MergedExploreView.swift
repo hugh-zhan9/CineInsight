@@ -1492,6 +1492,7 @@ struct MergedExploreView: View {
             }
         }
 
+        let currentCardID = exploreCards.indices.contains(galleryIndex) ? exploreCards[galleryIndex].scopedID : nil
         let beforeExplore = exploreCards.count
         exploreCards.removeAll { owned in
             owned.item.kind == "image"
@@ -1499,9 +1500,8 @@ struct MergedExploreView: View {
                 : router.isVideoDeleted(owned.item.itemID, macID: owned.macID)
         }
         if exploreCards.count != beforeExplore {
-            if galleryIndex >= exploreCards.count {
-                galleryIndex = max(0, exploreCards.count - 1)
-            }
+            galleryIndex = currentCardID.flatMap { id in exploreCards.firstIndex { $0.scopedID == id } }
+                ?? max(0, min(galleryIndex, exploreCards.count - 1))
             if exploreCards.isEmpty && (mode == .gallery || mode == .zoomWall) {
                 scheduleOpenExploreSession(scope: exploreScope)
             }
@@ -1849,6 +1849,9 @@ struct MergedExploreView: View {
         exploreFailedMacIDs = exploreSessionOrder.filter { failed.contains($0) }
 
         if successCount == 0 {
+            if !exploreCards.isEmpty && galleryIndex >= exploreCards.count {
+                galleryIndex = exploreCards.count - 1
+            }
             router.showToast(firstError ?? "换一批失败", isError: true)
             return
         }

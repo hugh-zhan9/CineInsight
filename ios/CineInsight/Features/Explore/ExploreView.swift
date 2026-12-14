@@ -1192,6 +1192,7 @@ struct ExploreView: View {
             }
         }
 
+        let currentCardID = exploreCards.indices.contains(galleryIndex) ? exploreCards[galleryIndex].id : nil
         let beforeExplore = exploreCards.count
         exploreCards.removeAll { card in
             card.kind == "image"
@@ -1199,9 +1200,8 @@ struct ExploreView: View {
                 : router.isVideoDeleted(card.itemID)
         }
         if exploreCards.count != beforeExplore {
-            if galleryIndex >= exploreCards.count {
-                galleryIndex = max(0, exploreCards.count - 1)
-            }
+            galleryIndex = currentCardID.flatMap { id in exploreCards.firstIndex { $0.id == id } }
+                ?? max(0, min(galleryIndex, exploreCards.count - 1))
             if exploreCards.isEmpty && (mode == .gallery || mode == .zoomWall) {
                 Task { await openExploreSession(scope: exploreScope) }
             }
@@ -1336,6 +1336,9 @@ struct ExploreView: View {
                 Task { await markExplorePresented(first) }
             }
         } catch {
+            if !exploreCards.isEmpty && galleryIndex >= exploreCards.count {
+                galleryIndex = exploreCards.count - 1
+            }
             router.showToast(error.localizedDescription, isError: true)
         }
     }

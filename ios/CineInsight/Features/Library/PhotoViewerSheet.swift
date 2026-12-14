@@ -1,5 +1,4 @@
 import SwiftUI
-import UIKit
 
 /// Full-screen Obsidian Cinema photo viewer with swipe paging, pinch/double-tap zoom,
 /// HUD auto-hide, bottom filmstrip thumbnails, and metadata/tagging/trash actions.
@@ -17,6 +16,8 @@ struct PhotoViewerSheet: View {
 
     @State private var images: [ImageCard]
     @State private var currentIndex: Int
+    @State private var jumpToken = 0
+    @State private var animateNextJump = false
     @State private var showHUD: Bool = true
     @State private var isZoomed: Bool = false
     @State private var dismissDragY: CGFloat = 0
@@ -90,25 +91,40 @@ struct PhotoViewerSheet: View {
                     dismiss()
                 }
             } else {
-                TabView(selection: $currentIndex) {
-                    ForEach(Array(images.enumerated()), id: \.element.id) { index, img in
-                        ZoomableCinemaPhotoPage(
+                PhotoPagerView(
+                    items: images.map { img in
+                        PhotoPagerItem(
+                            id: img.id,
                             path: router.versionedImagePath(img.effectiveMediaPath, imageID: img.id, macID: api.macID),
-                            isActive: index == currentIndex,
-                            rotationDegrees: router.imageRotation(for: img.id, macID: api.macID),
-                            onSingleTap: {
-                                withAnimation(.easeInOut(duration: 0.22)) {
-                                    showHUD.toggle()
-                                }
-                            },
-                            onZoomStateChanged: { zoomed in
-                                isZoomed = zoomed
-                            }
+                            rotationDegrees: router.imageRotation(for: img.id, macID: api.macID)
                         )
-                        .tag(index)
-                    }
-                }
-                .tabViewStyle(.page(indexDisplayMode: .never))
+                    },
+                    currentIndex: currentIndex,
+                    jumpToken: jumpToken,
+                    animateNextJump: animateNextJump,
+                    api: api,
+                    isDismissGestureEnabled: !isZoomed && !showSameDirectorySheet && !showTagsSheet
+                        && !showInfoSheet && !showRatingSheet && !showTrashConfirm,
+                    onIndexChanged: { currentIndex = $0 },
+                    onSingleTap: {
+                        withAnimation(.easeInOut(duration: 0.22)) {
+                            showHUD.toggle()
+                        }
+                    },
+                    onZoomStateChanged: { isZoomed = $0 },
+                    onDismissDragChanged: { dragY, dragging in
+                        if dragging {
+                            dismissDragY = dragY
+                            isDismissDragging = true
+                        } else if dragY == 0 && isDismissDragging {
+                            withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
+                                dismissDragY = 0
+                                isDismissDragging = false
+                            }
+                        }
+                    },
+                    onDismissTriggered: { dismiss() }
+                )
                 .ignoresSafeArea()
                 .scaleEffect(max(0.86, 1.0 - (min(dismissDragY, 260) / 260.0) * 0.14))
                 .offset(y: dismissDragY)
@@ -123,7 +139,6 @@ struct PhotoViewerSheet: View {
                 .transition(.opacity)
             }
         }
-        .simultaneousGesture(pullDownDismissGesture)
         .overlay(alignment: .top) {
             if let toast = router.toast {
                 Text(toast.text)
@@ -223,32 +238,6 @@ struct PhotoViewerSheet: View {
         } message: {
             Text("可选择仅从析微影策片库移除记录，或同步将源文件移入 Mac 废纸篓。")
         }
-    }
-
-    private var pullDownDismissGesture: some Gesture {
-        DragGesture(minimumDistance: 12)
-            .onChanged { value in
-                guard !isZoomed && !showSameDirectorySheet && !showTagsSheet && !showInfoSheet && !showRatingSheet && !showTrashConfirm else { return }
-                let y = value.translation.height
-                if !isDismissDragging && y > 12 && y > abs(value.translation.width) * 1.35 {
-                    isDismissDragging = true
-                }
-                if isDismissDragging {
-                    dismissDragY = max(0, y)
-                }
-            }
-            .onEnded { value in
-                if isDismissDragging && !isZoomed && !showSameDirectorySheet && !showTagsSheet && !showInfoSheet && !showRatingSheet && !showTrashConfirm &&
-                    (dismissDragY > 105 || value.predictedEndTranslation.height > 220) {
-                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                    dismiss()
-                } else {
-                    withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
-                        dismissDragY = 0
-                        isDismissDragging = false
-                    }
-                }
-            }
     }
 
     // MARK: - HUD Chrome
@@ -391,9 +380,9 @@ struct PhotoViewerSheet: View {
                     ForEach(Array(images.enumerated()), id: \.element.id) { idx, thumb in
                         let selected = idx == currentIndex
                         Button {
-                            withAnimation(.easeOut(duration: 0.18)) {
-                                currentIndex = idx
-                            }
+                            animateNextJump = true
+                            jumpToken &+= 1
+                            currentIndex = idx
                         } label: {
                             PinnedAsyncImage(
                                 path: router.versionedImagePath(thumb.effectiveThumbPath, imageID: thumb.id, macID: api.macID),
@@ -565,6 +554,9 @@ struct PhotoViewerSheet: View {
         directoryPath = directory
         images = loaded
         currentIndex = selectedIndex
+        animateNextJump = false
+        jumpToken &+= 1
+        isZoomed = false
         directoryNextCursor = nextCursor
         directoryHasMore = hasMore
     }
@@ -573,6 +565,9 @@ struct PhotoViewerSheet: View {
         guard let originalSession else { return }
         images = originalSession.images
         currentIndex = originalSession.index
+        animateNextJump = false
+        jumpToken &+= 1
+        isZoomed = false
         self.originalSession = nil
         directoryPath = ""
         directoryNextCursor = nil
@@ -693,6 +688,9 @@ struct PhotoViewerSheet: View {
             if let removedIdx = images.firstIndex(where: { $0.id == img.id }) {
                 images.remove(at: removedIdx)
                 currentIndex = max(0, min(currentIndex - (removedIdx < currentIndex ? 1 : 0), images.count - 1))
+                animateNextJump = false
+                jumpToken &+= 1
+                isZoomed = false
             }
             if var original = originalSession {
                 if let removedIdx = original.images.firstIndex(where: { $0.id == img.id }) {
@@ -714,114 +712,6 @@ struct PhotoViewerSheet: View {
             }
         } catch {
             router.showToast(error.localizedDescription, isError: true)
-        }
-    }
-}
-
-// MARK: - Zoomable Page
-
-private struct ZoomableCinemaPhotoPage: View {
-    let path: String
-    let isActive: Bool
-    let rotationDegrees: Int
-    let onSingleTap: () -> Void
-    let onZoomStateChanged: (Bool) -> Void
-
-    @State private var scale: CGFloat = 1.0
-    @State private var lastScale: CGFloat = 1.0
-    @State private var offset: CGSize = .zero
-    @State private var lastOffset: CGSize = .zero
-
-    var body: some View {
-        GeometryReader { geo in
-            let isQuarterTurn = (rotationDegrees % 180) != 0
-            let fittedWidth = isQuarterTurn ? geo.size.height : geo.size.width
-            let fittedHeight = isQuarterTurn ? geo.size.width : geo.size.height
-
-            ZStack {
-                Color.black
-                PinnedAsyncImage(path: path, contentMode: .fit) {
-                    VStack(spacing: 12) {
-                        ProgressView()
-                            .tint(CinemaTheme.amber)
-                        Text("加载高清原图…")
-                            .font(CinemaTheme.caption(12))
-                            .foregroundStyle(CinemaTheme.inkSecondary)
-                    }
-                }
-                .frame(width: fittedWidth, height: fittedHeight)
-                .rotationEffect(.degrees(Double(rotationDegrees)))
-                .frame(width: geo.size.width, height: geo.size.height)
-                .scaleEffect(scale)
-                .offset(offset)
-                .contentShape(Rectangle())
-                .gesture(
-                    MagnificationGesture()
-                        .onChanged { value in
-                            let next = max(1.0, min(5.0, lastScale * value))
-                            scale = next
-                            onZoomStateChanged(next > 1.02)
-                        }
-                        .onEnded { _ in
-                            if scale < 1.05 {
-                                resetZoom()
-                            } else {
-                                lastScale = scale
-                            }
-                        }
-                )
-                .simultaneousGesture(
-                    DragGesture(minimumDistance: 10)
-                        .onChanged { value in
-                            guard scale > 1.05 else { return }
-                            offset = CGSize(
-                                width: lastOffset.width + value.translation.width,
-                                height: lastOffset.height + value.translation.height
-                            )
-                        }
-                        .onEnded { _ in
-                            guard scale > 1.05 else { return }
-                            lastOffset = offset
-                        },
-                    including: scale > 1.05 ? .all : .subviews
-                )
-                .onTapGesture(count: 2) {
-                    withAnimation(.spring(response: 0.3, dampingFraction: 0.82)) {
-                        if scale > 1.1 {
-                            resetZoom()
-                        } else {
-                            scale = 2.5
-                            lastScale = 2.5
-                            offset = .zero
-                            lastOffset = .zero
-                            onZoomStateChanged(true)
-                        }
-                    }
-                }
-                .onTapGesture(count: 1) {
-                    onSingleTap()
-                }
-            }
-        }
-        .onChange(of: isActive) { _, active in
-            if !active && scale != 1.0 {
-                resetZoom()
-            }
-        }
-        .onChange(of: path) { _, _ in
-            if scale != 1.0 || offset != .zero {
-                resetZoom()
-            }
-        }
-    }
-
-    private func resetZoom() {
-        withAnimation(.easeOut(duration: 0.2)) {
-            scale = 1.0
-            lastScale = 1.0
-            offset = .zero
-            lastOffset = .zero
-            onZoomStateChanged(false)
         }
     }
 }
