@@ -2,6 +2,7 @@ import SwiftUI
 
 /// Obsidian Mac Command Deck: Connection & Cache, Remote Control, Task Center, BT/Downloads, and Mac Trash.
 struct ConsoleView: View {
+    @Environment(MacFleet.self) private var fleet
     @Environment(APIClient.self) private var api
     @Environment(AppRouter.self) private var router
     @Environment(LocalMediaProxy.self) private var mediaProxy: LocalMediaProxy?
@@ -94,12 +95,12 @@ struct ConsoleView: View {
             Text("当 Mac 路由器分配新局域网 IP 时可直接更新，无需重新扫码配对。离开局域网时会自动经 Tailscale 连接（需 Mac 与 iPhone 都登录同一 tailnet）。")
         }
         .confirmationDialog(
-            "移除「\(api.pairing?.serverName.isEmpty == false ? (api.pairing?.serverName ?? "这台 Mac") : "这台 Mac")」？",
+            "移除「\(api.pairing.serverName.isEmpty ? "这台 Mac" : api.pairing.serverName)」？",
             isPresented: $showUnpairConfirm,
             titleVisibility: .visible
         ) {
             Button("移除这台 Mac", role: .destructive) {
-                api.clearPairing()
+                fleet.removeMac(api.macID)
             }
             Button("取消", role: .cancel) {}
         } message: {
@@ -125,22 +126,21 @@ struct ConsoleView: View {
                         Circle()
                             .fill(api.isConnected ? CinemaTheme.emerald : CinemaTheme.crimson)
                             .frame(width: 9, height: 9)
-                        Text(api.pairing?.serverName.isEmpty == false ? (api.pairing?.serverName ?? "Mac") : "未配对 Mac")
+                        Text(api.pairing.serverName.isEmpty ? "Mac" : api.pairing.serverName)
                             .font(CinemaTheme.sectionTitle(18))
                             .foregroundStyle(CinemaTheme.inkPrimary)
                     }
 
-                    if let pairing = api.pairing {
-                        Text("\(pairing.host):\(pairing.port)")
-                            .font(CinemaTheme.metadata(12.5))
-                            .foregroundStyle(CinemaTheme.inkSecondary)
+                    let pairing = api.pairing
+                    Text("\(pairing.host):\(pairing.port)")
+                        .font(CinemaTheme.metadata(12.5))
+                        .foregroundStyle(CinemaTheme.inkSecondary)
 
-                        let currentHost = api.activeHost ?? pairing.host
-                        let isTailscale = pairing.tailnetHosts.contains(currentHost)
-                        Text(isTailscale ? "Tailscale · \(currentHost)" : "局域网 · \(currentHost)")
-                            .font(CinemaTheme.metadata(11.5))
-                            .foregroundStyle(isTailscale ? CinemaTheme.amberBright : CinemaTheme.inkSecondary)
-                    }
+                    let currentHost = api.activeHost
+                    let isTailscale = pairing.tailnetHosts.contains(currentHost)
+                    Text(isTailscale ? "Tailscale · \(currentHost)" : "局域网 · \(currentHost)")
+                        .font(CinemaTheme.metadata(11.5))
+                        .foregroundStyle(isTailscale ? CinemaTheme.amberBright : CinemaTheme.inkSecondary)
                 }
 
                 Spacer()
@@ -167,39 +167,38 @@ struct ConsoleView: View {
                 .buttonStyle(.plain)
             }
 
-            if let pairing = api.pairing {
-                HStack(spacing: 8) {
-                    let fp = pairing.fingerprint
-                    let shortFP = fp.count > 12 ? "\(fp.prefix(6))…\(fp.suffix(6))" : fp
-                    HStack(spacing: 5) {
-                        Image(systemName: "lock.shield.fill")
-                            .font(.system(size: 11))
-                            .foregroundStyle(CinemaTheme.emerald)
-                        Text("已固定证书 \(shortFP)")
-                            .font(CinemaTheme.metadata(11))
-                            .foregroundStyle(CinemaTheme.inkSecondary)
-                    }
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 5)
-                    .background(CinemaTheme.surfaceElevated)
-                    .clipShape(Capsule())
-
-                    Spacer()
-
-                    Button {
-                        editIPText = pairing.host
-                        showEditIPAlert = true
-                    } label: {
-                        Label("改 IP", systemImage: "pencil")
-                            .font(.system(size: 11.5, weight: .semibold))
-                            .foregroundStyle(CinemaTheme.amberBright)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 5)
-                            .background(CinemaTheme.amber.opacity(0.14))
-                            .clipShape(Capsule())
-                    }
-                    .buttonStyle(.plain)
+            let pairing = api.pairing
+            HStack(spacing: 8) {
+                let fp = pairing.fingerprint
+                let shortFP = fp.count > 12 ? "\(fp.prefix(6))…\(fp.suffix(6))" : fp
+                HStack(spacing: 5) {
+                    Image(systemName: "lock.shield.fill")
+                        .font(.system(size: 11))
+                        .foregroundStyle(CinemaTheme.emerald)
+                    Text("已固定证书 \(shortFP)")
+                        .font(CinemaTheme.metadata(11))
+                        .foregroundStyle(CinemaTheme.inkSecondary)
                 }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .background(CinemaTheme.surfaceElevated)
+                .clipShape(Capsule())
+
+                Spacer()
+
+                Button {
+                    editIPText = pairing.host
+                    showEditIPAlert = true
+                } label: {
+                    Label("改 IP", systemImage: "pencil")
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundStyle(CinemaTheme.amberBright)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(CinemaTheme.amber.opacity(0.14))
+                        .clipShape(Capsule())
+                }
+                .buttonStyle(.plain)
             }
 
             Divider().overlay(CinemaTheme.hairline)
@@ -239,7 +238,7 @@ struct ConsoleView: View {
                         router.showMacSwitcherSheet = true
                     } label: {
                         Label(
-                            api.pairedMacs.count > 1 ? "切换 Mac (\(api.pairedMacs.count))" : "切换 Mac",
+                            fleet.pairedMacs.count > 1 ? "切换 Mac (\(fleet.pairedMacs.count))" : "切换 Mac",
                             systemImage: "arrow.left.arrow.right"
                         )
                         .font(.system(size: 12.5, weight: .semibold))
@@ -1034,11 +1033,7 @@ struct ConsoleView: View {
             cacheBytes = mediaProxy.totalCacheBytes()
             return
         }
-        guard let macID = api.currentMacID else {
-            cacheBytes = 0
-            return
-        }
-        let cacheRoot = LocalMediaProxy.macCacheDirectory(forMacID: macID)
+        let cacheRoot = LocalMediaProxy.macCacheDirectory(forMacID: api.macID)
         guard let enumerator = FileManager.default.enumerator(at: cacheRoot, includingPropertiesForKeys: [.fileSizeKey]) else {
             cacheBytes = 0
             return
@@ -1055,8 +1050,8 @@ struct ConsoleView: View {
     private func clearPlayCache() {
         if let mediaProxy {
             mediaProxy.clearAllCache()
-        } else if let macID = api.currentMacID {
-            LocalMediaProxy.removeDiskCache(forMacID: macID)
+        } else {
+            LocalMediaProxy.removeDiskCache(forMacID: api.macID)
         }
         cacheBytes = 0
         router.showToast("已清理本地播放缓存")
@@ -1197,7 +1192,7 @@ struct ConsoleView: View {
         do {
             try await api.restoreTrash(kind: trashKind.rawValue, ids: ids)
             selectedTrashIDs.subtract(ids)
-            router.markRestored(kind: trashKind.rawValue, ids: ids)
+            router.markRestored(kind: trashKind.rawValue, ids: ids, macID: api.macID)
             router.showToast("已恢复 \(ids.count) 项到片库")
             await loadTrash()
         } catch {

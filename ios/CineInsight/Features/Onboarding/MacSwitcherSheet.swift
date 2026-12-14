@@ -1,8 +1,9 @@
 import SwiftUI
 
-/// Sheet listing all paired Macs, allowing instant switching, removal, or pairing a new Mac.
+/// Sheet listing all paired Macs, allowing switching, removal, pairing a new Mac,
+/// and (when `MergedViewFeature.isEnabled`) configuring display mode and main Mac.
 struct MacSwitcherSheet: View {
-    @Environment(APIClient.self) private var api
+    @Environment(MacFleet.self) private var fleet
     @Environment(AppRouter.self) private var router
     @Environment(\.dismiss) private var dismiss
 
@@ -12,7 +13,7 @@ struct MacSwitcherSheet: View {
     var body: some View {
         NavigationStack {
             Group {
-                if api.pairedMacs.isEmpty {
+                if fleet.pairedMacs.isEmpty {
                     VStack {
                         Spacer()
                         CinemaEmptyState(
@@ -25,7 +26,14 @@ struct MacSwitcherSheet: View {
                     .background(CinemaTheme.canvas.ignoresSafeArea())
                 } else {
                     List {
-                        ForEach(api.pairedMacs, id: \.macID) { config in
+                        if MergedViewFeature.isEnabled {
+                            mergedSettingsCard
+                                .listRowInsets(EdgeInsets(top: 10, leading: 16, bottom: 10, trailing: 16))
+                                .listRowBackground(Color.clear)
+                                .listRowSeparator(.hidden)
+                        }
+
+                        ForEach(fleet.pairedMacs, id: \.macID) { config in
                             macRow(config)
                                 .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
                                 .listRowBackground(Color.clear)
@@ -106,8 +114,80 @@ struct MacSwitcherSheet: View {
         }
     }
 
+    private var mergedSettingsCard: some View {
+        let modeBinding = Binding<ViewMode>(
+            get: { fleet.mode },
+            set: { fleet.setMode($0) }
+        )
+
+        return VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("显示方式")
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundStyle(CinemaTheme.inkSecondary)
+
+                Picker("显示方式", selection: modeBinding) {
+                    Text("单台切换").tag(ViewMode.single)
+                    Text("合并视图").tag(ViewMode.merged)
+                }
+                .pickerStyle(.segmented)
+            }
+
+            if fleet.pairedMacs.count >= 2 {
+                Divider().overlay(CinemaTheme.hairline)
+
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Text("主 Mac")
+                            .font(.system(size: 13.5, weight: .semibold))
+                            .foregroundStyle(CinemaTheme.inkPrimary)
+
+                        Spacer(minLength: 8)
+
+                        Menu {
+                            ForEach(fleet.pairedMacs, id: \.macID) { config in
+                                let name = config.serverName.isEmpty ? "Mac 析微影策" : config.serverName
+                                Button {
+                                    fleet.setMainMac(config.macID)
+                                } label: {
+                                    if config.macID == fleet.mainMacID {
+                                        Label(name, systemImage: "checkmark")
+                                    } else {
+                                        Text(name)
+                                    }
+                                }
+                            }
+                        } label: {
+                            HStack(spacing: 5) {
+                                Text(fleet.mainMacID.flatMap { fleet.displayName(for: $0) } ?? "选择主 Mac")
+                                    .font(.system(size: 13, weight: .semibold))
+                                    .foregroundStyle(CinemaTheme.amberBright)
+                                    .lineLimit(1)
+                                Image(systemName: "chevron.up.chevron.down")
+                                    .font(.system(size: 10, weight: .semibold))
+                                    .foregroundStyle(CinemaTheme.amber)
+                            }
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .background(CinemaTheme.amber.opacity(0.14))
+                            .clipShape(Capsule())
+                        }
+                    }
+
+                    Text("新加入的想看、标签、视图和下载会放到这台 Mac")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(CinemaTheme.inkSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        }
+        .padding(14)
+        .cinemaCard(cornerRadius: CinemaTheme.radiusMD)
+    }
+
     private func macRow(_ config: PairingConfig) -> some View {
-        let isCurrent = (config.macID == api.currentMacID)
+        let isCurrent = (config.macID == fleet.currentMacID)
+        let isMain = (MergedViewFeature.isEnabled && fleet.pairedMacs.count >= 2 && config.macID == fleet.mainMacID)
         let displayName = config.serverName.isEmpty ? "Mac 析微影策" : config.serverName
 
         return HStack(spacing: 12) {
@@ -125,10 +205,22 @@ struct MacSwitcherSheet: View {
                     }
 
                     VStack(alignment: .leading, spacing: 3) {
-                        Text(displayName)
-                            .font(CinemaTheme.cardTitle(15))
-                            .foregroundStyle(CinemaTheme.inkPrimary)
-                            .lineLimit(1)
+                        HStack(spacing: 6) {
+                            Text(displayName)
+                                .font(CinemaTheme.cardTitle(15))
+                                .foregroundStyle(CinemaTheme.inkPrimary)
+                                .lineLimit(1)
+
+                            if isMain {
+                                Text("主 Mac")
+                                    .font(.system(size: 10, weight: .semibold))
+                                    .foregroundStyle(CinemaTheme.amberBright)
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 2)
+                                    .background(CinemaTheme.amber.opacity(0.16))
+                                    .clipShape(Capsule())
+                            }
+                        }
 
                         Text("\(config.host):\(config.port)")
                             .font(CinemaTheme.metadata(12.5))
@@ -174,27 +266,31 @@ struct MacSwitcherSheet: View {
     }
 
     private func selectMac(_ config: PairingConfig) {
-        if config.macID == api.currentMacID {
+        if config.macID == fleet.currentMacID {
             dismiss()
             return
         }
         let name = config.serverName.isEmpty ? "Mac" : config.serverName
-        api.switchToMac(config.macID)
+        fleet.switchToMac(config.macID)
         dismiss()
-        router.showToast("已切换到 \(name)")
+        if fleet.mode == .merged {
+            router.showToast("控制台已切换到 \(name)")
+        } else {
+            router.showToast("已切换到 \(name)")
+        }
     }
 
     private func performRemoval(_ target: PairingConfig) {
         pendingRemoval = nil
-        let wasCurrent = (target.macID == api.currentMacID)
+        let wasCurrent = (target.macID == fleet.currentMacID)
         let targetName = target.serverName.isEmpty ? "Mac" : target.serverName
-        api.removeMac(target.macID)
+        fleet.removeMac(target.macID)
 
-        if api.pairedMacs.isEmpty {
+        if fleet.pairedMacs.isEmpty {
             dismiss()
         } else if wasCurrent {
             dismiss()
-            if let nextName = api.pairing?.serverName, !nextName.isEmpty {
+            if let nextName = fleet.currentPairing?.serverName, !nextName.isEmpty {
                 router.showToast("已移除，已切换到 \(nextName)")
             }
         } else {

@@ -302,7 +302,8 @@ struct VideoDetailView: View {
                     title: detail.effectiveTitle,
                     sourceVersion: detail.sourceVersion,
                     startPosition: isResumable ? detail.position : 0,
-                    duration: detail.duration
+                    duration: detail.duration,
+                    macID: api.macID
                 )
             } label: {
                 HStack(spacing: 8) {
@@ -624,7 +625,7 @@ struct VideoDetailView: View {
                     HStack(spacing: 12) {
                         ForEach(detail.people) { person in
                             Button {
-                                router.openPerson(person.id)
+                                router.openPerson(person.id, macID: api.macID)
                             } label: {
                                 HStack(spacing: 10) {
                                     PinnedAsyncImage(
@@ -660,7 +661,7 @@ struct VideoDetailView: View {
 
                         ForEach(detail.collections) { collection in
                             Button {
-                                router.openCollection(collection.id)
+                                router.openCollection(collection.id, macID: api.macID)
                             } label: {
                                 HStack(spacing: 10) {
                                     Image(systemName: "rectangle.stack.fill")
@@ -769,7 +770,8 @@ struct VideoDetailView: View {
                                     title: detail.effectiveTitle,
                                     sourceVersion: detail.sourceVersion,
                                     startPosition: bm.startSeconds,
-                                    duration: detail.duration
+                                    duration: detail.duration,
+                                    macID: api.macID
                                 )
                             } label: {
                                 HStack(spacing: 10) {
@@ -816,7 +818,8 @@ struct VideoDetailView: View {
                                 title: detail.effectiveTitle,
                                 sourceVersion: detail.sourceVersion,
                                 startPosition: ch.startSeconds,
-                                duration: detail.duration
+                                duration: detail.duration,
+                                macID: api.macID
                             )
                         } label: {
                             HStack(spacing: 10) {
@@ -1073,7 +1076,7 @@ struct VideoDetailView: View {
                     LazyHStack(alignment: .top, spacing: 12) {
                         ForEach(merged) { card in
                             CinemaPosterCard(video: card, width: 120) {
-                                router.openVideo(card.id)
+                                router.openVideo(card.id, macID: api.macID)
                             }
                         }
                     }
@@ -1307,7 +1310,7 @@ struct VideoDetailView: View {
             defer { isMutating = false }
             do {
                 try await api.trashVideo(id: detail.id, deleteFile: deleteFile, sourceVersion: detail.sourceVersion)
-                router.markVideoDeleted(detail.id)
+                router.markVideoDeleted(detail.id, macID: api.macID)
                 router.showToast(deleteFile ? "已将原文件移入 Mac 废纸篓" : "已从片库移入回收站")
                 dismiss()
             } catch {

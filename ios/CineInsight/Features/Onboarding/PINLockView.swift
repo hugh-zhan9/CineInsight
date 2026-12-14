@@ -2,8 +2,13 @@ import SwiftUI
 
 /// Obsidian Dark Cinema PIN unlock overlay shown when `api.pinRequired == true`.
 struct PINLockView: View {
+    var showsCloseButton: Bool = false
+    var onUnlocked: (() -> Void)? = nil
+
     @Environment(APIClient.self) private var api
+    @Environment(SSEService.self) private var sse: SSEService?
     @Environment(AppRouter.self) private var router
+    @Environment(\.dismiss) private var dismiss
 
     @State private var pinText: String = ""
     @State private var showPlainPIN: Bool = false
@@ -26,6 +31,18 @@ struct PINLockView: View {
             .ignoresSafeArea()
 
             VStack(spacing: 24) {
+                if showsCloseButton {
+                    HStack {
+                        Spacer()
+                        Button("关闭") {
+                            dismiss()
+                        }
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(CinemaTheme.amber)
+                    }
+                    .padding(.top, 12)
+                }
+
                 Spacer()
 
                 VStack(spacing: 14) {
@@ -46,7 +63,8 @@ struct PINLockView: View {
                         .font(CinemaTheme.heroTitle(26))
                         .foregroundStyle(CinemaTheme.inkPrimary)
 
-                    if let serverName = api.pairing?.serverName, !serverName.isEmpty {
+                    let serverName = api.pairing.serverName
+                    if !serverName.isEmpty {
                         HStack(spacing: 6) {
                             Circle()
                                 .fill(CinemaTheme.amber)
@@ -172,9 +190,11 @@ struct PINLockView: View {
             defer { isSubmitting = false }
             do {
                 _ = try await api.authenticate(pin: trimmed)
+                sse?.reconnect()
                 pinText = ""
                 router.libraryRefreshToken += 1
                 router.showToast("已解锁片库")
+                onUnlocked?()
             } catch {
                 errorMessage = error.localizedDescription
             }

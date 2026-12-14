@@ -6,26 +6,40 @@ import UIKit
 @MainActor
 @Observable
 public final class PinnedImageCache {
+    public let macID: String
+
     @ObservationIgnored private let memoryCache: NSCache<NSString, UIImage>
     @ObservationIgnored private let rootDirectory: URL
+    @ObservationIgnored private let diskDirectory: URL
     @ObservationIgnored private let maxDiskBytes: Int64
-    @ObservationIgnored private var namespace: String?
     @ObservationIgnored private var generation: UInt64 = 0
+    @ObservationIgnored private var isInvalidated: Bool = false
     @ObservationIgnored private var inFlight: [String: Task<UIImage?, Never>] = [:]
     @ObservationIgnored private nonisolated(unsafe) var memoryWarningObserver: NSObjectProtocol?
-    @ObservationIgnored private let ioQueue = DispatchQueue(label: "com.cineinsight.ios.thumbcache", qos: .utility)
 
-    public init(memoryLimitBytes: Int = 120 * 1024 * 1024, maxDiskBytes: Int64 = 256 * 1024 * 1024) {
+    private nonisolated static let ioQueue = DispatchQueue(label: "com.cineinsight.ios.thumbcache", qos: .utility)
+
+    public nonisolated static func cacheRootDirectory() -> URL {
+        let cachesDir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
+            ?? URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
+        return cachesDir.appendingPathComponent("CineInsightThumbCache", isDirectory: true)
+    }
+
+    public init(macID: String, memoryLimitBytes: Int = 120 * 1024 * 1024, maxDiskBytes: Int64 = 256 * 1024 * 1024) {
+        self.macID = macID
         let cache = NSCache<NSString, UIImage>()
         cache.totalCostLimit = memoryLimitBytes
         cache.countLimit = 450
         self.memoryCache = cache
         self.maxDiskBytes = maxDiskBytes
 
-        let cachesDir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
-            ?? URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
-        self.rootDirectory = cachesDir.appendingPathComponent("CineInsightThumbCache", isDirectory: true)
-        try? FileManager.default.createDirectory(at: rootDirectory, withIntermediateDirectories: true)
+        let root = Self.cacheRootDirectory()
+        self.rootDirectory = root
+        self.diskDirectory = root.appendingPathComponent(macID, isDirectory: true)
+        let dir = self.diskDirectory
+        Self.ioQueue.async {
+            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        }
 
         memoryWarningObserver = NotificationCenter.default.addObserver(
             forName: UIApplication.didReceiveMemoryWarningNotification,
@@ -44,47 +58,40 @@ public final class PinnedImageCache {
         }
     }
 
-    private var activeDiskDirectory: URL? {
-        guard let namespace, !namespace.isEmpty else { return nil }
-        return rootDirectory.appendingPathComponent(namespace, isDirectory: true)
-    }
-
-    public func setNamespace(_ macID: String?) {
+    public func cancelInFlightAndClearMemory() {
         for task in inFlight.values {
             task.cancel()
         }
         inFlight.removeAll()
         generation &+= 1
         memoryCache.removeAllObjects()
-        namespace = macID
+    }
 
-        if let dir = activeDiskDirectory {
-            ioQueue.async {
-                try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-            }
+    public func invalidate(removeDiskCache: Bool) {
+        isInvalidated = true
+        cancelInFlightAndClearMemory()
+        if let observer = memoryWarningObserver {
+            NotificationCenter.default.removeObserver(observer)
+            memoryWarningObserver = nil
+        }
+        if removeDiskCache {
+            Self.removeDiskNamespace(macID)
         }
     }
 
-    public func removeNamespace(_ macID: String) {
+    public nonisolated static func removeDiskNamespace(_ macID: String) {
         guard !macID.isEmpty else { return }
-        if namespace == macID {
-            for task in inFlight.values {
-                task.cancel()
-            }
-            inFlight.removeAll()
-            generation &+= 1
-            memoryCache.removeAllObjects()
-        }
-        let dir = rootDirectory.appendingPathComponent(macID, isDirectory: true)
+        let dir = cacheRootDirectory().appendingPathComponent(macID, isDirectory: true)
         ioQueue.async {
             try? FileManager.default.removeItem(at: dir)
         }
     }
 
-    public func migrateLegacyFiles(toMacID macID: String?) {
-        let root = rootDirectory
+    public nonisolated static func migrateLegacyFiles(toMacID macID: String?) {
+        let root = cacheRootDirectory()
         ioQueue.sync {
             let fm = FileManager.default
+            try? fm.createDirectory(at: root, withIntermediateDirectories: true)
             let keys: [URLResourceKey] = [.isRegularFileKey]
             guard let items = try? fm.contentsOfDirectory(at: root, includingPropertiesForKeys: keys, options: [.skipsHiddenFiles]) else {
                 return
@@ -119,7 +126,7 @@ public final class PinnedImageCache {
 
     public func image(for path: String, using client: APIClient) async -> UIImage? {
         let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, let dir = activeDiskDirectory else { return nil }
+        guard !trimmed.isEmpty, !isInvalidated else { return nil }
 
         let key = trimmed as NSString
         if let cached = memoryCache.object(forKey: key) {
@@ -131,12 +138,13 @@ public final class PinnedImageCache {
         }
 
         let requestGen = generation
+        let dir = diskDirectory
         let diskURL = Self.diskFileURL(for: trimmed, in: dir)
         let task = Task<UIImage?, Never> { [weak self, weak client] in
             // 1. Check disk cache off main actor.
             if let diskImage = await self?.loadDecodedImageFromDisk(url: diskURL) {
                 guard !Task.isCancelled else { return nil }
-                if let self, self.generation == requestGen {
+                if let self, !self.isInvalidated, self.generation == requestGen {
                     self.storeInMemory(diskImage, forKey: key)
                     self.touchDiskFile(at: diskURL)
                     return diskImage
@@ -145,7 +153,7 @@ public final class PinnedImageCache {
             }
 
             // 2. Fetch over pinned TLS session.
-            guard !Task.isCancelled, let client else { return nil }
+            guard !Task.isCancelled, let client, !client.isInvalidated else { return nil }
             guard let data = try? await client.authenticatedData(path: trimmed), !data.isEmpty else {
                 return nil
             }
@@ -154,7 +162,7 @@ public final class PinnedImageCache {
                 return nil
             }
 
-            if let self, self.generation == requestGen {
+            if let self, !self.isInvalidated, self.generation == requestGen {
                 self.storeInMemory(decoded, forKey: key)
                 self.writeDiskFile(data: data, to: diskURL, directory: dir)
                 return decoded
@@ -175,13 +183,13 @@ public final class PinnedImageCache {
     }
 
     public func invalidate(paths: [String]) {
-        guard let dir = activeDiskDirectory else { return }
+        let dir = diskDirectory
         let keys = Set(paths.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) })
         for key in keys where !key.isEmpty {
             inFlight.removeValue(forKey: key)?.cancel()
             memoryCache.removeObject(forKey: key as NSString)
             let url = Self.diskFileURL(for: key, in: dir)
-            ioQueue.async {
+            Self.ioQueue.async {
                 try? FileManager.default.removeItem(at: url)
             }
         }
@@ -192,8 +200,8 @@ public final class PinnedImageCache {
     }
 
     public func clearDisk() {
-        guard let dir = activeDiskDirectory else { return }
-        ioQueue.async {
+        let dir = diskDirectory
+        Self.ioQueue.async {
             try? FileManager.default.removeItem(at: dir)
             try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         }
@@ -220,7 +228,7 @@ public final class PinnedImageCache {
 
     private func loadDecodedImageFromDisk(url: URL) async -> UIImage? {
         let data: Data? = await withCheckedContinuation { continuation in
-            ioQueue.async {
+            Self.ioQueue.async {
                 continuation.resume(returning: try? Data(contentsOf: url))
             }
         }
@@ -236,7 +244,7 @@ public final class PinnedImageCache {
     }
 
     private func touchDiskFile(at url: URL) {
-        ioQueue.async {
+        Self.ioQueue.async {
             try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: url.path)
         }
     }
@@ -244,7 +252,7 @@ public final class PinnedImageCache {
     private func writeDiskFile(data: Data, to url: URL, directory: URL) {
         let root = rootDirectory
         let limit = maxDiskBytes
-        ioQueue.async {
+        Self.ioQueue.async {
             let fm = FileManager.default
             try? fm.createDirectory(at: directory, withIntermediateDirectories: true)
             let tmp = directory.appendingPathComponent(UUID().uuidString + ".tmp")

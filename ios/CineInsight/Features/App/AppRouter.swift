@@ -31,13 +31,21 @@ enum CinemaTab: Int, CaseIterable, Identifiable {
 }
 
 enum CinemaRoute: Hashable {
-    case videoDetail(Int)
-    case personDetail(Int)
-    case collectionDetail(Int)
+    case videoDetail(MediaKey)
+    case personDetail(MediaKey)
+    case collectionDetail(MediaKey)
+
+    var key: MediaKey {
+        switch self {
+        case .videoDetail(let key), .personDetail(let key), .collectionDetail(let key):
+            return key
+        }
+    }
 }
 
 struct PlayerLaunchRequest: Identifiable, Equatable {
     let id = UUID()
+    let macID: String
     let videoID: Int
     let title: String
     let sourceVersion: String
@@ -45,7 +53,12 @@ struct PlayerLaunchRequest: Identifiable, Equatable {
     let duration: Double
     let queueVideoIDs: [Int]
 
+    var mediaKey: MediaKey {
+        MediaKey(macID: macID, id: videoID)
+    }
+
     init(
+        macID: String,
         videoID: Int,
         title: String,
         sourceVersion: String = "",
@@ -53,6 +66,7 @@ struct PlayerLaunchRequest: Identifiable, Equatable {
         duration: Double = 0,
         queueVideoIDs: [Int] = []
     ) {
+        self.macID = macID
         self.videoID = videoID
         self.title = title
         self.sourceVersion = sourceVersion
@@ -93,15 +107,15 @@ final class AppRouter {
 
     // Bumped on SSE media state changes and local mutations so active views refresh immediately
     var libraryRefreshToken: Int = 0
-    var deletedVideoIDs: Set<Int> = []
-    var deletedImageIDs: Set<Int> = []
-    var imageCacheVersions: [Int: String] = [:]
+    var deletedVideoIDs: Set<MediaKey> = []
+    var deletedImageIDs: Set<MediaKey> = []
+    var imageCacheVersions: [MediaKey: String] = [:]
 
     @ObservationIgnored private var currentMacID: String?
 
     // Legacy viewer angles are cleared after the file is rotated.
     private static let legacyImageRotationsKey = "com.cineinsight.ios.imageRotations.v1"
-    var imageRotations: [Int: Int] = [:]
+    var imageRotations: [MediaKey: Int] = [:]
 
     // Rolling history of recently seen Short Feed item keys so reopening never repeats the same items
     private static let legacyShortFeedSeenKey = "com.cineinsight.ios.shortFeedSeen.v1"
@@ -145,11 +159,51 @@ final class AppRouter {
         defaults.removeObject(forKey: shortFeedSeenKey(for: macID))
     }
 
-    init(macID: String? = nil) {
-        loadPerMacState(for: macID)
+    init(macID: String? = nil, mode: ViewMode = .single, allMacIDs: [String] = []) {
+        loadPersistedState(currentMacID: macID, mode: mode, allMacIDs: allMacIDs)
+    }
+
+    func setCurrentMacID(_ macID: String?) {
+        currentMacID = macID
+        loadShortFeedSeen(for: macID)
     }
 
     func resetForMacSwitch(macID: String?) {
+        clearTransientNavigationAndState()
+        loadPersistedState(currentMacID: macID, mode: .single, allMacIDs: macID.map { [$0] } ?? [])
+        libraryRefreshToken += 1
+    }
+
+    func resetForModeSwitch(macID: String?, mode: ViewMode, allMacIDs: [String]) {
+        clearTransientNavigationAndState()
+        loadPersistedState(currentMacID: macID, mode: mode, allMacIDs: allMacIDs)
+        libraryRefreshToken += 1
+    }
+
+    func loadImageRotations(forMacID macID: String) {
+        guard !macID.isEmpty else { return }
+        let defaults = UserDefaults.standard
+        guard let raw = defaults.dictionary(forKey: Self.imageRotationsKey(for: macID)) else { return }
+        for (k, v) in raw {
+            if let id = Int(k), let deg = v as? Int {
+                let normalized = ((deg % 360) + 360) % 360
+                if normalized != 0 {
+                    imageRotations[MediaKey(macID: macID, id: id)] = normalized
+                }
+            }
+        }
+    }
+
+    func clearInMemoryState(forMacID macID: String) {
+        guard !macID.isEmpty else { return }
+        deletedVideoIDs = deletedVideoIDs.filter { $0.macID != macID }
+        deletedImageIDs = deletedImageIDs.filter { $0.macID != macID }
+        imageCacheVersions = imageCacheVersions.filter { $0.key.macID != macID }
+        imageRotations = imageRotations.filter { $0.key.macID != macID }
+        libraryRefreshToken += 1
+    }
+
+    private func clearTransientNavigationAndState() {
         homePath = NavigationPath()
         libraryPath = NavigationPath()
         explorePath = NavigationPath()
@@ -168,43 +222,57 @@ final class AppRouter {
         showPairingSheet = false
         showSearchSheet = false
         showMacSwitcherSheet = false
-
-        loadPerMacState(for: macID)
-        libraryRefreshToken += 1
     }
 
-    private func loadPerMacState(for macID: String?) {
-        currentMacID = macID
+    private func loadPersistedState(currentMacID macID: String?, mode: ViewMode, allMacIDs: [String]) {
+        self.currentMacID = macID
+        self.imageRotations = [:]
+
+        switch mode {
+        case .single:
+            if let macID, !macID.isEmpty {
+                loadImageRotations(forMacID: macID)
+            }
+        case .merged:
+            for id in allMacIDs where !id.isEmpty {
+                loadImageRotations(forMacID: id)
+            }
+        }
+        loadShortFeedSeen(for: macID)
+    }
+
+    private func loadShortFeedSeen(for macID: String?) {
         guard let macID, !macID.isEmpty else {
-            imageRotations = [:]
-            recentShortFeedKeys = []
+            self.recentShortFeedKeys = []
             return
         }
-
-        let defaults = UserDefaults.standard
-        if let raw = defaults.dictionary(forKey: Self.imageRotationsKey(for: macID)) {
-            var loaded: [Int: Int] = [:]
-            for (k, v) in raw {
-                if let id = Int(k), let deg = v as? Int {
-                    let normalized = ((deg % 360) + 360) % 360
-                    if normalized != 0 {
-                        loaded[id] = normalized
-                    }
-                }
-            }
-            self.imageRotations = loaded
-        } else {
-            self.imageRotations = [:]
-        }
-
-        if let savedSeen = defaults.stringArray(forKey: Self.shortFeedSeenKey(for: macID)) {
+        if let savedSeen = UserDefaults.standard.stringArray(forKey: Self.shortFeedSeenKey(for: macID)) {
             self.recentShortFeedKeys = Array(savedSeen.suffix(Self.maxShortFeedSeenKeys))
         } else {
             self.recentShortFeedKeys = []
         }
     }
 
-    func recordShortFeedSeen(_ itemKey: String) {
+    private func resolveMacID(_ macID: String?) -> String {
+        if let macID, !macID.isEmpty {
+            return macID
+        }
+        return currentMacID ?? ""
+    }
+
+    func mediaKey(_ id: Int, macID: String? = nil) -> MediaKey {
+        MediaKey(macID: resolveMacID(macID), id: id)
+    }
+
+    func isVideoDeleted(_ id: Int, macID: String? = nil) -> Bool {
+        deletedVideoIDs.contains(mediaKey(id, macID: macID))
+    }
+
+    func isImageDeleted(_ id: Int, macID: String? = nil) -> Bool {
+        deletedImageIDs.contains(mediaKey(id, macID: macID))
+    }
+
+    func recordShortFeedSeen(_ itemKey: String, macID: String? = nil) {
         let trimmed = itemKey.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         if recentShortFeedKeys.last == trimmed { return }
@@ -213,65 +281,71 @@ final class AppRouter {
         if recentShortFeedKeys.count > Self.maxShortFeedSeenKeys {
             recentShortFeedKeys.removeFirst(recentShortFeedKeys.count - Self.maxShortFeedSeenKeys)
         }
-        if let macID = currentMacID, !macID.isEmpty {
-            UserDefaults.standard.set(recentShortFeedKeys, forKey: Self.shortFeedSeenKey(for: macID))
+        let targetMacID = resolveMacID(macID)
+        if !targetMacID.isEmpty {
+            UserDefaults.standard.set(recentShortFeedKeys, forKey: Self.shortFeedSeenKey(for: targetMacID))
         }
     }
 
-    func imageRotation(for imageID: Int) -> Int {
-        imageRotations[imageID] ?? 0
+    func imageRotation(for imageID: Int, macID: String? = nil) -> Int {
+        imageRotations[mediaKey(imageID, macID: macID)] ?? 0
     }
 
-    func bumpImageVersion(for imageID: Int, version: String?) {
+    func bumpImageVersion(for imageID: Int, version: String?, macID: String? = nil) {
+        let targetMacID = resolveMacID(macID)
+        let key = MediaKey(macID: targetMacID, id: imageID)
         if let version, !version.isEmpty {
-            imageCacheVersions[imageID] = version
+            imageCacheVersions[key] = version
         } else {
-            imageCacheVersions[imageID] = String(Date().timeIntervalSince1970)
+            imageCacheVersions[key] = String(Date().timeIntervalSince1970)
         }
-        if imageRotations.removeValue(forKey: imageID) != nil {
-            if let macID = currentMacID, !macID.isEmpty {
-                let encoded = Dictionary(uniqueKeysWithValues: imageRotations.map { (String($0.key), $0.value) })
-                UserDefaults.standard.set(encoded, forKey: Self.imageRotationsKey(for: macID))
-            }
+        if imageRotations.removeValue(forKey: key) != nil, !targetMacID.isEmpty {
+            let perMac = imageRotations.filter { $0.key.macID == targetMacID }
+            let encoded = Dictionary(uniqueKeysWithValues: perMac.map { (String($0.key.id), $0.value) })
+            UserDefaults.standard.set(encoded, forKey: Self.imageRotationsKey(for: targetMacID))
         }
         libraryRefreshToken += 1
     }
 
-    func versionedImagePath(_ basePath: String, imageID: Int) -> String {
-        guard let version = imageCacheVersions[imageID], !version.isEmpty else { return basePath }
+    func versionedImagePath(_ basePath: String, imageID: Int, macID: String? = nil) -> String {
+        guard let version = imageCacheVersions[mediaKey(imageID, macID: macID)], !version.isEmpty else {
+            return basePath
+        }
         let separator = basePath.contains("?") ? "&" : "?"
         return "\(basePath)\(separator)v=\(version)"
     }
 
-    func markVideoDeleted(_ id: Int) {
-        deletedVideoIDs.insert(id)
+    func markVideoDeleted(_ id: Int, macID: String? = nil) {
+        deletedVideoIDs.insert(mediaKey(id, macID: macID))
         libraryRefreshToken += 1
     }
 
-    func markImageDeleted(_ id: Int) {
-        deletedImageIDs.insert(id)
+    func markImageDeleted(_ id: Int, macID: String? = nil) {
+        deletedImageIDs.insert(mediaKey(id, macID: macID))
         libraryRefreshToken += 1
     }
 
-    func markRestored(kind: String, ids: [Int]) {
+    func markRestored(kind: String, ids: [Int], macID: String? = nil) {
+        let targetMacID = resolveMacID(macID)
+        let keys = ids.map { MediaKey(macID: targetMacID, id: $0) }
         if kind == "image" {
-            deletedImageIDs.subtract(ids)
+            deletedImageIDs.subtract(keys)
         } else {
-            deletedVideoIDs.subtract(ids)
+            deletedVideoIDs.subtract(keys)
         }
         libraryRefreshToken += 1
     }
 
-    func openVideo(_ videoID: Int) {
-        push(.videoDetail(videoID))
+    func openVideo(_ videoID: Int, macID: String? = nil) {
+        push(.videoDetail(mediaKey(videoID, macID: macID)))
     }
 
-    func openPerson(_ personID: Int) {
-        push(.personDetail(personID))
+    func openPerson(_ personID: Int, macID: String? = nil) {
+        push(.personDetail(mediaKey(personID, macID: macID)))
     }
 
-    func openCollection(_ collectionID: Int) {
-        push(.collectionDetail(collectionID))
+    func openCollection(_ collectionID: Int, macID: String? = nil) {
+        push(.collectionDetail(mediaKey(collectionID, macID: macID)))
     }
 
     func push(_ route: CinemaRoute) {
@@ -297,9 +371,11 @@ final class AppRouter {
         sourceVersion: String = "",
         startPosition: Double = 0,
         duration: Double = 0,
-        queueVideoIDs: [Int] = []
+        queueVideoIDs: [Int] = [],
+        macID: String? = nil
     ) {
         activePlayer = PlayerLaunchRequest(
+            macID: resolveMacID(macID),
             videoID: id,
             title: title,
             sourceVersion: sourceVersion,
@@ -309,7 +385,7 @@ final class AppRouter {
         )
     }
 
-    func playVideo(_ card: VideoCard, startPosition: Double? = nil, queueVideoIDs: [Int] = []) {
+    func playVideo(_ card: VideoCard, startPosition: Double? = nil, queueVideoIDs: [Int] = [], macID: String? = nil) {
         let pos = startPosition ?? (card.isWatched ? 0 : card.position)
         playVideo(
             id: card.id,
@@ -317,7 +393,8 @@ final class AppRouter {
             sourceVersion: card.sourceVersion,
             startPosition: pos,
             duration: card.duration,
-            queueVideoIDs: queueVideoIDs
+            queueVideoIDs: queueVideoIDs,
+            macID: macID
         )
     }
 

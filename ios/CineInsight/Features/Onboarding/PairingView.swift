@@ -6,9 +6,8 @@ import UIKit
 struct PairingView: View {
     var isPresentedAsSheet: Bool = false
 
-    @Environment(APIClient.self) private var api
+    @Environment(MacFleet.self) private var fleet
     @Environment(AppRouter.self) private var router
-    @Environment(SSEService.self) private var sse
     @Environment(\.dismiss) private var dismiss
 
     enum PairingMode: String, CaseIterable, Identifiable {
@@ -82,7 +81,7 @@ struct PairingView: View {
         .preferredColorScheme(.dark)
         .onAppear {
             cameraPermission = AVCaptureDevice.authorizationStatus(for: .video)
-            if let existing = api.pairing, hostInput.isEmpty {
+            if let existing = fleet.currentPairing, hostInput.isEmpty {
                 hostInput = existing.host
                 portInput = String(existing.port)
                 tokenInput = existing.token
@@ -533,12 +532,9 @@ struct PairingView: View {
         isConnecting = true
         defer { isConnecting = false }
 
-        let previousMacID = api.currentMacID
+        let previousMacID = fleet.currentMacID
         do {
-            _ = try await api.pairAndActivate(config)
-            if previousMacID == config.macID {
-                sse.reconnect()
-            }
+            _ = try await fleet.pairAndActivate(config)
             router.libraryRefreshToken += 1
             router.showMacSwitcherSheet = false
             let toastText: String

@@ -2,6 +2,7 @@ import SwiftUI
 
 /// Root tab host with separate NavigationStacks, custom Obsidian frosted bottom dock, and global overlays.
 struct MainTabView: View {
+    @Environment(MacFleet.self) private var fleet
     @Environment(APIClient.self) private var api
     @Environment(AppRouter.self) private var router
 
@@ -50,7 +51,7 @@ struct MainTabView: View {
             if shouldShowDock {
                 CinemaDock(
                     selectedTab: router.selectedTab,
-                    activeTaskCount: api.activeTaskCount,
+                    activeTaskCount: fleet.mode == .merged ? fleet.totalActiveTaskCount : api.activeTaskCount,
                     onSelect: handleTabTap
                 )
                 .padding(.horizontal, 16)
@@ -68,7 +69,7 @@ struct MainTabView: View {
             }
         }
         .overlay {
-            if api.pinRequired {
+            if fleet.mode == .single && api.pinRequired {
                 PINLockView()
                     .transition(.opacity)
                     .zIndex(100)
@@ -85,9 +86,10 @@ struct MainTabView: View {
         }
         .fullScreenCover(item: $bindableRouter.activePlayer) { req in
             CinemaPlayerView(request: req)
+                .macSession(req.macID)
         }
         .animation(.spring(response: 0.3, dampingFraction: 0.85), value: router.toast?.id)
-        .animation(.easeInOut(duration: 0.22), value: api.pinRequired)
+        .animation(.easeInOut(duration: 0.22), value: fleet.mode == .single && api.pinRequired)
         .animation(.easeInOut(duration: 0.2), value: shouldShowDock)
     }
 
@@ -104,12 +106,15 @@ struct MainTabView: View {
     @ViewBuilder
     private func routeDestination(_ route: CinemaRoute) -> some View {
         switch route {
-        case .videoDetail(let id):
-            VideoDetailView(videoID: id)
-        case .personDetail(let id):
-            PersonDetailView(personID: id)
-        case .collectionDetail(let id):
-            CollectionDetailView(collectionID: id)
+        case .videoDetail(let key):
+            VideoDetailView(videoID: key.id)
+                .macSession(key.macID)
+        case .personDetail(let key):
+            PersonDetailView(personID: key.id)
+                .macSession(key.macID)
+        case .collectionDetail(let key):
+            CollectionDetailView(collectionID: key.id)
+                .macSession(key.macID)
         }
     }
 

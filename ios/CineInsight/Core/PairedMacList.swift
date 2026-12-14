@@ -1,21 +1,67 @@
 import Foundation
 
-/// Pure in-memory state machine for the ordered paired-Mac list and active selection.
+public enum ViewMode: String, CaseIterable, Equatable, Sendable {
+    case single
+    case merged
+}
+
+/// Pure in-memory state machine for the ordered paired-Mac list, active selection, main Mac, and activation set.
 public struct PairedMacList: Equatable, Sendable {
     public private(set) var items: [PairingConfig]
     public private(set) var currentMacID: String?
+    public private(set) var mainMacID: String?
 
-    public init(items: [PairingConfig] = [], currentMacID: String? = nil) {
+    public init(
+        items: [PairingConfig] = [],
+        currentMacID: String? = nil,
+        mainMacID: String? = nil
+    ) {
         var seen = Set<String>()
         var deduped: [PairingConfig] = []
         for item in items where seen.insert(item.macID).inserted {
             deduped.append(item)
         }
         self.items = deduped
-        if let currentMacID, deduped.contains(where: { $0.macID == currentMacID }) {
+        let validIDs = deduped.map(\.macID)
+        if let currentMacID, validIDs.contains(currentMacID) {
             self.currentMacID = currentMacID
         } else {
-            self.currentMacID = deduped.first?.macID
+            self.currentMacID = validIDs.first
+        }
+        self.mainMacID = Self.resolveMainMacID(
+            candidate: mainMacID,
+            currentMacID: self.currentMacID,
+            validMacIDs: validIDs
+        )
+    }
+
+    public static func resolveMainMacID(
+        candidate: String?,
+        currentMacID: String?,
+        validMacIDs: [String]
+    ) -> String? {
+        if let candidate, validMacIDs.contains(candidate) {
+            return candidate
+        }
+        if let currentMacID, validMacIDs.contains(currentMacID) {
+            return currentMacID
+        }
+        return validMacIDs.first
+    }
+
+    public static func activeSessionMacIDs(
+        mode: ViewMode,
+        currentMacID: String?,
+        allMacIDs: [String]
+    ) -> Set<String> {
+        switch mode {
+        case .single:
+            guard let currentMacID, allMacIDs.contains(currentMacID) else {
+                return []
+            }
+            return [currentMacID]
+        case .merged:
+            return Set(allMacIDs)
         }
     }
 
@@ -24,21 +70,34 @@ public struct PairedMacList: Equatable, Sendable {
         return items.first { $0.macID == currentMacID }
     }
 
+    public var main: PairingConfig? {
+        guard let mainMacID else { return nil }
+        return items.first { $0.macID == mainMacID }
+    }
+
     public func config(for macID: String) -> PairingConfig? {
         items.first { $0.macID == macID }
     }
 
     @discardableResult
     public mutating func upsertAndSelect(_ config: PairingConfig) -> (replacedExisting: Bool, previous: PairingConfig?) {
+        let result: (Bool, PairingConfig?)
         if let idx = items.firstIndex(where: { $0.macID == config.macID }) {
             let prev = items[idx]
             items[idx] = config
             currentMacID = config.macID
-            return (true, prev)
+            result = (true, prev)
+        } else {
+            items.append(config)
+            currentMacID = config.macID
+            result = (false, nil)
         }
-        items.append(config)
-        currentMacID = config.macID
-        return (false, nil)
+        mainMacID = Self.resolveMainMacID(
+            candidate: mainMacID,
+            currentMacID: currentMacID,
+            validMacIDs: items.map(\.macID)
+        )
+        return result
     }
 
     @discardableResult
@@ -60,15 +119,32 @@ public struct PairedMacList: Equatable, Sendable {
     }
 
     @discardableResult
+    public mutating func setMainMac(_ macID: String) -> Bool {
+        guard mainMacID != macID, items.contains(where: { $0.macID == macID }) else {
+            return false
+        }
+        mainMacID = macID
+        return true
+    }
+
+    @discardableResult
     public mutating func remove(_ macID: String) -> (removed: PairingConfig?, currentChanged: Bool) {
         guard let idx = items.firstIndex(where: { $0.macID == macID }) else {
             return (nil, false)
         }
         let removed = items.remove(at: idx)
+        let currentChanged: Bool
         if currentMacID == macID {
             currentMacID = items.first?.macID
-            return (removed, true)
+            currentChanged = true
+        } else {
+            currentChanged = false
         }
-        return (removed, false)
+        mainMacID = Self.resolveMainMacID(
+            candidate: mainMacID,
+            currentMacID: currentMacID,
+            validMacIDs: items.map(\.macID)
+        )
+        return (removed, currentChanged)
     }
 }

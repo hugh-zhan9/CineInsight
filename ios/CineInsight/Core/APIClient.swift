@@ -1,5 +1,4 @@
 import Foundation
-import Network
 import Observation
 import UIKit
 
@@ -82,10 +81,9 @@ private struct AnyEncodableBody: Encodable {
 @MainActor
 @Observable
 public final class APIClient {
-    public private(set) var pairedMacs: [PairingConfig] = []
-    public private(set) var currentMacID: String?
-    public private(set) var pairing: PairingConfig?
-    public private(set) var activeHost: String?
+    public let macID: String
+    public private(set) var pairing: PairingConfig
+    public private(set) var activeHost: String
     public private(set) var sessionToken: String?
     public var pinRequired: Bool = false
     public var isConnected: Bool = false
@@ -94,14 +92,11 @@ public final class APIClient {
     public var lastError: String?
     public var activeTaskCount: Int = 0
 
-    public let imageCache = PinnedImageCache()
-
-    private static let currentMacIDKey = "com.cineinsight.ios.currentMacID"
+    public let imageCache: PinnedImageCache
+    public private(set) var isInvalidated: Bool = false
 
     @ObservationIgnored private let keychain: KeychainStore
-    @ObservationIgnored private var macList = PairedMacList()
-    @ObservationIgnored private var switchGeneration: UInt64 = 0
-    @ObservationIgnored internal var onRemoveMacMediaCache: ((String) -> Void)?
+    @ObservationIgnored internal var onPairingUpdated: ((PairingConfig) -> Void)?
     @ObservationIgnored private var pinnedSession: URLSession?
     @ObservationIgnored private var proxySession: URLSession?
     @ObservationIgnored private let decoder = JSONDecoder()
@@ -109,253 +104,82 @@ public final class APIClient {
     @ObservationIgnored private var imageQueryCursors: [String: String] = [:]
     @ObservationIgnored private var lastPhotoMapQuery: PhotoMapPostBody?
     @ObservationIgnored private var reselectTask: Task<Bool, Never>?
-    @ObservationIgnored private let pathMonitor = NWPathMonitor()
-    @ObservationIgnored private let pathMonitorQueue = DispatchQueue(label: "com.cineinsight.ios.pathmonitor")
-    @ObservationIgnored private var lastPathStatus: NWPath.Status?
-    @ObservationIgnored private var lastInterfaceTypes: Set<NWInterface.InterfaceType> = []
-    @ObservationIgnored private nonisolated(unsafe) var foregroundObserver: NSObjectProtocol?
+    @ObservationIgnored private var probeTask: Task<Void, Never>?
 
-    public init(keychain: KeychainStore = .shared) {
+    public init(
+        pairing: PairingConfig,
+        keychain: KeychainStore = .shared,
+        initialSessionToken: String? = nil,
+        onPairingUpdated: ((PairingConfig) -> Void)? = nil
+    ) {
+        self.macID = pairing.macID
+        self.pairing = pairing
+        self.activeHost = pairing.host
         self.keychain = keychain
-        let fallbackLegacy = migrateLegacyStorageIfNeeded()
-
-        let loadedItems: [PairingConfig]
-        let loadedSessionToken: String?
-        if let fallback = fallbackLegacy {
-            loadedItems = [fallback.pairing]
-            self.macList = PairedMacList(items: loadedItems, currentMacID: fallback.pairing.macID)
-            loadedSessionToken = fallback.sessionToken
-        } else {
-            loadedItems = keychain.loadPairings() ?? []
-            let savedID = UserDefaults.standard.string(forKey: Self.currentMacIDKey)
-            self.macList = PairedMacList(items: loadedItems, currentMacID: savedID)
-            if macList.currentMacID != savedID {
-                persistCurrentMacID(macList.currentMacID)
-            }
-            loadedSessionToken = macList.currentMacID.flatMap { keychain.loadSessionToken(macID: $0) }
-        }
-
-        syncFromMacList()
-        self.activeHost = pairing?.host
-        self.sessionToken = loadedSessionToken
-        imageCache.setNamespace(currentMacID)
+        self.onPairingUpdated = onPairingUpdated
+        self.sessionToken = initialSessionToken ?? keychain.loadSessionToken(macID: pairing.macID)
+        self.imageCache = PinnedImageCache(macID: pairing.macID)
         rebuildSessions()
-        startNetworkMonitoring()
-    }
-
-    private func migrateLegacyStorageIfNeeded() -> (pairing: PairingConfig, sessionToken: String?)? {
-        let hasV2 = keychain.hasPairingsV2()
-        let legacyPairing = keychain.loadLegacyPairing()
-
-        if !hasV2, let legacy = legacyPairing {
-            let macID = legacy.macID
-            let legacyToken = keychain.loadLegacySessionToken()
-            do {
-                if let legacyToken {
-                    try keychain.saveSessionToken(legacyToken, macID: macID)
-                }
-                try keychain.savePairings([legacy])
-            } catch {
-                // Keep legacy entries untouched so a future launch can retry migration cleanly.
-                return (legacy, legacyToken)
-            }
-            persistCurrentMacID(macID)
-            imageCache.migrateLegacyFiles(toMacID: macID)
-            LocalMediaProxy.migrateLegacyCache(toMacID: macID)
-            AppRouter.migrateLegacyStorage(toMacID: macID)
-            keychain.clearLegacyPairing()
-            keychain.clearLegacySessionToken()
-            return nil
-        }
-
-        if hasV2, let legacy = legacyPairing {
-            // Finish cleanup if a prior launch crashed after writing pairings_v2.
-            let macID = legacy.macID
-            if keychain.loadSessionToken(macID: macID) == nil,
-               let legacyToken = keychain.loadLegacySessionToken() {
-                try? keychain.saveSessionToken(legacyToken, macID: macID)
-            }
-            imageCache.migrateLegacyFiles(toMacID: macID)
-            LocalMediaProxy.migrateLegacyCache(toMacID: macID)
-            AppRouter.migrateLegacyStorage(toMacID: macID)
-            keychain.clearLegacyPairing()
-            keychain.clearLegacySessionToken()
-            return nil
-        }
-
-        // No legacy pairing exists: purge any unowned legacy caches/UserDefaults keys.
-        imageCache.migrateLegacyFiles(toMacID: nil)
-        LocalMediaProxy.migrateLegacyCache(toMacID: nil)
-        AppRouter.migrateLegacyStorage(toMacID: nil)
-        keychain.clearLegacySessionToken()
-        return nil
-    }
-
-    private func persistCurrentMacID(_ macID: String?) {
-        if let macID, !macID.isEmpty {
-            UserDefaults.standard.set(macID, forKey: Self.currentMacIDKey)
-        } else {
-            UserDefaults.standard.removeObject(forKey: Self.currentMacIDKey)
-        }
-    }
-
-    private func syncFromMacList() {
-        self.pairedMacs = macList.items
-        self.currentMacID = macList.currentMacID
-        self.pairing = macList.current
-    }
-
-    private func activateCurrentMac() {
-        switchGeneration &+= 1
-        reselectTask?.cancel()
-        reselectTask = nil
-
-        syncFromMacList()
-        self.activeHost = pairing?.host
-        self.sessionToken = currentMacID.flatMap { keychain.loadSessionToken(macID: $0) }
-        self.isConnected = false
-        self.latencyMs = nil
-        self.serverCapabilities = .default
-        self.lastError = nil
-        self.activeTaskCount = 0
-        self.pinRequired = false
-        self.imageQueryCursors.removeAll()
-        self.lastPhotoMapQuery = nil
-        rebuildSessions()
-        imageCache.setNamespace(currentMacID)
-    }
-
-    private func probeCurrentMacConnection() {
-        let gen = switchGeneration
-        Task { @MainActor [weak self] in
-            guard let self, self.switchGeneration == gen, self.pairing != nil else { return }
-            let reselected = await self.reselectHost()
-            guard self.switchGeneration == gen else { return }
-            if !reselected || !self.isConnected {
-                _ = try? await self.ping()
-            }
-        }
     }
 
     deinit {
-        pathMonitor.cancel()
-        if let observer = foregroundObserver {
-            NotificationCenter.default.removeObserver(observer)
-        }
+        pinnedSession?.invalidateAndCancel()
+        proxySession?.invalidateAndCancel()
     }
 
-    private func startNetworkMonitoring() {
-        pathMonitor.pathUpdateHandler = { [weak self] path in
-            let status = path.status
-            let types = Set(path.availableInterfaces.map(\.type))
-            Task { @MainActor [weak self] in
-                self?.handlePathUpdate(status: status, interfaceTypes: types)
+    // MARK: - Lifecycle & Pairing Updates
+
+    public func probeConnection() {
+        guard !isInvalidated else { return }
+        probeTask?.cancel()
+        probeTask = Task { @MainActor [weak self] in
+            guard let self, !self.isInvalidated else { return }
+            let reselected = await self.reselectHost()
+            guard !Task.isCancelled, !self.isInvalidated else { return }
+            if !reselected || !self.isConnected {
+                _ = try? await self.ping()
             }
-        }
-        pathMonitor.start(queue: pathMonitorQueue)
-
-        foregroundObserver = NotificationCenter.default.addObserver(
-            forName: UIApplication.willEnterForegroundNotification,
-            object: nil,
-            queue: .main
-        ) { [weak self] _ in
-            Task { @MainActor [weak self] in
-                guard let self, self.pairing != nil else { return }
-                _ = await self.reselectHost()
-            }
+            self.probeTask = nil
         }
     }
 
-    private func handlePathUpdate(status: NWPath.Status, interfaceTypes: Set<NWInterface.InterfaceType>) {
-        let previousStatus = lastPathStatus
-        let previousTypes = lastInterfaceTypes
-        lastPathStatus = status
-        lastInterfaceTypes = interfaceTypes
-
-        guard pairing != nil, status == .satisfied else { return }
-
-        // 首次回调（冷启动）也要选一次：在外面打开 App 时不必先等局域网地址超时。
-        if previousStatus == nil || previousStatus != .satisfied || previousTypes != interfaceTypes {
-            Task { @MainActor [weak self] in
-                _ = await self?.reselectHost()
-            }
-        }
+    public func cancelBackgroundTasks() {
+        probeTask?.cancel()
+        probeTask = nil
+        reselectTask?.cancel()
+        reselectTask = nil
+        imageCache.cancelInFlightAndClearMemory()
     }
 
-    // MARK: - Pairing & Session Management
-
-    public func switchToMac(_ macID: String) {
-        guard currentMacID != macID, macList.select(macID) else { return }
-        persistCurrentMacID(macList.currentMacID)
-        activateCurrentMac()
-        probeCurrentMacConnection()
-    }
-
-    @discardableResult
-    public func pairAndActivate(_ config: PairingConfig) async throws -> PingResponse {
-        let (response, elapsedMs) = try await probePing(for: config)
-
-        let previousList = macList
-        macList.upsertAndSelect(config)
-        do {
-            try keychain.savePairings(macList.items)
-        } catch {
-            macList = previousList
-            throw error
-        }
-
-        keychain.clearSessionToken(macID: config.macID)
-        persistCurrentMacID(config.macID)
-        activateCurrentMac()
-        applyPingResponse(response, elapsedMs: elapsedMs)
-        return response
-    }
-
-    public func removeMac(_ macID: String) {
-        let (removed, currentChanged) = macList.remove(macID)
-        guard removed != nil else { return }
-
-        try? keychain.savePairings(macList.items)
-        persistCurrentMacID(macList.currentMacID)
-        keychain.clearSessionToken(macID: macID)
-        imageCache.removeNamespace(macID)
-        if let onRemoveMacMediaCache {
-            onRemoveMacMediaCache(macID)
-        } else {
-            LocalMediaProxy.removeDiskCache(forMacID: macID)
-        }
-        AppRouter.clearPersistedState(forMacID: macID)
-
-        if currentChanged {
-            activateCurrentMac()
-            if currentMacID != nil {
-                probeCurrentMacConnection()
-            }
-        } else {
-            syncFromMacList()
-        }
-    }
-
-    public func clearPairing() {
-        guard let currentMacID else { return }
-        removeMac(currentMacID)
+    public func invalidate(removeDiskCache: Bool) {
+        guard !isInvalidated else { return }
+        isInvalidated = true
+        onPairingUpdated = nil
+        probeTask?.cancel()
+        probeTask = nil
+        reselectTask?.cancel()
+        reselectTask = nil
+        pinnedSession?.invalidateAndCancel()
+        proxySession?.invalidateAndCancel()
+        pinnedSession = nil
+        proxySession = nil
+        imageCache.invalidate(removeDiskCache: removeDiskCache)
     }
 
     public func updateHost(_ newHost: String) {
+        guard !isInvalidated else { return }
         let trimmed = newHost.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard PairingConfig.isValidHost(trimmed), var current = pairing else { return }
-        if current.host != trimmed {
-            current.host = trimmed
-            macList.update(current)
-            syncFromMacList()
-            try? keychain.savePairings(macList.items)
+        guard PairingConfig.isValidHost(trimmed) else { return }
+        if pairing.host != trimmed {
+            pairing.host = trimmed
+            onPairingUpdated?(pairing)
         }
         self.activeHost = trimmed
         self.lastError = nil
     }
 
     public func setSessionToken(_ token: String?) {
-        guard let macID = currentMacID else { return }
+        guard !isInvalidated else { return }
         let trimmed = token?.trimmingCharacters(in: .whitespacesAndNewlines)
         if let trimmed, !trimmed.isEmpty {
             self.sessionToken = trimmed
@@ -366,7 +190,7 @@ public final class APIClient {
         }
     }
 
-    private func probePing(for config: PairingConfig) async throws -> (PingResponse, Int) {
+    public static func probePing(for config: PairingConfig) async throws -> (PingResponse, Int) {
         guard let url = URL(string: config.baseURLString(host: config.host) + "/api/ios/v1/ping") else {
             throw APIError.invalidURL
         }
@@ -411,6 +235,7 @@ public final class APIClient {
             throw APIError.networkError("无效的 HTTP 响应")
         }
 
+        let decoder = JSONDecoder()
         if (200...299).contains(http.statusCode) {
             let elapsedMs = max(1, Int(((CFAbsoluteTimeGetCurrent() - start) * 1000.0).rounded()))
             do {
@@ -440,7 +265,7 @@ public final class APIClient {
         pinnedSession = nil
         proxySession = nil
 
-        guard let pairing else { return }
+        guard !isInvalidated else { return }
 
         let apiConfig = URLSessionConfiguration.ephemeral
         apiConfig.timeoutIntervalForRequest = 20
@@ -475,11 +300,11 @@ public final class APIClient {
     // MARK: - Helpers for LocalMediaProxy & SSEService
 
     public func urlSessionForProxy() -> URLSession? {
-        proxySession
+        guard !isInvalidated else { return nil }
+        return proxySession
     }
 
     public func authHeaders() -> [String: String] {
-        guard let pairing else { return [:] }
         var headers: [String: String] = [
             "X-CineInsight-iOS": pairing.token
         ]
@@ -490,19 +315,18 @@ public final class APIClient {
     }
 
     public func endpointURL(path: String) -> URL? {
-        guard let pairing else { return nil }
+        guard !isInvalidated else { return nil }
         let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
         let normalizedPath = trimmed.hasPrefix("/") ? trimmed : "/" + trimmed
-        let host = activeHost ?? pairing.host
-        return URL(string: pairing.baseURLString(host: host) + normalizedPath)
+        return URL(string: pairing.baseURLString(host: activeHost) + normalizedPath)
     }
 
     private func buildURL(path: String, queryItems: [URLQueryItem] = []) throws -> URL {
         guard let base = endpointURL(path: path),
               var components = URLComponents(url: base, resolvingAgainstBaseURL: false)
         else {
-            throw pairing == nil ? APIError.notPaired : APIError.invalidURL
+            throw isInvalidated ? APIError.notPaired : APIError.invalidURL
         }
         if !queryItems.isEmpty {
             var merged = components.queryItems ?? []
@@ -530,6 +354,7 @@ public final class APIClient {
     }
 
     public func reselectHost() async -> Bool {
+        guard !isInvalidated else { return false }
         if let existing = reselectTask {
             return await existing.value
         }
@@ -544,14 +369,14 @@ public final class APIClient {
     }
 
     private func performReselectHost() async -> Bool {
-        guard let pairing, let session = pinnedSession else { return false }
-        let gen = switchGeneration
-        let candidates = PairingConfig.candidateHosts(primary: pairing.host, tailnet: pairing.tailnetHosts)
+        guard !isInvalidated, let session = pinnedSession else { return false }
+        let snapshotPairing = pairing
+        let candidates = PairingConfig.candidateHosts(primary: snapshotPairing.host, tailnet: snapshotPairing.tailnetHosts)
         guard !candidates.isEmpty else { return false }
 
         let headers = authHeaders()
         let probes: [(index: Int, host: String, url: URL)] = candidates.enumerated().compactMap { idx, host in
-            guard let url = URL(string: pairing.baseURLString(host: host) + "/api/ios/v1/ping") else { return nil }
+            guard let url = URL(string: snapshotPairing.baseURLString(host: host) + "/api/ios/v1/ping") else { return nil }
             return (idx, host, url)
         }
         guard !probes.isEmpty else { return false }
@@ -607,12 +432,7 @@ public final class APIClient {
             return nil
         }
 
-        guard let winner else { return false }
-        guard self.switchGeneration == gen,
-              self.pairing?.token == pairing.token,
-              self.pairing?.fingerprint == pairing.fingerprint else {
-            return false
-        }
+        guard let winner, !isInvalidated else { return false }
 
         self.activeHost = winner.host
         if let pingResponse = try? decoder.decode(PingResponse.self, from: winner.data) {
@@ -628,22 +448,21 @@ public final class APIClient {
         body: AnyEncodableBody? = nil,
         accept: String = "application/json"
     ) async throws -> (Data, HTTPURLResponse) {
-        guard pairing != nil, pinnedSession != nil else {
+        guard !isInvalidated, pinnedSession != nil else {
             throw APIError.notPaired
         }
 
-        let gen = switchGeneration
         let encodedBody = try body.map { try encoder.encode($0) }
 
         var fetched: (Data, URLResponse)?
         for attempt in 0..<2 {
-            guard switchGeneration == gen else {
+            guard !isInvalidated else {
                 throw CancellationError()
             }
-            guard let currentPairing = pairing, let session = pinnedSession else {
+            guard let session = pinnedSession else {
                 throw APIError.notPaired
             }
-            let attemptedHost = self.activeHost ?? currentPairing.host
+            let attemptedHost = self.activeHost
             let url = try buildURL(path: path, queryItems: queryItems)
             var request = URLRequest(url: url)
             request.httpMethod = method
@@ -658,36 +477,39 @@ public final class APIClient {
 
             do {
                 fetched = try await session.data(for: request)
-                guard switchGeneration == gen else {
+                guard !isInvalidated else {
                     throw CancellationError()
                 }
                 break
             } catch let cancellation as CancellationError {
                 throw cancellation
             } catch let urlError as URLError {
-                if urlError.code == .cancelled || switchGeneration != gen {
+                if urlError.code == .cancelled || isInvalidated {
                     throw CancellationError()
                 }
                 if attempt == 0,
                    Self.isHostSwitchableURLError(urlError.code, method: method),
-                   let latestPairing = pairing,
-                   PairingConfig.candidateHosts(primary: latestPairing.host, tailnet: latestPairing.tailnetHosts).count > 1 {
+                   PairingConfig.candidateHosts(primary: pairing.host, tailnet: pairing.tailnetHosts).count > 1 {
                     let ok = await reselectHost()
-                    guard switchGeneration == gen else {
+                    guard !isInvalidated else {
                         throw CancellationError()
                     }
-                    if ok, let updatedHost = self.activeHost, updatedHost != attemptedHost {
+                    if ok, self.activeHost != attemptedHost {
                         continue
                     }
                 }
                 let message = Self.describeURLError(urlError)
                 self.lastError = message
-                if urlError.code == .cannotConnectToHost || urlError.code == .timedOut || urlError.code == .networkConnectionLost || urlError.code == .notConnectedToInternet {
+                switch urlError.code {
+                case .cannotConnectToHost, .cannotFindHost, .timedOut, .networkConnectionLost, .notConnectedToInternet,
+                     .serverCertificateUntrusted, .secureConnectionFailed, .clientCertificateRejected:
                     self.isConnected = false
+                default:
+                    break
                 }
                 throw APIError.networkError(message)
             } catch {
-                if switchGeneration != gen {
+                if isInvalidated {
                     throw CancellationError()
                 }
                 let message = error.localizedDescription
@@ -696,7 +518,7 @@ public final class APIClient {
             }
         }
 
-        guard switchGeneration == gen else {
+        guard !isInvalidated else {
             throw CancellationError()
         }
 
@@ -705,6 +527,7 @@ public final class APIClient {
         }
 
         if (200...299).contains(http.statusCode) {
+            self.isConnected = true
             self.lastError = nil
             return (data, http)
         }
@@ -774,30 +597,27 @@ public final class APIClient {
 
     // MARK: - Auth & Health
 
-    private func applyPingResponse(_ response: PingResponse, elapsedMs: Int) {
+    internal func applyPingResponse(_ response: PingResponse, elapsedMs: Int) {
+        guard !isInvalidated else { return }
         self.latencyMs = elapsedMs
         self.isConnected = response.ok
         self.pinRequired = response.pinRequired && !response.pinAuthenticated
         self.serverCapabilities = response.capabilities
         self.lastError = nil
-        if var current = pairing {
-            var changed = false
-            if !response.serverName.isEmpty && current.serverName != response.serverName {
-                current.serverName = response.serverName
-                changed = true
-            }
-            let normalizedTailnet = response.tailnetHosts
-                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-                .filter { !$0.isEmpty }
-            if !normalizedTailnet.isEmpty && current.tailnetHosts != normalizedTailnet {
-                current.tailnetHosts = normalizedTailnet
-                changed = true
-            }
-            if changed {
-                macList.update(current)
-                syncFromMacList()
-                try? keychain.savePairings(macList.items)
-            }
+        var changed = false
+        if !response.serverName.isEmpty && pairing.serverName != response.serverName {
+            pairing.serverName = response.serverName
+            changed = true
+        }
+        let normalizedTailnet = response.tailnetHosts
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        if !normalizedTailnet.isEmpty && pairing.tailnetHosts != normalizedTailnet {
+            pairing.tailnetHosts = normalizedTailnet
+            changed = true
+        }
+        if changed {
+            onPairingUpdated?(pairing)
         }
     }
 
@@ -1193,13 +1013,12 @@ public final class APIClient {
             cursor: cursorValue,
             limit: req.limit
         )
-        let gen = switchGeneration
         let response: ImageQueryResponse = try await requestJSON(
             method: "POST",
             path: "/api/ios/v1/images/query",
             body: AnyEncodableBody(body)
         )
-        if switchGeneration == gen {
+        if !isInvalidated {
             if let nextCursor = response.nextCursor, !nextCursor.isEmpty {
                 imageQueryCursors[cacheKey] = nextCursor
             } else {

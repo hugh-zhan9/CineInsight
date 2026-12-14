@@ -93,9 +93,9 @@ struct PhotoViewerSheet: View {
                 TabView(selection: $currentIndex) {
                     ForEach(Array(images.enumerated()), id: \.element.id) { index, img in
                         ZoomableCinemaPhotoPage(
-                            path: router.versionedImagePath(img.effectiveMediaPath, imageID: img.id),
+                            path: router.versionedImagePath(img.effectiveMediaPath, imageID: img.id, macID: api.macID),
                             isActive: index == currentIndex,
-                            rotationDegrees: router.imageRotation(for: img.id),
+                            rotationDegrees: router.imageRotation(for: img.id, macID: api.macID),
                             onSingleTap: {
                                 withAnimation(.easeInOut(duration: 0.22)) {
                                     showHUD.toggle()
@@ -396,7 +396,7 @@ struct PhotoViewerSheet: View {
                             }
                         } label: {
                             PinnedAsyncImage(
-                                path: router.versionedImagePath(thumb.effectiveThumbPath, imageID: thumb.id),
+                                path: router.versionedImagePath(thumb.effectiveThumbPath, imageID: thumb.id, macID: api.macID),
                                 contentMode: .fill
                             )
                                 .frame(width: selected ? 44 : 36, height: 48)
@@ -518,12 +518,12 @@ struct PhotoViewerSheet: View {
             "/api/ios/v1/thumb/image/\(img.id)",
             img.effectiveMediaPath, img.effectiveThumbPath,
         ]
-        let previousPaths = paths.map { router.versionedImagePath($0, imageID: img.id) }
+        let previousPaths = paths.map { router.versionedImagePath($0, imageID: img.id, macID: api.macID) }
         do {
             let response = try await api.rotateImage(id: img.id, degrees: 90)
-            let currentPaths = paths.map { router.versionedImagePath($0, imageID: img.id) }
+            let currentPaths = paths.map { router.versionedImagePath($0, imageID: img.id, macID: api.macID) }
             api.imageCache.invalidate(paths: paths + previousPaths + currentPaths)
-            router.bumpImageVersion(for: img.id, version: response.version)
+            router.bumpImageVersion(for: img.id, version: response.version, macID: api.macID)
 
             if let index = images.firstIndex(where: { $0.id == img.id }) {
                 var updated = response.image
@@ -596,7 +596,7 @@ struct PhotoViewerSheet: View {
                 guard originalSession != nil, directoryPath == path, directoryNextCursor == cursor else { return }
                 var existingIDs = Set(images.map(\.id))
                 images.append(contentsOf: page.items.filter {
-                    !router.deletedImageIDs.contains($0.id) && existingIDs.insert($0.id).inserted
+                    !router.isImageDeleted($0.id, macID: api.macID) && existingIDs.insert($0.id).inserted
                 })
                 directoryNextCursor = page.nextCursor
                 directoryHasMore = page.hasMore
@@ -615,7 +615,7 @@ struct PhotoViewerSheet: View {
         let incoming = await onRequestMoreImages()
         var existingIDs = Set((originalSession?.images ?? images).map(\.id))
         let fresh = incoming.filter {
-            !router.deletedImageIDs.contains($0.id) && existingIDs.insert($0.id).inserted
+            !router.isImageDeleted($0.id, macID: api.macID) && existingIDs.insert($0.id).inserted
         }
         guard !fresh.isEmpty else { return }
         if originalSession != nil {
@@ -703,7 +703,7 @@ struct PhotoViewerSheet: View {
             } else {
                 onImagesChanged?(images)
             }
-            router.markImageDeleted(img.id)
+            router.markImageDeleted(img.id, macID: api.macID)
             router.showToast(deleteFile ? "已移入 Mac 废纸篓" : "已从片库移除")
             if images.isEmpty {
                 if let originalSession, !originalSession.images.isEmpty {
@@ -894,7 +894,7 @@ private struct SameDirectoryPhotosSheet: View {
                                 .aspectRatio(1, contentMode: .fit)
                                 .overlay {
                                     PinnedAsyncImage(
-                                        path: router.versionedImagePath(card.effectiveThumbPath, imageID: card.id),
+                                        path: router.versionedImagePath(card.effectiveThumbPath, imageID: card.id, macID: api.macID),
                                         contentMode: .fill
                                     )
                                 }
@@ -970,7 +970,7 @@ private struct SameDirectoryPhotosSheet: View {
             nextCursor = page.nextCursor
             hasMore = page.hasMore
             items.append(contentsOf: page.items.filter {
-                !router.deletedImageIDs.contains($0.id) && existingIDs.insert($0.id).inserted
+                !router.isImageDeleted($0.id, macID: api.macID) && existingIDs.insert($0.id).inserted
             })
         } catch {
             loadError = error.localizedDescription

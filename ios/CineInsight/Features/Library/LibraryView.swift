@@ -231,8 +231,8 @@ struct LibraryView: View {
             consumePendingFilters()
         }
         .onChange(of: router.libraryRefreshToken) { _, _ in
-            videos.removeAll { router.deletedVideoIDs.contains($0.id) }
-            photos.removeAll { router.deletedImageIDs.contains($0.id) }
+            videos.removeAll { router.isVideoDeleted($0.id) }
+            photos.removeAll { router.isImageDeleted($0.id) }
             Task { await refreshActiveSegment() }
         }
         .onChange(of: segment) { _, newSeg in
@@ -295,6 +295,7 @@ struct LibraryView: View {
                     return Array(photos[beforeCount...])
                 }
             )
+            .macSession(api.macID)
         }
         .alert("保存当前筛选视图", isPresented: $showSaveViewAlert) {
             TextField("视图名称", text: $newViewName)

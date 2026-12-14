@@ -80,7 +80,7 @@ struct PersonDetailView: View {
                             LazyVGrid(columns: columns, spacing: 14) {
                                 ForEach(detail.videos) { video in
                                     CinemaPosterCard(video: video) {
-                                        router.openVideo(video.id)
+                                        router.openVideo(video.id, macID: api.macID)
                                     }
                                 }
                             }
@@ -103,7 +103,7 @@ struct PersonDetailView: View {
                                             .aspectRatio(1, contentMode: .fit)
                                             .overlay {
                                                 PinnedAsyncImage(
-                                                    path: router.versionedImagePath(image.effectiveThumbPath, imageID: image.id),
+                                                    path: router.versionedImagePath(image.effectiveThumbPath, imageID: image.id, macID: api.macID),
                                                     contentMode: .fill
                                                 )
                                             }
@@ -128,8 +128,8 @@ struct PersonDetailView: View {
         }
         .onChange(of: router.libraryRefreshToken) { _, _ in
             if var current = detail {
-                current.videos.removeAll { router.deletedVideoIDs.contains($0.id) }
-                current.images.removeAll { router.deletedImageIDs.contains($0.id) }
+                current.videos.removeAll { router.isVideoDeleted($0.id, macID: api.macID) }
+                current.images.removeAll { router.isImageDeleted($0.id, macID: api.macID) }
                 detail = current
             }
             Task { await load() }
@@ -144,6 +144,7 @@ struct PersonDetailView: View {
                     detail = current
                 }
             }
+            .macSession(api.macID)
         }
     }
 
@@ -326,7 +327,7 @@ struct CollectionDetailView: View {
         }
         .onChange(of: router.libraryRefreshToken) { _, _ in
             if var current = detail {
-                current.videos.removeAll { router.deletedVideoIDs.contains($0.id) }
+                current.videos.removeAll { router.isVideoDeleted($0.id, macID: api.macID) }
                 detail = current
             }
             Task { await load() }
@@ -389,7 +390,7 @@ struct CollectionDetailView: View {
             HStack(spacing: 10) {
                 Button {
                     if let next = targetNext {
-                        router.playVideo(next, queueVideoIDs: queueIDs)
+                        router.playVideo(next, queueVideoIDs: queueIDs, macID: api.macID)
                     }
                 } label: {
                     HStack(spacing: 6) {
@@ -439,7 +440,7 @@ struct CollectionDetailView: View {
     private func collectionWorkRow(index: Int, video: VideoCard, queueIDs: [Int]) -> some View {
         HStack(spacing: 12) {
             Button {
-                router.openVideo(video.id)
+                router.openVideo(video.id, macID: api.macID)
             } label: {
                 HStack(spacing: 12) {
                     Text(String(format: "%02d", index))
@@ -502,7 +503,7 @@ struct CollectionDetailView: View {
             .buttonStyle(.plain)
 
             Button {
-                router.playVideo(video, queueVideoIDs: queueIDs)
+                router.playVideo(video, queueVideoIDs: queueIDs, macID: api.macID)
             } label: {
                 Image(systemName: "play.circle.fill")
                     .font(.system(size: 28))

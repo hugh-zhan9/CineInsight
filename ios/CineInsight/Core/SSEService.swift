@@ -67,6 +67,24 @@ public final class SSEService {
         cancelStream()
     }
 
+    public func invalidate() {
+        shouldRun = false
+        onEvent = nil
+        cancelStream()
+        for continuation in continuations.values {
+            continuation.finish()
+        }
+        continuations.removeAll()
+        if let bgObserver {
+            NotificationCenter.default.removeObserver(bgObserver)
+            self.bgObserver = nil
+        }
+        if let fgObserver {
+            NotificationCenter.default.removeObserver(fgObserver)
+            self.fgObserver = nil
+        }
+    }
+
     public func reconnect() {
         cancelStream()
         if shouldRun && !isInBackground {
@@ -121,11 +139,14 @@ public final class SSEService {
 
         while !Task.isCancelled && shouldRun && !isInBackground {
             guard let client = apiClient,
-                  let targetMacID = client.currentMacID,
+                  !client.isInvalidated,
                   let session = client.urlSessionForProxy(),
                   let url = client.endpointURL(path: "/api/ios/v1/events")
             else {
                 isConnected = false
+                if apiClient?.isInvalidated != false {
+                    break
+                }
                 try? await Task.sleep(for: .seconds(min(backoffSeconds, maxBackoffSeconds)))
                 backoffSeconds = min(backoffSeconds * 2.0, maxBackoffSeconds)
                 continue
@@ -142,7 +163,7 @@ public final class SSEService {
             var shouldStopAuth = false
             do {
                 let (bytes, response) = try await session.bytes(for: request)
-                guard !Task.isCancelled, shouldRun, client.currentMacID == targetMacID else {
+                guard !Task.isCancelled, shouldRun, !client.isInvalidated else {
                     break
                 }
                 guard let http = response as? HTTPURLResponse else {
@@ -158,8 +179,9 @@ public final class SSEService {
                 } else if (200...299).contains(http.statusCode) {
                     isConnected = true
                     client.isConnected = true
+                    client.lastError = nil
                     backoffSeconds = 1.0
-                    try await consumeEventLines(bytes, expectedMacID: targetMacID)
+                    try await consumeEventLines(bytes)
                 }
             } catch is CancellationError {
                 break
@@ -168,7 +190,7 @@ public final class SSEService {
             }
 
             isConnected = false
-            if shouldStopAuth || Task.isCancelled || !shouldRun || isInBackground {
+            if shouldStopAuth || Task.isCancelled || !shouldRun || isInBackground || apiClient?.isInvalidated != false {
                 break
             }
 
@@ -180,7 +202,7 @@ public final class SSEService {
         streamTask = nil
     }
 
-    private func consumeEventLines(_ bytes: URLSession.AsyncBytes, expectedMacID: String) async throws {
+    private func consumeEventLines(_ bytes: URLSession.AsyncBytes) async throws {
         var currentEventName = ""
         var dataLines: [String] = []
 
@@ -189,7 +211,7 @@ public final class SSEService {
                 currentEventName = ""
                 return
             }
-            guard !Task.isCancelled, shouldRun, apiClient?.currentMacID == expectedMacID else {
+            guard !Task.isCancelled, shouldRun, let client = apiClient, !client.isInvalidated else {
                 currentEventName = ""
                 dataLines.removeAll(keepingCapacity: true)
                 return
@@ -206,7 +228,7 @@ public final class SSEService {
         lineBuffer.reserveCapacity(512)
 
         for try await byte in bytes {
-            if Task.isCancelled || !shouldRun || apiClient?.currentMacID != expectedMacID { break }
+            if Task.isCancelled || !shouldRun || apiClient?.isInvalidated != false { break }
             if byte == 0x0A { // \n
                 if lineBuffer.last == 0x0D { // strip \r
                     lineBuffer.removeLast()

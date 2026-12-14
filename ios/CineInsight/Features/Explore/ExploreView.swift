@@ -168,6 +168,7 @@ struct ExploreView: View {
                     }
                 }
             )
+            .macSession(api.macID)
         }
     }
 
@@ -1154,8 +1155,8 @@ struct ExploreView: View {
     private func pruneDeletedExploreItems() {
         let removedFeed = feedItems.contains { item in
             item.kind == "image"
-                ? router.deletedImageIDs.contains(item.itemID)
-                : router.deletedVideoIDs.contains(item.itemID)
+                ? router.isImageDeleted(item.itemID)
+                : router.isVideoDeleted(item.itemID)
         }
         if removedFeed {
             let oldActiveIdx = activeFeedID.flatMap { id in
@@ -1163,8 +1164,8 @@ struct ExploreView: View {
             } ?? 0
             feedItems.removeAll { item in
                 item.kind == "image"
-                    ? router.deletedImageIDs.contains(item.itemID)
-                    : router.deletedVideoIDs.contains(item.itemID)
+                    ? router.isImageDeleted(item.itemID)
+                    : router.isVideoDeleted(item.itemID)
             }
             if activeFeedID == nil || !feedItems.contains(where: { $0.id == activeFeedID }) {
                 if feedItems.isEmpty {
@@ -1185,8 +1186,8 @@ struct ExploreView: View {
         let beforeExplore = exploreCards.count
         exploreCards.removeAll { card in
             card.kind == "image"
-                ? router.deletedImageIDs.contains(card.itemID)
-                : router.deletedVideoIDs.contains(card.itemID)
+                ? router.isImageDeleted(card.itemID)
+                : router.isVideoDeleted(card.itemID)
         }
         if exploreCards.count != beforeExplore {
             if galleryIndex >= exploreCards.count {
@@ -1343,8 +1344,8 @@ struct ExploreView: View {
         var existingKeys = Set(displayedKeys)
         let isFresh: (ExploreCard) -> Bool = { card in
             let deleted = card.kind == "image"
-                ? router.deletedImageIDs.contains(card.itemID)
-                : router.deletedVideoIDs.contains(card.itemID)
+                ? router.isImageDeleted(card.itemID)
+                : router.isVideoDeleted(card.itemID)
             return !deleted && existingKeys.insert(card.itemKey).inserted
         }
 
@@ -1458,8 +1459,8 @@ struct ExploreView: View {
                 var existingKeys = Set(exploreCards.map(\.itemKey))
                 let fresh = updated.items.filter { card in
                     let deleted = card.kind == "image"
-                        ? router.deletedImageIDs.contains(card.itemID)
-                        : router.deletedVideoIDs.contains(card.itemID)
+                        ? router.isImageDeleted(card.itemID)
+                        : router.isVideoDeleted(card.itemID)
                     return !deleted && existingKeys.insert(card.itemKey).inserted
                 }
                 exploreCards.append(contentsOf: fresh)
