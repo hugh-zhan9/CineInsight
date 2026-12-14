@@ -4,6 +4,7 @@ import UIKit
 
 /// Full-screen Obsidian Cinema unified search & visual reverse-image scene search modal.
 struct UnifiedSearchView: View {
+    @Environment(MacFleet.self) private var fleet
     @Environment(APIClient.self) private var api
     @Environment(AppRouter.self) private var router
     @Environment(\.dismiss) private var dismiss
@@ -37,6 +38,14 @@ struct UnifiedSearchView: View {
     }
 
     var body: some View {
+        if fleet.mode == .merged {
+            MergedUnifiedSearchView()
+        } else {
+            singleModeBody
+        }
+    }
+
+    private var singleModeBody: some View {
         NavigationStack {
             VStack(spacing: 0) {
                 searchHeaderBar

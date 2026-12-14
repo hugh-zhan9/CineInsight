@@ -3,6 +3,7 @@ import UIKit
 
 /// Obsidian Dark Cinema Visual Discovery: Short Feed (随心刷), Gallery (画廊), and Zoom Wall (媒体墙).
 struct ExploreView: View {
+    @Environment(MacFleet.self) private var fleet
     @Environment(APIClient.self) private var api
     @Environment(AppRouter.self) private var router
 
@@ -65,6 +66,14 @@ struct ExploreView: View {
     init() {}
 
     var body: some View {
+        if fleet.mode == .merged {
+            MergedExploreView()
+        } else {
+            singleModeBody
+        }
+    }
+
+    private var singleModeBody: some View {
         ZStack(alignment: .top) {
             CinemaTheme.canvas.ignoresSafeArea()
 

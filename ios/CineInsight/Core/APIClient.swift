@@ -1285,8 +1285,15 @@ public final class APIClient {
         )
     }
 
-    public func fetchShortFeedScopes() async throws -> [ShortFeedScope] {
-        let envelope: ListEnvelope<ShortFeedScope> = try await requestJSON(path: "/api/ios/v1/short-feed/scopes")
+    public func fetchShortFeedScopes(media: String? = nil) async throws -> [ShortFeedScope] {
+        var queryItems: [URLQueryItem] = []
+        if let media, !media.isEmpty {
+            queryItems.append(URLQueryItem(name: "media", value: media))
+        }
+        let envelope: ListEnvelope<ShortFeedScope> = try await requestJSON(
+            path: "/api/ios/v1/short-feed/scopes",
+            queryItems: queryItems
+        )
         return envelope.items
     }
 

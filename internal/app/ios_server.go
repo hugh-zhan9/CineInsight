@@ -611,28 +611,29 @@ type iosTag struct {
 }
 
 type iosVideoCard struct {
-	ID             uint      `json:"id"`
-	Title          string    `json:"title"`
-	OriginalTitle  string    `json:"original_title"`
-	Name           string    `json:"name"`
-	Duration       float64   `json:"duration"`
-	Width          int       `json:"width"`
-	Height         int       `json:"height"`
-	Size           int64     `json:"size"`
-	Year           *int      `json:"year"`
-	Rating         *float64  `json:"rating"`
-	Watched        bool      `json:"watched"`
-	Favorite       bool      `json:"favorite"`
-	Liked          bool      `json:"liked"`
-	WatchPosition  float64   `json:"watch_position"`
-	Resumable      bool      `json:"resumable"`
-	PlayCount      int       `json:"play_count"`
-	HasSubtitle    bool      `json:"has_subtitle"`
-	HasFanart      bool      `json:"has_fanart"`
-	VersionCount   int       `json:"version_count"`
-	VersionGroupID uint      `json:"version_group_id"`
-	Tags           []iosTag  `json:"tags"`
-	CreatedAt      time.Time `json:"created_at"`
+	ID             uint       `json:"id"`
+	Title          string     `json:"title"`
+	OriginalTitle  string     `json:"original_title"`
+	Name           string     `json:"name"`
+	Duration       float64    `json:"duration"`
+	Width          int        `json:"width"`
+	Height         int        `json:"height"`
+	Size           int64      `json:"size"`
+	Year           *int       `json:"year"`
+	Rating         *float64   `json:"rating"`
+	Watched        bool       `json:"watched"`
+	Favorite       bool       `json:"favorite"`
+	Liked          bool       `json:"liked"`
+	WatchPosition  float64    `json:"watch_position"`
+	Resumable      bool       `json:"resumable"`
+	PlayCount      int        `json:"play_count"`
+	HasSubtitle    bool       `json:"has_subtitle"`
+	HasFanart      bool       `json:"has_fanart"`
+	VersionCount   int        `json:"version_count"`
+	VersionGroupID uint       `json:"version_group_id"`
+	Tags           []iosTag   `json:"tags"`
+	CreatedAt      time.Time  `json:"created_at"`
+	LastPlayedAt   *time.Time `json:"last_played_at,omitempty"`
 }
 
 type iosImageCard struct {
@@ -828,6 +829,7 @@ func toIOSVideoCard(v models.Video, m iosVideoCardMeta) iosVideoCard {
 		VersionGroupID: m.versionGroupID,
 		Tags:           toIOSTags(v.Tags),
 		CreatedAt:      v.CreatedAt,
+		LastPlayedAt:   v.LastPlayedAt,
 	}
 }
 
