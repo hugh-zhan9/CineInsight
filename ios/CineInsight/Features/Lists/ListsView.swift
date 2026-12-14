@@ -2,6 +2,7 @@ import SwiftUI
 
 /// Obsidian Dark Cinema Lists Hub: Watchlist, Movie Charts, Watched & Diary, Playback Queue, Insights & Recap.
 struct ListsView: View {
+    @Environment(MacFleet.self) private var fleet
     @Environment(APIClient.self) private var api
     @Environment(AppRouter.self) private var router
 
@@ -25,6 +26,15 @@ struct ListsView: View {
     }
 
     @State private var tab: ListsTab = .watchlist
+    @State private var merged = MergedListsState()
+    @State private var mergedRecovery = 0
+    @State private var editingDiaryMacID: String?
+
+    private struct MergedLoadTrigger: Equatable {
+        let scope: MergedListsState.Scope
+        let refreshToken: Int
+        let recovery: Int
+    }
 
     // MARK: - Watchlist
     @State private var watchlistQuery: String = ""
@@ -62,7 +72,18 @@ struct ListsView: View {
     init() {}
 
     var body: some View {
-        VStack(spacing: 0) {
+        let trigger = mergedScope.map {
+            MergedLoadTrigger(scope: $0, refreshToken: router.libraryRefreshToken, recovery: mergedRecovery)
+        }
+        return VStack(spacing: 0) {
+            if fleet.mode == .merged {
+                MergedStatusBanner()
+                    .padding(.horizontal, 16)
+                MergedQueryFailureBanner(failedMacIDs: mergedSnapshot?.failedMacIDs ?? []) {
+                    Task { await reloadMerged() }
+                }
+                .padding(.horizontal, 16)
+            }
             topTabBar
                 .padding(.vertical, 10)
 
@@ -87,13 +108,34 @@ struct ListsView: View {
         .navigationTitle("片单与记录")
         .navigationBarTitleDisplayMode(.inline)
         .task {
-            await loadActiveTab()
+            if fleet.mode == .single { await loadActiveTab() }
+        }
+        .task(id: trigger) {
+            guard let trigger, trigger.scope == mergedScope,
+                  trigger.refreshToken == router.libraryRefreshToken, trigger.recovery == mergedRecovery
+            else { return }
+            let oldQuery = merged.snapshot?.scope.query
+            let debounce: Bool
+            if case .watchlist(let query) = trigger.scope.query {
+                debounce = oldQuery.map { $0 != .watchlist(query) } ?? !query.isEmpty
+            } else {
+                debounce = false
+            }
+            await reloadMerged(debounce: debounce, reuseInsights: oldQuery != trigger.scope.query)
+        }
+        .onDisappear {
+            if fleet.mode == .merged { merged.cancel() }
+        }
+        .onChange(of: fleet.mergedStatusIssues.map(\.macID)) { oldIDs, newIDs in
+            if !Set(oldIDs).subtracting(newIDs).isEmpty {
+                mergedRecovery += 1
+            }
         }
         .onChange(of: tab) { _, _ in
-            Task { await loadActiveTab() }
+            if fleet.mode == .single { Task { await loadActiveTab() } }
         }
         .onChange(of: router.libraryRefreshToken) { _, _ in
-            Task { await loadActiveTab() }
+            if fleet.mode == .single { Task { await loadActiveTab() } }
         }
         .sheet(isPresented: $showAddWatchlistSheet) {
             AddWatchlistSheet { title, kind in
@@ -103,11 +145,41 @@ struct ListsView: View {
             .presentationDragIndicator(.visible)
         }
         .sheet(isPresented: $showDiaryEditor) {
+            let owner = editingDiaryMacID
             DiaryEditorSheet(entry: editingDiary) { req in
-                Task { await saveDiary(req) }
+                Task { await saveDiary(req, macID: owner) }
             }
             .presentationDetents([.medium, .large])
             .presentationDragIndicator(.visible)
+        }
+    }
+
+    private var mergedScope: MergedListsState.Scope? {
+        guard fleet.mode == .merged else { return nil }
+        let query: MergedListsState.Query
+        switch tab {
+        case .watchlist: query = .watchlist(watchlistQuery)
+        case .charts: query = .charts(year: chartYear, sort: chartSort, mainMacID: fleet.mainMacID)
+        case .watched: query = .watched
+        case .queue: query = .queue
+        case .insights:
+            query = .insights(period: recapPeriod, year: recapYear, month: recapMonth, mainMacID: fleet.mainMacID)
+        }
+        return MergedListsState.Scope(query: query, sessions: fleet.activeSessions.map(ObjectIdentifier.init))
+    }
+
+    private var mergedSnapshot: MergedListsState.Snapshot? {
+        guard let snapshot = merged.snapshot, snapshot.scope == mergedScope else { return nil }
+        return snapshot
+    }
+
+    private func reloadMerged(more: Bool = false, debounce: Bool = false, reuseInsights: Bool = false) async {
+        guard let scope = mergedScope, !Task.isCancelled else { return }
+        let sessions = fleet.activeSessions.compactMap { fleet.session(for: $0.macID) }
+        let refreshToken = router.libraryRefreshToken
+        let recovery = mergedRecovery
+        await merged.load(scope, sessions: sessions, more: more, debounce: debounce, reuseInsights: reuseInsights) {
+            scope == mergedScope && refreshToken == router.libraryRefreshToken && recovery == mergedRecovery
         }
     }
 
@@ -181,7 +253,9 @@ struct ListsView: View {
             .padding(.vertical, 10)
 
             List {
-                if isLoadingWatchlist && watchlistItems.isEmpty {
+                if fleet.mode == .merged {
+                    mergedWatchlistRows
+                } else if isLoadingWatchlist && watchlistItems.isEmpty {
                     HStack {
                         Spacer()
                         ProgressView().tint(CinemaTheme.amber)
@@ -223,6 +297,7 @@ struct ListsView: View {
             }
         }
         .onChange(of: watchlistQuery) { _, newValue in
+            guard fleet.mode == .single else { return }
             Task {
                 try? await Task.sleep(for: .milliseconds(280))
                 if !Task.isCancelled && newValue == watchlistQuery {
@@ -232,10 +307,49 @@ struct ListsView: View {
         }
     }
 
-    private func watchlistRow(_ item: WatchlistItem) -> some View {
+    @ViewBuilder
+    private var mergedWatchlistRows: some View {
+        if case .watchlist(let items, let hasMore) = mergedSnapshot?.content, !items.isEmpty {
+            ForEach(items) { owned in
+                watchlistRow(owned.item, macID: owned.macID)
+                    .macSession(owned.macID)
+                    .listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden)
+                    .listRowInsets(EdgeInsets(top: 5, leading: 16, bottom: 5, trailing: 16))
+                    .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+                        Button(role: .destructive) {
+                            Task { await deleteWatchlistItem(owned.item.id, macID: owned.macID) }
+                        } label: {
+                            Label("删除", systemImage: "trash")
+                        }
+                    }
+            }
+            if hasMore {
+                Button("加载更多") { Task { await reloadMerged(more: true) } }
+                    .disabled(merged.isLoading)
+                    .listRowBackground(Color.clear)
+            }
+        } else if merged.isLoading {
+            ProgressView()
+                .tint(CinemaTheme.amber)
+                .frame(maxWidth: .infinity)
+                .listRowBackground(Color.clear)
+                .listRowSeparator(.hidden)
+        } else if mergedSnapshot?.failedMacIDs.isEmpty == true {
+            CinemaEmptyState(
+                icon: "bookmark",
+                title: watchlistQuery.isEmpty ? "想看片单为空" : "没有匹配的想看片单条目",
+                message: "可点击「添加想看」记录想看的电影或剧集。"
+            )
+            .listRowBackground(Color.clear)
+            .listRowSeparator(.hidden)
+        }
+    }
+
+    private func watchlistRow(_ item: WatchlistItem, macID: String? = nil) -> some View {
         Button {
             if let vid = item.linkedVideoID {
-                router.openVideo(vid)
+                router.openVideo(vid, macID: macID)
             }
         } label: {
             HStack(spacing: 12) {
@@ -297,6 +411,7 @@ struct ListsView: View {
                                 .font(CinemaTheme.caption(10.5))
                                 .foregroundStyle(CinemaTheme.inkMuted)
                         }
+                        if let macID { MacOriginBadge(macID: macID) }
                     }
 
                     if !item.genres.isEmpty {
@@ -315,18 +430,31 @@ struct ListsView: View {
 
     // MARK: - 2. Movie Charts
 
+    private var mergedCharts: Owned<MovieChartsResponse>? {
+        guard case .charts(let result) = mergedSnapshot?.content else { return nil }
+        return result
+    }
+
     private var chartsView: some View {
-        VStack(spacing: 0) {
+        let charts = mergedCharts
+        let scope = mergedScope
+        let years = fleet.mode == .merged ? charts?.item.availableYears ?? [] : chartAvailableYears
+        let sorts = ["rating", "release"]
+        let items = fleet.mode == .merged ? charts?.item.items ?? [] : chartItems
+        let loading = fleet.mode == .merged ? merged.isLoading : isLoadingCharts
+        return VStack(spacing: 0) {
             HStack(spacing: 10) {
                 Menu {
-                    let years = chartAvailableYears.isEmpty
+                    let availableYears = years.isEmpty
                         ? Array((2015...Calendar.current.component(.year, from: Date())).reversed())
-                        : chartAvailableYears
-                    ForEach(years, id: \.self) { yr in
+                        : years
+                    ForEach(availableYears, id: \.self) { yr in
                         Button {
                             chartYear = yr
-                            chartPage = 1
-                            Task { await loadCharts(reset: true) }
+                            if fleet.mode == .single {
+                                chartPage = 1
+                                Task { await loadCharts(reset: true) }
+                            }
                         } label: {
                             HStack {
                                 Text("\(yr) 年")
@@ -349,15 +477,17 @@ struct ListsView: View {
                 }
 
                 Menu {
-                    ForEach([("rating", "按评分"), ("release", "按上映日期"), ("rank", "按排名")], id: \.0) { pair in
+                    ForEach(sorts, id: \.self) { sort in
                         Button {
-                            chartSort = pair.0
-                            chartPage = 1
-                            Task { await loadCharts(reset: true) }
+                            chartSort = sort
+                            if fleet.mode == .single {
+                                chartPage = 1
+                                Task { await loadCharts(reset: true) }
+                            }
                         } label: {
                             HStack {
-                                Text(pair.1)
-                                if chartSort == pair.0 { Image(systemName: "checkmark") }
+                                Text(chartSortLabel(sort))
+                                if chartSort == sort { Image(systemName: "checkmark") }
                             }
                         }
                     }
@@ -379,24 +509,38 @@ struct ListsView: View {
             .padding(.vertical, 10)
 
             ScrollView {
-                if isLoadingCharts && chartItems.isEmpty {
+                if loading && items.isEmpty {
                     ProgressView().tint(CinemaTheme.amber).padding(.top, 48)
-                } else if chartItems.isEmpty {
-                    CinemaEmptyState(
-                        icon: "trophy",
-                        title: "暂无榜单数据",
-                        message: "该年份暂无电影榜单记录，可在 Mac 端刷新豆瓣榜单。"
-                    )
+                } else if items.isEmpty {
+                    if fleet.mode == .single || mergedSnapshot?.failedMacIDs.isEmpty == true {
+                        CinemaEmptyState(
+                            icon: "trophy",
+                            title: "暂无榜单数据",
+                            message: "该年份暂无电影榜单记录，可在 Mac 端刷新豆瓣榜单。"
+                        )
+                    }
                 } else {
                     LazyVStack(spacing: 10) {
-                        ForEach(chartItems) { item in
-                            chartRow(item)
-                                .onAppear {
-                                    if item.id == chartItems.last?.id && chartHasMore && !isLoadingCharts {
-                                        chartPage += 1
-                                        Task { await loadCharts(reset: false) }
+                        ForEach(items) { item in
+                            if let charts {
+                                chartRow(item, macID: charts.macID)
+                                    .macSession(charts.macID)
+                                    .onAppear {
+                                        guard item.id == items.last?.id, charts.item.hasMore, !merged.isLoading else { return }
+                                        Task {
+                                            guard scope == mergedScope, mergedCharts?.item.page == charts.item.page else { return }
+                                            await reloadMerged(more: true)
+                                        }
                                     }
-                                }
+                            } else {
+                                chartRow(item)
+                                    .onAppear {
+                                        if item.id == chartItems.last?.id && chartHasMore && !isLoadingCharts {
+                                            chartPage += 1
+                                            Task { await loadCharts(reset: false) }
+                                        }
+                                    }
+                            }
                         }
                     }
                     .padding(.horizontal, 16)
@@ -404,13 +548,17 @@ struct ListsView: View {
                 }
             }
             .refreshable {
-                chartPage = 1
-                await loadCharts(reset: true)
+                if fleet.mode == .merged {
+                    await reloadMerged()
+                } else {
+                    chartPage = 1
+                    await loadCharts(reset: true)
+                }
             }
         }
     }
 
-    private func chartRow(_ item: MovieChartItem) -> some View {
+    private func chartRow(_ item: MovieChartItem, macID: String? = nil) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 12) {
                 Text("#\(item.rank)")
@@ -463,7 +611,7 @@ struct ListsView: View {
             HStack(spacing: 8) {
                 if item.inLibrary, let vid = item.linkedVideoID {
                     Button {
-                        router.openVideo(vid)
+                        router.openVideo(vid, macID: macID)
                     } label: {
                         HStack(spacing: 4) {
                             Image(systemName: "play.rectangle.fill")
@@ -478,14 +626,15 @@ struct ListsView: View {
                     }
                     .buttonStyle(.plain)
                 }
+                if let macID { MacOriginBadge(macID: macID) }
 
                 Spacer()
 
-                chartMarkButton(item: item, markValue: "watched", title: "已看", icon: "checkmark.circle")
-                chartMarkButton(item: item, markValue: "want", title: "想看", icon: "bookmark")
+                chartMarkButton(item: item, markValue: "watched", title: "已看", icon: "checkmark.circle", macID: macID)
+                chartMarkButton(item: item, markValue: "want", title: "想看", icon: "bookmark", macID: macID)
                 if !item.mark.isEmpty {
                     Button {
-                        Task { await markChartItem(item, mark: "clear") }
+                        Task { await markChartItem(item, mark: "clear", macID: macID) }
                     } label: {
                         Text("清除")
                             .font(.system(size: 11, weight: .medium))
@@ -503,10 +652,10 @@ struct ListsView: View {
         .cinemaCard()
     }
 
-    private func chartMarkButton(item: MovieChartItem, markValue: String, title: String, icon: String) -> some View {
+    private func chartMarkButton(item: MovieChartItem, markValue: String, title: String, icon: String, macID: String?) -> some View {
         let active = item.mark == markValue
         return Button {
-            Task { await markChartItem(item, mark: markValue) }
+            Task { await markChartItem(item, mark: markValue, macID: macID) }
         } label: {
             HStack(spacing: 4) {
                 Image(systemName: active ? "\(icon).fill" : icon)
@@ -523,11 +672,20 @@ struct ListsView: View {
 
     // MARK: - 3. Watched & Diary
 
+    private var mergedWatched: MergedListsData.Watched? {
+        guard case .watched(let result) = mergedSnapshot?.content else { return nil }
+        return result
+    }
+
     private var watchedDiaryView: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
                 HStack(spacing: 10) {
-                    if let data = watchedData {
+                    if let data = mergedWatched {
+                        kpiTile(title: "累计已看", value: "\(data.totalWatched)")
+                        kpiTile(title: "今年已看", value: "\(data.thisYearCount)")
+                        kpiTile(title: "本月已看", value: "\(data.thisMonthCount)")
+                    } else if let data = watchedData {
                         kpiTile(title: "累计已看", value: "\(data.totalWatched)")
                         kpiTile(title: "今年已看", value: "\(data.thisYearCount)")
                         kpiTile(title: "本月已看", value: "\(data.thisMonthCount)")
@@ -541,10 +699,13 @@ struct ListsView: View {
                     actionIcon: "square.and.pencil"
                 ) {
                     editingDiary = nil
+                    editingDiaryMacID = nil
                     showDiaryEditor = true
                 }
 
-                if isLoadingWatched && watchedData == nil {
+                if fleet.mode == .merged {
+                    mergedDiaryRows
+                } else if isLoadingWatched && watchedData == nil {
                     HStack {
                         Spacer()
                         ProgressView().tint(CinemaTheme.amber)
@@ -571,21 +732,54 @@ struct ListsView: View {
                         }
                     }
                 } else {
-                    CinemaEmptyState(
-                        icon: "book.closed",
-                        title: "暂无观影笔记",
-                        message: "点击「写观影笔记」记录你刚刚看完的影片。",
-                        actionTitle: "写观影笔记"
-                    ) {
-                        editingDiary = nil
-                        showDiaryEditor = true
-                    }
+                    emptyDiary
                 }
             }
             .padding(16)
         }
         .refreshable {
             await loadWatched()
+        }
+    }
+
+    @ViewBuilder
+    private var mergedDiaryRows: some View {
+        if let entries = mergedWatched?.entries, !entries.isEmpty {
+            let groups = Dictionary(grouping: entries) {
+                let year = String($0.item.watchedDate.prefix(4))
+                return year.isEmpty ? "更早" : year
+            }
+            ForEach(groups.keys.sorted { ($0 == "更早" ? "" : $0) > ($1 == "更早" ? "" : $1) }, id: \.self) { year in
+                VStack(alignment: .leading, spacing: 10) {
+                    Text(year)
+                        .font(CinemaTheme.sectionTitle(16))
+                        .foregroundStyle(CinemaTheme.amberBright)
+                        .padding(.top, 4)
+                    ForEach(groups[year] ?? []) { entry in
+                        diaryCard(entry.item, macID: entry.macID)
+                            .macSession(entry.macID)
+                    }
+                }
+            }
+        } else if merged.isLoading {
+            ProgressView().tint(CinemaTheme.amber)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 36)
+        } else if mergedSnapshot?.failedMacIDs.isEmpty == true {
+            emptyDiary
+        }
+    }
+
+    private var emptyDiary: some View {
+        CinemaEmptyState(
+            icon: "book.closed",
+            title: "暂无观影笔记",
+            message: "点击「写观影笔记」记录你刚刚看完的影片。",
+            actionTitle: "写观影笔记"
+        ) {
+            editingDiary = nil
+            editingDiaryMacID = nil
+            showDiaryEditor = true
         }
     }
 
@@ -603,7 +797,7 @@ struct ListsView: View {
         .cinemaCard()
     }
 
-    private func diaryCard(_ entry: DiaryEntry) -> some View {
+    private func diaryCard(_ entry: DiaryEntry, macID: String? = nil) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .top, spacing: 12) {
                 if !entry.thumbPath.isEmpty {
@@ -625,6 +819,7 @@ struct ListsView: View {
                     }
 
                     HStack(spacing: 8) {
+                        if let macID { MacOriginBadge(macID: macID) }
                         if !entry.watchedDate.isEmpty {
                             Text(entry.watchedDate)
                                 .font(CinemaTheme.metadata(11))
@@ -654,7 +849,7 @@ struct ListsView: View {
             HStack(spacing: 12) {
                 if let vid = entry.videoID {
                     Button {
-                        router.openVideo(vid)
+                        router.openVideo(vid, macID: macID)
                     } label: {
                         Label("查看影片", systemImage: "film")
                             .font(CinemaTheme.caption(11.5))
@@ -665,6 +860,7 @@ struct ListsView: View {
                 Spacer()
                 Button {
                     editingDiary = entry
+                    editingDiaryMacID = macID
                     showDiaryEditor = true
                 } label: {
                     Text("编辑")
@@ -674,7 +870,7 @@ struct ListsView: View {
                 .buttonStyle(.plain)
 
                 Button {
-                    Task { await deleteDiary(entry) }
+                    Task { await deleteDiary(entry, macID: macID) }
                 } label: {
                     Text("删除")
                         .font(CinemaTheme.caption(11.5))
@@ -692,58 +888,14 @@ struct ListsView: View {
     private var queueView: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
-                if let queue {
-                    HStack(spacing: 10) {
-                        VStack(alignment: .leading, spacing: 3) {
-                            HStack(spacing: 6) {
-                                Circle()
-                                    .fill(queue.status == "playing" ? CinemaTheme.emerald : CinemaTheme.amber)
-                                    .frame(width: 7, height: 7)
-                                Text("Mac 队列状态：\(queue.status.isEmpty ? "空闲" : queue.status)")
-                                    .font(CinemaTheme.cardTitle(13.5))
-                                    .foregroundStyle(CinemaTheme.inkPrimary)
-                            }
-                            Text("共 \(queue.items.count) 项 · 播放器 \(queue.player.isEmpty ? "默认" : queue.player)")
-                                .font(CinemaTheme.caption(11.5))
-                                .foregroundStyle(CinemaTheme.inkSecondary)
-                        }
-                        Spacer()
-                        if !queue.items.isEmpty {
-                            Button("清空") {
-                                Task { await clearQueue(revision: queue.revision) }
-                            }
-                            .font(.system(size: 12.5, weight: .semibold))
-                            .foregroundStyle(CinemaTheme.crimson)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 6)
-                            .background(CinemaTheme.crimson.opacity(0.14))
-                            .clipShape(Capsule())
-                        }
+                if fleet.mode == .single {
+                    queueContents(queue, loading: isLoadingQueue)
+                } else if case .queue(let queues) = mergedSnapshot?.content {
+                    ForEach(queues, id: \.macID) { owned in
+                        queueContents(owned.item, loading: false, macID: owned.macID)
                     }
-                    .padding(12)
-                    .cinemaCard()
-                }
-
-                if isLoadingQueue && queue == nil {
-                    HStack {
-                        Spacer()
-                        ProgressView().tint(CinemaTheme.amber)
-                        Spacer()
-                    }
-                    .padding(.vertical, 48)
-                } else if let items = queue?.items, !items.isEmpty {
-                    let allVideoIDs = items.map(\.videoID)
-                    LazyVStack(spacing: 10) {
-                        ForEach(items) { entry in
-                            queueEntryRow(entry, allVideoIDs: allVideoIDs, revision: queue?.revision ?? 0)
-                        }
-                    }
-                } else {
-                    CinemaEmptyState(
-                        icon: "list.bullet.rectangle",
-                        title: "待播队列为空",
-                        message: "可在影片详情或作品集中点击「加入待播」添加影片。"
-                    )
+                } else if merged.isLoading {
+                    queueContents(nil, loading: true)
                 }
             }
             .padding(16)
@@ -753,7 +905,69 @@ struct ListsView: View {
         }
     }
 
-    private func queueEntryRow(_ entry: QueueEntry, allVideoIDs: [Int], revision: UInt64) -> some View {
+    @ViewBuilder
+    private func queueContents(_ queue: QueueResponse?, loading: Bool, macID: String? = nil) -> some View {
+        if let queue {
+            HStack(spacing: 10) {
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 6) {
+                        Circle()
+                            .fill(queue.status == "playing" ? CinemaTheme.emerald : CinemaTheme.amber)
+                            .frame(width: 7, height: 7)
+                        Text("\(macID.flatMap { fleet.displayName(for: $0) } ?? "Mac") 队列状态：\(queue.status.isEmpty ? "空闲" : queue.status)")
+                            .font(CinemaTheme.cardTitle(13.5))
+                            .foregroundStyle(CinemaTheme.inkPrimary)
+                    }
+                    Text("共 \(queue.items.count) 项 · 播放器 \(queue.player.isEmpty ? "默认" : queue.player)")
+                        .font(CinemaTheme.caption(11.5))
+                        .foregroundStyle(CinemaTheme.inkSecondary)
+                }
+                Spacer()
+                if !queue.items.isEmpty {
+                    Button("清空") {
+                        Task { await clearQueue(revision: queue.revision, macID: macID) }
+                    }
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundStyle(CinemaTheme.crimson)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(CinemaTheme.crimson.opacity(0.14))
+                    .clipShape(Capsule())
+                }
+            }
+            .padding(12)
+            .cinemaCard()
+        }
+
+        if loading && queue == nil {
+            HStack {
+                Spacer()
+                ProgressView().tint(CinemaTheme.amber)
+                Spacer()
+            }
+            .padding(.vertical, 48)
+        } else if let items = queue?.items, !items.isEmpty {
+            let allVideoIDs = items.map(\.videoID)
+            LazyVStack(spacing: 10) {
+                ForEach(items) { entry in
+                    if let macID {
+                        queueEntryRow(entry, allVideoIDs: allVideoIDs, revision: queue?.revision ?? 0, macID: macID)
+                            .macSession(macID)
+                    } else {
+                        queueEntryRow(entry, allVideoIDs: allVideoIDs, revision: queue?.revision ?? 0)
+                    }
+                }
+            }
+        } else {
+            CinemaEmptyState(
+                icon: "list.bullet.rectangle",
+                title: "待播队列为空",
+                message: "可在影片详情或作品集中点击「加入待播」添加影片。"
+            )
+        }
+    }
+
+    private func queueEntryRow(_ entry: QueueEntry, allVideoIDs: [Int], revision: UInt64, macID: String? = nil) -> some View {
         HStack(spacing: 12) {
             Button {
                 router.playVideo(
@@ -761,7 +975,8 @@ struct ListsView: View {
                     title: entry.title,
                     startPosition: Double(entry.position),
                     duration: entry.duration,
-                    queueVideoIDs: allVideoIDs
+                    queueVideoIDs: allVideoIDs,
+                    macID: macID
                 )
             } label: {
                 HStack(spacing: 12) {
@@ -790,6 +1005,7 @@ struct ListsView: View {
                                 .lineLimit(2)
                         }
 
+                        if let macID { MacOriginBadge(macID: macID) }
                         if entry.duration > 0 {
                             Text(entry.formattedDuration)
                                 .font(CinemaTheme.metadata(11))
@@ -808,20 +1024,21 @@ struct ListsView: View {
                         title: entry.title,
                         startPosition: Double(entry.position),
                         duration: entry.duration,
-                        queueVideoIDs: allVideoIDs
+                        queueVideoIDs: allVideoIDs,
+                        macID: macID
                     )
                 } label: {
                     Label("在 iPhone 播放", systemImage: "iphone")
                 }
 
                 Button {
-                    Task { await pushEntryToMac(entry, revision: revision) }
+                    Task { await pushEntryToMac(entry, revision: revision, macID: macID) }
                 } label: {
                     Label("推送到 Mac 播放", systemImage: "desktopcomputer")
                 }
 
                 Button {
-                    router.openVideo(entry.videoID)
+                    router.openVideo(entry.videoID, macID: macID)
                 } label: {
                     Label("查看影片详情", systemImage: "info.circle")
                 }
@@ -829,7 +1046,7 @@ struct ListsView: View {
                 Divider()
 
                 Button(role: .destructive) {
-                    Task { await removeQueueEntry(entry.id, revision: revision) }
+                    Task { await removeQueueEntry(entry.id, revision: revision, macID: macID) }
                 } label: {
                     Label("从队列移除", systemImage: "trash")
                 }
@@ -847,14 +1064,26 @@ struct ListsView: View {
     // MARK: - 5. Insights & Recap
 
     private var insightsRecapView: some View {
-        ScrollView {
+        let mergedRecap: MergedListsData.Recap?
+        let activeInsights: InsightsResponse?
+        if case .insights(let data, let statistics, _) = mergedSnapshot?.content {
+            mergedRecap = data
+            activeInsights = statistics
+        } else {
+            mergedRecap = nil
+            activeInsights = insights
+        }
+        let label = mergedRecap?.label ?? recap?.label
+        let overview = mergedRecap?.overview ?? recap?.overview
+        let highlights = mergedRecap?.highlights ?? recap?.highlights ?? []
+        return ScrollView {
             VStack(alignment: .leading, spacing: 20) {
                 // Recap Card
                 VStack(alignment: .leading, spacing: 14) {
                     HStack {
                         CinemaSectionHeader(
                             title: "观影回顾",
-                            subtitle: recap?.label.isEmpty == false ? recap?.label : nil
+                            subtitle: label?.isEmpty == false ? label : nil
                         )
                     }
 
@@ -862,7 +1091,7 @@ struct ListsView: View {
                         ForEach([("month", "本月"), ("year", "今年"), ("live", "累计")], id: \.0) { pair in
                             Button {
                                 recapPeriod = pair.0
-                                Task { await loadRecap() }
+                                if fleet.mode == .single { Task { await loadRecap() } }
                             } label: {
                                 Text(pair.1)
                                     .font(.system(size: 12, weight: .semibold))
@@ -874,23 +1103,23 @@ struct ListsView: View {
                         }
                     }
 
-                    if let recap {
+                    if let overview {
                         LazyVGrid(
                             columns: [GridItem(.flexible()), GridItem(.flexible())],
                             spacing: 10
                         ) {
-                            recapStatBox(title: "观影时长", value: recap.overview.formattedDuration)
-                            recapStatBox(title: "播放次数", value: "\(recap.overview.plays) 次")
-                            recapStatBox(title: "活跃天数", value: "\(recap.overview.activeDays) 天")
+                            recapStatBox(title: "观影时长", value: overview.formattedDuration)
+                            recapStatBox(title: "播放次数", value: "\(overview.plays) 次")
+                            recapStatBox(title: "活跃天数", value: "\(overview.activeDays) 天")
                             recapStatBox(
                                 title: "平均评分",
-                                value: recap.overview.averageRating > 0 ? String(format: "%.1f ★", recap.overview.averageRating) : "-"
+                                value: overview.averageRating > 0 ? String(format: "%.1f ★", overview.averageRating) : "-"
                             )
                         }
 
-                        if !recap.highlights.isEmpty {
+                        if !highlights.isEmpty {
                             VStack(alignment: .leading, spacing: 6) {
-                                ForEach(recap.highlights, id: \.self) { line in
+                                ForEach(highlights, id: \.self) { line in
                                     HStack(alignment: .top, spacing: 6) {
                                         Image(systemName: "sparkle")
                                             .font(.system(size: 10))
@@ -907,41 +1136,21 @@ struct ListsView: View {
                             .clipShape(RoundedRectangle(cornerRadius: CinemaTheme.radiusSM, style: .continuous))
                         }
 
-                        if !recap.topPeople.isEmpty {
-                            VStack(alignment: .leading, spacing: 8) {
-                                Text("高频人物")
-                                    .font(CinemaTheme.cardTitle(13))
-                                    .foregroundStyle(CinemaTheme.inkSecondary)
-                                ScrollView(.horizontal, showsIndicators: false) {
-                                    HStack(spacing: 10) {
-                                        ForEach(recap.topPeople.prefix(10)) { item in
-                                            Button {
-                                                router.openPerson(item.id)
-                                            } label: {
-                                                VStack(spacing: 4) {
-                                                    let avatar = item.avatarPath.isEmpty
-                                                        ? "/api/ios/v1/thumb/person/\(item.id)"
-                                                        : item.avatarPath
-                                                    PinnedAsyncImage(path: avatar, contentMode: .fill)
-                                                        .frame(width: 48, height: 48)
-                                                        .clipShape(Circle())
-                                                    Text(item.name)
-                                                        .font(CinemaTheme.caption(11))
-                                                        .foregroundStyle(CinemaTheme.inkPrimary)
-                                                        .lineLimit(1)
-                                                    Text("\(item.count) 次")
-                                                        .font(CinemaTheme.caption(10))
-                                                        .foregroundStyle(CinemaTheme.amber)
-                                                }
-                                                .frame(width: 64)
-                                            }
-                                            .buttonStyle(.plain)
-                                        }
-                                    }
+                        if let mergedRecap, !mergedRecap.topPeople.isEmpty {
+                            recapPeopleRail {
+                                ForEach(mergedRecap.topPeople) { owned in
+                                    recapPersonCard(owned.item, macID: owned.macID)
+                                        .macSession(owned.macID)
+                                }
+                            }
+                        } else if let recap, !recap.topPeople.isEmpty {
+                            recapPeopleRail {
+                                ForEach(recap.topPeople.prefix(10)) { item in
+                                    recapPersonCard(item)
                                 }
                             }
                         }
-                    } else if isLoadingInsights {
+                    } else if fleet.mode == .merged ? merged.isLoading : isLoadingInsights {
                         HStack {
                             Spacer()
                             ProgressView().tint(CinemaTheme.amber)
@@ -954,7 +1163,7 @@ struct ListsView: View {
                 .cinemaCard()
 
                 // Insights Card
-                if let insights {
+                if let insights = activeInsights {
                     VStack(alignment: .leading, spacing: 16) {
                         CinemaSectionHeader(title: "片库洞察")
 
@@ -997,6 +1206,40 @@ struct ListsView: View {
         .refreshable {
             await loadInsightsAndRecap()
         }
+    }
+
+    private func recapPeopleRail<Cards: View>(@ViewBuilder cards: () -> Cards) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("高频人物")
+                .font(CinemaTheme.cardTitle(13))
+                .foregroundStyle(CinemaTheme.inkSecondary)
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 10, content: cards)
+            }
+        }
+    }
+
+    private func recapPersonCard(_ item: RecapRankItem, macID: String? = nil) -> some View {
+        Button {
+            router.openPerson(item.id, macID: macID)
+        } label: {
+            VStack(spacing: 4) {
+                let avatar = item.avatarPath.isEmpty ? "/api/ios/v1/thumb/person/\(item.id)" : item.avatarPath
+                PinnedAsyncImage(path: avatar, contentMode: .fill)
+                    .frame(width: 48, height: 48)
+                    .clipShape(Circle())
+                Text(item.name)
+                    .font(CinemaTheme.caption(11))
+                    .foregroundStyle(CinemaTheme.inkPrimary)
+                    .lineLimit(1)
+                Text("\(item.count) 次")
+                    .font(CinemaTheme.caption(10))
+                    .foregroundStyle(CinemaTheme.amber)
+                if let macID { MacOriginBadge(macID: macID) }
+            }
+            .frame(width: 64)
+        }
+        .buttonStyle(.plain)
     }
 
     private func recapStatBox(title: String, value: String) -> some View {
@@ -1063,6 +1306,10 @@ struct ListsView: View {
     }
 
     private func loadWatchlist() async {
+        if fleet.mode == .merged {
+            await reloadMerged()
+            return
+        }
         isLoadingWatchlist = true
         defer { isLoadingWatchlist = false }
         do {
@@ -1074,19 +1321,25 @@ struct ListsView: View {
     }
 
     private func createWatchlist(title: String, kind: String) async {
+        guard let api = writeAPI(macID: fleet.mainSession?.macID) else { return }
         do {
             try await api.createWatchlist(title: title, kind: kind)
             router.showToast("已加入想看片单")
-            await loadWatchlist()
+            if fleet.mode == .single || tab == .watchlist { await loadWatchlist() }
         } catch {
             router.showToast(error.localizedDescription, isError: true)
         }
     }
 
-    private func deleteWatchlistItem(_ id: Int) async {
+    private func deleteWatchlistItem(_ id: Int, macID: String? = nil) async {
+        guard let api = writeAPI(macID: macID) else { return }
         do {
             try await api.deleteWatchlist(id: id)
-            watchlistItems.removeAll { $0.id == id }
+            if fleet.mode == .single {
+                watchlistItems.removeAll { $0.id == id }
+            } else if tab == .watchlist {
+                await reloadMerged()
+            }
             router.showToast("已删除想看条目")
         } catch {
             router.showToast(error.localizedDescription, isError: true)
@@ -1113,10 +1366,14 @@ struct ListsView: View {
         }
     }
 
-    private func markChartItem(_ item: MovieChartItem, mark: String) async {
+    private func markChartItem(_ item: MovieChartItem, mark: String, macID: String?) async {
+        guard fleet.mode == .single || macID == fleet.mainSession?.macID else { return }
+        guard let api = writeAPI(macID: macID) else { return }
         do {
             try await api.markChart(doubanID: item.doubanID, mark: mark)
-            if let idx = chartItems.firstIndex(where: { $0.id == item.id }) {
+            if fleet.mode == .merged {
+                if tab == .charts { await reloadMerged() }
+            } else if let idx = chartItems.firstIndex(where: { $0.id == item.id }) {
                 chartItems[idx].mark = (mark == "clear" ? "" : mark)
             }
             router.showToast(mark == "clear" ? "已清除标记" : "已更新榜单标记")
@@ -1129,12 +1386,15 @@ struct ListsView: View {
         switch sort {
         case "rating": return "按评分"
         case "release": return "按上映日期"
-        case "rank": return "按排名"
         default: return sort
         }
     }
 
     private func loadWatched() async {
+        if fleet.mode == .merged {
+            await reloadMerged()
+            return
+        }
         isLoadingWatched = true
         defer { isLoadingWatched = false }
         do {
@@ -1144,20 +1404,23 @@ struct ListsView: View {
         }
     }
 
-    private func saveDiary(_ req: DiarySaveRequest) async {
+    private func saveDiary(_ req: DiarySaveRequest, macID: String?) async {
+        let target = req.id == nil ? fleet.mainSession?.macID : macID
+        guard let api = writeAPI(macID: target) else { return }
         do {
             try await api.saveDiary(req)
             router.showToast("已保存观影笔记")
-            await loadWatched()
+            if fleet.mode == .single || tab == .watched { await loadWatched() }
         } catch {
             router.showToast(error.localizedDescription, isError: true)
         }
     }
 
-    private func deleteDiary(_ entry: DiaryEntry) async {
+    private func deleteDiary(_ entry: DiaryEntry, macID: String? = nil) async {
+        guard let api = writeAPI(macID: macID) else { return }
         do {
             try await api.deleteDiary(id: entry.id, revision: entry.revision)
-            await loadWatched()
+            if fleet.mode == .single || tab == .watched { await loadWatched() }
             router.showToast("已删除笔记")
         } catch {
             router.showToast(error.localizedDescription, isError: true)
@@ -1165,6 +1428,10 @@ struct ListsView: View {
     }
 
     private func loadQueue() async {
+        if fleet.mode == .merged {
+            await reloadMerged()
+            return
+        }
         isLoadingQueue = true
         defer { isLoadingQueue = false }
         do {
@@ -1174,35 +1441,63 @@ struct ListsView: View {
         }
     }
 
-    private func pushEntryToMac(_ entry: QueueEntry, revision: UInt64) async {
+    private func pushEntryToMac(_ entry: QueueEntry, revision: UInt64, macID: String? = nil) async {
+        guard let api = writeAPI(macID: macID) else { return }
         do {
             try await api.remotePlay(queueEntryID: entry.id, queueRevision: revision)
             router.showToast("已在 Mac 端开始播放「\(entry.title)」")
-            await loadQueue()
+            if fleet.mode == .single || tab == .queue { await loadQueue() }
         } catch {
             router.showToast(error.localizedDescription, isError: true)
         }
     }
 
-    private func removeQueueEntry(_ entryID: Int, revision: UInt64) async {
+    private func removeQueueEntry(_ entryID: Int, revision: UInt64, macID: String? = nil) async {
+        guard let api = writeAPI(macID: macID) else { return }
+        let scope = mergedScope
         do {
-            queue = try await api.editQueue(QueueEditRequest(action: "remove", entryID: entryID, revision: revision))
+            let updated = try await api.editQueue(QueueEditRequest(action: "remove", entryID: entryID, revision: revision))
+            applyQueueEdit(updated, macID: macID, scope: scope)
             router.showToast("已移出待播队列")
         } catch {
             router.showToast(error.localizedDescription, isError: true)
         }
     }
 
-    private func clearQueue(revision: UInt64) async {
+    private func clearQueue(revision: UInt64, macID: String? = nil) async {
+        guard let api = writeAPI(macID: macID) else { return }
+        let scope = mergedScope
         do {
-            queue = try await api.editQueue(QueueEditRequest(action: "clear", revision: revision))
+            let updated = try await api.editQueue(QueueEditRequest(action: "clear", revision: revision))
+            applyQueueEdit(updated, macID: macID, scope: scope)
             router.showToast("已清空待播队列")
         } catch {
             router.showToast(error.localizedDescription, isError: true)
         }
     }
 
+    private func writeAPI(macID: String?) -> APIClient? {
+        if fleet.mode == .single { return api }
+        guard let macID, let session = fleet.session(for: macID) else {
+            router.showToast("找不到此操作所属的 Mac", isError: true)
+            return nil
+        }
+        return session.api
+    }
+
+    private func applyQueueEdit(_ updated: QueueResponse, macID: String?, scope: MergedListsState.Scope?) {
+        if fleet.mode == .single {
+            queue = updated
+        } else if let macID, let scope, scope == mergedScope {
+            merged.applyQueueEdit(updated, macID: macID, scope: scope)
+        }
+    }
+
     private func loadInsightsAndRecap() async {
+        if fleet.mode == .merged {
+            await reloadMerged()
+            return
+        }
         isLoadingInsights = true
         defer { isLoadingInsights = false }
         async let rTask: () = loadRecap()

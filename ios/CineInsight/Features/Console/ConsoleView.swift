@@ -4,6 +4,66 @@ import SwiftUI
 struct ConsoleView: View {
     @Environment(MacFleet.self) private var fleet
     @Environment(APIClient.self) private var api
+
+    var body: some View {
+        if fleet.mode == .merged {
+            VStack(spacing: 0) {
+                macPicker
+                MergedStatusBanner()
+                    .padding(.horizontal, 16)
+                ConsoleMacContent()
+                    .id(ObjectIdentifier(api))
+            }
+            .background(CinemaTheme.canvas.ignoresSafeArea())
+        } else {
+            ConsoleMacContent()
+        }
+    }
+
+    private var macPicker: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach(fleet.pairedMacs, id: \.macID) { mac in
+                    let session = fleet.session(for: mac.macID)
+                    let selected = mac.macID == fleet.currentMacID
+                    let locked = session?.api.pinRequired == true
+                    let connected = session?.api.isConnected == true
+                    let failed = session?.api.lastError != nil
+                    Button {
+                        fleet.switchToMac(mac.macID)
+                    } label: {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(mac.serverName.isEmpty ? "Mac" : mac.serverName)
+                                .font(CinemaTheme.cardTitle(13))
+                                .lineLimit(1)
+                            if locked {
+                                Label("需要 PIN", systemImage: "lock.fill")
+                            } else if connected {
+                                Label("已连接", systemImage: "wifi")
+                            } else if failed {
+                                Label("未连接", systemImage: "wifi.slash")
+                            } else {
+                                Label("连接中", systemImage: "ellipsis")
+                            }
+                        }
+                        .font(CinemaTheme.caption(10))
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 7)
+                        .cinemaPill(active: selected)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityAddTraits(selected ? .isSelected : [])
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 8)
+        }
+    }
+}
+
+private struct ConsoleMacContent: View {
+    @Environment(MacFleet.self) private var fleet
+    @Environment(APIClient.self) private var api
     @Environment(AppRouter.self) private var router
     @Environment(LocalMediaProxy.self) private var mediaProxy: LocalMediaProxy?
 
