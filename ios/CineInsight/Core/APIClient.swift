@@ -996,8 +996,13 @@ public final class APIClient {
         }
         let mappedSort = Self.mapImageSortMode(req.sort)
         let cacheKey = "\(req.query ?? "")|\(mappedSort ?? "")|\(req.favorite == true)|\(req.tagIDs ?? [])|\(req.personID ?? 0)|\(req.directory ?? "")"
+        let usesExplicitCursor = req.cursor != nil || req.offset == nil
         let cursorValue: JSONValue?
-        if (req.offset ?? 0) == 0 {
+        if let explicitCursor = req.cursor {
+            cursorValue = JSONValue.parse(jsonString: explicitCursor)
+        } else if usesExplicitCursor {
+            cursorValue = nil
+        } else if (req.offset ?? 0) == 0 {
             imageQueryCursors.removeValue(forKey: cacheKey)
             cursorValue = nil
         } else {
@@ -1018,7 +1023,7 @@ public final class APIClient {
             path: "/api/ios/v1/images/query",
             body: AnyEncodableBody(body)
         )
-        if !isInvalidated {
+        if !isInvalidated && !usesExplicitCursor {
             if let nextCursor = response.nextCursor, !nextCursor.isEmpty {
                 imageQueryCursors[cacheKey] = nextCursor
             } else {

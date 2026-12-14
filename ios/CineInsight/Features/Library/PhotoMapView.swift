@@ -4,6 +4,7 @@ import SwiftUI
 /// Native dark-styled MapKit view displaying glowing amber-gold clustered photo pins
 /// queried lazily as the camera region settles.
 struct PhotoMapView: View {
+    @Environment(MacFleet.self) private var fleet
     @Environment(APIClient.self) private var api
     @Environment(AppRouter.self) private var router
 
@@ -26,6 +27,14 @@ struct PhotoMapView: View {
     }
 
     var body: some View {
+        if fleet.mode == .merged {
+            MergedPhotoMapView()
+        } else {
+            singleModeBody
+        }
+    }
+
+    private var singleModeBody: some View {
         ZStack(alignment: .top) {
             Map(position: $cameraPosition) {
                 ForEach(clusters) { cluster in

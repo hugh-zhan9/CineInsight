@@ -2760,6 +2760,7 @@ public struct ImageQueryRequest: Codable, Hashable, Sendable {
     public var personID: Int?
     public var hasLocation: Bool?
     public var directory: String? = nil
+    public var cursor: String? = nil
     public var offset: Int?
     public var limit: Int?
 
@@ -2773,6 +2774,7 @@ public struct ImageQueryRequest: Codable, Hashable, Sendable {
         personID: Int? = nil,
         hasLocation: Bool? = nil,
         directory: String? = nil,
+        cursor: String? = nil,
         offset: Int? = nil,
         limit: Int? = nil
     ) {
@@ -2785,6 +2787,7 @@ public struct ImageQueryRequest: Codable, Hashable, Sendable {
         self.personID = personID
         self.hasLocation = hasLocation
         self.directory = directory
+        self.cursor = cursor
         self.offset = offset
         self.limit = limit
     }
@@ -2799,6 +2802,7 @@ public struct ImageQueryRequest: Codable, Hashable, Sendable {
         case personID = "person_id"
         case hasLocation = "has_location"
         case directory
+        case cursor
         case offset
         case limit
     }
@@ -2816,6 +2820,7 @@ public struct ImageQueryRequest: Codable, Hashable, Sendable {
         if let personID { items.append(URLQueryItem(name: "person_id", value: String(personID))) }
         if let hasLocation { items.append(URLQueryItem(name: "has_location", value: hasLocation ? "1" : "0")) }
         if let directory, !directory.isEmpty { items.append(URLQueryItem(name: "directory", value: directory)) }
+        if let cursor, !cursor.isEmpty { items.append(URLQueryItem(name: "cursor", value: cursor)) }
         if let offset { items.append(URLQueryItem(name: "offset", value: String(offset))) }
         if let limit { items.append(URLQueryItem(name: "limit", value: String(limit))) }
         return items

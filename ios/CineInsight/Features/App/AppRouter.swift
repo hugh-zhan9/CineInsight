@@ -34,11 +34,15 @@ enum CinemaRoute: Hashable {
     case videoDetail(MediaKey)
     case personDetail(MediaKey)
     case collectionDetail(MediaKey)
+    case mergedPersonDetail(MergedEntity)
+    case mergedCollectionDetail(MergedEntity)
 
     var key: MediaKey {
         switch self {
         case .videoDetail(let key), .personDetail(let key), .collectionDetail(let key):
             return key
+        case .mergedPersonDetail(let entity), .mergedCollectionDetail(let entity):
+            return MediaKey(macID: entity.representativeMacID, id: entity.representativeID)
         }
     }
 }
@@ -95,6 +99,7 @@ final class AppRouter {
 
     // Cross-tab deep-filter requests (e.g. tapping a tag in Detail -> Library)
     var pendingLibraryTagID: Int?
+    var pendingLibraryTagMacID: String?
     var pendingLibrarySmartView: String?
     var pendingLibrarySegment: Int?
 
@@ -215,6 +220,7 @@ final class AppRouter {
         imageCacheVersions.removeAll()
 
         pendingLibraryTagID = nil
+        pendingLibraryTagMacID = nil
         pendingLibrarySmartView = nil
         pendingLibrarySegment = nil
 
@@ -348,6 +354,14 @@ final class AppRouter {
         push(.collectionDetail(mediaKey(collectionID, macID: macID)))
     }
 
+    func openMergedPerson(_ entity: MergedEntity) {
+        push(.mergedPersonDetail(entity))
+    }
+
+    func openMergedCollection(_ entity: MergedEntity) {
+        push(.mergedCollectionDetail(entity))
+    }
+
     func push(_ route: CinemaRoute) {
         switch selectedTab {
         case .home: homePath.append(route)
@@ -358,8 +372,9 @@ final class AppRouter {
         }
     }
 
-    func openLibraryFiltered(tagID: Int? = nil, smartView: String? = nil, segment: Int? = 0) {
+    func openLibraryFiltered(tagID: Int? = nil, tagMacID: String? = nil, smartView: String? = nil, segment: Int? = 0) {
         pendingLibraryTagID = tagID
+        pendingLibraryTagMacID = tagMacID
         pendingLibrarySmartView = smartView
         pendingLibrarySegment = segment
         selectedTab = .library

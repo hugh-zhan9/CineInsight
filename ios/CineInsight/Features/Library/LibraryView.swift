@@ -2,6 +2,7 @@ import SwiftUI
 
 /// Obsidian Dark Cinema Library Hub: Videos, Photos, People, Collections, and Photo Map.
 struct LibraryView: View {
+    @Environment(MacFleet.self) private var fleet
     @Environment(APIClient.self) private var api
     @Environment(AppRouter.self) private var router
 
@@ -170,6 +171,14 @@ struct LibraryView: View {
     }
 
     var body: some View {
+        if fleet.mode == .merged {
+            MergedLibraryView()
+        } else {
+            singleModeBody
+        }
+    }
+
+    private var singleModeBody: some View {
         ZStack(alignment: .bottomTrailing) {
             VStack(spacing: 0) {
                 topSegmentBar

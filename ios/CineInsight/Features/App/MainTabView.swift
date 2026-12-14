@@ -115,6 +115,10 @@ struct MainTabView: View {
         case .collectionDetail(let key):
             CollectionDetailView(collectionID: key.id)
                 .macSession(key.macID)
+        case .mergedPersonDetail(let entity):
+            MergedPersonDetailView(entity: entity)
+        case .mergedCollectionDetail(let entity):
+            MergedCollectionDetailView(entity: entity)
         }
     }
 

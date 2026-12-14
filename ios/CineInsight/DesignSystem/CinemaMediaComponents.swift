@@ -60,6 +60,7 @@ struct CinemaPosterCard: View {
     let video: VideoCard
     var width: CGFloat? = nil
     var showMetadata: Bool = true
+    var originMacID: String? = nil
     var onTap: () -> Void
 
     var body: some View {
@@ -159,10 +160,17 @@ struct CinemaPosterCard: View {
                             .lineLimit(2)
                             .multilineTextAlignment(.leading)
 
-                        if video.year > 0 {
-                            Text(String(video.year))
-                                .font(CinemaTheme.caption(10.5))
-                                .foregroundStyle(CinemaTheme.inkSecondary)
+                        if video.year > 0 || originMacID != nil {
+                            HStack(spacing: 4) {
+                                if video.year > 0 {
+                                    Text(String(video.year))
+                                        .font(CinemaTheme.caption(10.5))
+                                        .foregroundStyle(CinemaTheme.inkSecondary)
+                                }
+                                if let originMacID {
+                                    MacOriginBadge(macID: originMacID)
+                                }
+                            }
                         }
                     }
                 }
