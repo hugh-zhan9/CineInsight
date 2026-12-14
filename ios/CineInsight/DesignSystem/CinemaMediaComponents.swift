@@ -193,6 +193,7 @@ struct CinemaLandscapeCard: View {
     let video: VideoCard
     var width: CGFloat = 232
     var subtitle: String? = nil
+    var originMacID: String? = nil
     var onTap: () -> Void
 
     var body: some View {
@@ -254,15 +255,27 @@ struct CinemaLandscapeCard: View {
                         .foregroundStyle(CinemaTheme.inkPrimary)
                         .lineLimit(1)
                     if let subtitle, !subtitle.isEmpty {
-                        Text(subtitle)
-                            .font(CinemaTheme.caption(11.5))
-                            .foregroundStyle(CinemaTheme.inkSecondary)
-                            .lineLimit(1)
-                    } else if !video.resolutionBadge.isEmpty {
-                        Text("\(video.resolutionBadge) · \(video.formattedSize)")
-                            .font(CinemaTheme.caption(11))
-                            .foregroundStyle(CinemaTheme.inkSecondary)
-                            .lineLimit(1)
+                        HStack(spacing: 6) {
+                            Text(subtitle)
+                                .font(CinemaTheme.caption(11.5))
+                                .foregroundStyle(CinemaTheme.inkSecondary)
+                                .lineLimit(1)
+                            if let originMacID {
+                                MacOriginBadge(macID: originMacID)
+                            }
+                        }
+                    } else if !video.resolutionBadge.isEmpty || originMacID != nil {
+                        HStack(spacing: 6) {
+                            if !video.resolutionBadge.isEmpty {
+                                Text("\(video.resolutionBadge) · \(video.formattedSize)")
+                                    .font(CinemaTheme.caption(11))
+                                    .foregroundStyle(CinemaTheme.inkSecondary)
+                                    .lineLimit(1)
+                            }
+                            if let originMacID {
+                                MacOriginBadge(macID: originMacID)
+                            }
+                        }
                     }
                 }
             }

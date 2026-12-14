@@ -2,6 +2,7 @@ import SwiftUI
 
 /// Obsidian Dark Cinema Screening Room ("放映") home screen.
 struct HomeView: View {
+    @Environment(MacFleet.self) private var fleet
     @Environment(APIClient.self) private var api
     @Environment(AppRouter.self) private var router
 
@@ -30,6 +31,14 @@ struct HomeView: View {
     }
 
     var body: some View {
+        if fleet.mode == .merged {
+            MergedHomeView()
+        } else {
+            singleModeBody
+        }
+    }
+
+    private var singleModeBody: some View {
         ZStack(alignment: .top) {
             CinemaTheme.canvas.ignoresSafeArea()
 

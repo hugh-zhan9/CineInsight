@@ -122,10 +122,14 @@ final class AppRouter {
     private static let legacyImageRotationsKey = "com.cineinsight.ios.imageRotations.v1"
     var imageRotations: [MediaKey: Int] = [:]
 
-    // Rolling history of recently seen Short Feed item keys so reopening never repeats the same items
+    // Rolling history of recently seen Short Feed item keys per Mac so reopening never repeats the same items
     private static let legacyShortFeedSeenKey = "com.cineinsight.ios.shortFeedSeen.v1"
-    private static let maxShortFeedSeenKeys = 120
-    var recentShortFeedKeys: [String] = []
+    nonisolated static let maxShortFeedSeenKeys = 120
+    var recentShortFeedKeysByMac: [String: [String]] = [:]
+
+    var recentShortFeedKeys: [String] {
+        shortFeedSeenKeys(for: nil)
+    }
 
     private static func imageRotationsKey(for macID: String) -> String {
         "\(legacyImageRotationsKey).\(macID)"
@@ -170,7 +174,9 @@ final class AppRouter {
 
     func setCurrentMacID(_ macID: String?) {
         currentMacID = macID
-        loadShortFeedSeen(for: macID)
+        if let macID, !macID.isEmpty, recentShortFeedKeysByMac[macID] == nil {
+            loadShortFeedSeen(forMacID: macID)
+        }
     }
 
     func resetForMacSwitch(macID: String?) {
@@ -205,6 +211,7 @@ final class AppRouter {
         deletedImageIDs = deletedImageIDs.filter { $0.macID != macID }
         imageCacheVersions = imageCacheVersions.filter { $0.key.macID != macID }
         imageRotations = imageRotations.filter { $0.key.macID != macID }
+        recentShortFeedKeysByMac.removeValue(forKey: macID)
         libraryRefreshToken += 1
     }
 
@@ -233,30 +240,42 @@ final class AppRouter {
     private func loadPersistedState(currentMacID macID: String?, mode: ViewMode, allMacIDs: [String]) {
         self.currentMacID = macID
         self.imageRotations = [:]
+        self.recentShortFeedKeysByMac = [:]
 
         switch mode {
         case .single:
             if let macID, !macID.isEmpty {
                 loadImageRotations(forMacID: macID)
+                loadShortFeedSeen(forMacID: macID)
             }
         case .merged:
             for id in allMacIDs where !id.isEmpty {
                 loadImageRotations(forMacID: id)
+                loadShortFeedSeen(forMacID: id)
             }
         }
-        loadShortFeedSeen(for: macID)
     }
 
-    private func loadShortFeedSeen(for macID: String?) {
-        guard let macID, !macID.isEmpty else {
-            self.recentShortFeedKeys = []
-            return
-        }
+    func loadShortFeedSeen(forMacID macID: String) {
+        guard !macID.isEmpty else { return }
         if let savedSeen = UserDefaults.standard.stringArray(forKey: Self.shortFeedSeenKey(for: macID)) {
-            self.recentShortFeedKeys = Array(savedSeen.suffix(Self.maxShortFeedSeenKeys))
+            recentShortFeedKeysByMac[macID] = Array(savedSeen.suffix(Self.maxShortFeedSeenKeys))
         } else {
-            self.recentShortFeedKeys = []
+            recentShortFeedKeysByMac[macID] = []
         }
+    }
+
+    func shortFeedSeenKeys(for macID: String? = nil) -> [String] {
+        let targetMacID = resolveMacID(macID)
+        if let cached = recentShortFeedKeysByMac[targetMacID] {
+            return cached
+        }
+        guard !targetMacID.isEmpty,
+              let savedSeen = UserDefaults.standard.stringArray(forKey: Self.shortFeedSeenKey(for: targetMacID))
+        else {
+            return []
+        }
+        return Array(savedSeen.suffix(Self.maxShortFeedSeenKeys))
     }
 
     private func resolveMacID(_ macID: String?) -> String {
@@ -278,18 +297,33 @@ final class AppRouter {
         deletedImageIDs.contains(mediaKey(id, macID: macID))
     }
 
+    static func appendShortFeedSeen(
+        _ itemKey: String,
+        to existing: [String],
+        maxCount: Int = maxShortFeedSeenKeys
+    ) -> [String] {
+        let trimmed = itemKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, maxCount > 0 else { return existing }
+        if existing.last == trimmed { return existing }
+        var updated = existing
+        updated.removeAll { $0 == trimmed }
+        updated.append(trimmed)
+        if updated.count > maxCount {
+            updated.removeFirst(updated.count - maxCount)
+        }
+        return updated
+    }
+
     func recordShortFeedSeen(_ itemKey: String, macID: String? = nil) {
         let trimmed = itemKey.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
-        if recentShortFeedKeys.last == trimmed { return }
-        recentShortFeedKeys.removeAll { $0 == trimmed }
-        recentShortFeedKeys.append(trimmed)
-        if recentShortFeedKeys.count > Self.maxShortFeedSeenKeys {
-            recentShortFeedKeys.removeFirst(recentShortFeedKeys.count - Self.maxShortFeedSeenKeys)
-        }
         let targetMacID = resolveMacID(macID)
+        let current = shortFeedSeenKeys(for: targetMacID)
+        let updated = Self.appendShortFeedSeen(trimmed, to: current)
+        guard updated != current else { return }
+        recentShortFeedKeysByMac[targetMacID] = updated
         if !targetMacID.isEmpty {
-            UserDefaults.standard.set(recentShortFeedKeys, forKey: Self.shortFeedSeenKey(for: targetMacID))
+            UserDefaults.standard.set(updated, forKey: Self.shortFeedSeenKey(for: targetMacID))
         }
     }
 

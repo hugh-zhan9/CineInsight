@@ -1283,6 +1283,7 @@ public struct VideoCard: Codable, Identifiable, Hashable, Sendable {
     public var thumbPath: String
     public var mediaPath: String
     public var createdAt: String
+    public var lastPlayedAt: String?
     public var tags: [MediaTag]
 
     public init(
@@ -1306,6 +1307,7 @@ public struct VideoCard: Codable, Identifiable, Hashable, Sendable {
         thumbPath: String = "",
         mediaPath: String = "",
         createdAt: String = "",
+        lastPlayedAt: String? = nil,
         tags: [MediaTag] = []
     ) {
         self.id = id
@@ -1328,6 +1330,7 @@ public struct VideoCard: Codable, Identifiable, Hashable, Sendable {
         self.thumbPath = thumbPath
         self.mediaPath = mediaPath
         self.createdAt = createdAt
+        self.lastPlayedAt = lastPlayedAt
         self.tags = tags
     }
 
@@ -1401,6 +1404,7 @@ public struct VideoCard: Codable, Identifiable, Hashable, Sendable {
         case thumbPath = "thumb_path"
         case mediaPath = "media_path"
         case createdAt = "created_at"
+        case lastPlayedAt = "last_played_at"
         case tags
     }
 
@@ -1433,6 +1437,8 @@ public struct VideoCard: Codable, Identifiable, Hashable, Sendable {
         thumbPath = c.decodeString(.thumbPath)
         mediaPath = c.decodeString(.mediaPath)
         createdAt = c.decodeString(.createdAt)
+        let rawLastPlayed = c.decodeString(.lastPlayedAt)
+        lastPlayedAt = rawLastPlayed.isEmpty ? nil : rawLastPlayed
         tags = c.decodeArray(MediaTag.self, forKey: .tags)
     }
 
@@ -1458,6 +1464,7 @@ public struct VideoCard: Codable, Identifiable, Hashable, Sendable {
         try c.encode(thumbPath, forKey: .thumbPath)
         try c.encode(mediaPath, forKey: .mediaPath)
         try c.encode(createdAt, forKey: .createdAt)
+        try c.encodeIfPresent(lastPlayedAt, forKey: .lastPlayedAt)
         try c.encode(tags, forKey: .tags)
     }
 }
