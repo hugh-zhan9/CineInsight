@@ -11414,6 +11414,7 @@ export namespace services {
 	    include_subdirs: boolean;
 	    allow_permanent_delete_when_trash_unavailable: boolean;
 	    effort: number;
+	    repair_corrupt_jpeg?: boolean;
 	
 	    static createFrom(source: any = {}) {
 	        return new ImageJXLStartRequest(source);
@@ -11427,6 +11428,7 @@ export namespace services {
 	        this.include_subdirs = source["include_subdirs"];
 	        this.allow_permanent_delete_when_trash_unavailable = source["allow_permanent_delete_when_trash_unavailable"];
 	        this.effort = source["effort"];
+	        this.repair_corrupt_jpeg = source["repair_corrupt_jpeg"];
 	    }
 	}
 	export class ImageJXLStatus {

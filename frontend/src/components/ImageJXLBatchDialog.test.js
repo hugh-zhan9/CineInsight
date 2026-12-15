@@ -6,6 +6,7 @@ const api = vi.hoisted(() => ({
   StartImageJXLBatch: vi.fn(),
   GetImageJXLStatus: vi.fn(),
   CancelImageJXLBatch: vi.fn(),
+  RepairAndConvertSingleImageToJXL: vi.fn(),
   LogFrontend: vi.fn()
 }));
 vi.mock('../../wailsjs/go/app/App', () => api);
@@ -224,5 +225,78 @@ describe('ImageJXLBatchDialog', () => {
 
     expect(wrapper.get('[data-test="jxl-tool-error"]').text()).toContain('cjxl not found');
     expect(wrapper.get('[data-test="jxl-batch-start"]').attributes('disabled')).toBeDefined();
+  });
+
+  it('offers a batch repair only for failed corrupt JPEG image IDs', async () => {
+    api.GetImageJXLStatus.mockResolvedValue(makeStatus({
+      finished: true,
+      failures: [
+        { image_id: 7, name: 'corrupt.jpg', code: 'corrupt_jpeg' },
+        { image_id: 8, name: 'truncated.jpg', code: 'corrupt_jpeg' },
+        { image_id: 9, name: 'unreadable.jpg', code: 'encode_failed' },
+        { image_id: 0, code: 'corrupt_jpeg' }
+      ]
+    }));
+    const wrapper = mountDialog({ initialDirectory: '/photos/travel' });
+    await flushPromises();
+
+    expect(wrapper.get('[data-test="jxl-corrupt-jpeg-banner"]').text()).toContain('有 2 张 JPG 因码流损坏');
+    await wrapper.get('[data-test="jxl-permanent-delete"]').setValue(true);
+    await wrapper.get('[data-test="jxl-repair-corrupt-batch"]').trigger('click');
+    await flushPromises();
+
+    expect(api.StartImageJXLBatch).toHaveBeenCalledWith({
+      directory: '',
+      min_size_mb: 0,
+      image_ids: [7, 8],
+      include_subdirs: false,
+      allow_permanent_delete_when_trash_unavailable: true,
+      effort: 7,
+      repair_corrupt_jpeg: true
+    });
+    expect(wrapper.find('[data-test="jxl-corrupt-jpeg-banner"]').exists()).toBe(false);
+  });
+
+  it.each([
+    { skipped: false, bytesSaved: 2048, label: '已清理并转为 JXL · 省 2.0 KB' },
+    { skipped: true, bytesSaved: 0, label: '清理后无压缩空间，已保留原图' }
+  ])('updates the failure row after single repair (skipped=$skipped)', async ({ skipped, bytesSaved, label }) => {
+    const result = { image_id: 7, skipped, bytes_saved: bytesSaved };
+    api.RepairAndConvertSingleImageToJXL.mockResolvedValue(result);
+    api.GetImageJXLStatus.mockResolvedValue(makeStatus({
+      finished: true,
+      failures: [{ image_id: 7, name: 'corrupt.jpg', code: 'corrupt_jpeg' }]
+    }));
+    const wrapper = mountDialog();
+    await flushPromises();
+
+    await wrapper.get('[data-test="jxl-failures-toggle"]').trigger('click');
+    await wrapper.get('[data-test="jxl-repair-single"]').trigger('click');
+    await flushPromises();
+
+    expect(api.RepairAndConvertSingleImageToJXL).toHaveBeenCalledWith(7, false);
+    expect(wrapper.get('[data-test="jxl-failures-list"]').text()).toContain(label);
+    expect(wrapper.find('[data-test="jxl-repair-single"]').exists()).toBe(false);
+    expect(wrapper.find('[data-test="jxl-corrupt-jpeg-banner"]').exists()).toBe(false);
+    expect(wrapper.emitted('changed')).toEqual(skipped ? undefined : [[result]]);
+    expect(api.PreviewImageJXLBatch).toHaveBeenCalledTimes(skipped ? 1 : 2);
+  });
+
+  it('does not offer repair for encode failures or unsupported trash', async () => {
+    api.GetImageJXLStatus.mockResolvedValue(makeStatus({
+      finished: true,
+      trash_unsupported_count: 1,
+      failures: [
+        { image_id: 7, name: 'unreadable.jpg', code: 'encode_failed' },
+        { image_id: 8, name: 'nas.jpg', code: 'trash_unsupported' }
+      ]
+    }));
+    const wrapper = mountDialog();
+    await flushPromises();
+    await wrapper.get('[data-test="jxl-failures-toggle"]').trigger('click');
+
+    expect(wrapper.find('[data-test="jxl-trash-unsupported-banner"]').exists()).toBe(true);
+    expect(wrapper.find('[data-test="jxl-corrupt-jpeg-banner"]').exists()).toBe(false);
+    expect(wrapper.find('[data-test="jxl-repair-single"]').exists()).toBe(false);
   });
 });

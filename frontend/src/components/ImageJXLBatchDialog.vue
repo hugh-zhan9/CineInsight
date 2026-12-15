@@ -164,6 +164,24 @@
             data-test="jxl-trash-unsupported-banner"
           />
 
+          <AppBanner
+            v-if="!isRunning && corruptJpegFailures.length > 0"
+            tone="warning"
+            :title="`有 ${corruptJpegFailures.length} 张 JPG 因码流损坏无法严格无损转码，原图已安全保留`"
+            message="可先用 jpegtran 无损清理损坏字节（保留其余完好画质与 EXIF）后再转 JXL 并校验；后续还原 JPG 时将得到清理后的合规文件。"
+            data-test="jxl-corrupt-jpeg-banner"
+          >
+            <template #actions>
+              <button
+                type="button"
+                class="btn btn--secondary btn--sm"
+                :disabled="isRunning || starting || repairingId !== null"
+                data-test="jxl-repair-corrupt-batch"
+                @click="repairCorruptBatch"
+              >清理损坏字节并重转（{{ corruptJpegFailures.length }} 张）</button>
+            </template>
+          </AppBanner>
+
           <div v-if="failures.length > 0" class="jxl-batch__failures-wrap">
             <button
               type="button"
@@ -176,6 +194,19 @@
                 <strong>{{ item.name || `#${item.image_id}` }}</strong>
                 <span v-if="item.code" class="jxl-batch__failure-code">{{ item.code }}</span>
                 <span class="jxl-batch__failure-reason">{{ item.reason }}</span>
+                <template v-if="item.code === 'corrupt_jpeg' && Number(item.image_id) > 0">
+                  <span v-if="repairedById[item.image_id]">
+                    {{ repairedById[item.image_id].skipped ? '清理后无压缩空间，已保留原图' : `已清理并转为 JXL · 省 ${formatBytes(repairedById[item.image_id].bytes_saved)}` }}
+                  </span>
+                  <button
+                    v-else
+                    type="button"
+                    class="btn btn--secondary btn--sm"
+                    :disabled="isRunning || starting || repairingId !== null"
+                    data-test="jxl-repair-single"
+                    @click="repairSingle(item)"
+                  >{{ repairingId === item.image_id ? '正在清理并重转…' : '清理损坏字节并重转' }}</button>
+                </template>
               </li>
             </ul>
           </div>
@@ -203,6 +234,7 @@ import {
   CancelImageJXLBatch,
   GetImageJXLStatus,
   PreviewImageJXLBatch,
+  RepairAndConvertSingleImageToJXL,
   StartImageJXLBatch
 } from '../../wailsjs/go/app/App';
 import AppBadge from './ui/AppBadge.vue';
@@ -249,7 +281,9 @@ export default {
       starting: false,
       cancelling: false,
       error: '',
-      failuresExpanded: false
+      failuresExpanded: false,
+      repairedById: {},
+      repairingId: null
     };
   },
   computed: {
@@ -283,7 +317,8 @@ export default {
         !this.preview?.tool_available ||
         this.candidateCount === 0 ||
         this.isRunning ||
-        this.starting
+        this.starting ||
+        this.repairingId !== null
       );
     },
     hasStatusPanel() {
@@ -310,6 +345,9 @@ export default {
     },
     failures() {
       return Array.isArray(this.status?.failures) ? this.status.failures : [];
+    },
+    corruptJpegFailures() {
+      return this.failures.filter(item => item.code === 'corrupt_jpeg' && Number(item.image_id) > 0 && !this.repairedById[item.image_id]);
     }
   },
   async mounted() {
@@ -386,7 +424,6 @@ export default {
       if (this.startDisabled) return;
       this.error = '';
       this.starting = true;
-      this.failuresExpanded = false;
       try {
         const req = {
           ...this.buildPreviewRequest(),
@@ -394,6 +431,8 @@ export default {
           effort: this.effort
         };
         const result = await StartImageJXLBatch(req);
+        this.failuresExpanded = false;
+        this.repairedById = {};
         this.applyStatus(result);
         notifySuccess('已启动 JPG 无损转 JXL 批量任务');
       } catch (err) {
@@ -402,6 +441,52 @@ export default {
         notifyError(this.error);
       } finally {
         this.starting = false;
+      }
+    },
+    async repairCorruptBatch() {
+      if (this.isRunning || this.starting || this.repairingId !== null) return;
+      const corruptIds = this.corruptJpegFailures.map(item => Number(item.image_id));
+      if (corruptIds.length === 0) return;
+      this.error = '';
+      this.starting = true;
+      try {
+        const result = await StartImageJXLBatch({
+          directory: '',
+          min_size_mb: 0,
+          image_ids: corruptIds,
+          include_subdirs: false,
+          allow_permanent_delete_when_trash_unavailable: Boolean(this.allowPermanentDelete),
+          effort: this.effort,
+          repair_corrupt_jpeg: true
+        });
+        this.failuresExpanded = false;
+        this.repairedById = {};
+        this.applyStatus(result);
+        notifySuccess('已启动清理损坏字节并重转 JXL 批量任务');
+      } catch (err) {
+        this.error = `启动修复失败：${err?.message || err}`;
+        notifyError(this.error);
+      } finally {
+        this.starting = false;
+      }
+    },
+    async repairSingle(item) {
+      if (this.isRunning || this.starting || this.repairingId !== null) return;
+      this.error = '';
+      this.repairingId = item.image_id;
+      try {
+        const res = await RepairAndConvertSingleImageToJXL(Number(item.image_id), Boolean(this.allowPermanentDelete));
+        this.repairedById[item.image_id] = res;
+        if (!res.skipped) {
+          this.$emit('changed', res);
+          this.refreshPreview();
+        }
+        notifySuccess(res.skipped ? '清理后无压缩空间，已保留原图' : '已清理损坏字节并转为 JXL');
+      } catch (err) {
+        this.error = `清理并重转失败：${err?.message || err}`;
+        notifyError(this.error);
+      } finally {
+        this.repairingId = null;
       }
     },
     async cancelBatch() {

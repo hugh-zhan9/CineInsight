@@ -62,6 +62,7 @@ type ImageJXLStartRequest struct {
 	IncludeSubdirs                           bool    `json:"include_subdirs"`
 	AllowPermanentDeleteWhenTrashUnavailable bool    `json:"allow_permanent_delete_when_trash_unavailable"`
 	Effort                                   int     `json:"effort"`
+	RepairCorruptJPEG                        bool    `json:"repair_corrupt_jpeg,omitempty"`
 }
 
 type ImageJXLItemFailure struct {
@@ -379,7 +380,7 @@ func (s *ImageJXLService) runBatch(ctx context.Context, req ImageJXLStartRequest
 			return
 		}
 		update(false, func(status *ImageJXLStatus) { status.CurrentName = img.Name })
-		item, err := s.convertOneImage(ctx, img, req.Effort, req.AllowPermanentDeleteWhenTrashUnavailable, cjxl, djxl)
+		item, err := s.convertOneImage(ctx, img, req.Effort, req.AllowPermanentDeleteWhenTrashUnavailable, req.RepairCorruptJPEG, cjxl, djxl)
 		s.slot.Release()
 		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, database.ErrMaintenance) {
 			cancelled = true
@@ -415,6 +416,56 @@ func imageJXLErrorDetails(err error) (string, string) {
 	return "jxl_failed", message
 }
 
+func imageJXLToolError(code, prefix, output string, err error) error {
+	detail := imageJXLToolDiagnostic(output)
+	if detail == "" {
+		if err == nil {
+			return fmt.Errorf("%s: %s", code, prefix)
+		}
+		return fmt.Errorf("%s: %s: %w", code, prefix, err)
+	}
+	lower := strings.ToLower(detail)
+	switch {
+	case strings.Contains(lower, "error while decoding the jpeg image"):
+		if code == "encode_failed" {
+			code = "corrupt_jpeg"
+		}
+		return fmt.Errorf("%s: %s：原图 JPEG 数据损坏、被截断或格式不支持（如 CMYK），无法严格无损转码（%s）", code, prefix, detail)
+	case strings.Contains(lower, "could not decode losslessly to jpeg"):
+		return fmt.Errorf("%s: %s：该 JXL 不含可无损还原原始 JPEG 的数据（%s）", code, prefix, detail)
+	default:
+		return fmt.Errorf("%s: %s: %s", code, prefix, detail)
+	}
+}
+
+func imageJXLToolDiagnostic(output string) string {
+	var lines []string
+	for _, raw := range strings.Split(strings.ReplaceAll(output, "\r\n", "\n"), "\n") {
+		line := strings.TrimSpace(raw)
+		if line == "" {
+			continue
+		}
+		if strings.HasPrefix(line, "JPEG XL encoder ") ||
+			strings.HasPrefix(line, "JPEG XL decoder ") ||
+			strings.HasPrefix(line, "Encoding [") ||
+			strings.HasPrefix(line, "Read JPEG image ") ||
+			line == "EncodeImageJXL() failed." ||
+			line == "DecodeImageJXL() failed." {
+			continue
+		}
+		lines = append(lines, line)
+	}
+	if len(lines) == 0 {
+		return ""
+	}
+	cleaned := strings.TrimSpace(WithoutAbsolutePaths(errors.New(strings.Join(lines, "; "))).Error())
+	runes := []rune(cleaned)
+	if len(runes) > 240 {
+		return string(runes[:240]) + "…"
+	}
+	return cleaned
+}
+
 func findActiveImageJXL(db *gorm.DB, imageID uint) (models.Image, error) {
 	var img models.Image
 	err := db.Where("id = ? AND is_stale = ?", imageID, false).Take(&img).Error
@@ -425,6 +476,14 @@ func findActiveImageJXL(db *gorm.DB, imageID uint) (models.Image, error) {
 }
 
 func (s *ImageJXLService) ConvertSingleImageToJXL(ctx context.Context, imageID uint, allowPermanentDelete bool) (*ImageJXLSingleResult, error) {
+	return s.convertSingleImageToJXL(ctx, imageID, allowPermanentDelete, false)
+}
+
+func (s *ImageJXLService) RepairAndConvertSingleImageToJXL(ctx context.Context, imageID uint, allowPermanentDelete bool) (*ImageJXLSingleResult, error) {
+	return s.convertSingleImageToJXL(ctx, imageID, allowPermanentDelete, true)
+}
+
+func (s *ImageJXLService) convertSingleImageToJXL(ctx context.Context, imageID uint, allowPermanentDelete, repairCorruptJPEG bool) (*ImageJXLSingleResult, error) {
 	cjxl, err := findCJXL()
 	if err != nil {
 		return nil, err
@@ -458,7 +517,7 @@ func (s *ImageJXLService) ConvertSingleImageToJXL(ctx context.Context, imageID u
 		return nil, err
 	}
 	defer s.slot.Release()
-	result, err := s.convertOneImage(ctx, img, 7, allowPermanentDelete, cjxl, djxl)
+	result, err := s.convertOneImage(ctx, img, 7, allowPermanentDelete, repairCorruptJPEG, cjxl, djxl)
 	if err != nil {
 		result.ErrorCode, _ = imageJXLErrorDetails(err)
 	}
@@ -468,7 +527,7 @@ func (s *ImageJXLService) ConvertSingleImageToJXL(ctx context.Context, imageID u
 	return &result, err
 }
 
-func (s *ImageJXLService) convertOneImage(ctx context.Context, img models.Image, effort int, allowPermanentDelete bool, cjxl, djxl string) (ImageJXLSingleResult, error) {
+func (s *ImageJXLService) convertOneImage(ctx context.Context, img models.Image, effort int, allowPermanentDelete, repairCorruptJPEG bool, cjxl, djxl string) (ImageJXLSingleResult, error) {
 	result := ImageJXLSingleResult{ImageID: img.ID, Name: img.Name}
 	srcInfo, err := os.Lstat(img.Path)
 	if err != nil {
@@ -489,11 +548,38 @@ func (s *ImageJXLService) convertOneImage(ctx context.Context, img models.Image,
 	}
 	defer os.RemoveAll(workDir)
 	stagedJXL, verifyJPG := filepath.Join(workDir, "candidate.jxl"), filepath.Join(workDir, "verify.jpg")
-	if _, err := s.run(ctx, cjxl, []string{"--lossless_jpeg=1", "-e", strconv.Itoa(effort), img.Path, stagedJXL}); err != nil {
+	verifyTargetHash := origHash
+	if output, err := s.run(ctx, cjxl, []string{"--lossless_jpeg=1", "-e", strconv.Itoa(effort), img.Path, stagedJXL}); err != nil {
 		if ctx.Err() != nil {
 			return result, ctx.Err()
 		}
-		return result, fmt.Errorf("encode_failed: JPEG XL 无损压缩失败: %w", err)
+		encodeErr := imageJXLToolError("encode_failed", "JPEG XL 无损压缩失败", output, err)
+		if !repairCorruptJPEG || !strings.HasPrefix(encodeErr.Error(), "corrupt_jpeg:") {
+			return result, encodeErr
+		}
+		jpegtran, findErr := findJPEGTran()
+		if findErr != nil {
+			return result, errors.New("repair_tool_unavailable: 缺少 JPEG 修复组件（jpegtran），无法清理损坏字节")
+		}
+		repairedJPG := filepath.Join(workDir, "repaired.jpg")
+		repairOutput, repairErr := s.run(ctx, jpegtran, []string{"-copy", "all", "-outfile", repairedJPG, img.Path})
+		if ctx.Err() != nil {
+			return result, ctx.Err()
+		}
+		// jpegtran can write a repaired JPEG and still exit with warning status 2.
+		if repairedInfo, statErr := os.Stat(repairedJPG); statErr != nil || repairedInfo.Size() == 0 {
+			return result, imageJXLToolError("repair_failed", "无法清理损坏的 JPEG 字节", repairOutput, repairErr)
+		}
+		verifyTargetHash, err = sha256File(repairedJPG)
+		if err != nil {
+			return result, fmt.Errorf("repair_failed: 无法读取清理后的 JPEG: %w", err)
+		}
+		if retryOut, retryErr := s.run(ctx, cjxl, []string{"--lossless_jpeg=1", "-e", strconv.Itoa(effort), repairedJPG, stagedJXL}); retryErr != nil {
+			if ctx.Err() != nil {
+				return result, ctx.Err()
+			}
+			return result, imageJXLToolError("repair_failed", "清理损坏字节后仍无法转为 JPEG XL", retryOut, retryErr)
+		}
 	}
 	stagedInfo, err := os.Stat(stagedJXL)
 	if err != nil {
@@ -503,17 +589,17 @@ func (s *ImageJXLService) convertOneImage(ctx context.Context, img models.Image,
 		result.Skipped = true
 		return result, errImageJXLNoSavings
 	}
-	if _, err := s.run(ctx, djxl, []string{stagedJXL, verifyJPG}); err != nil {
+	if output, err := s.run(ctx, djxl, []string{stagedJXL, verifyJPG}); err != nil {
 		if ctx.Err() != nil {
 			return result, ctx.Err()
 		}
-		return result, fmt.Errorf("verification_failed: 无法还原 JPEG 进行校验: %w", err)
+		return result, imageJXLToolError("verification_failed", "无法还原 JPEG 进行校验", output, err)
 	}
 	verifyHash, err := sha256File(verifyJPG)
 	if err != nil {
 		return result, fmt.Errorf("verification_failed: 无法读取还原后的 JPEG: %w", err)
 	}
-	if verifyHash != origHash {
+	if verifyHash != verifyTargetHash {
 		return result, errors.New("verification_mismatch: 字节级还原校验未通过，已保留原图")
 	}
 	_, _, err = s.placeImageJXL(ctx, img, srcInfo, stagedJXL, "jxl", true, allowPermanentDelete)
@@ -568,7 +654,7 @@ func (s *ImageJXLService) RestoreJXLToJPEG(ctx context.Context, imageID uint, re
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		return nil, fmt.Errorf("restore_failed: JPEG XL 无法无损还原为 JPEG: %w", err)
+		return nil, imageJXLToolError("restore_failed", "JPEG XL 无法无损还原为 JPEG", output, err)
 	}
 	// Some djxl builds successfully re-encode pixels when JPEG reconstruction
 	// fails. A valid JPEG header alone cannot distinguish that lossy fallback.

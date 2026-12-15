@@ -1782,6 +1782,10 @@ export function ReorderVersionMembers(arg1, arg2, arg3) {
   return window['go']['app']['App']['ReorderVersionMembers'](arg1, arg2, arg3);
 }
 
+export function RepairAndConvertSingleImageToJXL(arg1, arg2) {
+  return window['go']['app']['App']['RepairAndConvertSingleImageToJXL'](arg1, arg2);
+}
+
 export function RepairDataHealth(arg1) {
   return window['go']['app']['App']['RepairDataHealth'](arg1);
 }

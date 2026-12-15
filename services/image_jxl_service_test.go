@@ -98,7 +98,7 @@ func imageJXLTestFixture(t *testing.T, format string, content []byte) (*ImageJXL
 func imageJXLTestMockTools(t *testing.T) {
 	t.Helper()
 	bin := t.TempDir()
-	for _, name := range []string{"cjxl", "djxl"} {
+	for _, name := range []string{"cjxl", "djxl", "jpegtran"} {
 		if err := os.WriteFile(filepath.Join(bin, name), []byte("#!/bin/sh\nexit 99\n"), 0700); err != nil {
 			t.Fatal(err)
 		}
@@ -486,4 +486,168 @@ func TestImageJXLRealTools(t *testing.T) {
 		t.Fatalf("round trip SHA-256 mismatch: before=%s after=%s err=%v", before, after, err)
 	}
 	t.Logf("bit-exact round trip, %d → %d bytes (saved %d)", result.BytesBefore, result.BytesAfter, result.BytesSaved)
+}
+
+func TestImageJXLToolErrorDiagnostic(t *testing.T) {
+	imageJXLTestMockTools(t)
+	jpg := imageJXLTestJPEG(t)
+	service, img, _, _ := imageJXLTestFixture(t, "jpg", jpg)
+	service.run = func(_ context.Context, binary string, _ []string) (string, error) {
+		if filepath.Base(binary) != "cjxl" {
+			t.Fatalf("unexpected binary %q", binary)
+		}
+		output := strings.Join([]string{
+			"JPEG XL encoder v0.11.2 [NEON]",
+			"Encoding [JPEG, lossless transcode, effort: 7]",
+			"Error while decoding the JPEG image. It may be corrupt (e.g. truncated) or of an unsupported type (e.g. CMYK).",
+			"EncodeImageJXL() failed.",
+		}, "\n")
+		return output, errors.New("cjxl: exit status 1")
+	}
+
+	_, err := service.ConvertSingleImageToJXL(context.Background(), img.ID, false)
+	if err == nil {
+		t.Fatal("expected encode error")
+	}
+	code, reason := imageJXLErrorDetails(err)
+	if code != "corrupt_jpeg" {
+		t.Fatalf("unexpected code %q (err=%v)", code, err)
+	}
+	if got, err := os.ReadFile(img.Path); err != nil || !bytes.Equal(got, jpg) {
+		t.Fatalf("original was not preserved: %v", err)
+	}
+	if !strings.Contains(reason, "原图 JPEG 数据损坏、被截断或格式不支持") {
+		t.Fatalf("expected human-readable cause, got %q", reason)
+	}
+	if !strings.Contains(reason, "Error while decoding the JPEG image.") {
+		t.Fatalf("expected original diagnostic detail, got %q", reason)
+	}
+	if strings.Contains(reason, "JPEG XL encoder") || strings.Contains(reason, "EncodeImageJXL() failed.") {
+		t.Fatalf("expected banner noise to be filtered, got %q", reason)
+	}
+
+	generic := imageJXLToolError("encode_failed", "JPEG XL 无损压缩失败", "Failed to read /Users/secret/a.jpg: permission denied", errors.New("cjxl: exit status 1"))
+	_, genericReason := imageJXLErrorDetails(generic)
+	if strings.Contains(genericReason, "/Users/secret/") || !strings.Contains(genericReason, "permission denied") {
+		t.Fatalf("unexpected sanitized diagnostic: %q", genericReason)
+	}
+
+	fallback := imageJXLToolError("encode_failed", "JPEG XL 无损压缩失败", "JPEG XL encoder v0.11.2\nEncodeImageJXL() failed.\n", errors.New("cjxl: exit status 1"))
+	if !strings.Contains(fallback.Error(), "cjxl: exit status 1") {
+		t.Fatalf("expected fallback to underlying err, got %v", fallback)
+	}
+}
+
+func TestImageJXLRepairCorruptJPEG(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		batch    bool
+		noOutput bool
+	}{
+		{name: "single warning exit with repaired output"},
+		{name: "batch warning exit with repaired output", batch: true},
+		{name: "no repaired output", noOutput: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			imageJXLTestMockTools(t)
+			original := []byte("original jpeg with corrupt bytes")
+			repaired := []byte("clean jpeg")
+			staged := []byte("reversible jxl data")
+			service, img, trashDir, _ := imageJXLTestFixture(t, "jpg", original)
+			target := filepath.Join(img.Directory, "camera.jxl")
+			trashed := filepath.Join(trashDir, img.Name)
+			p010WithSystemTrash(t, func(path string) (string, error) {
+				return trashed, os.Rename(path, trashed)
+			})
+			var calls []string
+			service.run = func(_ context.Context, binary string, args []string) (string, error) {
+				tool := filepath.Base(binary)
+				calls = append(calls, tool)
+				switch tool {
+				case "cjxl":
+					if args[3] == img.Path {
+						return "Error while decoding the JPEG image.", errors.New("exit status 1")
+					}
+					if !slices.Equal(args[:4], []string{"--lossless_jpeg=1", "-e", "7", filepath.Join(filepath.Dir(args[4]), "repaired.jpg")}) {
+						t.Errorf("unexpected retry command: %q", args)
+					}
+					if data, err := os.ReadFile(args[3]); err != nil || !bytes.Equal(data, repaired) {
+						t.Errorf("retry did not use repaired JPEG: %v", err)
+					}
+					return "", os.WriteFile(args[4], staged, 0600)
+				case "jpegtran":
+					if !slices.Equal(args, []string{"-copy", "all", "-outfile", filepath.Join(filepath.Dir(args[3]), "repaired.jpg"), img.Path}) {
+						t.Errorf("unexpected repair command: %q", args)
+					}
+					if tc.noOutput {
+						return "", nil
+					}
+					if err := os.WriteFile(args[3], repaired, 0600); err != nil {
+						return "", err
+					}
+					return "Corrupt JPEG data", errors.New("exit status 2")
+				case "djxl":
+					return "", os.WriteFile(args[1], repaired, 0600)
+				default:
+					return "", fmt.Errorf("unexpected tool %q", tool)
+				}
+			}
+
+			if tc.batch {
+				finished := make(chan ImageJXLStatus, 1)
+				service.SetEventEmitter(func(status ImageJXLStatus) {
+					if status.Finished {
+						finished <- status
+					}
+				})
+				ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+				defer cancel()
+				defer service.StopAndWait()
+				if _, err := service.Start(ctx, ImageJXLStartRequest{ImageIDs: []uint{img.ID}, RepairCorruptJPEG: true}); err != nil {
+					t.Fatal(err)
+				}
+				select {
+				case status := <-finished:
+					if status.Succeeded != 1 || status.Failed != 0 || status.BytesSaved != int64(len(original)-len(staged)) {
+						t.Fatalf("unexpected batch result: %+v", status)
+					}
+				case <-ctx.Done():
+					t.Fatal(ctx.Err())
+				}
+			} else {
+				result, err := service.RepairAndConvertSingleImageToJXL(context.Background(), img.ID, false)
+				if tc.noOutput {
+					if err == nil || result.ErrorCode != "repair_failed" || err.Error() != "repair_failed: 无法清理损坏的 JPEG 字节" {
+						t.Fatalf("unexpected repair failure: %+v, %v", result, err)
+					}
+				} else if err != nil || result.Skipped || result.BytesSaved != int64(len(original)-len(staged)) {
+					t.Fatalf("unexpected single result: %+v, %v", result, err)
+				}
+			}
+
+			if tc.noOutput {
+				if !slices.Equal(calls, []string{"cjxl", "jpegtran"}) {
+					t.Fatalf("unexpected tool sequence: %v", calls)
+				}
+				if got, err := os.ReadFile(img.Path); err != nil || !bytes.Equal(got, original) {
+					t.Fatalf("original was not preserved: %v", err)
+				}
+				imageJXLTestAbsent(t, target)
+				imageJXLTestAbsent(t, trashed)
+				imageJXLTestAssertRecord(t, img, img.Path, img.Size, img.HashSourceModTimeNS)
+				return
+			}
+			if !slices.Equal(calls, []string{"cjxl", "jpegtran", "cjxl", "djxl"}) {
+				t.Fatalf("unexpected tool sequence: %v", calls)
+			}
+			imageJXLTestAbsent(t, img.Path)
+			if got, err := os.ReadFile(trashed); err != nil || !bytes.Equal(got, original) {
+				t.Fatalf("original not in trash: %v", err)
+			}
+			if got, err := os.ReadFile(target); err != nil || !bytes.Equal(got, staged) {
+				t.Fatalf("JXL not placed: %v", err)
+			}
+			imageJXLTestAssertRecord(t, img, target, int64(len(staged)), img.HashSourceModTimeNS)
+		})
+	}
 }

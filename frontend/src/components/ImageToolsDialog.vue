@@ -44,7 +44,7 @@
                 <input v-model="jxlAllowPermanentDelete" type="checkbox" :disabled="busy" data-test="image-jxl-permanent-delete" />
                 <span>不支持废纸篓时校验通过直接删除原图</span>
               </label>
-              <button type="button" class="btn btn--primary" :disabled="busy" data-test="image-jxl-convert" @click="convertToJXL">
+              <button type="button" class="btn btn--primary" :disabled="busy" data-test="image-jxl-convert" @click="convertToJXL()">
                 {{ jxlBusy ? '正在转换并校验…' : '无损转为 JXL（原位替换）' }}
               </button>
             </div>
@@ -60,6 +60,9 @@
               </button>
             </div>
             <AppBanner v-if="jxlResultBanner" :tone="jxlResultBanner.tone" :title="jxlResultBanner.title" :message="jxlResultBanner.message" data-test="image-jxl-result" />
+            <button v-if="isJpegImage && jxlCorruptOffer" type="button" class="btn btn--secondary" :disabled="busy" data-test="image-jxl-repair-convert" @click="repairAndConvertToJXL">
+              {{ jxlBusy ? '正在清理并转换…' : '清理损坏字节后重转 JXL' }}
+            </button>
             <template v-if="!isJxlImage">
               <p class="help-text">严格无损优化PNG与JPEG，保留像素、透明度和原有元数据；不调整质量或尺寸。是否能变小取决于原文件。</p>
               <button type="button" :class="['btn', isJpegImage ? 'btn--secondary' : 'btn--primary']" :disabled="busy || !source" data-test="image-compress-start" @click="process('compress')">
@@ -92,7 +95,7 @@
 
 <script>
 import { markRaw } from 'vue';
-import { ConvertSingleImageToJXL, GetEnhancementCapability, RestoreImageJXLToJPEG, SaveMediaProcessing, SetMediaProcessingDirty } from '../../wailsjs/go/app/App';
+import { ConvertSingleImageToJXL, GetEnhancementCapability, RepairAndConvertSingleImageToJXL, RestoreImageJXLToJPEG, SaveMediaProcessing, SetMediaProcessingDirty } from '../../wailsjs/go/app/App';
 import DialogShell from './ui/DialogShell.vue';
 import AppBanner from './ui/AppBanner.vue';
 import ImageCompareDialog from './ImageCompareDialog.vue';
@@ -110,7 +113,7 @@ export default {
     return { mode: this.initialMode, params, savedRecipe: JSON.stringify(params), history: [cloneImageRecipe(params)], historyIndex: 0, dirtyRevision: 0,
       source: null, sourceImage: null, enhanceCapability: null, loading: true, error: '', previewURL: '', previewWidth: 1, previewHeight: 1, stageWidth: 640, stageHeight: 480, cropActive: false, selection: { x: 0.25, y: 0.25, width: 0.5, height: 0.5 }, drag: null,
       showOriginal: false, result: null, resultOperation: '', fullResult: false, profile: 'general', resultProfile: '', exporting: false, starting: false, saving: false, savedPath: '', comparison: null, compared: false, renderGeneration: 0,
-      jxlBusy: false, jxlAllowPermanentDelete: false, jxlResultBanner: null,
+      jxlBusy: false, jxlAllowPermanentDelete: false, jxlResultBanner: null, jxlCorruptOffer: false,
       tabs: [{ value: 'edit', label: '编辑' }, { value: 'compress', label: '无损压缩' }, { value: 'enhance', label: '画质提升' }],
       controls: [{ key: 'straighten', label: '拉直', min: -15, max: 15, step: 0.1 }, { key: 'exposure', label: '曝光', min: -2, max: 2, step: 0.1 }, { key: 'shadows', label: '阴影', min: 0, max: 100 }, { key: 'contrast', label: '对比度', min: -100, max: 100 }, { key: 'temperature', label: '色温', min: -100, max: 100 }, { key: 'saturation', label: '饱和度', min: -100, max: 100 }] };
   },
@@ -201,24 +204,34 @@ export default {
     async saveResult() { if (!this.result?.result_url || this.saving) return; this.saving = true; try { const path = await SaveMediaProcessing(this.result.id); if (path) { this.savedPath = path; if (this.resultOperation === 'edit') this.savedRecipe = this._exportRecipe; } } catch (error) { this.error = mediaProcessingError(error); } finally { this.saving = false; } },
     handleJXLError(error) {
       const raw = String(error?.message || error || '');
+      if (raw.includes('corrupt_jpeg')) {
+        this.jxlCorruptOffer = true;
+        this.jxlResultBanner = {
+          tone: 'warning',
+          title: '原图 JPEG 码流含损坏字节，无法严格逐字节无损转码',
+          message: `${mediaProcessingError(error)}。可点击下方按钮先无损清理损坏字节后再转 JXL，之后还原 JPG 时将得到清理后的文件。`
+        };
+        return;
+      }
       if (raw.includes('trash_unsupported')) {
         this.jxlResultBanner = { tone: 'warning', title: '当前磁盘不支持系统废纸篓，原图已安全保留', message: '可勾选上方「不支持废纸篓时校验通过直接删除原图」后重试。' };
         return;
       }
       this.error = mediaProcessingError(error);
     },
-    async convertToJXL() {
+    async convertToJXL(repairCorruptJPEG = false) {
       if (this.busy || !this.image?.id) return;
-      this.error = ''; this.jxlResultBanner = null; this.jxlBusy = true;
+      this.error = ''; this.jxlResultBanner = null; this.jxlCorruptOffer = false; this.jxlBusy = true;
       try {
-        const res = await ConvertSingleImageToJXL(Number(this.image.id), Boolean(this.jxlAllowPermanentDelete));
+        const convert = repairCorruptJPEG ? RepairAndConvertSingleImageToJXL : ConvertSingleImageToJXL;
+        const res = await convert(Number(this.image.id), Boolean(this.jxlAllowPermanentDelete));
         if (res?.skipped) {
           this.jxlResultBanner = { tone: 'neutral', title: '没有进一步无损压缩空间', message: '原 JPG 已保留，未做替换。' };
           return;
         }
         this.jxlResultBanner = {
           tone: 'success',
-          title: '已无损转为 JXL（原位替换）',
+          title: repairCorruptJPEG ? '已清理损坏字节并转为 JXL（原位替换）' : '已无损转为 JXL（原位替换）',
           message: `${res?.name || ''} · ${formatBytes(res?.bytes_before)} → ${formatBytes(res?.bytes_after)}，节省 ${formatBytes(res?.bytes_saved)}`
         };
         this.$emit('image-replaced', { id: Number(this.image.id), name: res?.name, format: 'jxl', size: res?.bytes_after });
@@ -228,9 +241,12 @@ export default {
         this.jxlBusy = false;
       }
     },
+    repairAndConvertToJXL() {
+      return this.convertToJXL(true);
+    },
     async restoreFromJXL() {
       if (this.busy || !this.image?.id) return;
-      this.error = ''; this.jxlResultBanner = null; this.jxlBusy = true;
+      this.error = ''; this.jxlResultBanner = null; this.jxlCorruptOffer = false; this.jxlBusy = true;
       try {
         const res = await RestoreImageJXLToJPEG(Number(this.image.id), Boolean(this.jxlAllowPermanentDelete));
         if (res?.replaced) {

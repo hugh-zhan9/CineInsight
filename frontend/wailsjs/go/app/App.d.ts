@@ -901,6 +901,8 @@ export function ReorderCollectionVideos(arg1:number,arg2:Array<number>):Promise<
 
 export function ReorderVersionMembers(arg1:number,arg2:number,arg3:Array<number>):Promise<services.VersionGroupDetail>;
 
+export function RepairAndConvertSingleImageToJXL(arg1:number,arg2:boolean):Promise<services.ImageJXLSingleResult>;
+
 export function RepairDataHealth(arg1:string):Promise<services.DataHealthRepairResult>;
 
 export function ReportInlineQueuePlayback(arg1:services.InlineQueueEvent):Promise<void>;
