@@ -4,6 +4,8 @@ import SwiftUI
 struct ConsoleView: View {
     @Environment(MacFleet.self) private var fleet
     @Environment(APIClient.self) private var api
+    @Environment(AppRouter.self) private var router
+    @State private var manuallySelectedMac = false
 
     var body: some View {
         if fleet.mode == .merged {
@@ -15,9 +17,24 @@ struct ConsoleView: View {
                     .id(ObjectIdentifier(api))
             }
             .background(CinemaTheme.canvas.ignoresSafeArea())
+            .onAppear { selectOnlineMacIfNeeded() }
+            .onChange(of: fleet.mergedStatusIssues) { _, _ in selectOnlineMacIfNeeded() }
+            .onChange(of: fleet.onlineActiveSessions.map(\.macID)) { _, _ in selectOnlineMacIfNeeded() }
+            .onDisappear { manuallySelectedMac = false }
         } else {
             ConsoleMacContent()
         }
+    }
+
+    private func selectOnlineMacIfNeeded() {
+        guard router.selectedTab == .console, !manuallySelectedMac,
+              let current = fleet.currentSession, !current.api.isConnected,
+              current.api.lastError != nil, !current.api.pinRequired,
+              let online = fleet.onlineActiveSessions.first else { return }
+        let offlineName = fleet.displayName(for: current.macID) ?? "Mac"
+        let onlineName = fleet.displayName(for: online.macID) ?? "Mac"
+        fleet.switchToMac(online.macID)
+        router.showToast("\(offlineName) 离线，控制台已切到 \(onlineName)")
     }
 
     private var macPicker: some View {
@@ -30,6 +47,7 @@ struct ConsoleView: View {
                     let connected = session?.api.isConnected == true
                     let failed = session?.api.lastError != nil
                     Button {
+                        manuallySelectedMac = true
                         fleet.switchToMac(mac.macID)
                     } label: {
                         VStack(alignment: .leading, spacing: 3) {

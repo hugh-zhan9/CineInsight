@@ -49,6 +49,20 @@ public struct PairedMacList: Equatable, Sendable {
         return validMacIDs.first
     }
 
+    public static func pickFallbackOnlineMacID(
+        excluding: String,
+        orderedMacIDs: [String],
+        probeResults: [String: (reachable: Bool, pinRequired: Bool)]
+    ) -> String? {
+        var firstLocked: String?
+        for macID in orderedMacIDs where macID != excluding {
+            guard let result = probeResults[macID], result.reachable else { continue }
+            if !result.pinRequired { return macID }
+            if firstLocked == nil { firstLocked = macID }
+        }
+        return firstLocked
+    }
+
     public static func activeSessionMacIDs(
         mode: ViewMode,
         currentMacID: String?,

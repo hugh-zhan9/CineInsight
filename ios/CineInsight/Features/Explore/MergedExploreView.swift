@@ -142,6 +142,21 @@ struct MergedExploreView: View {
                 scheduleOpenExploreSession(scope: exploreScope)
             }
         }
+        .onChange(of: fleet.mergedStatusIssues.map(\.macID)) { oldIDs, newIDs in
+            let recovered = Set(oldIDs).subtracting(newIDs)
+            guard !recovered.isEmpty else { return }
+            exhaustedFeedMacIDs.subtract(recovered)
+            feedFailedMacIDs.removeAll { recovered.contains($0) }
+            exploreFailedMacIDs.removeAll { recovered.contains($0) }
+            for id in recovered { exploreSessions[id]?.failed = false }
+            if mode == .shortFeed && feedItems.isEmpty {
+                scheduleResetShortFeed()
+            } else if (mode == .gallery || mode == .zoomWall) && exploreCards.isEmpty {
+                scheduleOpenExploreSession(scope: exploreScope)
+            } else {
+                Task { await loadFeedScopes(media: currentFeedMedia, generation: feedGeneration) }
+            }
+        }
         .onChange(of: mode) { _, newMode in
             if (newMode == .gallery || newMode == .zoomWall) && exploreCards.isEmpty {
                 scheduleOpenExploreSession(scope: exploreScope)
@@ -624,6 +639,15 @@ struct MergedExploreView: View {
 
     // MARK: - 2. Gallery Mode
 
+    private func refreshExplore() async {
+        fleet.probeOfflineActiveMacs()
+        if exploreCards.isEmpty {
+            await performOpenExploreSession(scope: exploreScope)
+        } else {
+            await performAdvanceExploreBatch(action: "advance")
+        }
+    }
+
     private var galleryView: some View {
         VStack(spacing: 12) {
             Spacer().frame(height: 54)
@@ -701,7 +725,7 @@ struct MergedExploreView: View {
 
                 HStack(spacing: 12) {
                     Button {
-                        scheduleAdvanceExploreBatch(action: "advance")
+                        Task { await refreshExplore() }
                     } label: {
                         HStack(spacing: 6) {
                             Image(systemName: "arrow.triangle.2.circlepath")
@@ -1058,13 +1082,7 @@ struct MergedExploreView: View {
                     .padding(.horizontal, 12)
                 }
             }
-            .refreshable {
-                if exploreCards.isEmpty {
-                    await performOpenExploreSession(scope: exploreScope)
-                } else {
-                    await performAdvanceExploreBatch(action: "advance")
-                }
-            }
+            .refreshable { await refreshExplore() }
             .simultaneousGesture(
                 DragGesture(minimumDistance: 24)
                     .onEnded { value in
@@ -1150,7 +1168,7 @@ struct MergedExploreView: View {
 
     @MainActor
     private func loadFeedScopes(media: String, generation gen: UInt64) async {
-        let sessions = fleet.activeSessions
+        let sessions = fleet.queryableActiveSessions
         guard !sessions.isEmpty else {
             if gen == feedGeneration {
                 mergedScopes = []
@@ -1210,7 +1228,7 @@ struct MergedExploreView: View {
 
     @MainActor
     private func fetchMergedScopesSnapshot(media: String) async -> [MergedShortFeedScope] {
-        let sessions = fleet.activeSessions
+        let sessions = fleet.queryableActiveSessions
         guard !sessions.isEmpty else { return [] }
         let results: [(Int, String, [ShortFeedScope]?)] = await withTaskGroup(of: (Int, String, [ShortFeedScope]?).self) { group in
             for (idx, session) in sessions.enumerated() {
@@ -1291,7 +1309,7 @@ struct MergedExploreView: View {
 
     @MainActor
     private func fetchOneWeightedFeedItem(generation gen: UInt64) async -> Bool {
-        let activeSessions = fleet.activeSessions
+        let activeSessions = fleet.queryableActiveSessions
         guard !activeSessions.isEmpty else { return false }
         let activeIDs = activeSessions.map(\.macID)
         let scope = selectedScope
@@ -1339,13 +1357,11 @@ struct MergedExploreView: View {
             } catch {
                 guard !Task.isCancelled, gen == feedGeneration else { return false }
                 trialExcluded.insert(macID)
-                if case APIError.httpStatus(let status, _, _) = error, status == 404 {
-                    exhaustedFeedMacIDs.insert(macID)
-                } else {
-                    lastError = error.localizedDescription
-                    if !feedFailedMacIDs.contains(macID) {
-                        feedFailedMacIDs.append(macID)
-                    }
+                exhaustedFeedMacIDs.insert(macID)
+                if case APIError.httpStatus(404, _, _) = error { continue }
+                lastError = error.localizedDescription
+                if !feedFailedMacIDs.contains(macID) {
+                    feedFailedMacIDs.append(macID)
                 }
             }
         }
@@ -1590,7 +1606,7 @@ struct MergedExploreView: View {
 
     @MainActor
     private func executeOpenExploreSession(scope: String, generation gen: UInt64) async {
-        let sessions = fleet.activeSessions
+        let sessions = fleet.queryableActiveSessions
         zoomWallExhausted = false
         isAutoAdvancingExplore = false
         isLoadingExplore = true
@@ -1739,7 +1755,7 @@ struct MergedExploreView: View {
             }
         }
 
-        let activeSessions = fleet.activeSessions
+        let activeSessions = fleet.queryableActiveSessions
         guard !activeSessions.isEmpty else { return }
 
         var displayedByMac: [String: [ExploreCard]] = [:]

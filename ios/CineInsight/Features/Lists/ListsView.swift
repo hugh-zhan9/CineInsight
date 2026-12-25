@@ -50,6 +50,7 @@ struct ListsView: View {
     @State private var chartHasMore: Bool = false
     @State private var chartItems: [MovieChartItem] = []
     @State private var isLoadingCharts: Bool = false
+    @State private var pendingChartMark: (item: MovieChartItem, mark: String, macID: String)?
 
     // MARK: - Watched & Diary
     @State private var watchedData: WatchedResponse?
@@ -141,7 +142,7 @@ struct ListsView: View {
             AddWatchlistSheet { title, kind in
                 Task { await createWatchlist(title: title, kind: kind) }
             }
-            .presentationDetents([.height(280)])
+            .presentationDetents(fleet.mode == .merged && fleet.isMainMacUnavailable ? [.medium, .large] : [.height(280)])
             .presentationDragIndicator(.visible)
         }
         .sheet(isPresented: $showDiaryEditor) {
@@ -173,9 +174,25 @@ struct ListsView: View {
         return snapshot
     }
 
+    private var mergedLoadFailed: Bool {
+        mergedSnapshot?.failedMacIDs.isEmpty == false && fleet.onlineActiveSessions.isEmpty && mergedSnapshot?.content == nil
+    }
+
+    private var mergedRetryState: some View {
+        CinemaEmptyState(
+            icon: "wifi.slash",
+            title: "暂时无法加载",
+            message: "请检查 Mac 连接，或解锁访问 PIN 后重试。",
+            actionTitle: "重试"
+        ) {
+            fleet.probeOfflineActiveMacs()
+            Task { await reloadMerged() }
+        }
+    }
+
     private func reloadMerged(more: Bool = false, debounce: Bool = false, reuseInsights: Bool = false) async {
         guard let scope = mergedScope, !Task.isCancelled else { return }
-        let sessions = fleet.activeSessions.compactMap { fleet.session(for: $0.macID) }
+        let sessions = fleet.queryableActiveSessions
         let refreshToken = router.libraryRefreshToken
         let recovery = mergedRecovery
         await merged.load(scope, sessions: sessions, more: more, debounce: debounce, reuseInsights: reuseInsights) {
@@ -293,6 +310,7 @@ struct ListsView: View {
             .listStyle(.plain)
             .scrollContentBackground(.hidden)
             .refreshable {
+                if fleet.mode == .merged { fleet.probeOfflineActiveMacs() }
                 await loadWatchlist()
             }
         }
@@ -335,7 +353,11 @@ struct ListsView: View {
                 .frame(maxWidth: .infinity)
                 .listRowBackground(Color.clear)
                 .listRowSeparator(.hidden)
-        } else if mergedSnapshot?.failedMacIDs.isEmpty == true {
+        } else if mergedLoadFailed {
+            mergedRetryState
+                .listRowBackground(Color.clear)
+                .listRowSeparator(.hidden)
+        } else {
             CinemaEmptyState(
                 icon: "bookmark",
                 title: watchlistQuery.isEmpty ? "想看片单为空" : "没有匹配的想看片单条目",
@@ -435,6 +457,12 @@ struct ListsView: View {
         return result
     }
 
+    private var mainMacStatus: String {
+        let name = fleet.mainMacID.flatMap { fleet.displayName(for: $0) } ?? "Mac"
+        if fleet.mainSession?.api.pinRequired == true { return "主 Mac「\(name)」需要解锁 PIN" }
+        return fleet.isMainMacUnavailable ? "主 Mac「\(name)」当前离线" : "当前浏览的榜单来自其他 Mac"
+    }
+
     private var chartsView: some View {
         let charts = mergedCharts
         let scope = mergedScope
@@ -443,6 +471,23 @@ struct ListsView: View {
         let items = fleet.mode == .merged ? charts?.item.items ?? [] : chartItems
         let loading = fleet.mode == .merged ? merged.isLoading : isLoadingCharts
         return VStack(spacing: 0) {
+            if fleet.mode == .merged, let charts, charts.macID != fleet.mainMacID, fleet.isMainMacUnavailable {
+                HStack {
+                    let name = fleet.displayName(for: charts.macID) ?? "Mac"
+                    Text("\(mainMacStatus)，当前浏览「\(name)」的榜单")
+                        .font(CinemaTheme.caption(12))
+                    Spacer(minLength: 4)
+                    Button("设为主 Mac") {
+                        fleet.setMainMac(charts.macID)
+                        router.showToast("已将「\(name)」设为主 Mac")
+                    }
+                        .font(.system(size: 12, weight: .semibold))
+                        .fixedSize()
+                }
+                .padding(10)
+                .background(CinemaTheme.amber.opacity(0.12), in: RoundedRectangle(cornerRadius: CinemaTheme.radiusMD))
+                .padding(.horizontal, 16)
+            }
             HStack(spacing: 10) {
                 Menu {
                     let availableYears = years.isEmpty
@@ -511,14 +556,14 @@ struct ListsView: View {
             ScrollView {
                 if loading && items.isEmpty {
                     ProgressView().tint(CinemaTheme.amber).padding(.top, 48)
+                } else if items.isEmpty && fleet.mode == .merged && mergedLoadFailed {
+                    mergedRetryState
                 } else if items.isEmpty {
-                    if fleet.mode == .single || mergedSnapshot?.failedMacIDs.isEmpty == true {
-                        CinemaEmptyState(
-                            icon: "trophy",
-                            title: "暂无榜单数据",
-                            message: "该年份暂无电影榜单记录，可在 Mac 端刷新豆瓣榜单。"
-                        )
-                    }
+                    CinemaEmptyState(
+                        icon: "trophy",
+                        title: "暂无榜单数据",
+                        message: "该年份暂无电影榜单记录，可在 Mac 端刷新豆瓣榜单。"
+                    )
                 } else {
                     LazyVStack(spacing: 10) {
                         ForEach(items) { item in
@@ -549,12 +594,26 @@ struct ListsView: View {
             }
             .refreshable {
                 if fleet.mode == .merged {
+                    fleet.probeOfflineActiveMacs()
                     await reloadMerged()
                 } else {
                     chartPage = 1
                     await loadCharts(reset: true)
                 }
             }
+        }
+        .alert("榜单标记需写入主 Mac", isPresented: Binding(
+            get: { pendingChartMark != nil },
+            set: { if !$0 { pendingChartMark = nil } }
+        ), presenting: pendingChartMark) { pending in
+            let name = fleet.displayName(for: pending.macID) ?? "Mac"
+            Button("将「\(name)」设为主 Mac 并标记") {
+                fleet.setMainMac(pending.macID)
+                Task { await markChartItem(pending.item, mark: pending.mark, macID: pending.macID) }
+            }
+            Button("取消", role: .cancel) {}
+        } message: { _ in
+            Text(mainMacStatus)
         }
     }
 
@@ -738,6 +797,7 @@ struct ListsView: View {
             .padding(16)
         }
         .refreshable {
+            if fleet.mode == .merged { fleet.probeOfflineActiveMacs() }
             await loadWatched()
         }
     }
@@ -765,7 +825,9 @@ struct ListsView: View {
             ProgressView().tint(CinemaTheme.amber)
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 36)
-        } else if mergedSnapshot?.failedMacIDs.isEmpty == true {
+        } else if mergedLoadFailed {
+            mergedRetryState
+        } else {
             emptyDiary
         }
     }
@@ -890,17 +952,20 @@ struct ListsView: View {
             VStack(alignment: .leading, spacing: 14) {
                 if fleet.mode == .single {
                     queueContents(queue, loading: isLoadingQueue)
-                } else if case .queue(let queues) = mergedSnapshot?.content {
+                } else if case .queue(let queues) = mergedSnapshot?.content, !queues.isEmpty {
                     ForEach(queues, id: \.macID) { owned in
                         queueContents(owned.item, loading: false, macID: owned.macID)
                     }
-                } else if merged.isLoading {
-                    queueContents(nil, loading: true)
+                } else if !merged.isLoading && mergedLoadFailed {
+                    mergedRetryState
+                } else {
+                    queueContents(nil, loading: merged.isLoading)
                 }
             }
             .padding(16)
         }
         .refreshable {
+            if fleet.mode == .merged { fleet.probeOfflineActiveMacs() }
             await loadQueue()
         }
     }
@@ -1204,6 +1269,7 @@ struct ListsView: View {
             .padding(16)
         }
         .refreshable {
+            if fleet.mode == .merged { fleet.probeOfflineActiveMacs() }
             await loadInsightsAndRecap()
         }
     }
@@ -1367,7 +1433,10 @@ struct ListsView: View {
     }
 
     private func markChartItem(_ item: MovieChartItem, mark: String, macID: String?) async {
-        guard fleet.mode == .single || macID == fleet.mainSession?.macID else { return }
+        if fleet.mode == .merged, let macID, macID != fleet.mainMacID {
+            pendingChartMark = (item, mark, macID)
+            return
+        }
         guard let api = writeAPI(macID: macID) else { return }
         do {
             try await api.markChart(doubanID: item.doubanID, mark: mark)
@@ -1525,6 +1594,7 @@ struct ListsView: View {
 private struct AddWatchlistSheet: View {
     let onSave: (String, String) -> Void
 
+    @Environment(MacFleet.self) private var fleet
     @Environment(\.dismiss) private var dismiss
     @State private var title: String = ""
     @State private var kind: String = "movie"
@@ -1532,6 +1602,7 @@ private struct AddWatchlistSheet: View {
     var body: some View {
         NavigationStack {
             VStack(alignment: .leading, spacing: 16) {
+                MainMacUnavailableBanner(actionTitle: "添加想看")
                 TextField("输入电影或剧集名称…", text: $title)
                     .font(.system(size: 15))
                     .foregroundStyle(CinemaTheme.inkPrimary)
@@ -1578,7 +1649,8 @@ private struct AddWatchlistSheet: View {
                     }
                     .fontWeight(.semibold)
                     .foregroundStyle(CinemaTheme.amber)
-                    .disabled(title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .disabled(title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                              || (fleet.mode == .merged && fleet.isMainMacUnavailable))
                 }
             }
         }
@@ -1590,6 +1662,7 @@ private struct DiaryEditorSheet: View {
     let entry: DiaryEntry?
     let onSave: (DiarySaveRequest) -> Void
 
+    @Environment(MacFleet.self) private var fleet
     @Environment(\.dismiss) private var dismiss
     @State private var title: String
     @State private var watchedDate: Date
@@ -1618,6 +1691,9 @@ private struct DiaryEditorSheet: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
+                    if entry == nil {
+                        MainMacUnavailableBanner(actionTitle: "新建观影笔记")
+                    }
                     TextField("影片标题…", text: $title)
                         .font(.system(size: 15))
                         .foregroundStyle(CinemaTheme.inkPrimary)
@@ -1707,7 +1783,8 @@ private struct DiaryEditorSheet: View {
                     }
                     .fontWeight(.semibold)
                     .foregroundStyle(CinemaTheme.amber)
-                    .disabled(title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .disabled(title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                              || (entry == nil && fleet.mode == .merged && fleet.isMainMacUnavailable))
                 }
             }
         }

@@ -95,6 +95,10 @@ public final class APIClient {
     public let imageCache: PinnedImageCache
     public private(set) var isInvalidated: Bool = false
 
+    public var isUnavailableForQueries: Bool {
+        isInvalidated || pinRequired || (!isConnected && lastError != nil)
+    }
+
     @ObservationIgnored private let keychain: KeychainStore
     @ObservationIgnored internal var onPairingUpdated: ((PairingConfig) -> Void)?
     @ObservationIgnored private var pinnedSession: URLSession?
@@ -104,6 +108,7 @@ public final class APIClient {
     @ObservationIgnored private var imageQueryCursors: [String: String] = [:]
     @ObservationIgnored private var lastPhotoMapQuery: PhotoMapPostBody?
     @ObservationIgnored private var reselectTask: Task<Bool, Never>?
+    @ObservationIgnored private var reselectGeneration: UInt64 = 0
     @ObservationIgnored private var probeTask: Task<Void, Never>?
 
     public init(
@@ -136,7 +141,7 @@ public final class APIClient {
             guard let self, !self.isInvalidated else { return }
             let reselected = await self.reselectHost()
             guard !Task.isCancelled, !self.isInvalidated else { return }
-            if !reselected || !self.isConnected {
+            if reselected && !self.isConnected {
                 _ = try? await self.ping()
             }
             self.probeTask = nil
@@ -146,6 +151,7 @@ public final class APIClient {
     public func cancelBackgroundTasks() {
         probeTask?.cancel()
         probeTask = nil
+        reselectGeneration &+= 1
         reselectTask?.cancel()
         reselectTask = nil
         imageCache.cancelInFlightAndClearMemory()
@@ -157,6 +163,7 @@ public final class APIClient {
         onPairingUpdated = nil
         probeTask?.cancel()
         probeTask = nil
+        reselectGeneration &+= 1
         reselectTask?.cancel()
         reselectTask = nil
         pinnedSession?.invalidateAndCancel()
@@ -170,6 +177,9 @@ public final class APIClient {
         guard !isInvalidated else { return }
         let trimmed = newHost.trimmingCharacters(in: .whitespacesAndNewlines)
         guard PairingConfig.isValidHost(trimmed) else { return }
+        reselectGeneration &+= 1
+        reselectTask?.cancel()
+        reselectTask = nil
         if pairing.host != trimmed {
             pairing.host = trimmed
             onPairingUpdated?(pairing)
@@ -358,10 +368,12 @@ public final class APIClient {
         if let existing = reselectTask {
             return await existing.value
         }
+        reselectGeneration &+= 1
+        let gen = reselectGeneration
         let task = Task<Bool, Never> { @MainActor [weak self] in
             guard let self else { return false }
             let ok = await self.performReselectHost()
-            self.reselectTask = nil
+            if self.reselectGeneration == gen { self.reselectTask = nil }
             return ok
         }
         reselectTask = task
@@ -372,23 +384,28 @@ public final class APIClient {
         guard !isInvalidated, let session = pinnedSession else { return false }
         let snapshotPairing = pairing
         let candidates = PairingConfig.candidateHosts(primary: snapshotPairing.host, tailnet: snapshotPairing.tailnetHosts)
-        guard !candidates.isEmpty else { return false }
 
         let headers = authHeaders()
         let probes: [(index: Int, host: String, url: URL)] = candidates.enumerated().compactMap { idx, host in
             guard let url = URL(string: snapshotPairing.baseURLString(host: host) + "/api/ios/v1/ping") else { return nil }
             return (idx, host, url)
         }
-        guard !probes.isEmpty else { return false }
 
         struct ProbeSuccess: Sendable {
-            let index: Int
             let host: String
             let data: Data
             let elapsedMs: Int
         }
 
-        let winner = await withTaskGroup(of: (Int, ProbeSuccess?).self, returning: ProbeSuccess?.self) { group in
+        enum ProbeResult: Sendable {
+            case success(ProbeSuccess)
+            case pairRequired
+            case failure(URLError?)
+        }
+
+        var sawPairRequired = false
+        var firstError: String?
+        let winner = await withTaskGroup(of: (Int, ProbeResult).self, returning: ProbeSuccess?.self) { group in
             for probe in probes {
                 group.addTask {
                     var request = URLRequest(url: probe.url)
@@ -399,14 +416,24 @@ public final class APIClient {
                         request.setValue(value, forHTTPHeaderField: key)
                     }
                     let start = CFAbsoluteTimeGetCurrent()
-                    guard let (data, response) = try? await session.data(for: request),
-                          let http = response as? HTTPURLResponse,
-                          (200...299).contains(http.statusCode)
-                    else {
-                        return (probe.index, nil)
+                    do {
+                        let (data, response) = try await session.data(for: request)
+                        let status = (response as? HTTPURLResponse)?.statusCode
+                        if status == 403 {
+                            let envelope = try? JSONDecoder().decode(ErrorEnvelope.self, from: data)
+                            let code = (envelope?.code ?? envelope?.error ?? "").lowercased()
+                            if code.isEmpty || code == "pair_required" {
+                                return (probe.index, .pairRequired)
+                            }
+                        }
+                        guard let status, (200...299).contains(status) else {
+                            return (probe.index, .failure(nil))
+                        }
+                        let elapsedMs = max(1, Int(((CFAbsoluteTimeGetCurrent() - start) * 1000.0).rounded()))
+                        return (probe.index, .success(ProbeSuccess(host: probe.host, data: data, elapsedMs: elapsedMs)))
+                    } catch {
+                        return (probe.index, .failure(error as? URLError))
                     }
-                    let elapsedMs = max(1, Int(((CFAbsoluteTimeGetCurrent() - start) * 1000.0).rounded()))
-                    return (probe.index, ProbeSuccess(index: probe.index, host: probe.host, data: data, elapsedMs: elapsedMs))
                 }
             }
 
@@ -414,9 +441,16 @@ public final class APIClient {
             var hits: [Int: ProbeSuccess] = [:]
             let orderedIndices = probes.map(\.index)
             for await (idx, outcome) in group {
-                if let outcome {
-                    hits[idx] = outcome
-                } else {
+                switch outcome {
+                case .success(let hit):
+                    hits[idx] = hit
+                case .pairRequired:
+                    sawPairRequired = true
+                    failed.insert(idx)
+                case .failure(let error):
+                    if firstError == nil, let error, error.code != .cancelled {
+                        firstError = Self.describeURLError(error)
+                    }
                     failed.insert(idx)
                 }
                 for candidateIdx in orderedIndices {
@@ -432,7 +466,13 @@ public final class APIClient {
             return nil
         }
 
-        guard let winner, !isInvalidated else { return false }
+        guard !Task.isCancelled, !isInvalidated else { return false }
+        guard let winner else {
+            isConnected = false
+            latencyMs = nil
+            lastError = sawPairRequired ? APIError.pairRequired.errorDescription : firstError ?? "无法连接到 Mac 服务端"
+            return false
+        }
 
         self.activeHost = winner.host
         if let pingResponse = try? decoder.decode(PingResponse.self, from: winner.data) {
@@ -450,6 +490,17 @@ public final class APIClient {
     ) async throws -> (Data, HTTPURLResponse) {
         guard !isInvalidated, pinnedSession != nil else {
             throw APIError.notPaired
+        }
+
+        if !isConnected, reselectTask != nil || lastError != nil {
+            let ok = await reselectHost()
+            guard !Task.isCancelled, !isInvalidated else { throw CancellationError() }
+            if !ok && !isConnected {
+                if lastError == APIError.pairRequired.errorDescription {
+                    throw APIError.pairRequired
+                }
+                throw APIError.networkError(lastError ?? "无法连接到 Mac 服务端")
+            }
         }
 
         let encodedBody = try body.map { try encoder.encode($0) }

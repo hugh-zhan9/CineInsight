@@ -114,6 +114,11 @@ struct MergedPhotoMapView: View {
             }
             scheduleFetchClusters(region: lastRegion)
         }
+        .onChange(of: fleet.mergedStatusIssues.map(\.macID)) { oldIDs, newIDs in
+            if !Set(oldIDs).subtracting(newIDs).isEmpty {
+                scheduleFetchClusters(region: lastRegion)
+            }
+        }
         .onChange(of: fleet.pairedMacs.map(\.macID)) { _, _ in
             scheduleFetchClusters(region: lastRegion)
         }
@@ -266,7 +271,7 @@ struct MergedPhotoMapView: View {
     }
 
     private func fetchClusters(region: MKCoordinateRegion?, generation gen: UInt64) async {
-        let sessions = fleet.activeSessions
+        let sessions = fleet.queryableActiveSessions
         guard !sessions.isEmpty else {
             if mapGeneration == gen {
                 clusters = []

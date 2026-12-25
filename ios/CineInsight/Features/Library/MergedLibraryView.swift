@@ -40,7 +40,11 @@ struct MergedLibraryView: View {
     @State private var videoSearchTask: Task<Void, Never>?
 
     @State private var showFilterSheet: Bool = false
-    @State private var savedViews: [SavedViewItem] = []
+    @State private var savedViews: [Owned<SavedViewItem>] = []
+    @State private var savedViewsFailed = false
+    @State private var savedViewsGeneration: UInt64 = 0
+    @State private var showMainMacDialog = false
+    @State private var showMainMacPINSheet = false
     @State private var showSaveViewAlert: Bool = false
     @State private var newViewName: String = ""
 
@@ -87,8 +91,6 @@ struct MergedLibraryView: View {
     @State private var collectionsLoadTask: Task<Void, Never>?
     @State private var collectionsSearchTask: Task<Void, Never>?
 
-    @State private var previousIssueCount: Int = 0
-
     private var activeFilterCount: Int {
         var count = 0
         if minRating > 0 { count += 1 }
@@ -111,7 +113,7 @@ struct MergedLibraryView: View {
 
                 Divider().overlay(CinemaTheme.hairline)
 
-                if !fleet.mergedStatusIssues.isEmpty {
+                if !fleet.visibleMergedStatusIssues.isEmpty {
                     MergedStatusBanner()
                         .padding(.horizontal, 16)
                         .padding(.top, 8)
@@ -154,7 +156,6 @@ struct MergedLibraryView: View {
             }
         }
         .task {
-            previousIssueCount = fleet.mergedStatusIssues.count
             await initialLoad()
         }
         .onChange(of: router.pendingLibrarySegment) { _, _ in
@@ -182,13 +183,11 @@ struct MergedLibraryView: View {
         .onChange(of: fleet.mainMacID) { _, _ in
             Task { await loadSavedViews() }
         }
-        .onChange(of: fleet.mergedStatusIssues.count) { _, newCount in
-            let prev = previousIssueCount
-            previousIssueCount = newCount
-            if newCount < prev {
-                scheduleTaxonomyLoad()
-                scheduleRefreshActiveSegment()
-            }
+        .onChange(of: fleet.mergedStatusIssues.map(\.macID)) { oldIDs, newIDs in
+            guard !Set(oldIDs).subtracting(newIDs).isEmpty else { return }
+            scheduleTaxonomyLoad()
+            Task { await loadSavedViews() }
+            scheduleRefreshActiveSegment()
         }
         .sheet(isPresented: $showFilterSheet) {
             MergedLibraryFilterSheet(
@@ -239,6 +238,44 @@ struct MergedLibraryView: View {
                 }
             )
             .macSession(presentation.macID)
+        }
+        .confirmationDialog("主 Mac 暂不可用", isPresented: $showMainMacDialog, titleVisibility: .visible) {
+            let locked = fleet.mainSession?.api.pinRequired == true
+            let candidates = fleet.availableMainMacCandidates
+            if locked {
+                Button("输入 PIN 解锁") {
+                    showMainMacPINSheet = true
+                }
+            }
+            ForEach(candidates, id: \.macID) { mac in
+                let macName = fleet.displayName(for: mac.macID) ?? "Mac"
+                Button("将「\(macName)」设为主 Mac 并保存") {
+                    fleet.setMainMac(mac.macID)
+                    router.showToast("已将「\(macName)」设为主 Mac")
+                    showSaveViewAlert = true
+                }
+            }
+            if !locked, candidates.isEmpty, let mainMacID = fleet.mainMacID {
+                Button("重试连接") {
+                    Task {
+                        await fleet.probeMac(mainMacID)
+                        if !fleet.isMainMacUnavailable { showSaveViewAlert = true }
+                    }
+                }
+            }
+            Button("取消", role: .cancel) {}
+        } message: {
+            let name = fleet.mainMacID.flatMap { fleet.displayName(for: $0) } ?? "Mac"
+            Text("保存筛选视图需写入主 Mac「\(name)」，\(fleet.mainSession?.api.pinRequired == true ? "请先解锁 PIN" : "当前离线")。")
+        }
+        .sheet(isPresented: $showMainMacPINSheet) {
+            if let mainMacID = fleet.mainMacID {
+                PINLockView(showsCloseButton: true) {
+                    showMainMacPINSheet = false
+                    if !fleet.isMainMacUnavailable { showSaveViewAlert = true }
+                }
+                .macSession(mainMacID)
+            }
         }
         .alert("保存当前筛选视图", isPresented: $showSaveViewAlert) {
             TextField("视图名称", text: $newViewName)
@@ -464,6 +501,7 @@ struct MergedLibraryView: View {
                 }
             }
             .refreshable {
+                fleet.probeOfflineActiveMacs()
                 await performVideoReset()
             }
         }
@@ -483,20 +521,29 @@ struct MergedLibraryView: View {
     private var savedViewsMenu: some View {
         Menu {
             Button {
-                showSaveViewAlert = true
+                if fleet.isMainMacUnavailable {
+                    showMainMacDialog = true
+                } else {
+                    showSaveViewAlert = true
+                }
             } label: {
                 Label("保存当前筛选为视图", systemImage: "plus.square.on.square")
             }
 
+            if savedViewsFailed {
+                Button("重试加载快捷视图") { Task { await loadSavedViews() } }
+            }
             if !savedViews.isEmpty {
                 Divider()
+                let multipleMacs = Set(savedViews.map(\.macID)).count > 1
                 ForEach(savedViews) { view in
-                    Menu(view.name) {
+                    let name = fleet.displayName(for: view.macID) ?? "Mac"
+                    Menu(multipleMacs ? "\(view.item.name) · \(name)" : view.item.name) {
                         Button("应用此视图") {
                             Task { await applySavedView(view) }
                         }
                         Button("删除视图", role: .destructive) {
-                            Task { await deleteSavedView(view.id) }
+                            Task { await deleteSavedView(view) }
                         }
                     }
                 }
@@ -867,6 +914,7 @@ struct MergedLibraryView: View {
                 }
             }
             .refreshable {
+                fleet.probeOfflineActiveMacs()
                 await performPhotoReset()
             }
         }
@@ -973,6 +1021,7 @@ struct MergedLibraryView: View {
                 }
             }
             .refreshable {
+                fleet.probeOfflineActiveMacs()
                 await performLoadPeople()
             }
         }
@@ -1025,6 +1074,7 @@ struct MergedLibraryView: View {
                 }
             }
             .refreshable {
+                fleet.probeOfflineActiveMacs()
                 await performLoadCollections()
             }
         }
@@ -1266,7 +1316,7 @@ struct MergedLibraryView: View {
                 taxonomyTask = nil
             }
         }
-        let sessions = fleet.activeSessions
+        let sessions = fleet.queryableActiveSessions
         guard !sessions.isEmpty else {
             if taxonomyGeneration == gen {
                 mergedTags = []
@@ -1314,16 +1364,29 @@ struct MergedLibraryView: View {
         }
     }
 
-    // MARK: - Saved Views (D3: Main Mac)
+    // MARK: - Saved Views
 
     private func loadSavedViews() async {
-        guard let mainAPI = fleet.mainSession?.api else {
-            savedViews = []
-            return
+        savedViewsGeneration &+= 1
+        let gen = savedViewsGeneration
+        let mainID = fleet.mainMacID
+        let sessions = fleet.queryableActiveSessions.sorted {
+            $0.macID == mainID && $1.macID != mainID
         }
-        if let res = try? await mainAPI.fetchViews() {
-            savedViews = res.items
+        let viewsByMac = await withTaskGroup(of: (String, [SavedViewItem]?).self) { group in
+            for session in sessions {
+                let api = session.api
+                group.addTask { (api.macID, try? await api.fetchViews().items) }
+            }
+            var byMac: [String: [SavedViewItem]] = [:]
+            for await (id, items) in group { byMac[id] = items }
+            return byMac
         }
+        guard gen == savedViewsGeneration, !Task.isCancelled else { return }
+        savedViewsFailed = viewsByMac.count < sessions.count
+        savedViews = sessions.compactMap { session in
+            viewsByMac[session.macID]?.map { Owned(macID: session.macID, item: $0) }
+        }.flatMap { $0 }
     }
 
     private func saveCurrentView() async {
@@ -1361,27 +1424,26 @@ struct MergedLibraryView: View {
         }
     }
 
-    private func deleteSavedView(_ id: Int) async {
-        guard let mainAPI = fleet.mainSession?.api else {
-            router.showToast("未找到主 Mac 会话", isError: true)
+    private func deleteSavedView(_ owned: Owned<SavedViewItem>) async {
+        guard let api = fleet.session(for: owned.macID)?.api else {
+            router.showToast("该视图所属的 Mac 已移除", isError: true)
             return
         }
         do {
-            try await mainAPI.deleteView(id: id)
-            savedViews.removeAll { $0.id == id }
+            try await api.deleteView(id: owned.item.id)
+            savedViews.removeAll { $0.id == owned.id }
             router.showToast("已删除保存视图")
         } catch {
             router.showToast(error.localizedDescription, isError: true)
         }
     }
 
-    private func applySavedView(_ view: SavedViewItem) async {
-        guard let mainMacID = fleet.mainMacID else { return }
+    private func applySavedView(_ owned: Owned<SavedViewItem>) async {
         if mergedTags.isEmpty || mergedPeopleFilterList.isEmpty {
             await performTaxonomyLoad()
         }
 
-        let f = view.filter
+        let f = owned.item.filter
         videoSearchTask?.cancel()
         videoSearchText = f.query ?? ""
         lastSubmittedVideoSearch = videoSearchText
@@ -1395,22 +1457,22 @@ struct MergedLibraryView: View {
         var nextTagKeys = Set<String>()
         var nextUnresolvedTags: [MergedEntity] = []
         for tagID in f.tagIDs ?? [] {
-            if let matched = MergedTaxonomy.entity(forMacID: mainMacID, entityID: tagID, in: mergedTags) {
+            if let matched = MergedTaxonomy.entity(forMacID: owned.macID, entityID: tagID, in: mergedTags) {
                 nextTagKeys.insert(matched.id)
             } else {
-                nextUnresolvedTags.append(MergedTaxonomy.unresolvedEntity(macID: mainMacID, entityID: tagID, kind: "tag"))
+                nextUnresolvedTags.append(MergedTaxonomy.unresolvedEntity(macID: owned.macID, entityID: tagID, kind: "tag"))
             }
         }
         selectedTagKeys = nextTagKeys
         unresolvedTagFilters = nextUnresolvedTags
 
         if let personID = f.personID {
-            if let matched = MergedTaxonomy.entity(forMacID: mainMacID, entityID: personID, in: mergedPeopleFilterList) {
+            if let matched = MergedTaxonomy.entity(forMacID: owned.macID, entityID: personID, in: mergedPeopleFilterList) {
                 selectedPersonKey = matched.id
                 unresolvedPersonFilter = nil
             } else {
                 selectedPersonKey = nil
-                unresolvedPersonFilter = MergedTaxonomy.unresolvedEntity(macID: mainMacID, entityID: personID, kind: "person")
+                unresolvedPersonFilter = MergedTaxonomy.unresolvedEntity(macID: owned.macID, entityID: personID, kind: "person")
             }
         } else {
             selectedPersonKey = nil
@@ -1545,7 +1607,7 @@ struct MergedLibraryView: View {
             }
         }
 
-        let sessions = fleet.activeSessions
+        let sessions = fleet.queryableActiveSessions
         let selectedTags = activeSelectedTags
         let selectedPerson = activeSelectedPerson
 
@@ -1612,7 +1674,7 @@ struct MergedLibraryView: View {
     // MARK: - Random Pick (Weighted Across Participating Macs)
 
     private func pickRandom(mode: String, playImmediately: Bool = false) async {
-        let sessions = fleet.activeSessions
+        let sessions = fleet.queryableActiveSessions
         let selectedTags = activeSelectedTags
         let selectedPerson = activeSelectedPerson
 
@@ -1718,7 +1780,7 @@ struct MergedLibraryView: View {
             }
         }
 
-        let sessions = fleet.activeSessions
+        let sessions = fleet.queryableActiveSessions
         let selectedPhotoTags: [MergedEntity] = selectedPhotoTagKey.flatMap { key in
             mergedTags.first(where: { $0.id == key }).map { [$0] }
         } ?? []
@@ -1830,7 +1892,7 @@ struct MergedLibraryView: View {
             }
         }
 
-        let sessions = fleet.activeSessions
+        let sessions = fleet.queryableActiveSessions
         guard !sessions.isEmpty else {
             if peopleGeneration == gen { mergedPeople = [] }
             return
@@ -1897,7 +1959,7 @@ struct MergedLibraryView: View {
             }
         }
 
-        let sessions = fleet.activeSessions
+        let sessions = fleet.queryableActiveSessions
         guard !sessions.isEmpty else {
             if collectionsGeneration == gen { mergedCollections = [] }
             return
@@ -1941,48 +2003,71 @@ struct MergedQueryFailureBanner: View {
     let onRetry: () -> Void
 
     @Environment(MacFleet.self) private var fleet
+    @State private var dismissedMacIDs: Set<String> = []
 
     var body: some View {
         let coveredByFleet = Set(fleet.mergedStatusIssues.map(\.macID))
-        let queryFailedIDs = failedMacIDs.filter { !coveredByFleet.contains($0) }
-        if !queryFailedIDs.isEmpty {
-            VStack(spacing: 8) {
-                ForEach(queryFailedIDs, id: \.self) { macID in
-                    let name = fleet.displayName(for: macID) ?? macID
-                    HStack(spacing: 10) {
-                        Image(systemName: "exclamationmark.triangle.fill")
-                            .font(.system(size: 12.5, weight: .semibold))
-                            .foregroundStyle(CinemaTheme.amberBright)
+        let queryFailedIDs = failedMacIDs.filter { !coveredByFleet.contains($0) && !dismissedMacIDs.contains($0) }
+        Group {
+            if !queryFailedIDs.isEmpty {
+                VStack(spacing: 8) {
+                    ForEach(queryFailedIDs, id: \.self) { macID in
+                        let name = fleet.displayName(for: macID) ?? macID
+                        HStack(spacing: 8) {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .font(.system(size: 12.5, weight: .semibold))
+                                .foregroundStyle(CinemaTheme.amberBright)
 
-                        Text("\(name) 的结果加载失败")
-                            .font(.system(size: 13, weight: .medium))
-                            .foregroundStyle(CinemaTheme.inkPrimary)
-                            .lineLimit(2)
+                            Text("\(name) 的结果加载失败")
+                                .font(.system(size: 13, weight: .medium))
+                                .foregroundStyle(CinemaTheme.inkPrimary)
+                                .lineLimit(2)
 
-                        Spacer(minLength: 6)
+                            Spacer(minLength: 6)
 
-                        Button(action: onRetry) {
-                            Text("重试")
-                                .font(.system(size: 11.5, weight: .semibold))
-                                .foregroundStyle(CinemaTheme.inkSecondary)
-                                .padding(.horizontal, 9)
-                                .padding(.vertical, 4)
-                                .background(CinemaTheme.surfaceElevated)
-                                .clipShape(Capsule())
-                                .overlay(Capsule().stroke(CinemaTheme.hairlineBright, lineWidth: 1))
+                            Button {
+                                dismissedMacIDs.remove(macID)
+                                onRetry()
+                            } label: {
+                                Text("重试")
+                                    .font(.system(size: 11.5, weight: .semibold))
+                                    .foregroundStyle(CinemaTheme.inkSecondary)
+                                    .padding(.horizontal, 9)
+                                    .padding(.vertical, 4)
+                                    .background(CinemaTheme.surfaceElevated)
+                                    .clipShape(Capsule())
+                                    .overlay(Capsule().stroke(CinemaTheme.hairlineBright, lineWidth: 1))
+                            }
+                            .buttonStyle(.plain)
+
+                            Button {
+                                withAnimation(.easeOut(duration: 0.2)) {
+                                    _ = dismissedMacIDs.insert(macID)
+                                }
+                            } label: {
+                                Image(systemName: "xmark")
+                                    .font(.system(size: 11, weight: .semibold))
+                                    .foregroundStyle(CinemaTheme.inkSecondary)
+                                    .frame(width: 24, height: 24)
+                                    .contentShape(Circle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("关闭提示")
                         }
-                        .buttonStyle(.plain)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 10)
+                        .background(CinemaTheme.amber.opacity(0.11))
+                        .clipShape(RoundedRectangle(cornerRadius: CinemaTheme.radiusMD, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: CinemaTheme.radiusMD, style: .continuous)
+                                .stroke(CinemaTheme.amber.opacity(0.35), lineWidth: 1)
+                        )
                     }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 10)
-                    .background(CinemaTheme.amber.opacity(0.11))
-                    .clipShape(RoundedRectangle(cornerRadius: CinemaTheme.radiusMD, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: CinemaTheme.radiusMD, style: .continuous)
-                            .stroke(CinemaTheme.amber.opacity(0.35), lineWidth: 1)
-                    )
                 }
             }
+        }
+        .onChange(of: failedMacIDs) { _, newIDs in
+            dismissedMacIDs.formIntersection(newIDs)
         }
     }
 }

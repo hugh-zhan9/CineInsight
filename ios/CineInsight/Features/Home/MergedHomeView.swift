@@ -117,6 +117,7 @@ struct MergedHomeView: View {
             }
             .ignoresSafeArea(edges: .top)
             .refreshable {
+                fleet.probeOfflineActiveMacs()
                 await performLoadHome(silent: true)
             }
 
@@ -141,6 +142,12 @@ struct MergedHomeView: View {
         .onChange(of: activeSessionIDs) { _, _ in
             anniversaryLoaded = false
             scheduleLoadHome(silent: false)
+        }
+        .onChange(of: fleet.mergedStatusIssues.map(\.macID)) { oldIDs, newIDs in
+            guard !Set(oldIDs).subtracting(newIDs).isEmpty else { return }
+            anniversaryLoaded = false
+            if showAnniversarySheet { scheduleLoadAnniversaries(force: true) }
+            scheduleLoadHome(silent: true)
         }
         .onChange(of: router.libraryRefreshToken) { _, _ in
             pruneDeletedVideos()
@@ -838,7 +845,7 @@ struct MergedHomeView: View {
 
     @MainActor
     private func executeLoadHome(silent: Bool, generation gen: UInt64) async {
-        let sessions = fleet.activeSessions
+        let sessions = fleet.queryableActiveSessions
         if !silent {
             isLoading = true
         }
@@ -930,7 +937,7 @@ struct MergedHomeView: View {
 
     private func refreshTonightPicks() {
         guard !isRefreshingTonight else { return }
-        let sessions = fleet.activeSessions
+        let sessions = fleet.queryableActiveSessions
         guard !sessions.isEmpty else { return }
 
         tonightTask?.cancel()
@@ -1065,7 +1072,7 @@ struct MergedHomeView: View {
         let gen = anniversaryGeneration
         isLoadingAnniversary = true
 
-        let sessions = fleet.activeSessions
+        let sessions = fleet.queryableActiveSessions
         let task = Task { @MainActor in
             defer {
                 if gen == anniversaryGeneration {

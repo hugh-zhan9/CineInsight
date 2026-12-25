@@ -91,6 +91,26 @@ struct MainTabView: View {
         .animation(.spring(response: 0.3, dampingFraction: 0.85), value: router.toast?.id)
         .animation(.easeInOut(duration: 0.22), value: fleet.mode == .single && api.pinRequired)
         .animation(.easeInOut(duration: 0.2), value: shouldShowDock)
+        .onChange(of: fleet.mergedStatusIssues) { _, _ in
+            fleet.pruneDismissedStatusIssues()
+        }
+        .task(id: autoDismissUnreachableIDs) {
+            guard !autoDismissUnreachableIDs.isEmpty else { return }
+            try? await Task.sleep(for: .seconds(5))
+            guard !Task.isCancelled else { return }
+            withAnimation(.easeOut(duration: 0.25)) {
+                for macID in autoDismissUnreachableIDs {
+                    fleet.dismissStatusIssue(macID: macID, kind: .unreachable)
+                }
+            }
+        }
+    }
+
+    private var autoDismissUnreachableIDs: [String] {
+        guard fleet.mode == .merged, !fleet.onlineActiveSessions.isEmpty else { return [] }
+        return fleet.visibleMergedStatusIssues
+            .filter { $0.kind == .unreachable }
+            .map(\.macID)
     }
 
     private var shouldShowDock: Bool {

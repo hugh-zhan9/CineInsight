@@ -56,7 +56,7 @@ struct MergedUnifiedSearchView: View {
 
                 MergedStatusBanner()
                     .padding(.horizontal, 16)
-                    .padding(.bottom, fleet.mergedStatusIssues.isEmpty ? 0 : 8)
+                    .padding(.bottom, fleet.visibleMergedStatusIssues.isEmpty ? 0 : 8)
 
                 if !activeFailedMacIDs.isEmpty {
                     MergedQueryFailureBanner(failedMacIDs: activeFailedMacIDs) {
@@ -230,7 +230,7 @@ struct MergedUnifiedSearchView: View {
     }
 
     private var capabilityNoticeText: String? {
-        let sessions = fleet.activeSessions
+        let sessions = fleet.queryableActiveSessions
         guard !sessions.isEmpty else { return nil }
         let anySemantic = sessions.contains { $0.api.serverCapabilities.semanticSearch }
         let anyScene = sessions.contains { $0.api.serverCapabilities.sceneSearch }
@@ -689,7 +689,7 @@ struct MergedUnifiedSearchView: View {
 
     @MainActor
     private func executeTextSearch(_ trimmed: String, generation gen: UInt64) async {
-        let sessions = fleet.activeSessions
+        let sessions = fleet.queryableActiveSessions
         guard !sessions.isEmpty else {
             if gen == textSearchGeneration {
                 unifiedResult = nil
@@ -831,7 +831,7 @@ struct MergedUnifiedSearchView: View {
 
     @MainActor
     private func executeImageSearch(base64: String, generation gen: UInt64) async {
-        let sessions = fleet.activeSessions
+        let sessions = fleet.queryableActiveSessions
         guard !sessions.isEmpty else {
             if gen == imageSearchGeneration {
                 imageSearchError = "当前没有可用的 Mac 连接"

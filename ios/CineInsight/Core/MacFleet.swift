@@ -93,7 +93,9 @@ public final class MacSession {
         proxy.ensureListeningIfActive()
         Task { @MainActor [weak self] in
             guard let self, self.isActive, !self.isInvalidated else { return }
-            _ = await self.api.reselectHost()
+            if await self.api.reselectHost(), !self.sse.isConnected {
+                self.sse.reconnect()
+            }
         }
     }
 
@@ -117,6 +119,7 @@ public final class MacFleet {
     public private(set) var mainMacID: String?
     public private(set) var storedMode: ViewMode = .single
     public private(set) var sessions: [String: MacSession] = [:]
+    public private(set) var dismissedStatusIssues: [String: MacStatusIssue.Kind] = [:]
 
     public static let currentMacIDKey = "com.cineinsight.ios.currentMacID"
     public static let viewModeKey = "com.cineinsight.ios.viewMode"
@@ -129,6 +132,7 @@ public final class MacFleet {
     @ObservationIgnored private var hasStartedMonitoring: Bool = false
     @ObservationIgnored private let pathMonitor = NWPathMonitor()
     @ObservationIgnored private let pathMonitorQueue = DispatchQueue(label: "com.cineinsight.ios.fleet.pathmonitor")
+    @ObservationIgnored private var failoverGeneration: UInt64 = 0
     @ObservationIgnored private var lastPathStatus: NWPath.Status?
     @ObservationIgnored private var lastInterfaceTypes: Set<NWInterface.InterfaceType> = []
     @ObservationIgnored private nonisolated(unsafe) var foregroundObserver: NSObjectProtocol?
@@ -163,6 +167,29 @@ public final class MacFleet {
         }
     }
 
+    public var queryableActiveSessions: [MacSession] {
+        let active = activeSessions
+        let available = active.filter { !$0.api.isUnavailableForQueries }
+        return available.isEmpty ? active : available
+    }
+
+    public var onlineActiveSessions: [MacSession] {
+        activeSessions.filter { !$0.api.isInvalidated && $0.api.isConnected && !$0.api.pinRequired }
+    }
+
+    public var isMainMacUnavailable: Bool {
+        guard let main = mainSession else { return true }
+        return main.api.isUnavailableForQueries
+    }
+
+    public var availableMainMacCandidates: [PairingConfig] {
+        pairedMacs.filter { mac in
+            mac.macID != mainMacID && sessions[mac.macID].map {
+                !$0.api.isInvalidated && $0.api.isConnected && !$0.api.pinRequired
+            } == true
+        }
+    }
+
     public var totalActiveTaskCount: Int {
         activeSessions.reduce(0) { $0 + $1.api.activeTaskCount }
     }
@@ -180,6 +207,22 @@ public final class MacFleet {
             }
         }
         return result
+    }
+
+    public var visibleMergedStatusIssues: [MacStatusIssue] {
+        mergedStatusIssues.filter { dismissedStatusIssues[$0.macID] != $0.kind }
+    }
+
+    public func dismissStatusIssue(macID: String, kind: MacStatusIssue.Kind) {
+        dismissedStatusIssues[macID] = kind
+    }
+
+    public func pruneDismissedStatusIssues() {
+        let currentByID = Dictionary(uniqueKeysWithValues: mergedStatusIssues.map { ($0.macID, $0.kind) })
+        let pruned = dismissedStatusIssues.filter { currentByID[$0.key] == $0.value }
+        if pruned != dismissedStatusIssues {
+            dismissedStatusIssues = pruned
+        }
     }
 
     public init(keychain: KeychainStore = .shared, defaults: UserDefaults = .standard) {
@@ -259,6 +302,7 @@ public final class MacFleet {
     public func activateOnLaunch() {
         startMonitoringIfNeeded()
         syncSessionActivations(probeNewlyActivated: true)
+        scheduleSingleModeFailoverCheck()
     }
 
     // MARK: - Mode, Main Mac & Switching
@@ -266,6 +310,7 @@ public final class MacFleet {
     public func setMode(_ newMode: ViewMode) {
         guard storedMode != newMode else { return }
         storedMode = newMode
+        dismissedStatusIssues.removeAll()
         defaults.set(newMode.rawValue, forKey: Self.viewModeKey)
         syncSessionActivations(probeNewlyActivated: true)
     }
@@ -276,11 +321,11 @@ public final class MacFleet {
         mainMacID = macList.mainMacID
     }
 
-    public func switchToMac(_ macID: String) {
+    public func switchToMac(_ macID: String, probeNewlyActivated: Bool = true) {
         guard currentMacID != macID, macList.select(macID) else { return }
         persistCurrentMacID(macList.currentMacID)
         currentMacID = macList.currentMacID
-        syncSessionActivations(probeNewlyActivated: true)
+        syncSessionActivations(probeNewlyActivated: probeNewlyActivated)
     }
 
     @discardableResult
@@ -317,6 +362,7 @@ public final class MacFleet {
         let newSession = makeSession(for: resolvedConfig, initialSessionToken: nil)
         newSession.api.applyPingResponse(response, elapsedMs: elapsedMs)
         sessions[resolvedConfig.macID] = newSession
+        dismissedStatusIssues.removeValue(forKey: resolvedConfig.macID)
         attachSSEHandler(to: newSession)
 
         syncFromMacList()
@@ -335,6 +381,7 @@ public final class MacFleet {
         persistCurrentMacID(macList.currentMacID)
         persistMainMacID(macList.mainMacID)
         keychain.clearSessionToken(macID: macID)
+        dismissedStatusIssues.removeValue(forKey: macID)
         AppRouter.clearPersistedState(forMacID: macID)
         boundRouter?.clearInMemoryState(forMacID: macID)
 
@@ -352,9 +399,54 @@ public final class MacFleet {
     public func probeMac(_ macID: String) async {
         guard let session = sessions[macID], session.isActive, !session.isInvalidated else { return }
         let ok = await session.api.reselectHost()
-        guard !session.isInvalidated else { return }
-        if !ok || !session.api.isConnected {
+        guard ok, !session.isInvalidated else { return }
+        if !session.api.isConnected {
             _ = try? await session.api.ping()
+        }
+        session.sse.reconnect()
+    }
+
+    public func probeOfflineActiveMacs() {
+        for session in activeSessions where !session.api.isConnected && session.api.lastError != nil && !session.api.pinRequired {
+            Task { await self.probeMac(session.macID) }
+        }
+    }
+
+    private func scheduleSingleModeFailoverCheck() {
+        guard mode == .single, pairedMacs.count >= 2, let targetSession = currentSession else { return }
+        let targetMacID = targetSession.macID
+        failoverGeneration &+= 1
+        let generation = failoverGeneration
+        Task { @MainActor in
+            let ok = await targetSession.api.reselectHost()
+            guard generation == failoverGeneration, mode == .single, currentMacID == targetMacID,
+                  !Task.isCancelled, !ok, !targetSession.api.isConnected, !targetSession.api.pinRequired else { return }
+
+            let candidates = pairedMacs.filter { $0.macID != targetMacID }
+            let results = await withTaskGroup(of: (String, Bool, Bool).self) { group in
+                for mac in candidates {
+                    guard let api = sessions[mac.macID]?.api else { continue }
+                    group.addTask { @MainActor in
+                        let reachable = await api.reselectHost()
+                        return (api.macID, reachable, api.pinRequired)
+                    }
+                }
+                var results: [String: (reachable: Bool, pinRequired: Bool)] = [:]
+                for await (id, reachable, pinRequired) in group {
+                    results[id] = (reachable, pinRequired)
+                }
+                return results
+            }
+
+            guard generation == failoverGeneration, mode == .single, currentMacID == targetMacID,
+                  !Task.isCancelled, !targetSession.api.isConnected, !targetSession.api.pinRequired,
+                  let nextMacID = PairedMacList.pickFallbackOnlineMacID(
+                      excluding: targetMacID, orderedMacIDs: candidates.map(\.macID), probeResults: results
+                  ) else { return }
+            let offlineName = displayName(for: targetMacID) ?? "Mac"
+            let onlineName = displayName(for: nextMacID) ?? "Mac"
+            switchToMac(nextMacID, probeNewlyActivated: false)
+            boundRouter?.showToast("\(offlineName) 离线，已自动切换到 \(onlineName)")
         }
     }
 
@@ -452,6 +544,8 @@ public final class MacFleet {
     }
 
     private func syncSessionActivations(probeNewlyActivated: Bool, skipProbeFor: Set<String> = []) {
+        // A mode, selection or pairing change supersedes any pending automatic switch.
+        failoverGeneration &+= 1
         let desiredActive = PairedMacList.activeSessionMacIDs(
             mode: mode,
             currentMacID: currentMacID,
@@ -494,6 +588,7 @@ public final class MacFleet {
                 for session in self.activeSessions {
                     session.handleWillEnterForeground()
                 }
+                self.scheduleSingleModeFailoverCheck()
             }
         }
     }
@@ -509,6 +604,9 @@ public final class MacFleet {
         if previousStatus == nil || previousStatus != .satisfied || previousTypes != interfaceTypes {
             for session in activeSessions {
                 session.handleNetworkSatisfied()
+            }
+            if previousStatus != nil {
+                scheduleSingleModeFailoverCheck()
             }
         }
     }

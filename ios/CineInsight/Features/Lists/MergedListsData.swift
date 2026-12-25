@@ -94,7 +94,8 @@ enum MergedListsData {
                 return $0.key < $1.key
             }.prefix(10).map(\.value)),
             topVideos: Array(videos.sorted { $0.item.playCount > $1.item.playCount }.prefix(10)),
-            highlights: main?.highlights ?? []
+            highlights: main.flatMap { $0.highlights.isEmpty ? nil : $0.highlights }
+                ?? sources.first(where: { !$0.item.highlights.isEmpty })?.item.highlights ?? []
         )
     }
 

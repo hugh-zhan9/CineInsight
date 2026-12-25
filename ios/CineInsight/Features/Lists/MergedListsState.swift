@@ -128,25 +128,46 @@ final class MergedListsState {
                 existing = []
             }
             let page = await pager.nextPage(limit: 40)
-            return (.watchlist(existing + page, hasMore: pager.hasMore), pager.failedMacIDs, pager)
+            let items = existing + page
+            if items.isEmpty && pager.allFailed { return (nil, pager.failedMacIDs, pager) }
+            return (.watchlist(items, hasMore: pager.hasMore), pager.failedMacIDs, pager)
 
         case .charts(let year, let sort, let mainMacID):
-            guard let session = sessions.first(where: { $0.macID == mainMacID }) else { return (nil, [], nil) }
-            var existing: MovieChartsResponse?
+            let candidates: [MacSession]
+            let existing: MovieChartsResponse?
+            var failedMacIDs: [String] = []
             if more, case .charts(let charts) = previous, charts.item.hasMore {
-                existing = charts.item
-            }
-            do {
-                let page = (existing?.page ?? 0) + 1
-                var response = try await session.api.fetchCharts(year: year, sort: sort, page: page)
-                if let existing {
-                    let ids = Set(existing.items.map(\.id))
-                    response.items = existing.items + response.items.filter { !ids.contains($0.id) }
+                guard let owner = sessions.first(where: { $0.macID == charts.macID }) else {
+                    return (previous, [charts.macID], nil)
                 }
-                return (.charts(Owned(macID: session.macID, item: response)), [], nil)
-            } catch {
-                return (previous, [session.macID], nil)
+                candidates = [owner]
+                existing = charts.item
+                failedMacIDs = snapshot?.failedMacIDs ?? []
+            } else {
+                let available = sessions.filter { !$0.api.isUnavailableForQueries }
+                let pool = available.isEmpty ? sessions : available
+                candidates = pool.sorted {
+                    $0.macID == mainMacID && $1.macID != mainMacID
+                }
+                existing = nil
+                if candidates.isEmpty { return (previous, [], nil) }
             }
+            for session in candidates {
+                guard !Task.isCancelled else { break }
+                do {
+                    let page = (existing?.page ?? 0) + 1
+                    var response = try await session.api.fetchCharts(year: year, sort: sort, page: page)
+                    if let existing {
+                        let ids = Set(existing.items.map(\.id))
+                        response.items = existing.items + response.items.filter { !ids.contains($0.id) }
+                    }
+                    failedMacIDs.removeAll { $0 == session.macID }
+                    return (.charts(Owned(macID: session.macID, item: response)), failedMacIDs, nil)
+                } catch {
+                    if !failedMacIDs.contains(session.macID) { failedMacIDs.append(session.macID) }
+                }
+            }
+            return (previous, failedMacIDs, nil)
 
         case .watched:
             let (responses, failures) = await fetchFromMacs(sessions) { try await $0.fetchWatched() }
@@ -155,7 +176,7 @@ final class MergedListsState {
 
         case .queue:
             let (responses, failures) = await fetchFromMacs(sessions) { try await $0.fetchQueue() }
-            return (.queue(responses), failures, nil)
+            return (responses.isEmpty ? nil : .queue(responses), failures, nil)
 
         case .insights(let period, let year, let month, let mainMacID):
             let cached: InsightsResponse?

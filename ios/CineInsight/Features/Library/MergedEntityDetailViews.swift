@@ -1,5 +1,38 @@
 import SwiftUI
 
+@MainActor
+private func loadRepresentativeHeader<Detail: Sendable>(
+    _ entity: MergedEntity,
+    sessions: [MacSession],
+    fetch: @escaping @Sendable (APIClient, Int) async throws -> Detail
+) async -> (String, Detail)? {
+    let candidates = sessions.compactMap { session in
+        entity.members[session.macID].map { (api: session.api, id: $0) }
+    }.sorted {
+        $0.api.macID == entity.representativeMacID && $1.api.macID != entity.representativeMacID
+    }
+    return await withTaskGroup(of: (Int, Detail?).self) { group in
+        for (index, candidate) in candidates.enumerated() {
+            group.addTask { (index, try? await fetch(candidate.api, candidate.id)) }
+        }
+        var pending = Set(candidates.indices)
+        var bestIndex = candidates.count
+        var best: (String, Detail)?
+        for await (index, detail) in group {
+            pending.remove(index)
+            if let detail, index < bestIndex {
+                best = (candidates[index].api.macID, detail)
+                bestIndex = index
+            }
+            if !pending.contains(where: { $0 < bestIndex }) {
+                group.cancelAll()
+                break
+            }
+        }
+        return best
+    }
+}
+
 // MARK: - Merged Person Detail View
 
 /// Merged-mode Person Detail: header metadata is loaded from the Mac with the most works
@@ -55,7 +88,7 @@ struct MergedPersonDetailView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
-                if !fleet.mergedStatusIssues.isEmpty {
+                if !fleet.visibleMergedStatusIssues.isEmpty {
                     MergedStatusBanner()
                         .padding(.horizontal, 16)
                         .padding(.top, 8)
@@ -207,7 +240,13 @@ struct MergedPersonDetailView: View {
             ownedImages.removeAll { router.isImageDeleted($0.item.id, macID: $0.macID) }
             scheduleFullReload()
         }
+        .onChange(of: fleet.mergedStatusIssues.map(\.macID)) { oldIDs, newIDs in
+            if !Set(oldIDs).subtracting(newIDs).isEmpty {
+                scheduleFullReload()
+            }
+        }
         .refreshable {
+            fleet.probeOfflineActiveMacs()
             await performFullReload()
         }
         .fullScreenCover(item: $viewerPresentation) { presentation in
@@ -371,7 +410,7 @@ struct MergedPersonDetailView: View {
             }
         }
 
-        let sessions = fleet.activeSessions
+        let sessions = fleet.queryableActiveSessions
         let videoSources: [MergedPager<VideoCard>.Source] = sessions.compactMap { session in
             guard let personID = entity.members[session.macID] else { return nil }
             let api = session.api
@@ -409,7 +448,9 @@ struct MergedPersonDetailView: View {
         videoPager.reset(sources: videoSources, strategy: MergedComparators.video(sortMode: "added_desc"))
         imagePager.reset(sources: imageSources, strategy: MergedComparators.image(sortMode: "taken_desc"))
 
-        async let fetchedHeader: (String, PersonDetailResponse)? = loadRepresentativeHeader(sessions: sessions)
+        async let fetchedHeader: (String, PersonDetailResponse)? = loadRepresentativeHeader(entity, sessions: sessions) {
+            try await $0.fetchPersonDetail(id: $1)
+        }
         async let firstVideos = videoPager.nextPage(limit: 42)
         async let firstImages = imagePager.nextPage(limit: 60)
 
@@ -430,25 +471,6 @@ struct MergedPersonDetailView: View {
         imagesTotal = imagePager.total
         imagesHasMore = imagePager.hasMore
         imageFailedMacIDs = imagePager.failedMacIDs
-    }
-
-    private func loadRepresentativeHeader(sessions: [MacSession]) async -> (String, PersonDetailResponse)? {
-        var orderedCandidates: [(String, Int)] = []
-        if !entity.representativeMacID.isEmpty, let repID = entity.members[entity.representativeMacID] {
-            orderedCandidates.append((entity.representativeMacID, repID))
-        }
-        for session in sessions where session.macID != entity.representativeMacID {
-            if let pid = entity.members[session.macID] {
-                orderedCandidates.append((session.macID, pid))
-            }
-        }
-        for (macID, pid) in orderedCandidates {
-            guard !Task.isCancelled, let session = fleet.session(for: macID) else { continue }
-            if let detail = try? await session.api.fetchPersonDetail(id: pid) {
-                return (macID, detail)
-            }
-        }
-        return nil
     }
 
     private func scheduleLoadMoreVideos() {
@@ -551,7 +573,7 @@ struct MergedCollectionDetailView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
-                if !fleet.mergedStatusIssues.isEmpty {
+                if !fleet.visibleMergedStatusIssues.isEmpty {
                     MergedStatusBanner()
                         .padding(.horizontal, 16)
                         .padding(.top, 8)
@@ -617,7 +639,13 @@ struct MergedCollectionDetailView: View {
             ownedVideos.removeAll { router.isVideoDeleted($0.item.id, macID: $0.macID) }
             scheduleFullReload()
         }
+        .onChange(of: fleet.mergedStatusIssues.map(\.macID)) { oldIDs, newIDs in
+            if !Set(oldIDs).subtracting(newIDs).isEmpty {
+                scheduleFullReload()
+            }
+        }
         .refreshable {
+            fleet.probeOfflineActiveMacs()
             await performFullReload()
         }
     }
@@ -864,7 +892,7 @@ struct MergedCollectionDetailView: View {
             }
         }
 
-        let sessions = fleet.activeSessions
+        let sessions = fleet.queryableActiveSessions
         let sources: [MergedPager<VideoCard>.Source] = sessions.compactMap { session in
             guard let colID = entity.members[session.macID] else { return nil }
             let api = session.api
@@ -884,7 +912,9 @@ struct MergedCollectionDetailView: View {
 
         videoPager.reset(sources: sources, strategy: MergedComparators.video(sortMode: "added_desc"))
 
-        async let fetchedHeader: (String, CollectionDetailResponse)? = loadRepresentativeHeader(sessions: sessions)
+        async let fetchedHeader: (String, CollectionDetailResponse)? = loadRepresentativeHeader(entity, sessions: sessions) {
+            try await $0.fetchCollectionDetail(id: $1)
+        }
         async let firstPage = videoPager.nextPage(limit: 42)
 
         let (resolvedHeader, videosPage) = await (fetchedHeader, firstPage)
@@ -899,25 +929,6 @@ struct MergedCollectionDetailView: View {
         videosTotal = videoPager.total
         videosHasMore = videoPager.hasMore
         videoFailedMacIDs = videoPager.failedMacIDs
-    }
-
-    private func loadRepresentativeHeader(sessions: [MacSession]) async -> (String, CollectionDetailResponse)? {
-        var orderedCandidates: [(String, Int)] = []
-        if !entity.representativeMacID.isEmpty, let repID = entity.members[entity.representativeMacID] {
-            orderedCandidates.append((entity.representativeMacID, repID))
-        }
-        for session in sessions where session.macID != entity.representativeMacID {
-            if let cid = entity.members[session.macID] {
-                orderedCandidates.append((session.macID, cid))
-            }
-        }
-        for (macID, cid) in orderedCandidates {
-            guard !Task.isCancelled, let session = fleet.session(for: macID) else { continue }
-            if let detail = try? await session.api.fetchCollectionDetail(id: cid) {
-                return (macID, detail)
-            }
-        }
-        return nil
     }
 
     private func scheduleLoadMore() {
