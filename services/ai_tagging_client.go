@@ -8,6 +8,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -182,27 +183,69 @@ func splitAITaggingFrames(frames []AITaggingFrame, limit int) [][]AITaggingFrame
 
 func mergeAITagSuggestions(merged []AITagSuggestion, positionsByKey map[string]int, incoming []AITagSuggestion, matcher aiTagMatcher) []AITagSuggestion {
 	for _, suggestion := range incoming {
+		matched := false
 		if tag, ok := matcher.match(suggestion.MatchedExistingName, suggestion.Label); ok {
 			suggestion.Label = tag.Name
 			suggestion.MatchedExistingName = tag.Name
+			matched = true
 		}
-		key := strings.TrimSpace(suggestion.MatchedExistingName)
-		if key == "" {
-			key = strings.TrimSpace(suggestion.Label)
-		}
-		if key == "" {
-			continue
+		var key string
+		if matched {
+			key = "tag:" + strings.TrimSpace(suggestion.MatchedExistingName)
+		} else {
+			base := strings.TrimSpace(suggestion.MatchedExistingName)
+			if base == "" {
+				base = strings.TrimSpace(suggestion.Label)
+			}
+			if base == "" {
+				continue
+			}
+			key = "open:" + normalizeAITagName(base) + "\x00" + strings.ToLower(strings.TrimSpace(suggestion.FacetKey))
 		}
 		if position, exists := positionsByKey[key]; exists {
-			if aiConfidenceRank(suggestion.Confidence) > aiConfidenceRank(merged[position].Confidence) {
+			existing := merged[position]
+			seqs := mergeUniqueInts(existing.EvidenceSeqs, suggestion.EvidenceSeqs)
+			if aiConfidenceRank(suggestion.Confidence) > aiConfidenceRank(existing.Confidence) {
+				if strings.TrimSpace(suggestion.FacetKey) == "" {
+					suggestion.FacetKey = existing.FacetKey
+				}
+				suggestion.EvidenceSeqs = seqs
 				merged[position] = suggestion
+			} else {
+				existing.EvidenceSeqs = seqs
+				if strings.TrimSpace(existing.FacetKey) == "" {
+					existing.FacetKey = suggestion.FacetKey
+				}
+				merged[position] = existing
 			}
 			continue
 		}
+		suggestion.EvidenceSeqs = mergeUniqueInts(nil, suggestion.EvidenceSeqs)
 		positionsByKey[key] = len(merged)
 		merged = append(merged, suggestion)
 	}
 	return merged
+}
+
+func mergeUniqueInts(a, b []int) []int {
+	if len(a) == 0 && len(b) == 0 {
+		return nil
+	}
+	seen := make(map[int]struct{}, len(a)+len(b))
+	out := make([]int, 0, len(a)+len(b))
+	for _, list := range [][]int{a, b} {
+		for _, v := range list {
+			if v <= 0 {
+				continue
+			}
+			if _, ok := seen[v]; ok {
+				continue
+			}
+			seen[v] = struct{}{}
+			out = append(out, v)
+		}
+	}
+	return out
 }
 
 func aiConfidenceRank(confidence string) int {
@@ -224,26 +267,32 @@ func (c *OpenAICompatibleAITaggingClient) buildRequest(req AITaggingRequest) map
 	if totalFrames <= 0 {
 		totalFrames = len(evidence.Frames)
 	}
-	frameContents := make([]map[string]interface{}, 0, len(evidence.Frames)+1)
 	text := buildAITaggingPromptText(req, c.config.SubtitleCharLimit)
-	frameContents = append(frameContents, map[string]interface{}{"type": "text", "text": text})
-	for _, frame := range evidence.Frames {
-		frameContents = append(frameContents, map[string]interface{}{
-			"type": "text",
-			"text": fmt.Sprintf("视频抽帧 %d/%d，约 %.1f 秒。请把这张图与当前批次其他抽帧综合比较，不要单独依赖文件名。", frame.Index, totalFrames, frame.Position),
-		})
-		frameContents = append(frameContents, map[string]interface{}{
-			"type": "image_url",
-			"image_url": map[string]string{
-				"url": frame.DataURL,
-			},
-		})
+	var userContent interface{}
+	if len(evidence.Frames) == 0 {
+		userContent = text
+	} else {
+		frameContents := make([]map[string]interface{}, 0, len(evidence.Frames)*2+1)
+		frameContents = append(frameContents, map[string]interface{}{"type": "text", "text": text})
+		for _, frame := range evidence.Frames {
+			frameContents = append(frameContents, map[string]interface{}{
+				"type": "text",
+				"text": fmt.Sprintf("视频抽帧 %d/%d，约 %.1f 秒。请把这张图与当前批次其他抽帧综合比较，不要单独依赖文件名。", frame.Index, totalFrames, frame.Position),
+			})
+			frameContents = append(frameContents, map[string]interface{}{
+				"type": "image_url",
+				"image_url": map[string]string{
+					"url": frame.DataURL,
+				},
+			})
+		}
+		userContent = frameContents
 	}
 	return map[string]interface{}{
 		"model": c.config.Model,
 		"messages": []map[string]interface{}{
 			{"role": "system", "content": "你是视频库标签审核助手。你只能输出 JSON，不要输出 Markdown。"},
-			{"role": "user", "content": frameContents},
+			{"role": "user", "content": userContent},
 		},
 		"temperature": 0.1,
 	}
@@ -257,14 +306,15 @@ func (c *OpenAICompatibleAITaggingClient) buildDecisionRequest(req AITagAgentDec
 	frames := selectRepresentativeAITaggingFrames(req.Evidence.Frames, frameLimit)
 	observations, _ := json.Marshal(req.Observations)
 	properties, _ := json.Marshal(req.Evidence.AdditionalProperties)
-	content := make([]map[string]interface{}, 0, len(frames)*2+1)
-	content = append(content, map[string]interface{}{
-		"type": "text",
-		"text": fmt.Sprintf(`你正在决定视频标签分析的下一步。每轮只能选择一个动作。
+	analysisContext := ""
+	if req.Evidence.AnalysisReused {
+		analysisContext = "\n已复用的视频内容分析：\n" + formatAnalysisEvidenceForTagging(req.Evidence, 6000)
+	}
+	promptText := fmt.Sprintf(`你正在决定视频标签分析的下一步。每轮只能选择一个动作。
 
 可选动作：
 - finalize：现有证据足够，进入最终标签判断。
-- request_more_frames：需要更多画面；requested_frame_count 必须是正整数且不超过剩余额度。
+- request_more_frames：需要更多画面；requested_frame_count 必须是正整数且不超过剩余额度。若已知可疑片段，可附加最多 3 个 target_intervals（毫秒区间 [{"start_ms":1000,"end_ms":5000,"reason":"..."}]）执行精准局部补帧。
 - request_transcript：需要本地临时转写补充语义证据。
 - find_same_source：需要查找清晰度变化、重编码或空间裁剪后的同源视频。
 
@@ -273,33 +323,45 @@ func (c *OpenAICompatibleAITaggingClient) buildDecisionRequest(req AITagAgentDec
 2. 临时字幕和同源查找各最多执行一次；已执行后不要再次请求。
 3. 工具失败只是观察；应根据剩余证据继续决策。
 4. 同源结果只作为标签证据，不能直接当作正式标签。
-5. 只输出 JSON：{"action":"finalize|request_more_frames|request_transcript|find_same_source","requested_frame_count":0,"reasoning":"简短理由"}。
+5. 只输出 JSON：{"action":"finalize|request_more_frames|request_transcript|find_same_source","requested_frame_count":0,"target_intervals":[],"reasoning":"简短理由"}。
 
-视频名：%s
+视频名称：%s
 时长：%.2f 秒
+已复用内容分析：%t
 当前画面数：%d
 额外帧剩余额度：%d
 已有字幕：%t
 临时字幕已请求：%t
 同源查找已请求：%t
-字幕摘要：%s
+字幕摘要：%s%s
 同源证据：%s
 工具观察：%s`,
-			req.Round, req.MaxRounds, req.Video.Name, req.Video.Duration, len(req.Evidence.Frames), req.RemainingExtraFrames,
-			strings.TrimSpace(req.Evidence.SubtitleText) != "", req.TranscriptUsed, req.SameSourceUsed,
-			truncateRunes(req.Evidence.SubtitleText, c.config.SubtitleCharLimit), string(properties), string(observations)),
-	})
-	for _, frame := range frames {
-		content = append(content,
-			map[string]interface{}{"type": "text", "text": fmt.Sprintf("现有证据帧，约 %.1f 秒。", frame.Position)},
-			map[string]interface{}{"type": "image_url", "image_url": map[string]string{"url": frame.DataURL}},
-		)
+		req.Round, req.MaxRounds, sanitizedAITaggingDisplayName(req.Video), req.Video.Duration,
+		req.Evidence.AnalysisReused, len(req.Evidence.Frames), req.RemainingExtraFrames,
+		strings.TrimSpace(req.Evidence.SubtitleText) != "", req.TranscriptUsed, req.SameSourceUsed,
+		sanitizeSemanticIndexText(truncateRunes(req.Evidence.SubtitleText, c.config.SubtitleCharLimit), ""),
+		analysisContext,
+		sanitizeSemanticIndexText(string(properties), ""),
+		string(observations))
+	var userContent interface{}
+	if len(frames) == 0 {
+		userContent = promptText
+	} else {
+		content := make([]map[string]interface{}, 0, len(frames)*2+1)
+		content = append(content, map[string]interface{}{"type": "text", "text": promptText})
+		for _, frame := range frames {
+			content = append(content,
+				map[string]interface{}{"type": "text", "text": fmt.Sprintf("现有证据帧，约 %.1f 秒。", frame.Position)},
+				map[string]interface{}{"type": "image_url", "image_url": map[string]string{"url": frame.DataURL}},
+			)
+		}
+		userContent = content
 	}
 	return map[string]interface{}{
 		"model": c.config.Model,
 		"messages": []map[string]interface{}{
 			{"role": "system", "content": "你是视频分析 Agent 的决策器。只输出严格 JSON，不输出 Markdown。"},
-			{"role": "user", "content": content},
+			{"role": "user", "content": userContent},
 		},
 		"temperature": 0.1,
 	}
@@ -316,7 +378,7 @@ func (c *OpenAICompatibleAITaggingClient) buildSameSourceRequest(req AISameSourc
 		"text": fmt.Sprintf(`判断两个本地视频是否来自同一段原始内容。允许清晰度下降、重新编码、加边框和空间裁剪；仅有相似主题、同一人物或同一场景不算同源。
 只有证据明确时才返回 high。只输出 JSON：{"same_source":true|false,"confidence":"high|medium|low","reasoning":"简短理由"}。
 视频 A：%s，时长 %.2f 秒
-视频 B：%s，时长 %.2f 秒`, req.Video.Name, req.Video.Duration, req.Candidate.Name, req.Candidate.Duration),
+视频 B：%s，时长 %.2f 秒`, sanitizedAITaggingDisplayName(req.Video), req.Video.Duration, sanitizedAITaggingDisplayName(req.Candidate), req.Candidate.Duration),
 	})
 	for index := 0; index < count; index++ {
 		content = append(content,
@@ -385,41 +447,174 @@ func truncateRunes(value string, limit int) string {
 	return string(runes[:limit])
 }
 
+func formatAITagClockMS(ms int64) string {
+	if ms < 0 {
+		ms = 0
+	}
+	totalSec := ms / 1000
+	h := totalSec / 3600
+	m := (totalSec % 3600) / 60
+	s := totalSec % 60
+	if h > 0 {
+		return fmt.Sprintf("%02d:%02d:%02d", h, m, s)
+	}
+	return fmt.Sprintf("%02d:%02d", m, s)
+}
+
+func sanitizedAITaggingDisplayName(video models.Video) string {
+	name := strings.TrimSpace(video.DisplayTitle)
+	if name == "" {
+		raw := strings.ReplaceAll(strings.TrimSpace(video.Name), "\\", "/")
+		if raw != "" {
+			name = strings.TrimSpace(filepath.Base(raw))
+		}
+	}
+	if name == "." || name == "/" {
+		return ""
+	}
+	return sanitizeSemanticIndexText(name, "")
+}
+
+func formatAnalysisEvidenceForTagging(evidence AITaggingEvidence, maxRunes int) string {
+	var b strings.Builder
+	if summary := strings.TrimSpace(evidence.ContentSummary); summary != "" {
+		b.WriteString("内容总览：\n")
+		b.WriteString(truncateRunes(summary, 2000))
+		b.WriteString("\n")
+	}
+	if len(evidence.TimelineEvents) > 0 {
+		b.WriteString("时间线事件（请用 event_seq 作为 evidence_seqs 编号）：\n")
+		for _, ev := range evidence.TimelineEvents {
+			line := fmt.Sprintf("[seq=%d %s-%s] %s",
+				ev.EventSeq,
+				formatAITagClockMS(ev.StartMS),
+				formatAITagClockMS(ev.EndMS),
+				strings.TrimSpace(ev.Title))
+			if desc := strings.TrimSpace(ev.Description); desc != "" {
+				line += " — " + truncateRunes(desc, 120)
+			}
+			if len(ev.VisualFacts) > 0 {
+				line += "；画面：" + truncateRunes(strings.Join(ev.VisualFacts, "、"), 80)
+			}
+			if len(ev.OCRTexts) > 0 {
+				line += "；文字：" + truncateRunes(strings.Join(ev.OCRTexts, "、"), 60)
+			}
+			b.WriteString(line)
+			b.WriteString("\n")
+			if maxRunes > 0 && len([]rune(b.String())) >= maxRunes {
+				break
+			}
+		}
+	}
+	if len(evidence.StructuredFacets) > 0 {
+		parts := make([]string, 0, len(evidence.StructuredFacets))
+		for _, f := range evidence.StructuredFacets {
+			if strings.TrimSpace(f.FacetKey) == "" || strings.TrimSpace(f.Value) == "" {
+				continue
+			}
+			parts = append(parts, fmt.Sprintf("%s=%s(%s)", f.FacetKey, strings.TrimSpace(f.Value), f.Confidence))
+		}
+		if len(parts) > 0 {
+			b.WriteString("初步维度线索：")
+			b.WriteString(strings.Join(parts, "；"))
+			b.WriteString("\n")
+		}
+	}
+	if len(evidence.TagEvidence) > 0 {
+		parts := make([]string, 0, len(evidence.TagEvidence))
+		for _, te := range evidence.TagEvidence {
+			if strings.TrimSpace(te.Label) == "" {
+				continue
+			}
+			parts = append(parts, fmt.Sprintf("%s[%s/%s]", strings.TrimSpace(te.Label), te.FacetKey, te.Confidence))
+		}
+		if len(parts) > 0 {
+			b.WriteString("初步标签线索：")
+			b.WriteString(strings.Join(parts, "；"))
+			b.WriteString("\n")
+		}
+	}
+	return sanitizeSemanticIndexText(truncateRunes(b.String(), maxRunes), "")
+}
+
 func buildAITaggingPromptText(req AITaggingRequest, subtitleCharLimit int) string {
 	evidence := req.Evidence
 	agentEvidenceJSON, _ := json.Marshal(evidence.AdditionalProperties)
-	agentEvidence := string(agentEvidenceJSON)
+	agentEvidence := sanitizeSemanticIndexText(string(agentEvidenceJSON), "")
 	batchContext := ""
 	if req.BatchCount > 1 {
 		batchContext = fmt.Sprintf("这是第 %d/%d 批画面，本视频共抽取 %d 帧。请只判断当前批次可见的内容；服务端会合并各批结果。\n", req.BatchIndex, req.BatchCount, req.TotalFrames)
 	}
 	closedLibrary := formatClosedTagLibraryForPrompt(req.ExistingTags)
-	return fmt.Sprintf(`请为本地视频生成标签候选。当前请求包含 %d 张视频抽帧；如果抽帧可用，必须优先根据画面内容判断，文件名和路径只能作为辅助证据。
-%s
+	suggestNew := req.SuggestNewTags || evidence.SuggestNewTags
 
-你只能从下列闭集标签库中选择，禁止输出候选集之外的标签，禁止同义改写。
+	var lead string
+	if evidence.AnalysisReused {
+		lead = fmt.Sprintf("请根据已复用的全片内容分析（以及附加的 %d 张局部高清补帧，如有）为视频生成标签候选。必须优先根据实际视频内容与时间线证据判断，文件名只能作为辅助证据。", len(evidence.Frames))
+	} else {
+		lead = fmt.Sprintf("请为本地视频生成标签候选。当前请求包含 %d 张视频抽帧；如果抽帧可用，必须优先根据画面内容判断，文件名只能作为辅助证据。", len(evidence.Frames))
+	}
+
+	var policyBlock string
+	if !suggestNew {
+		policyBlock = fmt.Sprintf(`你只能从下列闭集标签库中选择，禁止输出候选集之外的标签，禁止同义改写。
 
 闭集标签库：
 %s
 
-输出 JSON，格式为 {"suggestions":[{"label":"标签名","confidence":"high|medium|low","match_type":"existing_exact|existing_semantic","matched_existing_name":"必须填写闭集中的原始名称","reasoning":"简短理由"}]}。
+输出 JSON，格式为 {"suggestions":[{"label":"标签名","confidence":"high|medium|low","match_type":"existing_exact|existing_semantic","matched_existing_name":"必须填写闭集中的原始名称","evidence_seqs":[1,2],"reasoning":"简短理由"}]}。
 
 规则：
 1. label 与 matched_existing_name 都必须原样使用闭集中的标签名称。
-2. 只标注画面中实际出现的内容；不确定就不要输出。
-3. 文件名/路径/字幕仅作辅助，不得仅因标题给 high。
+2. 只标注视频中实际出现的内容；不确定就不要输出。
+3. 文件名与字幕仅作辅助，不得仅因标题给 high。
 4. 不得对闭集中的标签名称做同义改写、扩写或缩写。
+5. 若输入包含时间线事件，请在 evidence_seqs 中填写对应 event_seq 整数数组。`, closedLibrary)
+	} else {
+		policyBlock = fmt.Sprintf(`请优先从下列闭集标签库中匹配已有标签；仅当闭集无法覆盖明确且高价值的内容维度时，才允许补充结构化分类建议。
+
+闭集标签库：
+%s
+
+允许的结构化分类 facet_key（仅限以下 6 项，禁止自造分类）：
+- genre（题材）：影片类型/体裁，单片最多 3 个
+- setting（场景）：主要空间/环境，单片最多 4 个
+- mood（氛围）：情绪基调/节奏，单片最多 3 个
+- subject_traits（人物特征）：角色形态或群体特征，严禁输出真实人名/演员名/艺名，单片最多 4 个
+- content_highlight（内容看点）：高价值镜头或内容看点，单片最多 4 个
+- visual_style（画质特征）：拍摄手法/光影色调，严禁输出“短视频”“低清”等系统标签名，单片最多 3 个
+
+输出 JSON，格式为 {"suggestions":[{"label":"标签名","confidence":"high|medium|low","match_type":"existing_exact|existing_semantic|structured_facet","matched_existing_name":"命中闭集时原样填写闭集名称，否则留空","facet_key":"结构化建议必填6项之一","evidence_seqs":[1,2],"reasoning":"简短理由"}]}。
+
+规则：
+1. 命中闭集时，label 与 matched_existing_name 必须原样使用闭集中的标签名称，不得同义改写。
+2. 未命中闭集的结构化建议必须填写合法 facet_key，标签名 1-32 字且不含斜杠或控制字符。
+3. 严禁建议“人物”“自动”分类下的标签，严禁输出真实人名、“短视频”或“低清”。
+4. 只标注视频中实际出现的内容；不确定就不要输出。
+5. 若输入包含时间线事件，请在 evidence_seqs 中填写对应 event_seq 整数数组。`, closedLibrary)
+	}
+
+	analysisSection := ""
+	if evidence.AnalysisReused {
+		analysisSection = "\n" + formatAnalysisEvidenceForTagging(evidence, 12000)
+	}
+	safeWarnings := sanitizeSemanticIndexText(strings.Join(evidence.Warnings, "; "), "")
+	safeSubtitle := sanitizeSemanticIndexText(truncateLogSnippet(evidence.SubtitleText, subtitleCharLimit), "")
+
+	return fmt.Sprintf(`%s
+%s
+
+%s
 
 置信度：
-- high: 多帧稳定出现或画面与文件名共同强确认
-- medium: 画面证据较强但不够稳定
+- high: 多段/多帧稳定出现或画面与内容分析共同强确认
+- medium: 画面/内容证据较强但不够稳定
 - low: 依据不足（服务端会丢弃）
 
-视频文件名：%s
-视频路径：%s
+视频名称：%s%s
 字幕摘要：%s
 Agent 补充证据：%s
-采样警告：%s`, len(evidence.Frames), batchContext, closedLibrary, req.Video.Name, req.Video.Path, truncateLogSnippet(evidence.SubtitleText, subtitleCharLimit), agentEvidence, strings.Join(evidence.Warnings, "; "))
+采样警告：%s`, lead, batchContext, policyBlock, sanitizedAITaggingDisplayName(req.Video), analysisSection, safeSubtitle, agentEvidence, safeWarnings)
 }
 
 func formatClosedTagLibraryForPrompt(tags []models.Tag) string {

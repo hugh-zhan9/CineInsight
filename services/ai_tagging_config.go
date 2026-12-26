@@ -34,6 +34,7 @@ type AITaggingConfig struct {
 	SubtitleCharLimit int
 	StartupBatchSize  int
 	MaxExtraFrames    int
+	SuggestNewTags    bool
 }
 
 type AITaggingConfigProvider interface {
@@ -97,6 +98,7 @@ func aiTaggingConfigFromSettings(settings *models.Settings) (AITaggingConfig, er
 			config.StartupBatchSize = settings.AITaggingStartupBatchSize
 		}
 		config.MaxExtraFrames = normalizeAITaggingMaxExtraFrames(settings.AITaggingMaxExtraFrames)
+		config.SuggestNewTags = settings.AITaggingSuggestNewTags
 	}
 	if config.BaseURL == "" || config.Model == "" {
 		return config, fmt.Errorf("AI tagging config unavailable")

@@ -45,7 +45,7 @@ func reviewOptionalTime(at *time.Time) string {
 }
 
 func videoReviewRevision(c models.AITagCandidate) [32]byte {
-	return reviewRevision(reviewUint(c.ID), reviewUint(c.VideoID), reviewOptionalUint(c.MatchedTagID), reviewOptionalUint(c.RunID), c.SuggestedName, c.NormalizedName, c.Confidence, c.Reasoning, c.SourceSummary, c.Status, reviewTime(c.CreatedAt), reviewTime(c.UpdatedAt), reviewOptionalTime(c.ApprovedAt), reviewOptionalTime(c.RejectedAt))
+	return reviewRevision(reviewUint(c.ID), reviewUint(c.VideoID), reviewOptionalUint(c.MatchedTagID), reviewOptionalUint(c.RunID), c.CandidateKind, c.SuggestedNamespace, c.EvidenceTimestampsJSON, c.SuggestedName, c.NormalizedName, c.Confidence, c.Reasoning, c.SourceSummary, c.Status, reviewTime(c.CreatedAt), reviewTime(c.UpdatedAt), reviewOptionalTime(c.ApprovedAt), reviewOptionalTime(c.RejectedAt))
 }
 func imageReviewRevision(c models.ImageAITagCandidate) [32]byte {
 	return reviewRevision(reviewUint(c.ID), reviewUint(c.ImageID), reviewOptionalUint(c.MatchedTagID), c.SuggestedName, c.NormalizedName, c.Confidence, c.Reasoning, c.SourceSummary, c.Status, reviewTime(c.CreatedAt), reviewTime(c.UpdatedAt), reviewOptionalTime(c.ApprovedAt), reviewOptionalTime(c.RejectedAt))

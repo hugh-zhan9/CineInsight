@@ -6,20 +6,24 @@ import (
 )
 
 type AITaggingReviewItem struct {
-	ID             uint          `json:"id"`
-	VideoID        uint          `json:"video_id"`
-	Video          *models.Video `json:"video,omitempty"`
-	VideoDeleted   bool          `json:"video_deleted"`
-	SuggestedName  string        `json:"suggested_name"`
-	NormalizedName string        `json:"normalized_name"`
-	MatchedTagID   *uint         `json:"matched_tag_id,omitempty"`
-	MatchedTag     *models.Tag   `json:"matched_tag,omitempty"`
-	Confidence     string        `json:"confidence"`
-	Reasoning      string        `json:"reasoning"`
-	SourceSummary  string        `json:"source_summary"`
-	Status         string        `json:"status"`
-	CreatedAt      string        `json:"created_at"`
-	UpdatedAt      string        `json:"updated_at"`
+	ID                   uint          `json:"id"`
+	VideoID              uint          `json:"video_id"`
+	Video                *models.Video `json:"video,omitempty"`
+	VideoDeleted         bool          `json:"video_deleted"`
+	SuggestedName        string        `json:"suggested_name"`
+	NormalizedName       string        `json:"normalized_name"`
+	MatchedTagID         *uint         `json:"matched_tag_id,omitempty"`
+	MatchedTag           *models.Tag   `json:"matched_tag,omitempty"`
+	CandidateKind        string        `json:"candidate_kind"`
+	SuggestedNamespace   string        `json:"suggested_namespace,omitempty"`
+	EvidenceTimestampsMS []int64       `json:"evidence_timestamps_ms,omitempty"`
+	AnalysisReused       bool          `json:"analysis_reused,omitempty"`
+	Confidence           string        `json:"confidence"`
+	Reasoning            string        `json:"reasoning"`
+	SourceSummary        string        `json:"source_summary"`
+	Status               string        `json:"status"`
+	CreatedAt            string        `json:"created_at"`
+	UpdatedAt            string        `json:"updated_at"`
 }
 
 // AITagCandidatePage 是审阅工作台的一页候选。NextID 只在这一页满员时给出，
@@ -40,26 +44,38 @@ type AITaggingStatusSummary struct {
 }
 
 type AITagSuggestion struct {
-	Label               string `json:"label"`
-	Confidence          string `json:"confidence"`
-	MatchType           string `json:"match_type"`
-	MatchedExistingName string `json:"matched_existing_name"`
-	Reasoning           string `json:"reasoning"`
+	Label                string  `json:"label"`
+	Confidence           string  `json:"confidence"`
+	MatchType            string  `json:"match_type"`
+	MatchedExistingName  string  `json:"matched_existing_name"`
+	FacetKey             string  `json:"facet_key,omitempty"`
+	SuggestedNamespace   string  `json:"suggested_namespace,omitempty"`
+	EvidenceSeqs         []int   `json:"evidence_seqs,omitempty"`
+	EvidenceTimestampsMS []int64 `json:"evidence_timestamps_ms,omitempty"`
+	Reasoning            string  `json:"reasoning"`
 }
 
 type AITaggingRequest struct {
-	Video        models.Video
-	ExistingTags []models.Tag
-	Evidence     AITaggingEvidence
-	BatchIndex   int
-	BatchCount   int
-	TotalFrames  int
+	Video          models.Video
+	ExistingTags   []models.Tag
+	Evidence       AITaggingEvidence
+	SuggestNewTags bool
+	BatchIndex     int
+	BatchCount     int
+	TotalFrames    int
+}
+
+type AITagZoomInterval struct {
+	StartMS int64  `json:"start_ms"`
+	EndMS   int64  `json:"end_ms"`
+	Reason  string `json:"reason,omitempty"`
 }
 
 type AITagAgentDecision struct {
-	Action              string `json:"action"`
-	RequestedFrameCount int    `json:"requested_frame_count"`
-	Reasoning           string `json:"reasoning"`
+	Action              string              `json:"action"`
+	RequestedFrameCount int                 `json:"requested_frame_count"`
+	TargetIntervals     []AITagZoomInterval `json:"target_intervals,omitempty"`
+	Reasoning           string              `json:"reasoning"`
 }
 
 type AITagAgentObservation struct {

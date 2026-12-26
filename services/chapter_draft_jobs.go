@@ -6,13 +6,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"gorm.io/gorm"
-	"gorm.io/gorm/clause"
-	"gorm.io/gorm/logger"
 	"sync"
 	"time"
 	"video-master/database"
 	"video-master/models"
+
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
+	"gorm.io/gorm/logger"
 )
 
 type ChapterDraftView struct {
@@ -37,6 +38,7 @@ type ChapterJobPage struct {
 type chapterRuntime struct {
 	cancel context.CancelFunc
 	db     *gorm.DB
+	mode   string
 }
 
 const chapterDraftBudget = 15 * time.Minute
@@ -80,14 +82,29 @@ func (s *ChapterService) StartChapterDraft(ctx context.Context, request StartCha
 	if !validLibraryQueryRequestID(request.RequestID) || !request.ConfirmedScope || request.ExpectedChapterRevision >= experienceMaxSafeInteger {
 		return nil, ErrChapterInvalid
 	}
+	mode, err := normalizeStartChapterMode(request.InputMode)
+	if err != nil {
+		return nil, err
+	}
+	if request.ReuseAnalysisSeeds && (mode != ChapterInputModeVisual || !request.Scope.Whole) {
+		return nil, ErrChapterInvalid
+	}
 	digest := chapterRequestDigest(request)
+
+	notifyChanged := false
+	defer func() {
+		if notifyChanged {
+			s.changed()
+		}
+	}()
+
 	s.owner.mu.Lock()
 	defer s.owner.mu.Unlock()
 	if s.owner.closed {
 		return nil, ErrPlaybackQuiesced
 	}
 	var existing models.ChapterDraftJob
-	err := database.WithOperationContext(ctx, func(db *gorm.DB) error { return db.Where("request_id = ?", request.RequestID).First(&existing).Error })
+	err = database.WithOperationContext(ctx, func(db *gorm.DB) error { return db.Where("request_id = ?", request.RequestID).First(&existing).Error })
 	if err == nil {
 		return chapterExistingRequest(existing, digest)
 	}
@@ -97,32 +114,81 @@ func (s *ChapterService) StartChapterDraft(ctx context.Context, request StartCha
 	if len(s.owner.active) >= 16 {
 		return nil, ErrChapterDraftBusy
 	}
-	if s.textAI == nil {
-		return nil, ErrTextAIUnavailable
+
+	purpose := chapterPurposeForMode(mode)
+	modelName := ""
+	if !request.ReuseAnalysisSeeds {
+		if s.textAI == nil {
+			return nil, ErrTextAIUnavailable
+		}
+		if err := s.textAI.Validate(ctx, purpose, request.ProviderRevision); err != nil {
+			return nil, err
+		}
+		if mode == ChapterInputModeSubtitle {
+			status, err := s.textAI.Status(ctx)
+			if err != nil {
+				return nil, err
+			}
+			if status.SummaryRevision != request.ProviderRevision {
+				return nil, ErrTextAIConfigChanged
+			}
+			modelName = status.Model
+		} else {
+			routing, err := s.textAI.RoutingStatus(ctx)
+			if err != nil {
+				return nil, err
+			}
+			if routing.Purposes[purpose].Revision != request.ProviderRevision {
+				return nil, ErrTextAIConfigChanged
+			}
+			modelName = routing.Text.Model
+		}
 	}
-	if err := s.textAI.Validate(ctx, TextAIChapterPurpose, request.ProviderRevision); err != nil {
-		return nil, err
-	}
-	snapshot, err := s.readChapterInput(ctx, request.VideoID, request.Scope)
+
+	snapshot, err := s.readChapterInputForMode(ctx, request.VideoID, request.Scope, mode)
 	if err != nil {
 		return nil, err
 	}
-	if snapshot.source != request.SourceVersion || snapshot.subtitle != request.SubtitleFingerprint || snapshot.chapterRevision != request.ExpectedChapterRevision || snapshot.scope != request.Scope {
+	if !chapterMatchesRequest(snapshot, request) {
 		return nil, ErrChapterDraftObsolete
 	}
-	status, err := s.textAI.Status(ctx)
-	if err != nil {
-		return nil, err
+	if request.ReuseAnalysisSeeds {
+		if len(snapshot.seedDrafts) == 0 {
+			return nil, ErrChapterDraftObsolete
+		}
+		modelName = snapshot.analysisTextModel
 	}
-	if status.SummaryRevision != request.ProviderRevision {
-		return nil, ErrTextAIConfigChanged
-	}
+
 	videoID := request.VideoID
 	title := snapshot.video.DisplayTitle
 	if title == "" {
 		title = snapshot.video.Name
 	}
-	job := models.ChapterDraftJob{RequestID: request.RequestID, RequestDigest: digest, VideoID: &videoID, TitleSnapshot: title, Status: "queued", Revision: 1, SourceSize: snapshot.size, SourceModTimeNS: snapshot.mtime, SubtitleFingerprint: snapshot.subtitle, ExpectedChapterRevision: snapshot.chapterRevision, ProviderRevision: request.ProviderRevision, Model: status.Model, ScopeStartMS: snapshot.scope.StartMS, ScopeEndMS: snapshot.scope.EndMS, Whole: snapshot.scope.Whole, TotalChunks: len(snapshot.chunks)}
+	totalChunks := snapshot.totalChunks()
+	if request.ReuseAnalysisSeeds {
+		totalChunks = 0
+	}
+	job := models.ChapterDraftJob{
+		RequestID:               request.RequestID,
+		RequestDigest:           digest,
+		VideoID:                 &videoID,
+		TitleSnapshot:           title,
+		Status:                  "queued",
+		Revision:                1,
+		SourceSize:              snapshot.size,
+		SourceModTimeNS:         snapshot.mtime,
+		SubtitleFingerprint:     snapshot.subtitle,
+		InputMode:               mode,
+		AnalysisID:              snapshot.analysisID,
+		AnalysisFingerprint:     snapshot.analysisFingerprint,
+		ExpectedChapterRevision: snapshot.chapterRevision,
+		ProviderRevision:        request.ProviderRevision,
+		Model:                   modelName,
+		ScopeStartMS:            snapshot.scope.StartMS,
+		ScopeEndMS:              snapshot.scope.EndMS,
+		Whole:                   snapshot.scope.Whole,
+		TotalChunks:             totalChunks,
+	}
 	created := false
 	var jobDB *gorm.DB
 	err = database.WithOperationContext(ctx, func(db *gorm.DB) error {
@@ -143,8 +209,47 @@ func (s *ChapterService) StartChapterDraft(ctx context.Context, request StartCha
 	if !created {
 		return chapterExistingRequest(existing, digest)
 	}
+
+	// Zero-outbound fast path: commit verified ChapterSeeds directly to draft_ready under input coordination.
+	if request.ReuseAnalysisSeeds {
+		encoded, marshalErr := json.Marshal(snapshot.seedDrafts)
+		if marshalErr != nil {
+			if err := s.finishChapterDraftRow(jobDB, job, "failed", "summary_failed"); err != nil {
+				s.owner.warning = "章节任务状态或终态整理未能保存，请重新打开后核对"
+			}
+			notifyChanged = true
+			return nil, marshalErr
+		}
+		_, commitErr := s.withChapterInputForMode(ctx, request.VideoID, request.Scope, mode, func(current *chapterInputSnapshot, admitted *gorm.DB) error {
+			if !chapterMatchesRequest(current, request) {
+				return ErrChapterDraftObsolete
+			}
+			committed, err := chapterJobTransition(admitted, &job, "queued", map[string]any{"status": "draft_ready", "draft_json": string(encoded)}, &request.ExpectedChapterRevision)
+			if err != nil {
+				return err
+			}
+			if !committed {
+				return ErrChapterDraftObsolete
+			}
+			return nil
+		})
+		if commitErr != nil {
+			state, code := "failed", "summary_failed"
+			if chapterInputObsolete(commitErr) {
+				state, code = "obsolete", "input_changed"
+			}
+			if err := s.finishChapterDraftRow(jobDB, job, state, code); err != nil {
+				s.owner.warning = "章节任务状态或终态整理未能保存，请重新打开后核对"
+			}
+			notifyChanged = true
+			return &ChapterDraftStart{JobID: job.ID, Status: state}, nil
+		}
+		notifyChanged = true
+		return &ChapterDraftStart{JobID: job.ID, Status: job.Status}, nil
+	}
+
 	runCtx, cancel := context.WithDeadline(ctx, job.CreatedAt.Add(s.owner.budget))
-	s.owner.active[job.ID] = chapterRuntime{cancel: cancel, db: jobDB}
+	s.owner.active[job.ID] = chapterRuntime{cancel: cancel, db: jobDB, mode: mode}
 	s.owner.workers.Add(1)
 	registry := s.owner.registry
 	// Registration and notification run outside the owner lock; callbacks may read status.
@@ -169,7 +274,29 @@ func chapterExistingRequest(job models.ChapterDraftJob, digest string) (*Chapter
 	return &ChapterDraftStart{JobID: job.ID, Status: status}, nil
 }
 func chapterMatchesRequest(snapshot *chapterInputSnapshot, request StartChapterRequest) bool {
-	return snapshot.source == request.SourceVersion && snapshot.subtitle == request.SubtitleFingerprint && snapshot.chapterRevision == request.ExpectedChapterRevision && snapshot.scope == request.Scope
+	if snapshot.source != request.SourceVersion || snapshot.chapterRevision != request.ExpectedChapterRevision || snapshot.scope != request.Scope {
+		return false
+	}
+	mode := effectiveChapterInputMode(request.InputMode)
+	if mode != snapshot.mode {
+		return false
+	}
+	switch mode {
+	case ChapterInputModeSubtitle:
+		return snapshot.subtitle == request.SubtitleFingerprint
+	case ChapterInputModeVisual:
+		return request.SubtitleFingerprint == "" &&
+			request.AnalysisID != nil && snapshot.analysisID != nil &&
+			*request.AnalysisID == *snapshot.analysisID &&
+			request.AnalysisFingerprint != "" && snapshot.analysisFingerprint == request.AnalysisFingerprint
+	case ChapterInputModeHybrid:
+		return snapshot.subtitle == request.SubtitleFingerprint &&
+			request.AnalysisID != nil && snapshot.analysisID != nil &&
+			*request.AnalysisID == *snapshot.analysisID &&
+			request.AnalysisFingerprint != "" && snapshot.analysisFingerprint == request.AnalysisFingerprint
+	default:
+		return false
+	}
 }
 func chapterRevisionCondition(tx *gorm.DB, query *gorm.DB, videoID uint, revision uint64) *gorm.DB {
 	root := tx.Model(&models.ChapterSet{}).Select("1").Where("video_id = ?", videoID)
@@ -198,17 +325,19 @@ func chapterJobTransition(db *gorm.DB, job *models.ChapterDraftJob, from string,
 	}
 	return true, nil
 }
-func (s *ChapterService) finishChapterDraft(db *gorm.DB, job models.ChapterDraftJob, state, code string) {
+func (s *ChapterService) finishChapterDraftRow(db *gorm.DB, job models.ChapterDraftJob, state, code string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	// This captured DB remains open until StopAndWait completes, including maintenance.
 	db = db.WithContext(ctx).Session(&gorm.Session{Logger: logger.Default.LogMode(logger.Silent)})
 	result := db.Model(&models.ChapterDraftJob{}).Where("id = ? AND status IN ?", job.ID, []string{"queued", "running"}).Updates(map[string]any{"status": state, "error_code": code, "revision": gorm.Expr("revision + 1"), "updated_at": time.Now()})
-	err := result.Error
-	if err == nil {
-		err = compactChapterJobs(db)
+	if result.Error != nil {
+		return result.Error
 	}
-	if err != nil {
+	return compactChapterJobs(db)
+}
+func (s *ChapterService) finishChapterDraft(db *gorm.DB, job models.ChapterDraftJob, state, code string) {
+	if err := s.finishChapterDraftRow(db, job, state, code); err != nil {
 		s.owner.mu.Lock()
 		s.owner.warning = "章节任务状态或终态整理未能保存，请重新打开后核对"
 		s.owner.mu.Unlock()
@@ -216,9 +345,19 @@ func (s *ChapterService) finishChapterDraft(db *gorm.DB, job models.ChapterDraft
 	s.changed()
 }
 func chapterInputObsolete(err error) bool {
-	return errors.Is(err, ErrBookmarkSourceChanged) || errors.Is(err, ErrBookmarkSourceUnavailable) || errors.Is(err, ErrChapterSubtitleUnavailable) || errors.Is(err, ErrChapterSummaryTooLarge) || errors.Is(err, ErrChapterDurationUnknown) || errors.Is(err, ErrChapterDraftObsolete)
+	return errors.Is(err, ErrBookmarkSourceChanged) ||
+		errors.Is(err, ErrBookmarkSourceUnavailable) ||
+		errors.Is(err, ErrChapterSubtitleUnavailable) ||
+		errors.Is(err, ErrChapterAnalysisUnavailable) ||
+		errors.Is(err, ErrChapterAnalysisStale) ||
+		errors.Is(err, ErrChapterInputUnavailable) ||
+		errors.Is(err, ErrChapterSummaryTooLarge) ||
+		errors.Is(err, ErrChapterDurationUnknown) ||
+		errors.Is(err, ErrChapterDraftObsolete)
 }
 func (s *ChapterService) runChapterDraft(ctx context.Context, db *gorm.DB, job models.ChapterDraftJob, request StartChapterRequest) {
+	mode := effectiveChapterInputMode(job.InputMode)
+	purpose := chapterPurposeForMode(mode)
 	fail := func(err error) {
 		state, code := "failed", "summary_failed"
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) || errors.Is(err, context.DeadlineExceeded) {
@@ -237,11 +376,11 @@ func (s *ChapterService) runChapterDraft(ctx context.Context, db *gorm.DB, job m
 		return
 	}
 	defer s.owner.work.Release()
-	if err := s.textAI.Validate(ctx, TextAIChapterPurpose, request.ProviderRevision); err != nil {
+	if err := s.textAI.Validate(ctx, purpose, request.ProviderRevision); err != nil {
 		fail(err)
 		return
 	}
-	snapshot, err := s.readChapterInput(ctx, request.VideoID, request.Scope)
+	snapshot, err := s.readChapterInputForMode(ctx, request.VideoID, request.Scope, mode)
 	if err != nil {
 		fail(err)
 		return
@@ -261,39 +400,103 @@ func (s *ChapterService) runChapterDraft(ctx context.Context, db *gorm.DB, job m
 	}
 	job.Attempt++
 	s.changed()
+
 	chapters := []ChapterDraftItem{}
-	for i, chunk := range snapshot.chunks {
-		if err := ctx.Err(); err != nil {
-			fail(err)
-			return
-		}
-		text, err := s.textAI.Complete(ctx, TextAIChapterPurpose, request.ProviderRevision, chapterSummaryInstruction, encodeChapterChunk(chunk))
-		if err != nil {
-			fail(err)
-			return
-		}
-		parsed, err := parseChapterSummary(text, chunk)
-		if err != nil {
-			fail(err)
-			return
-		}
+	advanceChunk := func(idx int, parsed []ChapterDraftItem) (bool, error) {
 		chapters = append(chapters, parsed...)
 		if len(chapters) > 500 {
-			fail(ErrTextAIOutput)
-			return
+			return false, ErrTextAIOutput
 		}
-		ok, err := chapterJobTransition(db.WithContext(ctx), &job, "running", map[string]any{"completed_chunks": i + 1}, nil)
+		progressed, err := chapterJobTransition(db.WithContext(ctx), &job, "running", map[string]any{"completed_chunks": idx + 1}, nil)
 		if err != nil {
-			fail(err)
-			return
+			return false, err
 		}
-		if !ok {
-			return
+		if progressed {
+			s.changed()
 		}
-		s.changed()
+		return progressed, nil
 	}
+
+	switch mode {
+	case ChapterInputModeSubtitle:
+		for i, chunk := range snapshot.chunks {
+			if err := ctx.Err(); err != nil {
+				fail(err)
+				return
+			}
+			text, err := s.textAI.Complete(ctx, TextAIChapterPurpose, request.ProviderRevision, chapterSummaryInstruction, encodeChapterChunk(chunk))
+			if err != nil {
+				fail(err)
+				return
+			}
+			parsed, err := parseChapterSummary(text, chunk)
+			if err != nil {
+				fail(err)
+				return
+			}
+			progressed, err := advanceChunk(i, parsed)
+			if err != nil {
+				fail(err)
+				return
+			}
+			if !progressed {
+				return
+			}
+		}
+	case ChapterInputModeVisual:
+		for i, chunk := range snapshot.visualChunks {
+			if err := ctx.Err(); err != nil {
+				fail(err)
+				return
+			}
+			text, err := s.textAI.CompleteText(ctx, AIPurposeVisualChapter, request.ProviderRevision, chapterVisualSummaryInstruction, encodeVisualChapterChunk(chunk), TextCompletionOpts{})
+			if err != nil {
+				fail(err)
+				return
+			}
+			parsed, err := parseVisualChapterSummary(text, chunk)
+			if err != nil {
+				fail(err)
+				return
+			}
+			progressed, err := advanceChunk(i, parsed)
+			if err != nil {
+				fail(err)
+				return
+			}
+			if !progressed {
+				return
+			}
+		}
+	case ChapterInputModeHybrid:
+		for i, chunk := range snapshot.hybridChunks {
+			if err := ctx.Err(); err != nil {
+				fail(err)
+				return
+			}
+			text, err := s.textAI.CompleteText(ctx, AIPurposeVisualChapter, request.ProviderRevision, chapterHybridSummaryInstruction, encodeHybridChapterChunk(chunk), TextCompletionOpts{})
+			if err != nil {
+				fail(err)
+				return
+			}
+			parsed, err := parseHybridChapterSummary(text, chunk)
+			if err != nil {
+				fail(err)
+				return
+			}
+			progressed, err := advanceChunk(i, parsed)
+			if err != nil {
+				fail(err)
+				return
+			}
+			if !progressed {
+				return
+			}
+		}
+	}
+
 	snapshot = nil // Drop all input text before validating and persisting the output.
-	inputs := []ChapterInput{}
+	inputs := make([]ChapterInput, 0, len(chapters))
 	for _, chapter := range chapters {
 		inputs = append(inputs, chapter.ChapterInput)
 	}
@@ -306,11 +509,11 @@ func (s *ChapterService) runChapterDraft(ctx context.Context, db *gorm.DB, job m
 		fail(err)
 		return
 	}
-	_, err = s.withChapterInput(ctx, request.VideoID, request.Scope, func(current *chapterInputSnapshot, admitted *gorm.DB) error {
+	_, err = s.withChapterInputForMode(ctx, request.VideoID, request.Scope, mode, func(current *chapterInputSnapshot, admitted *gorm.DB) error {
 		if !chapterMatchesRequest(current, request) {
 			return ErrChapterDraftObsolete
 		}
-		return s.textAI.CommitPurpose(ctx, TextAIChapterPurpose, request.ProviderRevision, func() error {
+		return s.textAI.CommitPurpose(ctx, purpose, request.ProviderRevision, func() error {
 			committed, err := chapterJobTransition(admitted, &job, "running", map[string]any{"status": "draft_ready", "draft_json": string(encoded)}, &request.ExpectedChapterRevision)
 			if err != nil {
 				return err
@@ -336,7 +539,27 @@ func compactChapterJobs(db *gorm.DB) error {
 	if len(ids) == 0 {
 		return nil
 	}
-	return db.Model(&models.ChapterDraftJob{}).Where("id IN ? AND status IN ? AND draft_json = ''", ids, terminal).Updates(map[string]any{"compacted": true, "video_id": nil, "title_snapshot": "", "source_size": 0, "source_mod_time_ns": 0, "subtitle_fingerprint": "", "expected_chapter_revision": 0, "provider_revision": "", "model": "", "scope_start_ms": 0, "scope_end_ms": 0, "whole": false, "completed_chunks": 0, "total_chunks": 0, "error_code": "", "revision": gorm.Expr("revision + 1")}).Error
+	return db.Model(&models.ChapterDraftJob{}).Where("id IN ? AND status IN ? AND draft_json = ''", ids, terminal).Updates(map[string]any{
+		"compacted":                 true,
+		"video_id":                  nil,
+		"title_snapshot":            "",
+		"source_size":               0,
+		"source_mod_time_ns":        0,
+		"subtitle_fingerprint":      "",
+		"input_mode":                "",
+		"analysis_id":               nil,
+		"analysis_fingerprint":      "",
+		"expected_chapter_revision": 0,
+		"provider_revision":         "",
+		"model":                     "",
+		"scope_start_ms":            0,
+		"scope_end_ms":              0,
+		"whole":                     false,
+		"completed_chunks":          0,
+		"total_chunks":              0,
+		"error_code":                "",
+		"revision":                  gorm.Expr("revision + 1"),
+	}).Error
 }
 func (s *ChapterService) ListChapterDraftJobs(ctx context.Context, request ChapterJobQuery) (*ChapterJobPage, error) {
 	if request.VideoID > experienceMaxSafeInteger || request.CursorID > experienceMaxSafeInteger {
@@ -389,7 +612,19 @@ func chapterJobRequest(job models.ChapterDraftJob) StartChapterRequest {
 	if job.VideoID != nil {
 		id = *job.VideoID
 	}
-	return StartChapterRequest{RequestID: job.RequestID, VideoID: id, SourceVersion: videoSourceVersion(id, job.SourceSize, job.SourceModTimeNS), SubtitleFingerprint: job.SubtitleFingerprint, ExpectedChapterRevision: job.ExpectedChapterRevision, ProviderRevision: job.ProviderRevision, Scope: ChapterScope{StartMS: job.ScopeStartMS, EndMS: job.ScopeEndMS, Whole: job.Whole}, ConfirmedScope: true}
+	return StartChapterRequest{
+		RequestID:               job.RequestID,
+		VideoID:                 id,
+		InputMode:               effectiveChapterInputMode(job.InputMode),
+		SourceVersion:           videoSourceVersion(id, job.SourceSize, job.SourceModTimeNS),
+		SubtitleFingerprint:     job.SubtitleFingerprint,
+		AnalysisID:              job.AnalysisID,
+		AnalysisFingerprint:     job.AnalysisFingerprint,
+		ExpectedChapterRevision: job.ExpectedChapterRevision,
+		ProviderRevision:        job.ProviderRevision,
+		Scope:                   ChapterScope{StartMS: job.ScopeStartMS, EndMS: job.ScopeEndMS, Whole: job.Whole},
+		ConfirmedScope:          true,
+	}
 }
 func (s *ChapterService) GetChapterDraft(ctx context.Context, id uint) (*ChapterDraftView, error) {
 	if id == 0 || id > experienceMaxSafeInteger {
@@ -402,7 +637,7 @@ func (s *ChapterService) GetChapterDraft(ctx context.Context, id uint) (*Chapter
 	}
 	if result.Job.Status == "draft_ready" {
 		request := chapterJobRequest(result.Job)
-		current, err := s.readChapterInput(ctx, request.VideoID, request.Scope)
+		current, err := s.readChapterInputForMode(ctx, request.VideoID, request.Scope, request.InputMode)
 		if err != nil && !chapterInputObsolete(err) {
 			return nil, err
 		}
@@ -479,6 +714,29 @@ func (s *ChapterService) CancelActiveDrafts() int {
 	runs := make([]chapterRuntime, 0, len(s.owner.active))
 	for _, run := range s.owner.active {
 		runs = append(runs, run)
+	}
+	s.owner.mu.Unlock()
+	for _, run := range runs {
+		run.cancel()
+	}
+	return len(runs)
+}
+func (s *ChapterService) CancelActiveDraftsByMode(modes ...string) int {
+	if len(modes) == 0 {
+		return 0
+	}
+	want := make(map[string]bool, len(modes))
+	for _, raw := range modes {
+		if m := effectiveChapterInputMode(raw); m != "" && m != ChapterInputModeAuto {
+			want[m] = true
+		}
+	}
+	s.owner.mu.Lock()
+	runs := make([]chapterRuntime, 0, len(s.owner.active))
+	for _, run := range s.owner.active {
+		if want[effectiveChapterInputMode(run.mode)] {
+			runs = append(runs, run)
+		}
 	}
 	s.owner.mu.Unlock()
 	for _, run := range runs {

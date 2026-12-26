@@ -175,7 +175,7 @@ func normalizeAIQualityFilter(filter AIQualityFilter, now time.Time) (AIQualityF
 
 func loadAIQualityTagSamples(filter AIQualityFilter, from *time.Time) ([]aiQualityTagSample, error) {
 	query := database.DB.Table("ai_tag_candidates AS candidate").
-		Select(`candidate.matched_tag_id AS tag_id,
+		Select(`COALESCE(candidate.matched_tag_id, 0) AS tag_id,
 			COALESCE(tag.name, candidate.suggested_name) AS tag_name,
 			candidate.confidence, candidate.status,
 			COALESCE(run.model_identifier, '') AS model_identifier,

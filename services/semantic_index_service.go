@@ -21,15 +21,20 @@ import (
 
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
+	"gorm.io/gorm/logger"
 )
 
 const (
-	defaultSemanticIndexTextRunes = 8192
-	maxSemanticIndexTextRunes     = 16384
-	semanticSubtitleRunes         = 4000
-	semanticAISummaryRunes        = 2000
-	semanticEmbeddingResponseMax  = 8 << 20
-	semanticStateWriteTimeout     = 2 * time.Second
+	defaultSemanticIndexTextRunes          = 8192
+	maxSemanticIndexTextRunes              = 16384
+	semanticSubtitleRunes                  = 4000
+	semanticAISummaryRunes                 = 2000
+	semanticContentOverviewRunes           = 1400
+	semanticContentHighlightsRunes         = 1800
+	semanticAISummaryWithAnalysisRunes     = 600
+	semanticSubtitleWithAnalysisRunes      = 3400
+	semanticEmbeddingResponseMax           = 8 << 20
+	semanticStateWriteTimeout              = 2 * time.Second
 )
 
 var (
@@ -184,6 +189,28 @@ type SemanticIndexService struct {
 	queryCache      map[string]semanticQueryCacheEntry
 	registry        *BackgroundTaskRegistry
 	notifier        DesktopNotifier
+	analysis        ContentAnalysisReader
+}
+
+// SetContentAnalysisReader injects the published content-analysis reader so analyzed videos
+// backflow their overview and highlights into semantic index text without drifting fingerprints
+// for unanalyzed videos.
+func (s *SemanticIndexService) SetContentAnalysisReader(reader ContentAnalysisReader) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.analysis = reader
+	s.mu.Unlock()
+}
+
+func (s *SemanticIndexService) contentAnalysisReader() ContentAnalysisReader {
+	if s == nil {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.analysis
 }
 
 // SetBackgroundTaskRegistry 接入后台任务登记表（D-014）。
@@ -553,7 +580,20 @@ func (s *SemanticIndexService) storeEmbedding(ctx context.Context, videoID uint,
 }
 
 func (s *SemanticIndexService) buildIndexText(ctx context.Context, video models.Video, config SemanticIndexConfig) (string, string, error) {
-	sections := make([]string, 0, 7)
+	silentDB := s.db.WithContext(ctx).Session(&gorm.Session{Logger: logger.Default.LogMode(logger.Silent)})
+	var analysis *VideoContentAnalysisView
+	if reader := s.contentAnalysisReader(); reader != nil {
+		if fp, statErr := mediaProbeStat(video.Path); statErr == nil {
+			currentSV := videoSourceVersion(video.ID, fp.size, fp.modTimeNS)
+			if view, err := reader.GetAnalysis(ctx, video.ID); err == nil && view != nil &&
+				(view.Freshness == AnalysisFreshnessFresh || view.Freshness == AnalysisFreshnessStaleSubtitle) &&
+				view.SourceVersion == currentSV {
+				analysis = view
+			}
+		}
+	}
+
+	sections := make([]string, 0, 9)
 	title := strings.TrimSpace(video.DisplayTitle)
 	if title == "" {
 		title = strings.TrimSpace(video.Name)
@@ -571,8 +611,14 @@ func (s *SemanticIndexService) buildIndexText(ctx context.Context, video models.
 	if len(tags) > 0 {
 		appendSemanticSection(&sections, "标签", strings.Join(tags, " / "))
 	}
+
+	if analysis != nil {
+		appendSemanticSection(&sections, "内容总览", buildSemanticContentOverview(analysis))
+		appendSemanticSection(&sections, "内容亮点", buildSemanticContentHighlights(analysis))
+	}
+
 	var candidates []models.AITagCandidate
-	if err := s.db.WithContext(ctx).Select("reasoning", "source_summary").
+	if err := silentDB.Select("reasoning", "source_summary").
 		Where("video_id = ? AND status IN ?", video.ID, []string{models.AITagCandidateStatusPending, models.AITagCandidateStatusApproved}).
 		Order("updated_at DESC, id DESC").Limit(5).Find(&candidates).Error; err != nil {
 		return "", "", err
@@ -582,21 +628,125 @@ func (s *SemanticIndexService) buildIndexText(ctx context.Context, video models.
 		if value := strings.TrimSpace(candidate.Reasoning); value != "" {
 			aiParts = append(aiParts, value)
 		}
-		if value := sanitizeSemanticAISourceSummary(candidate.SourceSummary); value != "" {
-			aiParts = append(aiParts, value)
+		if analysis == nil {
+			if value := sanitizeSemanticAISourceSummary(candidate.SourceSummary); value != "" {
+				aiParts = append(aiParts, value)
+			}
 		}
 	}
-	appendSemanticSection(&sections, "AI 摘要", truncateSemanticRunes(strings.Join(aiParts, "\n"), semanticAISummaryRunes))
+	aiBudget := semanticAISummaryRunes
+	subtitleBudget := semanticSubtitleRunes
+	if analysis != nil {
+		aiBudget = semanticAISummaryWithAnalysisRunes
+		subtitleBudget = semanticSubtitleWithAnalysisRunes
+	}
+	appendSemanticSection(&sections, "AI 摘要", truncateSemanticRunes(strings.Join(aiParts, "\n"), aiBudget))
 	var subtitleTexts []string
-	if err := s.db.WithContext(ctx).Model(&models.SubtitleSegment{}).Where("video_id = ?", video.ID).
+	if err := silentDB.Model(&models.SubtitleSegment{}).Where("video_id = ?", video.ID).
 		Order("segment_index ASC").Pluck("text", &subtitleTexts).Error; err != nil {
 		return "", "", err
 	}
-	appendSemanticSection(&sections, "字幕摘要", truncateSemanticRunes(strings.Join(subtitleTexts, "\n"), semanticSubtitleRunes))
+	appendSemanticSection(&sections, "字幕摘要", truncateSemanticRunes(strings.Join(subtitleTexts, "\n"), subtitleBudget))
 	text := sanitizeSemanticIndexText(strings.Join(sections, "\n"), config.APIKey)
 	text = truncateSemanticRunes(text, config.MaxTextRunes)
 	digest := sha256.Sum256([]byte(text))
 	return text, hex.EncodeToString(digest[:]), nil
+}
+
+func buildSemanticContentOverview(view *VideoContentAnalysisView) string {
+	if view == nil {
+		return ""
+	}
+	parts := make([]string, 0, 3)
+	if s := strings.TrimSpace(view.OneLineSummary); s != "" {
+		parts = append(parts, s)
+	}
+	if s := strings.TrimSpace(view.FullSummary); s != "" {
+		parts = append(parts, s)
+	}
+	if len(view.KeyTakeaways) > 0 {
+		takeaways := make([]string, 0, len(view.KeyTakeaways))
+		for _, item := range view.KeyTakeaways {
+			if s := strings.TrimSpace(item); s != "" {
+				takeaways = append(takeaways, s)
+			}
+		}
+		if len(takeaways) > 0 {
+			parts = append(parts, strings.Join(takeaways, "；"))
+		}
+	}
+	return truncateSemanticRunes(strings.Join(parts, "\n"), semanticContentOverviewRunes)
+}
+
+func buildSemanticContentHighlights(view *VideoContentAnalysisView) string {
+	if view == nil {
+		return ""
+	}
+	lines := make([]string, 0, len(view.Highlights)+8)
+	seenSeqs := make(map[int]struct{}, len(view.Highlights))
+	formatEventFacts := func(ev TimelineEventView, includeHighlightReason bool) string {
+		parts := make([]string, 0, 5)
+		if t := strings.TrimSpace(ev.Title); t != "" {
+			parts = append(parts, t)
+		}
+		if d := strings.TrimSpace(ev.Description); d != "" {
+			parts = append(parts, d)
+		}
+		if includeHighlightReason {
+			if r := strings.TrimSpace(ev.HighlightReason); r != "" {
+				parts = append(parts, r)
+			}
+		}
+		facts := make([]string, 0, len(ev.VisualFacts)+len(ev.OCRTexts))
+		for _, f := range ev.VisualFacts {
+			if s := strings.TrimSpace(f); s != "" {
+				facts = append(facts, s)
+			}
+		}
+		for _, o := range ev.OCRTexts {
+			if s := strings.TrimSpace(o); s != "" {
+				facts = append(facts, s)
+			}
+		}
+		if len(facts) > 0 {
+			parts = append(parts, strings.Join(facts, "、"))
+		}
+		return strings.Join(parts, "；")
+	}
+	for _, h := range view.Highlights {
+		if h.EventSeq > 0 {
+			seenSeqs[h.EventSeq] = struct{}{}
+		}
+		if line := formatEventFacts(h, true); line != "" {
+			lines = append(lines, line)
+		}
+	}
+	for _, ev := range view.Events {
+		if ev.Importance < 4 {
+			continue
+		}
+		if ev.EventSeq > 0 {
+			if _, dup := seenSeqs[ev.EventSeq]; dup {
+				continue
+			}
+			seenSeqs[ev.EventSeq] = struct{}{}
+		}
+		facts := make([]string, 0, len(ev.VisualFacts)+len(ev.OCRTexts))
+		for _, f := range ev.VisualFacts {
+			if s := strings.TrimSpace(f); s != "" {
+				facts = append(facts, s)
+			}
+		}
+		for _, o := range ev.OCRTexts {
+			if s := strings.TrimSpace(o); s != "" {
+				facts = append(facts, s)
+			}
+		}
+		if len(facts) > 0 {
+			lines = append(lines, strings.Join(facts, "、"))
+		}
+	}
+	return truncateSemanticRunes(strings.Join(lines, "\n"), semanticContentHighlightsRunes)
 }
 
 func normalizeSemanticIndexConfig(config SemanticIndexConfig) (SemanticIndexConfig, error) {
@@ -679,12 +829,16 @@ func pruneSemanticSummaryValue(value any) any {
 }
 
 func sanitizeSemanticIndexText(value, apiKey string) string {
+	return sanitizeSemanticIndexTextWithRoots(value, apiKey, knownLibraryRootPaths())
+}
+
+func sanitizeSemanticIndexTextWithRoots(value, apiKey string, roots []string) string {
 	if apiKey != "" {
 		value = strings.ReplaceAll(value, apiKey, "[redacted-secret]")
 	}
 	// 通用正则以空白截断，含空格或单段的绝对路径盖不全；先按已配置的
 	// 扫描根做精确前缀脱敏（含空格路径也能整段移除），再跑通用正则兜底。
-	for _, root := range knownLibraryRootPaths() {
+	for _, root := range roots {
 		if root == "" {
 			continue
 		}
@@ -700,7 +854,8 @@ func knownLibraryRootPaths() []string {
 		return nil
 	}
 	var roots []string
-	_ = database.DB.Model(&models.ScanDirectory{}).Order("length(path) DESC").Pluck("path", &roots).Error
+	_ = database.DB.Session(&gorm.Session{Logger: logger.Default.LogMode(logger.Silent)}).
+		Model(&models.ScanDirectory{}).Order("length(path) DESC").Pluck("path", &roots).Error
 	return roots
 }
 

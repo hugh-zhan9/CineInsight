@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"math"
 	"strings"
 	"sync"
 	"time"
@@ -33,6 +34,10 @@ type AITaggingService struct {
 	extractor          *AITaggingExtractor
 	transcript         TemporaryTranscriptProvider
 	sameSource         AISameSourceProvider
+	analysis           ContentAnalysisReader
+	zoom               VideoVisualZoomProvider
+	router             *TextAIService
+	mediaSlot          *MediaWorkSlot
 	now                func() time.Time
 	workerMu           sync.Mutex
 	workerLifecycle    sync.WaitGroup
@@ -85,6 +90,78 @@ func NewAITaggingService() *AITaggingService {
 
 func (s *AITaggingService) SetTemporaryTranscriptProvider(provider TemporaryTranscriptProvider) {
 	s.transcript = provider
+}
+
+func (s *AITaggingService) SetContentAnalysisReader(reader ContentAnalysisReader) {
+	if s == nil {
+		return
+	}
+	s.workerMu.Lock()
+	s.analysis = reader
+	s.workerMu.Unlock()
+}
+
+func (s *AITaggingService) SetVisualZoomProvider(zoom VideoVisualZoomProvider) {
+	if s == nil {
+		return
+	}
+	s.workerMu.Lock()
+	s.zoom = zoom
+	s.workerMu.Unlock()
+}
+
+func (s *AITaggingService) SetCapabilityRouter(router *TextAIService) {
+	if s == nil {
+		return
+	}
+	s.workerMu.Lock()
+	s.router = router
+	s.workerMu.Unlock()
+}
+
+func (s *AITaggingService) SetMediaWorkSlot(slot *MediaWorkSlot) {
+	if s == nil {
+		return
+	}
+	s.workerMu.Lock()
+	s.mediaSlot = slot
+	s.workerMu.Unlock()
+}
+
+func (s *AITaggingService) contentAnalysisReader() ContentAnalysisReader {
+	if s == nil {
+		return nil
+	}
+	s.workerMu.Lock()
+	defer s.workerMu.Unlock()
+	return s.analysis
+}
+
+func (s *AITaggingService) visualZoomProvider() VideoVisualZoomProvider {
+	if s == nil {
+		return nil
+	}
+	s.workerMu.Lock()
+	defer s.workerMu.Unlock()
+	return s.zoom
+}
+
+func (s *AITaggingService) capabilityRouter() *TextAIService {
+	if s == nil {
+		return nil
+	}
+	s.workerMu.Lock()
+	defer s.workerMu.Unlock()
+	return s.router
+}
+
+func (s *AITaggingService) mediaWorkSlot() *MediaWorkSlot {
+	if s == nil {
+		return nil
+	}
+	s.workerMu.Lock()
+	defer s.workerMu.Unlock()
+	return s.mediaSlot
 }
 
 func (s *AITaggingService) Start(ctx context.Context) {
@@ -323,15 +400,27 @@ func (s *AITaggingService) processVideoWithConfig(ctx context.Context, video mod
 	if err != nil {
 		return err
 	}
-	if len(existingTags) == 0 {
+	if len(existingTags) == 0 && !config.SuggestNewTags {
 		log.Printf("[AITagging] skip empty tag library video_id=%d", video.ID)
 		return s.markState(video.ID, models.AITaggingStateStatusSkipped, "empty_tag_library", "", "")
 	}
-	evidence := s.extractor.Collect(ctx, video, config)
-	log.Printf("[AITagging] evidence video_id=%d subtitle_len=%d frames=%d warning_count=%d",
+	var evidence AITaggingEvidence
+	if reader := s.contentAnalysisReader(); reader != nil && sourceVersion != "unavailable" {
+		if analysis, analysisErr := reader.GetAnalysis(ctx, video.ID); analysisErr == nil && analysis != nil &&
+			(analysis.Freshness == AnalysisFreshnessFresh || analysis.Freshness == AnalysisFreshnessStaleSubtitle) &&
+			analysis.SourceVersion == sourceVersion && strings.TrimSpace(analysis.AnalysisFingerprint) != "" {
+			evidence = s.extractor.CollectFromContentAnalysis(video, analysis, config)
+		}
+	}
+	if !evidence.AnalysisReused {
+		evidence = s.extractor.Collect(ctx, video, config)
+	}
+	log.Printf("[AITagging] evidence video_id=%d reused=%t subtitle_len=%d frames=%d events=%d warning_count=%d",
 		video.ID,
+		evidence.AnalysisReused,
 		len([]rune(evidence.SubtitleText)),
 		len(evidence.Frames),
+		len(evidence.TimelineEvents),
 		len(evidence.Warnings),
 	)
 	fingerprint := buildEvidenceFingerprint(video, existingTags, evidence)
@@ -340,15 +429,17 @@ func (s *AITaggingService) processVideoWithConfig(ctx context.Context, video mod
 	} else if skip {
 		return nil
 	}
-	run, err := s.createRun(video.ID, config)
+	activeConfig := s.resolveTaggingCapabilityConfig(ctx, config, evidence.AnalysisReused && len(evidence.Frames) == 0)
+	run, err := s.createRun(video.ID, activeConfig, evidence.PromptSchemaVersion)
 	if err != nil {
 		return err
 	}
-	client := s.clientFactory(config)
+	client := s.clientFactory(activeConfig)
+	usedClients := []AITaggingAIClient{client}
 	runStatus := models.AITaggingStateStatusFailed
 	failureCode := "processing_failed"
 	defer func() {
-		if err := s.finishRun(run, runStatus, failureCode, client); err != nil {
+		if err := s.finishRun(run, runStatus, failureCode, usedClients...); err != nil {
 			if returnErr == nil {
 				returnErr = err
 			} else {
@@ -360,16 +451,43 @@ func (s *AITaggingService) processVideoWithConfig(ctx context.Context, video mod
 	if err := s.setProcessing(video.ID, fingerprint); err != nil {
 		return err
 	}
-	evidence, err = s.runAgentEvidenceLoop(ctx, video, existingTags, evidence, fingerprint, config, client)
+	var visionClient AITaggingAIClient
+	var visionModel string
+	getVisionClient := func() (AITaggingAIClient, string) {
+		if visionClient != nil {
+			return visionClient, visionModel
+		}
+		visionConfig := s.resolveTaggingCapabilityConfig(ctx, config, false)
+		if visionConfig.BaseURL == activeConfig.BaseURL && visionConfig.Model == activeConfig.Model && visionConfig.APIKey == activeConfig.APIKey {
+			visionClient = client
+			visionModel = activeConfig.Model
+			return visionClient, visionModel
+		}
+		visionClient = s.clientFactory(visionConfig)
+		visionModel = visionConfig.Model
+		usedClients = append(usedClients, visionClient)
+		return visionClient, visionModel
+	}
+	evidence, client, err = s.runAgentEvidenceLoopWithSource(ctx, video, existingTags, evidence, fingerprint, sourceVersion, activeConfig, client, getVisionClient)
 	if err != nil {
 		failureCode = "agent_evidence_failed"
 		log.Printf("[AITagging] agent evidence loop failed video_id=%d err=%v", video.ID, err)
 		return s.markState(video.ID, models.AITaggingStateStatusFailed, "", fingerprint, err.Error())
 	}
+	// If reuse mode pulled zoom frames during the agent loop, ensure final classification uses Vision route and attribution.
+	if evidence.AnalysisReused && len(evidence.Frames) > 0 {
+		if vc, vm := getVisionClient(); vc != nil {
+			client = vc
+			if model := sanitizeAIAttribution(vm); model != "" {
+				run.ModelIdentifier = model
+			}
+		}
+	}
 	suggestions, err := client.AnalyzeTags(ctx, AITaggingRequest{
-		Video:        video,
-		ExistingTags: existingTags,
-		Evidence:     evidence,
+		Video:          video,
+		ExistingTags:   existingTags,
+		Evidence:       evidence,
+		SuggestNewTags: config.SuggestNewTags,
 	})
 	if err != nil {
 		failureCode = "analysis_failed"
@@ -411,6 +529,26 @@ func (s *AITaggingService) processVideoWithConfig(ctx context.Context, video mod
 	failureCode = ""
 	log.Printf("[AITagging] completed video_id=%d created=%d", video.ID, created)
 	return s.markState(video.ID, models.AITaggingStateStatusCompleted, "", fingerprint, "")
+}
+
+func (s *AITaggingService) resolveTaggingCapabilityConfig(ctx context.Context, base AITaggingConfig, textOnly bool) AITaggingConfig {
+	router := s.capabilityRouter()
+	if router == nil {
+		return base
+	}
+	slot := AICapabilityVision
+	if textOnly {
+		slot = AICapabilityText
+	}
+	resolved, err := router.ResolveCapability(ctx, slot)
+	if err != nil || strings.TrimSpace(resolved.BaseURL) == "" || strings.TrimSpace(resolved.Model) == "" {
+		return base
+	}
+	updated := base
+	updated.BaseURL = resolved.BaseURL
+	updated.APIKey = resolved.APIKey
+	updated.Model = resolved.Model
+	return updated
 }
 
 // isExplicitRetry 判断这个视频当前是否处于用户显式要求的重新分析中。
@@ -584,6 +722,19 @@ func (s *AITaggingService) persistSuggestions(video models.Video, tags []models.
 	if err != nil {
 		return 0, err
 	}
+	var rejectedOpen map[string]struct{}
+	if evidence.SuggestNewTags {
+		rejectedOpen, err = s.rejectedOpenSuggestions(video.ID)
+		if err != nil {
+			return 0, err
+		}
+	}
+	durationMS := evidence.DurationMS
+	if durationMS <= 0 && video.Duration > 0 {
+		durationMS = int64(math.Round(video.Duration * 1000))
+	}
+	sourceSummary := evidence.SummaryJSON()
+	facetCounts := make(map[string]int)
 	created := 0
 	for _, suggestion := range suggestions {
 		confidence := normalizeAIConfidence(suggestion.Confidence)
@@ -595,61 +746,156 @@ func (s *AITaggingService) persistSuggestions(video models.Video, tags []models.
 		if normalized == "" {
 			continue
 		}
-		var matchedTagID *uint
-		if matched, ok := matcher.match(suggestion.MatchedExistingName, label); ok {
-			id := matched.ID
-			matchedTagID = &id
-			label = matched.Name
-			normalized = normalizeAITagName(label)
-		}
-		// AI suggestions must always match the unified, non-automatic tag library.
-		if matchedTagID == nil {
-			log.Printf("[AITagging] drop out-of-library suggestion video_id=%d", video.ID)
-			continue
-		}
-		if _, denied := rejected[*matchedTagID]; denied {
-			continue
-		}
+		evidenceTS := resolveEvidenceTimestampsMS(suggestion.EvidenceSeqs, evidence.TimelineEvents, durationMS)
 		reasoning := strings.TrimSpace(suggestion.Reasoning)
 		if evidence.SubtitleTemporary {
 			reasoning = "使用本地临时字幕作为辅助证据；临时字幕正文未保存。"
 		}
-		candidate := models.AITagCandidate{
-			VideoID:        video.ID,
-			SuggestedName:  label,
-			NormalizedName: normalized,
-			MatchedTagID:   matchedTagID,
-			RunID:          runID,
-			Confidence:     confidence,
-			Reasoning:      reasoning,
-			SourceSummary:  evidence.SummaryJSON(),
-			Status:         models.AITagCandidateStatusPending,
+
+		// 1. Closed-set tag library match ALWAYS takes precedence.
+		if matched, ok := matcher.match(suggestion.MatchedExistingName, label); ok {
+			id := matched.ID
+			if _, denied := rejected[id]; denied {
+				continue
+			}
+			label = matched.Name
+			normalized = normalizeAITagName(label)
+			candidate := models.AITagCandidate{
+				VideoID:                video.ID,
+				SuggestedName:          label,
+				NormalizedName:         normalized,
+				MatchedTagID:           &id,
+				CandidateKind:          models.AITagCandidateKindExisting,
+				SuggestedNamespace:     strings.TrimSpace(matched.Namespace),
+				EvidenceTimestampsJSON: marshalEvidenceTimestampsJSON(evidenceTS),
+				RunID:                  runID,
+				Confidence:             confidence,
+				Reasoning:              reasoning,
+				SourceSummary:          sourceSummary,
+				Status:                 models.AITagCandidateStatusPending,
+			}
+			var existing models.AITagCandidate
+			err := database.DB.Where("video_id = ? AND matched_tag_id = ? AND status = ?", candidate.VideoID, candidate.MatchedTagID, models.AITagCandidateStatusPending).
+				First(&existing).Error
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				if err := database.DB.Create(&candidate).Error; err != nil {
+					return created, err
+				}
+				created++
+				continue
+			}
+			if err != nil {
+				return created, err
+			}
+			mergedTS := mergeEvidenceTimestampsMS(parseEvidenceTimestampsJSON(existing.EvidenceTimestampsJSON), evidenceTS)
+			updates := map[string]interface{}{
+				"suggested_name":           candidate.SuggestedName,
+				"matched_tag_id":           candidate.MatchedTagID,
+				"candidate_kind":           candidate.CandidateKind,
+				"suggested_namespace":      candidate.SuggestedNamespace,
+				"evidence_timestamps_json": marshalEvidenceTimestampsJSON(mergedTS),
+				"source_summary":           candidate.SourceSummary,
+				"run_id":                   candidate.RunID,
+			}
+			if aiConfidenceRank(candidate.Confidence) >= aiConfidenceRank(existing.Confidence) {
+				updates["confidence"] = candidate.Confidence
+				updates["reasoning"] = candidate.Reasoning
+			}
+			if err := database.DB.Model(&existing).Updates(updates).Error; err != nil {
+				return created, err
+			}
+			continue
+		}
+
+		// 2. Unmatched suggestions are dropped unless SuggestNewTags is enabled and the facet/name pass governance.
+		if !evidence.SuggestNewTags {
+			log.Printf("[AITagging] drop out-of-library suggestion video_id=%d", video.ID)
+			continue
+		}
+		mappedNS, capPerVideo, facetOK := structuredFacetNamespace(suggestion.FacetKey)
+		if !facetOK {
+			log.Printf("[AITagging] drop invalid facet suggestion video_id=%d", video.ID)
+			continue
+		}
+		cleanName, nameErr := validateSuggestedTagName(label)
+		if nameErr != nil {
+			log.Printf("[AITagging] drop invalid suggested tag name video_id=%d", video.ID)
+			continue
+		}
+		normalized = normalizeAITagName(cleanName)
+		if _, denied := rejectedOpen[normalized+"\x00"+mappedNS]; denied {
+			continue
 		}
 		var existing models.AITagCandidate
-		err := database.DB.Where("video_id = ? AND matched_tag_id = ? AND status = ?", candidate.VideoID, candidate.MatchedTagID, models.AITagCandidateStatusPending).
-			First(&existing).Error
+		err := database.DB.Where(
+			"video_id = ? AND candidate_kind = ? AND matched_tag_id IS NULL AND normalized_name = ? AND suggested_namespace = ? AND status = ?",
+			video.ID, models.AITagCandidateKindStructuredFacet, normalized, mappedNS, models.AITagCandidateStatusPending,
+		).First(&existing).Error
 		if errors.Is(err, gorm.ErrRecordNotFound) {
+			if facetCounts[mappedNS] >= capPerVideo {
+				continue
+			}
+			candidate := models.AITagCandidate{
+				VideoID:                video.ID,
+				SuggestedName:          cleanName,
+				NormalizedName:         normalized,
+				MatchedTagID:           nil,
+				CandidateKind:          models.AITagCandidateKindStructuredFacet,
+				SuggestedNamespace:     mappedNS,
+				EvidenceTimestampsJSON: marshalEvidenceTimestampsJSON(evidenceTS),
+				RunID:                  runID,
+				Confidence:             confidence,
+				Reasoning:              reasoning,
+				SourceSummary:          sourceSummary,
+				Status:                 models.AITagCandidateStatusPending,
+			}
 			if err := database.DB.Create(&candidate).Error; err != nil {
 				return created, err
 			}
+			facetCounts[mappedNS]++
 			created++
 			continue
 		}
 		if err != nil {
 			return created, err
 		}
-		if err := database.DB.Model(&existing).Updates(map[string]interface{}{
-			"suggested_name": candidate.SuggestedName,
-			"matched_tag_id": candidate.MatchedTagID,
-			"confidence":     candidate.Confidence,
-			"reasoning":      candidate.Reasoning,
-			"source_summary": candidate.SourceSummary,
-			"run_id":         candidate.RunID,
-		}).Error; err != nil {
+		mergedTS := mergeEvidenceTimestampsMS(parseEvidenceTimestampsJSON(existing.EvidenceTimestampsJSON), evidenceTS)
+		updates := map[string]interface{}{
+			"suggested_name":           cleanName,
+			"evidence_timestamps_json": marshalEvidenceTimestampsJSON(mergedTS),
+			"source_summary":           sourceSummary,
+			"run_id":                   runID,
+		}
+		if aiConfidenceRank(confidence) >= aiConfidenceRank(existing.Confidence) {
+			updates["confidence"] = confidence
+			updates["reasoning"] = reasoning
+		}
+		if err := database.DB.Model(&existing).Updates(updates).Error; err != nil {
 			return created, err
 		}
 	}
 	return created, nil
+}
+
+// rejectedOpenSuggestions returns rejected open structured-facet keys (normalized_name + "\x00" + suggested_namespace)
+// so previously rejected new-tag suggestions are not proposed again for the same video.
+func (s *AITaggingService) rejectedOpenSuggestions(videoID uint) (map[string]struct{}, error) {
+	var rows []struct {
+		NormalizedName     string
+		SuggestedNamespace string
+	}
+	if err := database.DB.Model(&models.AITagCandidate{}).
+		Select("normalized_name, suggested_namespace").
+		Where("video_id = ? AND status = ? AND matched_tag_id IS NULL", videoID, models.AITagCandidateStatusRejected).
+		Scan(&rows).Error; err != nil {
+		return nil, err
+	}
+	denied := make(map[string]struct{}, len(rows))
+	for _, row := range rows {
+		key := normalizeAITagName(row.NormalizedName) + "\x00" + strings.TrimSpace(row.SuggestedNamespace)
+		denied[key] = struct{}{}
+	}
+	return denied, nil
 }
 
 // rejectedCandidateTagIDs 返回该视频已被拒绝的候选所对应的标签 id 集合。
@@ -1026,21 +1272,29 @@ func aiTagCandidateReviewItem(candidate models.AITagCandidate) AITaggingReviewIt
 		v := candidate.Video
 		video = &v
 	}
+	namespace := strings.TrimSpace(candidate.SuggestedNamespace)
+	if namespace == "" && candidate.MatchedTag != nil {
+		namespace = strings.TrimSpace(candidate.MatchedTag.Namespace)
+	}
 	return AITaggingReviewItem{
-		ID:             candidate.ID,
-		VideoID:        candidate.VideoID,
-		Video:          video,
-		VideoDeleted:   candidate.Video.ID != 0 && candidate.Video.DeletedAt.IsValid(),
-		SuggestedName:  candidate.SuggestedName,
-		NormalizedName: candidate.NormalizedName,
-		MatchedTagID:   candidate.MatchedTagID,
-		MatchedTag:     candidate.MatchedTag,
-		Confidence:     candidate.Confidence,
-		Reasoning:      candidate.Reasoning,
-		SourceSummary:  candidate.SourceSummary,
-		Status:         candidate.Status,
-		CreatedAt:      candidate.CreatedAt.Format(time.RFC3339),
-		UpdatedAt:      candidate.UpdatedAt.Format(time.RFC3339),
+		ID:                   candidate.ID,
+		VideoID:              candidate.VideoID,
+		Video:                video,
+		VideoDeleted:         candidate.Video.ID != 0 && candidate.Video.DeletedAt.IsValid(),
+		SuggestedName:        candidate.SuggestedName,
+		NormalizedName:       candidate.NormalizedName,
+		MatchedTagID:         candidate.MatchedTagID,
+		MatchedTag:           candidate.MatchedTag,
+		CandidateKind:        normalizeAITagCandidateKind(candidate.CandidateKind),
+		SuggestedNamespace:   namespace,
+		EvidenceTimestampsMS: parseEvidenceTimestampsJSON(candidate.EvidenceTimestampsJSON),
+		AnalysisReused:       parseAnalysisReusedFromSourceSummary(candidate.SourceSummary),
+		Confidence:           candidate.Confidence,
+		Reasoning:            candidate.Reasoning,
+		SourceSummary:        candidate.SourceSummary,
+		Status:               candidate.Status,
+		CreatedAt:            candidate.CreatedAt.Format(time.RFC3339),
+		UpdatedAt:            candidate.UpdatedAt.Format(time.RFC3339),
 	}
 }
 
@@ -1128,7 +1382,7 @@ func aiTagApproveMessage(err error) string {
 // 时间比较放在 Go 里做：SQLite 把时间存成文本，按字符串比较在小数位数不同时会排错。
 func (s *AITaggingService) supersededCandidateReason(candidateID uint) string {
 	var candidate models.AITagCandidate
-	if err := database.DB.Select("id", "video_id", "matched_tag_id", "created_at", "updated_at", "rejected_at").
+	if err := database.DB.Select("id", "video_id", "matched_tag_id", "candidate_kind", "created_at", "updated_at", "rejected_at").
 		First(&candidate, candidateID).Error; err != nil {
 		return aiTagSupersededUnknown
 	}
@@ -1136,6 +1390,9 @@ func (s *AITaggingService) supersededCandidateReason(candidateID uint) string {
 		return aiTagSupersededByManualTag
 	}
 	if candidate.MatchedTagID == nil {
+		if strings.TrimSpace(candidate.CandidateKind) == models.AITagCandidateKindStructuredFacet {
+			return aiTagSupersededByReanalysis
+		}
 		return aiTagSupersededByTagDeleted
 	}
 	tagID := *candidate.MatchedTagID

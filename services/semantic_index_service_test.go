@@ -441,3 +441,93 @@ func TestSemanticIndexRequiresExplicitRebuildForModelAndDimensionChanges(t *test
 		t.Fatalf("vectors were not isolated by model: %+v", rows)
 	}
 }
+
+func TestSemanticIndexZeroDriftForUnanalyzedAndBackflowForAnalyzed(t *testing.T) {
+	capability := setupSemanticIndexTestDB(t)
+	video, sv := createRealTempVideoForTagging(t, "semantic_backflow.mp4", 60.0)
+	video.DisplayTitle = "海滨露营日记"
+	video.Description = "周末搭帐篷看日落"
+	tag := models.Tag{Name: "自然风光", Namespace: "场景", IsActive: true}
+	if err := database.DB.Create(&tag).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := database.DB.Save(&video).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := database.DB.Model(&video).Association("Tags").Append(&tag); err != nil {
+		t.Fatal(err)
+	}
+	video.Tags = []models.Tag{tag}
+	if err := database.DB.Create(&models.AITagCandidate{
+		VideoID: video.ID, SuggestedName: "自然风光", NormalizedName: "自然风光",
+		MatchedTagID: &tag.ID, Confidence: models.AITagConfidenceHigh, Status: models.AITagCandidateStatusApproved,
+		Reasoning:     "清晰的海边沙滩与日落画面",
+		SourceSummary: `{"safe":"旧版来源摘要标记"}`,
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := database.DB.Create(&models.SubtitleSegment{VideoID: video.ID, SegmentIndex: 0, Text: "海风吹得很舒服"}).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := SemanticIndexConfig{BaseURL: "http://unused", APIKey: "top-secret-embed-key", Model: "embed-v1", MaxTextRunes: defaultSemanticIndexTextRunes}
+	svc := NewSemanticIndexService(database.DB, capability, SemanticIndexConfigProviderFunc(func() (SemanticIndexConfig, error) {
+		return cfg, nil
+	}))
+
+	// 1. Baseline without analysis reader.
+	baseText, baseFP, err := svc.buildIndexText(context.Background(), video, cfg)
+	if err != nil {
+		t.Fatalf("baseline buildIndexText failed: %v", err)
+	}
+
+	// 2. Inject reader returning ErrContentAnalysisNotFound -> ZERO fingerprint drift!
+	reader := &stubContentAnalysisReader{view: nil}
+	svc.SetContentAnalysisReader(reader)
+	notFoundText, notFoundFP, err := svc.buildIndexText(context.Background(), video, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if notFoundText != baseText || notFoundFP != baseFP {
+		t.Fatalf("unanalyzed video drifted!\nbase=%q\ngot =%q", baseText, notFoundText)
+	}
+
+	// 3. Stale source analysis -> ZERO fingerprint drift!
+	row := seedPersistedAnalysisRow(t, video, sv, strings.Repeat("d", 64), 60000)
+	staleView := makeSampleAnalysisView(row, 60000, AnalysisFreshnessStaleSource)
+	reader.view = staleView
+	staleText, staleFP, err := svc.buildIndexText(context.Background(), video, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if staleText != baseText || staleFP != baseFP {
+		t.Fatalf("stale_source video drifted!\nbase=%q\ngot =%q", baseText, staleText)
+	}
+
+	// 4. Fresh published analysis -> injects 内容总览 + 内容亮点, drops SourceSummary JSON,
+	// omits unapproved facets and local path/secret, stays <= 8192 runes.
+	freshView := makeSampleAnalysisView(row, 60000, AnalysisFreshnessFresh)
+	freshView.OneLineSummary = "海边露营搭帐篷，带路径 " + video.Path + " 与密钥 top-secret-embed-key"
+	freshView.Facets = []ContentFacetView{{FacetKey: "mood", Value: "未审阅维度绝不入索引", Confidence: "high"}}
+	reader.view = freshView
+	analyzedText, analyzedFP, err := svc.buildIndexText(context.Background(), video, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if analyzedFP == baseFP {
+		t.Fatalf("analyzed video fingerprint should update when content analysis becomes available")
+	}
+	if len([]rune(analyzedText)) > defaultSemanticIndexTextRunes {
+		t.Fatalf("analyzed text exceeded 8192 rune budget: %d", len([]rune(analyzedText)))
+	}
+	for _, want := range []string{"海滨露营日记", "自然风光", "内容总览:", "内容亮点:", "咖啡手冲", "ETHIOPIA YIRGACHEFFE", "清晰的海边沙滩与日落画面", "海风吹得很舒服"} {
+		if !strings.Contains(analyzedText, want) {
+			t.Errorf("analyzed semantic text missing %q:\n%s", want, analyzedText)
+		}
+	}
+	for _, forbid := range []string{video.Path, "top-secret-embed-key", "旧版来源摘要标记", "未审阅维度绝不入索引"} {
+		if strings.Contains(analyzedText, forbid) {
+			t.Errorf("analyzed semantic text must not contain %q:\n%s", forbid, analyzedText)
+		}
+	}
+}
