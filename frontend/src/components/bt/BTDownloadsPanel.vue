@@ -45,7 +45,7 @@ const ERROR_TEXT = {
   bt_connection_active: '仍有受管理任务，暂不能更换服务地址或下载目录。',
   bt_auth_failed: '连接认证失败，请检查已保存的账号和密钥。',
   bt_service_unavailable: '服务暂时不可用，请确认本机 Prowlarr 和 qBittorrent 已启动。',
-  bt_credentials_unavailable: '系统钥匙串不可用，请检查系统权限后重新连接。',
+  bt_credentials_unavailable: '本地凭据不可用，请在设置中重新保存连接凭据。',
   bt_credentials_busy: '系统凭据正在被另一操作使用，请稍后重试。',
   bt_endpoint_invalid: '服务地址无效，请填写本机服务的 HTTP 或 HTTPS 地址。',
   bt_response_invalid: '服务返回的数据无法识别，请检查连接和版本。',

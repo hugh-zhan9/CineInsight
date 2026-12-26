@@ -9,7 +9,7 @@ import (
 	"sync"
 )
 
-var ErrBTCredentials = errors.New("bt_credentials_unavailable: 系统凭据不可用")
+var ErrBTCredentials = errors.New("bt_credentials_unavailable: 本地凭据不可用")
 var ErrBTCredentialsBusy = errors.New("bt_credentials_busy: 凭据正在由另一实例更新")
 var ErrBTConflict = errors.New("bt_conflict: 配置已变化")
 

@@ -139,7 +139,7 @@ it('explains actual unconfigured and authentication service literals without lea
  service.SearchBTResources.mockRejectedValue('bt_auth_failed: private-key'); await w.vm.search({ query: '影片', indexer_ids: [] });
  expect(w.text()).toContain('连接认证失败'); expect(w.text()).not.toContain('private-key');
  service.SearchBTResources.mockRejectedValue('bt_credentials_unavailable: private-path'); await w.vm.search({ query: '影片', indexer_ids: [] });
- expect(w.text()).toContain('系统钥匙串不可用'); expect(w.text()).not.toContain('private-path');
+ expect(w.text()).toContain('本地凭据不可用'); expect(w.text()).not.toContain('private-path');
 });
 it('shows uncertainty and historical write holds without describing every action as submission', async () => {
  const { w } = await setup({ ListBTTasks: vi.fn().mockResolvedValue({ tasks: [task({ stage: 'uncertain', error_code: 'write_history_unresolved', actions: [] }), task({ id: 'restart', stage: 'uncertain', error_code: 'restart_reconcile', actions: [] })], next_cursor: '' }) });

@@ -19,7 +19,7 @@ describe('BT Wails adapter', () => {
 });
 
 it('maps the actual client literals and hides unrecognized upstream errors', () => {
- for (const [code, text] of [['bt_auth_failed', '认证失败'], ['bt_service_unavailable', '服务暂时不可用'], ['bt_connection_unavailable', '配置并启用'], ['bt_credentials_busy', '凭据正在'], ['bt_credentials_unavailable', '系统钥匙串不可用']]) {
+ for (const [code, text] of [['bt_auth_failed', '认证失败'], ['bt_service_unavailable', '服务暂时不可用'], ['bt_connection_unavailable', '配置并启用'], ['bt_credentials_busy', '凭据正在'], ['bt_credentials_unavailable', '本地凭据不可用']]) {
   expect(btConnectionError(`${code}: secret`)).toContain(text); expect(btConnectionError(`${code}: secret`)).not.toContain('secret');
  }
  expect(btConnectionError('unknown: secret')).not.toContain('secret');
