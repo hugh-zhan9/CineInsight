@@ -12,6 +12,10 @@ import time
 REQUIRED_PAIRS = (("ja", "zh"), ("ko", "zh"), ("en", "zh"))
 PAIR_TIMEOUT = 600
 POLL_SECONDS = 2
+SETTINGS_DELAY = 10
+SETTINGS_TIMEOUT = 5
+PROGRESS_INTERVAL = 30
+SETTINGS_PATH = "系统设置 → 通用 → 语言与地区 → 翻译语言"
 
 
 def helper_request(helper, operation, source, target, timeout):
@@ -51,25 +55,52 @@ def pair_status(helper, source, target, timeout):
     return status
 
 
+def open_language_settings():
+    try:
+        subprocess.run(
+            ["/usr/bin/open", "x-apple.systempreferences:com.apple.Localization-Settings.extension"],
+            check=True, timeout=SETTINGS_TIMEOUT, stderr=subprocess.DEVNULL,
+        )
+    except (OSError, subprocess.SubprocessError):
+        print(f"    无法自动打开设置，请手动前往「{SETTINGS_PATH}」。", flush=True)
+    else:
+        print("    已打开「语言与地区」，请点「翻译语言」查看下载进度或下载缺少的语言。", flush=True)
+
+
 def prepare_pairs(helper, timeout=PAIR_TIMEOUT, poll=POLL_SECONDS):
+    settings_attempted = False
+    interactive = sys.stdin.isatty() and sys.stdout.isatty()
     for source, target in REQUIRED_PAIRS:
         pair = f"{source}→{target}"
         if pair_status(helper, source, target, min(timeout, 30)) == "installed":
             print(f"    {pair}：已安装", flush=True)
             continue
-        print(f"    {pair}：缺少翻译资源，请按 macOS 窗口提示确认下载", flush=True)
+        print(f"    {pair}：正在请求 macOS 准备翻译资源。如有弹窗，请确认下载。"
+              "资源已在下载时，系统可能不会弹窗。", flush=True)
+        print(f"    可在「{SETTINGS_PATH}」查看或下载语言。此语言对最多等待 {timeout} 秒。", flush=True)
         deadline = time.monotonic() + timeout
         result = helper_request(helper, "prepare_translation", source, target, timeout)
         if result.get("supported") is not True:
             raise RuntimeError(f"{pair}：系统字幕组件未确认准备成功")
-        # Apple may return from prepareTranslation while a download is already underway.
+        # prepareTranslation can return without a prompt while a download is pending.
+        next_report = time.monotonic()
+        settings_at = next_report + SETTINGS_DELAY
         while (remaining := deadline - time.monotonic()) > 0:
             if pair_status(helper, source, target, min(remaining, 30)) == "installed":
                 print(f"    {pair}：已确认安装完成", flush=True)
                 break
+            now = time.monotonic()
+            if now >= next_report:
+                print(f"    {pair}：macOS 尚未确认安装完成，正在自动复查"
+                      f"（剩余 {max(0, int(deadline - now))} 秒）。", flush=True)
+                next_report = now + PROGRESS_INTERVAL
+            if (interactive and not settings_attempted and now >= settings_at
+                    and deadline - now > SETTINGS_TIMEOUT):
+                settings_attempted = True
+                open_language_settings()
             time.sleep(min(poll, max(0, deadline - time.monotonic())))
         else:
-            raise RuntimeError(f"{pair}：超时，尚未核实系统翻译资源已安装")
+            raise RuntimeError(f"{pair}：等待超时，系统仍未确认安装。请在「{SETTINGS_PATH}」检查下载状态。")
 
 
 def main():

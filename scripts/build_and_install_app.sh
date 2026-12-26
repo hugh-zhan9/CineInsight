@@ -33,7 +33,8 @@ usage() {
   2. 产出 ${BUILD_APP_PATH}、打包已构建的超分/JPEG运行时并完成签名验证
      JPEG 前置构建：bash scripts/build_image_tools.sh
   3. 检查日/韩/英/中文本机语音资源，已安装的跳过，缺少的调用 install_speech_assets.sh 补装
-     检查日→中、韩→中、英→中的本机字幕翻译资源；缺少时由 macOS 提示确认下载
+     检查日→中、韩→中、英→中的本机字幕翻译资源，按需请求 macOS 下载并自动复查
+     下载中可能没有弹窗，可在「系统设置 → 通用 → 语言与地区 → 翻译语言」查看
      使用本次构建的系统字幕组件；准备失败时停止，保留已安装应用
   4. 关闭正在运行的 ${APP_NAME}，将新包替换到 ${INSTALL_APP_PATH}
   5. --build-only 在第 2 步结束，不检查或安装语言资源、不替换已安装应用
@@ -210,7 +211,7 @@ prepare_translation_assets() {
 
   log "检查本机字幕翻译资源（日→中、韩→中、英→中）"
   python3 "${SCRIPT_DIR}/translation_assets.py" --helper "${helper}" ||
-    fail "字幕翻译资源准备未完成，尚未替换已安装应用；请按 macOS 提示处理后重试，或用 --skip-translation-assets 跳过。"
+    fail "字幕翻译资源准备未完成，尚未替换已安装应用。可用 bash scripts/build_and_install_app.sh --skip-build 重试安装，或加 --skip-translation-assets 跳过翻译检查。"
   log "字幕翻译资源准备完成"
 }
 

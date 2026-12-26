@@ -3,12 +3,31 @@ import contextlib
 from io import StringIO
 import json
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import unittest
 from unittest.mock import patch
 
-from translation_assets import prepare_pairs
+from translation_assets import open_language_settings, prepare_pairs
+
+
+@contextlib.contextmanager
+def simulated_wait(interactive):
+    elapsed = 0
+
+    def advance(seconds):
+        nonlocal elapsed
+        elapsed += seconds
+
+    with contextlib.redirect_stdout(StringIO()) as output, \
+         patch("translation_assets.sys.stdin.isatty", return_value=interactive), \
+         patch.object(output, "isatty", return_value=interactive), \
+         patch("translation_assets.time") as clock, \
+         patch("translation_assets.open_language_settings") as settings:
+        clock.monotonic.side_effect = lambda: elapsed
+        clock.sleep.side_effect = advance
+        yield output, settings
 
 
 class TranslationAssetTests(unittest.TestCase):
@@ -46,7 +65,7 @@ else: raise AssertionError(operation)
 
     def run_prepare(self, **modes):
         self.config.write_text(json.dumps(modes))
-        with contextlib.redirect_stdout(StringIO()):
+        with contextlib.redirect_stdout(StringIO()) as self.output:
             prepare_pairs(str(self.helper), timeout=3, poll=0.01)
         return self.log.read_text().splitlines()
 
@@ -60,6 +79,35 @@ else: raise AssertionError(operation)
             "translation_status:ja", "prepare_translation:ja", "translation_status:ja",
             "translation_status:ja", "translation_status:ko", "translation_status:en",
         ])
+        self.assertIn("可能不会弹窗", self.output.getvalue())
+        self.assertIn("正在自动复查", self.output.getvalue())
+        self.assertNotIn("缺少翻译资源", self.output.getvalue())
+
+    def test_delayed_download_opens_settings_once_and_keeps_checking(self):
+        # Two slow pairs in the same invocation should not repeatedly take focus.
+        with simulated_wait(interactive=True) as (_, settings), \
+             patch("translation_assets.pair_status", side_effect=[
+                 "supported", "supported", "supported", "supported", "installed",
+                 "supported", "supported", "supported", "installed", "installed",
+             ]), patch("translation_assets.helper_request", return_value={"supported": True}) as prepare:
+            prepare_pairs("unused", timeout=90, poll=15)
+        settings.assert_called_once_with()
+        self.assertEqual(prepare.call_count, 2)
+
+    def test_quick_download_does_not_open_settings(self):
+        with simulated_wait(interactive=True) as (_, settings), \
+             patch("translation_assets.pair_status", side_effect=[
+                 "supported", "supported", "installed", "installed", "installed",
+             ]), patch("translation_assets.helper_request", return_value={"supported": True}):
+            prepare_pairs("unused")
+        settings.assert_not_called()
+
+    def test_settings_launch_failure_prints_manual_path(self):
+        with patch("translation_assets.subprocess.run", side_effect=subprocess.TimeoutExpired("open", 5)), \
+             contextlib.redirect_stdout(StringIO()) as output:
+            open_language_settings()
+        self.assertIn("手动前往", output.getvalue())
+        self.assertIn("翻译语言", output.getvalue())
 
     def test_unsupported_does_not_open_download(self):
         with self.assertRaisesRegex(RuntimeError, "不支持"):
@@ -76,12 +124,14 @@ else: raise AssertionError(operation)
             self.run_prepare(ja="legacy")
 
     def test_second_probe_required_before_success(self):
-        with patch("translation_assets.helper_request", side_effect=[
-            {"translationStatus": "supported"}, {"supported": True}, {"translationStatus": "supported"},
-        ]), patch("translation_assets.time.monotonic", side_effect=[0, 1, 2, 3]), \
-             patch("translation_assets.time.sleep"), contextlib.redirect_stdout(StringIO()):
+        with simulated_wait(interactive=False) as (output, settings), \
+             patch("translation_assets.helper_request", return_value={"supported": True}), \
+             patch("translation_assets.pair_status", return_value="supported"):
             with self.assertRaisesRegex(RuntimeError, "超时"):
-                prepare_pairs("unused", timeout=3)
+                prepare_pairs("unused", timeout=65, poll=5)
+        settings.assert_not_called()
+        self.assertEqual(output.getvalue().count("正在自动复查"), 3)
+        self.assertNotIn("已确认安装完成", output.getvalue())
 
 
 if __name__ == "__main__":
