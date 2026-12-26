@@ -50,6 +50,12 @@ func (a *App) initializeFunctionalPolish() error {
 	if a.mapTiles != nil {
 		a.mapTiles.StopAndWait()
 	}
+	if a.contentAnalysis != nil {
+		a.contentAnalysis.StopAndWait()
+	}
+	if a.videoQA != nil {
+		a.videoQA.StopAndWait()
+	}
 	if a.chapters != nil {
 		a.chapters.StopAndWait()
 	}
@@ -91,9 +97,19 @@ func (a *App) initializeFunctionalPolish() error {
 			chapterWarning = "章节任务恢复未完成，生成摘要暂不可用；人工章节仍可使用。"
 		}
 	}
+	contentAnalysisWarning := ""
+	if a.contentAnalysis != nil {
+		if err := a.contentAnalysis.RecoverInterrupted(context.Background()); err != nil {
+			contentAnalysisWarning = "视频内容分析任务恢复未完成，新建分析暂不可用；已保存分析仍可查看。"
+		}
+	}
+	if a.videoQA != nil {
+		a.videoQA.Reopen()
+	}
 	a.functionalMu.Lock()
 	a.functionalInitialized = true
 	a.chapterInitError = chapterWarning
+	a.contentAnalysisInitError = contentAnalysisWarning
 	a.taskFailures = store
 	a.taskFailureInitError = ""
 	if err != nil {
@@ -126,6 +142,12 @@ func (a *App) stopFunctionalPolish(shutdown bool) {
 	if a.mapTiles != nil {
 		a.mapTiles.StopAndWait()
 	}
+	if a.contentAnalysis != nil {
+		a.contentAnalysis.StopAndWait()
+	}
+	if a.videoQA != nil {
+		a.videoQA.StopAndWait()
+	}
 	if a.chapters != nil {
 		a.chapters.StopAndWait()
 	}
@@ -135,6 +157,15 @@ func (a *App) stopFunctionalPolish(shutdown bool) {
 	}
 }
 func (a *App) wireFunctionalPolish(emit func(string, any)) {
+	a.functionalMu.Lock()
+	a.functionalEmit = emit
+	a.functionalMu.Unlock()
+	if a.contentAnalysis != nil {
+		a.contentAnalysis.SetEventEmitter(func(event services.ContentAnalysisStateEvent) {
+			emit("content-analysis-state", event)
+			a.notifyTaskCenterChanged()
+		})
+	}
 	if a.chapters != nil {
 		a.chapters.SetChangedListener(func() { emit("chapter-draft-changed", nil); a.notifyTaskCenterChanged() })
 	}
@@ -143,11 +174,22 @@ func (a *App) wireFunctionalPolish(emit func(string, any)) {
 		a.videoService.SetControlledPlaybackListener(func(state services.ControlledPlaybackState) { emit("controlled-playback-state", state) })
 	}
 }
+func (a *App) emitFunctionalPolishEvent(event string, data any) {
+	a.functionalMu.Lock()
+	emit := a.functionalEmit
+	a.functionalMu.Unlock()
+	if emit != nil {
+		emit(event, data)
+	}
+}
 func (a *App) functionalPolishWarnings() []string {
 	a.functionalMu.Lock()
-	store, warning, chapterWarning := a.taskFailures, a.taskFailureInitError, a.chapterInitError
+	store, warning, chapterWarning, contentAnalysisWarning := a.taskFailures, a.taskFailureInitError, a.chapterInitError, a.contentAnalysisInitError
 	a.functionalMu.Unlock()
 	result := []string{}
+	if contentAnalysisWarning != "" {
+		result = append(result, contentAnalysisWarning)
+	}
 	if chapterWarning != "" {
 		result = append(result, chapterWarning)
 	}

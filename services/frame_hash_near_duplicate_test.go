@@ -7,7 +7,6 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
-	"video-master/database"
 	"video-master/models"
 )
 
@@ -282,42 +281,6 @@ func TestFrameAlignedNearDuplicateDetection(t *testing.T) {
 		}
 		if _, ok := pairs[cleanupVideoPairKey(62, 63)]; !ok {
 			t.Fatalf("expected good pair (62,63), got %+v", pairs)
-		}
-	})
-
-	t.Run("end_to_end_analyze_hydrates_and_ranks_light_edit_in_near_duplicates", func(t *testing.T) {
-		setupCleanupServiceTestDB(t)
-		root := t.TempDir()
-		mockFFProbe(t, root)
-		lowPath := filepath.Join(root, "trimmed_720p.mp4")
-		highPath := filepath.Join(root, "full_1080p.mp4")
-		mustWriteSizedFile(t, lowPath, []byte("trimmed-720p-content"))
-		mustWriteSizedFile(t, highPath, []byte("full-1080p-longer-content"))
-		low := models.Video{Name: "trimmed_720p.mp4", Path: lowPath, Directory: root, Size: 20, Duration: 570, Width: 1280, Height: 720, Resolution: "1280x720"}
-		high := models.Video{Name: "full_1080p.mp4", Path: highPath, Directory: root, Size: 25, Duration: 600, Width: 1920, Height: 1080, Resolution: "1920x1080"}
-		if err := database.DB.Create(&low).Error; err != nil {
-			t.Fatal(err)
-		}
-		if err := database.DB.Create(&high).Error; err != nil {
-			t.Fatal(err)
-		}
-		base := informativeFrameHashes(950, 300)
-		seedFrameHashSequence(t, high, base)
-		seedFrameHashSequence(t, low, base[:285])
-
-		result, err := newClipFixtureCleanupService().AnalyzeCleanupCandidates(CleanupCriteria{})
-		if err != nil {
-			t.Fatalf("AnalyzeCleanupCandidates failed: %v", err)
-		}
-		if len(result.ClipGroups) != 0 {
-			t.Fatalf("95%% light edit must not enter ClipGroups: %+v", result.ClipGroups)
-		}
-		if len(result.NearDuplicateGroups) != 1 {
-			t.Fatalf("expected 1 light-edit NearDuplicateGroup, got %d", len(result.NearDuplicateGroups))
-		}
-		group := result.NearDuplicateGroups[0]
-		if group.Original.ID != high.ID || group.Original.Width != 1920 || len(group.Candidates) != 1 || group.Candidates[0].ID != low.ID {
-			t.Fatalf("expected hydrated 1080p keeper %d and 720p candidate %d, got original=%+v candidates=%+v", high.ID, low.ID, group.Original, group.Candidates)
 		}
 	})
 }

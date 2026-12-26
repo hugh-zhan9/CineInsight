@@ -19,7 +19,7 @@ import { registerCommands, unregisterCommands } from '../utils/commandRegistry.j
 
 const KEYS = Object.keys(BACKGROUND_TASK_LABELS);
 
-// 全部 key（34 个）的快照：默认空闲，按用例覆盖其中几项。
+// 全部 key 的快照：默认空闲，按用例覆盖其中几项。
 function snapshot({ overrides = {}, recent = [], warnings = [] } = {}) {
   return {
     items: KEYS.map(key => ({
@@ -55,10 +55,11 @@ afterEach(() => {
 });
 
 describe('任务中心快照展示（APP-03）', () => {
-  it('keeps skipped and unprocessed review counts distinct from success', async () => {
-    api.GetTaskCenterSnapshot.mockResolvedValue(snapshot({ overrides: { ai_review: { last_run: { succeeded: 3, failed: 1, skipped: 2, remaining: 4, failures: [] } } } }));
+  it('keeps skipped and unprocessed counts distinct from success', async () => {
+    api.GetTaskCenterSnapshot.mockResolvedValue(snapshot({ overrides: { data_care: { last_run: { succeeded: 3, failed: 1, skipped: 2, remaining: 4, failures: [] } } } }));
     const wrapper = mountDrawer(); await flushPromises();
-    expect(wrapper.get('[data-test="task-item-last-ai_review"]').text()).toContain('成功 3 · 失败 1 · 跳过 2 · 未处理 4');
+    expect(wrapper.get('[data-test="task-item-last-data_care"]').text()).toContain('成功 3 · 失败 1 · 跳过 2 · 未处理 4');
+    expect(wrapper.get('[data-test="task-center-section-recent_runs"]').text()).toContain('数据维护');
   });
 
   it('运行状态只在选中该页签后检查，关闭后不挂载诊断页面', async () => {
@@ -82,25 +83,28 @@ describe('任务中心快照展示（APP-03）', () => {
     expect(wrapper.find('[data-test="task-center-recent"]').exists()).toBe(true);
   });
 
-  it('APP-03 35 个 key 全部列出，按运行中 / 等待空闲 / 空闲分组，名字一律是中文标签', async () => {
+  it('APP-03 全部 key 按运行中 / 等待空闲 / 最近结果 / 默认折叠的空闲任务分组，名字一律是中文标签', async () => {
     api.GetTaskCenterSnapshot.mockResolvedValue(snapshot({
       overrides: {
         phash: { state: 'running', progress: { done: 3, total: 10 }, actions: ['cancel'] },
-        exif: { state: 'waiting_idle', gate_reason: 'user_active', actions: ['run_now'] }
+        image_phash: { state: 'waiting_idle', gate_reason: 'user_active', actions: ['run_now'] }
       }
     }));
     const wrapper = mountDrawer();
     await flushPromises();
 
-    expect(wrapper.findAll('[data-test^="task-item-state-"]')).toHaveLength(35);
+    expect(wrapper.findAll('[data-test^="task-item-state-"]')).toHaveLength(KEYS.length);
     expect(wrapper.get('[data-test="task-center-section-running"]').text()).toContain('近重复指纹');
-    expect(wrapper.get('[data-test="task-center-section-waiting_idle"]').text()).toContain('图片 EXIF');
-    expect(wrapper.get('[data-test="task-center-section-idle"]').findAll('li.task-item')).toHaveLength(33);
+    expect(wrapper.get('[data-test="task-center-section-waiting_idle"]').text()).toContain('图片指纹');
+    expect(wrapper.get('[data-test="task-center-section-idle"]').findAll('li.task-item')).toHaveLength(KEYS.length - 2);
+    const fold = wrapper.get('[data-test="task-center-idle-fold"]');
+    expect(fold.element.tagName).toBe('DETAILS');
+    expect(fold.attributes('open')).toBeUndefined();
     const names = wrapper.findAll('.task-item .task-item__name').map(name => name.text());
     expect(names).toEqual(expect.arrayContaining(Object.values(BACKGROUND_TASK_LABELS)));
-    expect(wrapper.find('[data-test="task-item-state-crop_detection"]').exists()).toBe(true);
-    expect(names).toContain('黑边识别');
-    for (const key of ['image_cleanup', 'watchlist_enrich', 'movie_chart', 'browser_download']) {
+    expect(wrapper.find('[data-test="task-item-state-data_care"]').exists()).toBe(true);
+    expect(names).toContain('数据维护');
+    for (const key of ['data_care', 'browser_download', 'scene_index']) {
       expect(names, key).not.toContain(key);
     }
   });
@@ -134,7 +138,7 @@ describe('任务中心快照展示（APP-03）', () => {
       overrides: {
         technical: { last_run: { finished_at: '2026-09-29T08:05:00Z', succeeded: 3, failed: 143, failures } },
         backup: { last_run: { finished_at: '2026-09-29T08:05:00Z', succeeded: 0, failed: 1, failures: ['数据库备份：磁盘已满'] } },
-        ai_tagging: { last_run: { succeeded: 10, failed: 4, failures: [] } }
+        content_analysis: { last_run: { succeeded: 10, failed: 4, failures: [] } }
       }
     }));
     const run = vi.fn();
@@ -150,7 +154,7 @@ describe('任务中心快照展示（APP-03）', () => {
       await wrapper.get('[data-test="task-item-failure-link-technical"]').trigger('click');
       expect(wrapper.emitted('open-library-missing')).toEqual([[{ kind: 'video', field: 'technical' }]]);
 
-      await wrapper.get('[data-test="task-item-failure-link-ai_tagging"]').trigger('click');
+      await wrapper.get('[data-test="task-item-failure-link-content_analysis"]').trigger('click');
       await flushPromises();
       expect(run).toHaveBeenCalledOnce();
       expect(wrapper.emitted('close')).toHaveLength(2);
@@ -201,13 +205,13 @@ describe('状态条收进任务中心（D-P3-05）', () => {
   it('准备中：运行中的项写「正在统计待处理项…」，没有进度条', async () => {
     const wrapper = await mountWith({
       technical: { state: 'running', preparing: true, actions: ['cancel'] },
-      frame_hash: { state: 'running', preparing: false, progress: { done: 2, total: 8 } }
+      local_metadata: { state: 'running', preparing: false, progress: { done: 2, total: 8 } }
     });
     expect(wrapper.get('[data-test="task-item-state-technical"]').text()).toBe('运行中 · 正在统计待处理项…');
     expect(wrapper.find('[data-test="task-item-progress-technical"]').exists()).toBe(false);
     expect(wrapper.find('[data-test="task-action-technical-cancel"]').exists()).toBe(true);
-    expect(wrapper.get('[data-test="task-item-state-frame_hash"]').text()).toBe('运行中');
-    expect(wrapper.get('[data-test="task-item-progress-frame_hash"]').text()).toContain('2/8');
+    expect(wrapper.get('[data-test="task-item-state-local_metadata"]').text()).toBe('运行中');
+    expect(wrapper.get('[data-test="task-item-progress-local_metadata"]').text()).toContain('2/8');
   });
 
   it('跳过数：有跳过就列出，没有跳过不写「跳过 0」', async () => {
@@ -221,20 +225,41 @@ describe('状态条收进任务中心（D-P3-05）', () => {
 
   it('已取消与已完成分开写；有失败的一轮写「本轮结束，有失败项」', async () => {
     const wrapper = await mountWith({
-      frame_hash: { last_run: { finished_at: FINISHED, succeeded: 1, skipped: 1, failed: 0, cancelled: true, failures: [] } },
-      exif: { last_run: { finished_at: FINISHED, succeeded: 5, failed: 0, cancelled: false, failures: [] } },
+      local_metadata: { last_run: { finished_at: FINISHED, succeeded: 1, skipped: 1, failed: 0, cancelled: true, failures: [] } },
+      technical: { last_run: { finished_at: FINISHED, succeeded: 5, failed: 0, cancelled: false, failures: [] } },
       image_phash: { last_run: { finished_at: FINISHED, succeeded: 5, failed: 2, cancelled: false, failures: ['a.jpg：读不出'] } }
     });
-    const cancelled = wrapper.get('[data-test="task-item-last-frame_hash"]').text();
+    const cancelled = wrapper.get('[data-test="task-item-last-local_metadata"]').text();
     expect(cancelled).toContain('成功 1 · 失败 0 · 跳过 1（已取消）');
     expect(cancelled).not.toContain('已完成');
-    expect(wrapper.get('[data-test="task-item-last-exif"]').text()).toContain('成功 5 · 失败 0（已完成）');
+    expect(wrapper.get('[data-test="task-item-last-technical"]').text()).toContain('成功 5 · 失败 0（已完成）');
     expect(wrapper.get('[data-test="task-item-last-image_phash"]').text()).toContain('成功 5 · 失败 2（本轮结束，有失败项）');
   });
 
-  it('没有结束时间的累计数（视频 AI 打标）不写完成与否', async () => {
-    const wrapper = await mountWith({ ai_tagging: { last_run: { succeeded: 120, failed: 3, failures: [] } } });
-    expect(wrapper.get('[data-test="task-item-last-ai_tagging"]').text()).toBe('上一轮：成功 120 · 失败 3');
+  it('没有结束时间的累计数（视频内容分析 / AI 打标）不写完成与否，且 Recent 支持查看分析与取消但不提供静默重试', async () => {
+    api.CancelContentAnalysis.mockResolvedValue({ status: 'ok', data: { changed: true }, error: null });
+    api.GetTaskCenterSnapshot.mockResolvedValue(snapshot({
+      overrides: { content_analysis: { last_run: { succeeded: 120, failed: 3, failures: [] } } },
+      recent: [
+        { kind: 'content_analysis', id: '91', video_id: 42, title: '海边Vlog', status: 'running', message: '视觉分片理解 · 2/6', actions: ['cancel', 'open_analysis', 'retry'] },
+        { kind: 'content_analysis', id: '92', video_id: 43, title: '纪录片', status: 'interrupted', message: '已保留检查点', actions: ['open_analysis', 'retry'] }
+      ]
+    }));
+    const wrapper = mountDrawer();
+    await flushPromises();
+    expect(wrapper.get('[data-test="task-item-last-content_analysis"]').text()).toBe('上一轮：成功 120 · 失败 3');
+    expect(wrapper.get('[data-test="task-recent-content_analysis"]').text()).toContain('分析中');
+    expect(wrapper.get('[data-test="task-recent-content_analysis"]').text()).toContain('已中断');
+    expect(wrapper.find('[data-test="task-recent-action-content_analysis-91-retry"]').exists()).toBe(false);
+    expect(wrapper.find('[data-test="task-recent-action-content_analysis-92-retry"]').exists()).toBe(false);
+
+    await wrapper.get('[data-test="task-recent-action-content_analysis-91-cancel"]').trigger('click');
+    await flushPromises();
+    expect(api.CancelContentAnalysis).toHaveBeenCalledWith(91, 0);
+
+    await wrapper.get('[data-test="task-recent-action-content_analysis-92-open_analysis"]').trigger('click');
+    expect(wrapper.emitted('open-content-analysis')).toEqual([[{ videoID: 43, jobID: 92 }]]);
+    expect(wrapper.emitted('close')).toHaveLength(1);
   });
 
   it('近重复指纹：复用与移出范围照状态条的说法列出，并带指纹用途与失败含义两句说明', async () => {
@@ -275,12 +300,12 @@ describe('状态条收进任务中心（D-P3-05）', () => {
 
     handlers['task-center-changed'](snapshot({ overrides: {
       phash: { last_run: { finished_at: FINISHED, succeeded: 2, failed: 1, reused: 4, out_of_scope: 1, failures: ['a.mp4：解码失败'] }, actions: ['start'] },
-      frame_hash: { state: 'running', progress: { done: 1, total: 4 } }
+      technical: { state: 'running', progress: { done: 1, total: 4 } }
     } }));
     await flushPromises();
     expect(wrapper.find('[data-test="task-item-run-counts-phash"]').exists()).toBe(false);
     expect(wrapper.get('[data-test="task-item-last-phash"]').text()).toContain('成功 2 · 失败 1 · 已有指纹复用 4 · 已移出处理范围 1（本轮结束，有失败项）');
-    expect(wrapper.find('[data-test="task-item-run-counts-frame_hash"]').exists()).toBe(false);
+    expect(wrapper.find('[data-test="task-item-run-counts-technical"]').exists()).toBe(false);
   });
 
   it('总数为 0 的一轮：补全类写「无需补全（已是最新状态）」，其余写「无需处理（已是最新状态）」，不列计数', async () => {
@@ -294,27 +319,26 @@ describe('状态条收进任务中心（D-P3-05）', () => {
     expect(wrapper.get('[data-test="task-item-last-scene_index"]').text()).toMatch(/：无需处理（已是最新状态）$/);
   });
 
-  it('NFO 写出单独一项：运行中显示进度，「取消」调用 CancelLocalMetadataExport，不动本地资料补全', async () => {
+  it('本地资料吸收 NFO 写出：运行中「取消」同时通知补全与写出取消', async () => {
     const wrapper = await mountWith({
-      local_metadata_export: { state: 'running', progress: { done: 2, total: 5 }, actions: ['cancel'] },
-      local_metadata: { actions: ['start'] }
+      local_metadata: { state: 'running', progress: { done: 2, total: 5 }, actions: ['cancel'] }
     });
-    const item = wrapper.get('[data-test="task-item-local_metadata_export"]');
-    expect(item.get('.task-item__name').text()).toBe('NFO 写出');
-    expect(wrapper.get('[data-test="task-item-progress-local_metadata_export"]').text()).toContain('2/5');
-    await wrapper.get('[data-test="task-action-local_metadata_export-cancel"]').trigger('click');
+    const item = wrapper.get('[data-test="task-item-local_metadata"]');
+    expect(item.get('.task-item__name').text()).toBe('本地资料');
+    expect(wrapper.get('[data-test="task-item-progress-local_metadata"]').text()).toContain('2/5');
+    await wrapper.get('[data-test="task-action-local_metadata-cancel"]').trigger('click');
     await flushPromises();
+    expect(api.CancelLocalMetadataBackfill).toHaveBeenCalledTimes(1);
     expect(api.CancelLocalMetadataExport).toHaveBeenCalledTimes(1);
-    expect(api.CancelLocalMetadataBackfill).not.toHaveBeenCalled();
-    expect(wrapper.get('[data-test="task-item-state-local_metadata"]').text()).toBe('空闲');
   });
 
-  it('NFO 写出取消失败给中文提示', async () => {
+  it('本地资料取消全部失败时给中文提示', async () => {
+    api.CancelLocalMetadataBackfill.mockRejectedValueOnce('本地资料补全任务未运行');
     api.CancelLocalMetadataExport.mockRejectedValueOnce('本地资料写出任务未运行');
-    const wrapper = await mountWith({ local_metadata_export: { state: 'running', actions: ['cancel'] } });
-    await wrapper.get('[data-test="task-action-local_metadata_export-cancel"]').trigger('click');
+    const wrapper = await mountWith({ local_metadata: { state: 'running', actions: ['cancel'] } });
+    await wrapper.get('[data-test="task-action-local_metadata-cancel"]').trigger('click');
     await flushPromises();
-    expect(feedbackState.toasts.map(toast => toast.message).join('\n')).toContain('取消「NFO 写出」失败：本地资料写出任务未运行');
+    expect(feedbackState.toasts.map(toast => toast.message).join('\n')).toContain('取消「本地资料」失败：本地资料补全任务未运行');
   });
 });
 
@@ -325,7 +349,7 @@ describe('任务动作（APP-03）', () => {
       overrides: {
         technical: { actions: ['start'] },
         proxy: { state: 'running', actions: ['cancel'] },
-        exif: { state: 'waiting_idle', gate_reason: 'user_active', actions: ['run_now'] },
+        image_phash: { state: 'waiting_idle', gate_reason: 'user_active', actions: ['run_now'] },
         phash: { actions: ['start', 'retry_failed'] }
       }
     }));
@@ -334,12 +358,12 @@ describe('任务动作（APP-03）', () => {
 
     await wrapper.get('[data-test="task-action-technical-start"]').trigger('click');
     await wrapper.get('[data-test="task-action-proxy-cancel"]').trigger('click');
-    await wrapper.get('[data-test="task-action-exif-run_now"]').trigger('click');
+    await wrapper.get('[data-test="task-action-image_phash-run_now"]').trigger('click');
     await flushPromises();
 
     expect(api.StartTechnicalBackfill).toHaveBeenCalledTimes(1);
     expect(api.CancelPlaybackProxyTask).toHaveBeenCalledTimes(1);
-    expect(api.RunGatedTaskNow).toHaveBeenCalledWith('exif');
+    expect(api.RunGatedTaskNow).toHaveBeenCalledWith('image_phash');
     expect(wrapper.find('[data-test="task-action-phash-retry_failed"]').exists()).toBe(false);
 
     // 动作之后重拉一次快照（合并成一次）。

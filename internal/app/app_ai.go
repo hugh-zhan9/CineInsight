@@ -11,6 +11,8 @@ import (
 	"video-master/services"
 
 	"github.com/wailsapp/wails/v2/pkg/runtime"
+	"gorm.io/gorm"
+	"gorm.io/gorm/logger"
 )
 
 // semanticIndexService 以读锁返回当前语义索引服务指针；恢复失败路径会
@@ -25,10 +27,6 @@ func (a *App) StartSemanticIndex(request services.SemanticIndexBuildRequest) (se
 	svc := a.semanticIndexService()
 	if svc == nil {
 		return services.SemanticIndexStatus{}, services.ErrSemanticIndexUnavailable
-	}
-	// 全局互斥（D-010）：图片语义索引运行中时拒绝视频任务。
-	if image := a.imageSemanticIndexService(); image != nil && image.Status().Running {
-		return services.SemanticIndexStatus{}, fmt.Errorf("已有语义索引任务运行中（图片），请先取消后再启动视频索引")
 	}
 	ctx := a.ctx
 	if ctx == nil {
@@ -120,6 +118,20 @@ func (a *App) ListAITagCandidatePage(videoID uint, confidence string, status str
 func (a *App) ApproveAITagCandidate(candidateID uint) (*services.AITaggingReviewItem, error) {
 	item, err := a.aiTaggingService.ApproveCandidate(candidateID)
 	log.Printf("API ApproveAITagCandidate candidateID=%d err=%v", candidateID, err)
+	return item, err
+}
+
+func (a *App) ApproveStructuredFacetCandidate(request services.ApproveStructuredFacetRequest) (*services.AITaggingReviewItem, error) {
+	if reason := a.databaseUnavailableReason(); reason != "" {
+		return nil, fmt.Errorf("%s", reason)
+	}
+	if a.aiTaggingService == nil {
+		return nil, fmt.Errorf("AI 审阅服务未初始化")
+	}
+	ctx, cancel := context.WithTimeout(a.backgroundContext(), 30*time.Second)
+	defer cancel()
+	item, err := a.aiTaggingService.ApproveStructuredFacetCandidate(ctx, request)
+	log.Printf("API ApproveStructuredFacetCandidate candidateID=%d err=%v", request.CandidateID, err)
 	return item, err
 }
 
@@ -219,18 +231,27 @@ func (a *App) resetSemanticIndexService() {
 	}
 	capability := database.PrepareSemanticVectorStorage(database.DB)
 	provider := services.SemanticIndexConfigProviderFunc(func() (services.SemanticIndexConfig, error) {
-		config, err := (services.SettingsAITaggingConfigProvider{}).Load()
-		if err != nil {
-			return services.SemanticIndexConfig{}, err
-		}
-		semanticConfig := services.SemanticIndexConfigFromAITagging(config)
 		var settings models.Settings
-		if err := database.DB.First(&settings).Error; err == nil && strings.TrimSpace(settings.SemanticEmbeddingModel) != "" {
-			semanticConfig.Model = strings.TrimSpace(settings.SemanticEmbeddingModel)
+		var settingsPtr *models.Settings
+		if database.DB != nil {
+			if err := database.DB.Session(&gorm.Session{Logger: logger.Default.LogMode(logger.Silent)}).First(&settings).Error; err == nil {
+				settingsPtr = &settings
+			}
 		}
-		return semanticConfig, nil
+		resolved := services.ResolveCapabilityConfig(settingsPtr, services.AICapabilityEmbedding)
+		if strings.TrimSpace(resolved.BaseURL) == "" || strings.TrimSpace(resolved.Model) == "" {
+			return services.SemanticIndexConfig{}, fmt.Errorf("%w: embedding endpoint and model are required", services.ErrSemanticIndexUnavailable)
+		}
+		return services.SemanticIndexConfig{
+			BaseURL: resolved.BaseURL,
+			APIKey:  resolved.APIKey,
+			Model:   resolved.Model,
+		}, nil
 	})
 	service := services.NewSemanticIndexService(database.DB, capability, provider)
+	if a.contentAnalysis != nil {
+		service.SetContentAnalysisReader(a.contentAnalysis)
+	}
 	service.SetBackgroundTaskRegistry(a.backgroundTasks)
 	service.SetDesktopNotifier(a.desktopNotify)
 	service.SetEventEmitter(func(status services.SemanticIndexStatus) {

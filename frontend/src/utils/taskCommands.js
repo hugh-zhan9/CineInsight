@@ -5,18 +5,25 @@
 // 放在这里而不是面板里：面板只渲染注册表，任务与绑定的对应关系是业务知识。
 
 import {
-  CancelAIReviewApproval, CancelAutomationRuleRun, CancelCleanupConsolidation, CancelCleanupAnalysis, CancelCollectionSuggestionAnalysis, CancelDataHealthCheck, CancelFaceAnalysis, CancelImageAITagging,
-  CancelImageCleanupAnalysis, CancelImageEXIFBackfill, CancelImageJXLBatch, CancelImagePerceptualHashBackfill,
-  CancelImageSemanticIndex, CancelLocalMetadataBackfill, CancelLocalMetadataExport, CancelLostMediaTask, CancelMovieChartRefresh,
-  CancelCropDetection, StartCropDetection,
-  CancelFrameHashBackfill, CancelPerceptualHashBackfill, CancelPlaybackProxyTask, CancelSceneIndex, CancelSemanticIndex, CancelSubtitle, CancelTechnicalBackfill,
-  CreateDatabaseBackup, RunGatedTaskNow, StartCleanupAnalysisFromSettings, StartCollectionSuggestionAnalysis,
-  StartImageAITagging, StartImageCleanupAnalysis, StartImageEXIFBackfill,
-  StartImagePerceptualHashBackfill, StartImageSemanticIndex,
-  StartFrameHashBackfill, StartLocalMetadataBackfill, StartPerceptualHashBackfill, StartTechnicalBackfill, TriggerAITagging
+  CancelAutomationRuleRun, CancelCleanupConsolidation, CancelCleanupAnalysis, CancelDataHealthCheck, CancelFaceAnalysis, CancelImageAITagging,
+  CancelImageCleanupAnalysis, CancelImageJXLBatch, CancelImagePerceptualHashBackfill,
+  CancelLocalMetadataBackfill, CancelLocalMetadataExport, CancelLostMediaTask,
+  CancelPerceptualHashBackfill, CancelPlaybackProxyTask, CancelSceneIndex, CancelSemanticIndex, CancelSubtitle, CancelTechnicalBackfill,
+  CreateDatabaseBackup, RunGatedTaskNow, StartCleanupAnalysisFromSettings,
+  StartImageAITagging, StartImagePerceptualHashBackfill,
+  StartLocalMetadataBackfill, StartPerceptualHashBackfill, StartTechnicalBackfill
 } from '../../wailsjs/go/app/App';
-import {chapterAPI} from './chapters.js';
+import { videoAnalysisAPI } from './videoAnalysisAPI.js';
 import { backgroundTaskLabel, BACKGROUND_TASK_LABELS, idleWaitReasonLabel, isIdleGateNotWaitingError } from './idleScheduling.js';
+
+// 合并任务键（local_metadata / cleanup / data_care）下可能有子任务独立运行：
+// 并发通知各子取消函数，只要任一成功即视作取消成功；全部失败才抛出首条错误。
+async function cancelAny(...runners) {
+  const settled = await Promise.allSettled(runners.map(run => run()));
+  if (settled.some(item => item.status === 'fulfilled')) return;
+  const rejected = settled.find(item => item.status === 'rejected');
+  if (rejected) throw rejected.reason;
+}
 
 // 各任务的显式启动 / 取消绑定。只收零参绑定：超分要选文件与倍率、字幕要选视频、
 // 语义索引要选构建范围，命令面板与任务中心不替用户编造这些参数，
@@ -27,19 +34,16 @@ import { backgroundTaskLabel, BACKGROUND_TASK_LABELS, idleWaitReasonLabel, isIdl
 // 清理分析的零参启动用「按设置里的阈值」那个绑定（StartCleanupAnalysisFromSettings），
 // 与扫描后自动分析同一口径（D-PC36）。
 //
-// local_metadata 是本地资料补全；NFO 写出 D-P3-05 起单独登记为 local_metadata_export：
-// 写出要选筛选范围，仍只从片库页的管理菜单发起，这里只给它「取消」。
-//
 // 每个绑定都包一层箭头函数：模块初始化时不去读绑定本身，测试里只需要模拟真正
 // 被调用到的那几个方法。
 const TASK_BINDINGS = {
   subtitle: { cancel: () => CancelSubtitle() },
   phash: { start: () => StartPerceptualHashBackfill(), cancel: () => CancelPerceptualHashBackfill() },
-  crop_detection: { start: () => StartCropDetection(), cancel: () => CancelCropDetection() },
-  frame_hash: { start: () => StartFrameHashBackfill(), cancel: () => CancelFrameHashBackfill() },
   technical: { start: () => StartTechnicalBackfill(), cancel: () => CancelTechnicalBackfill() },
-  local_metadata: { start: () => StartLocalMetadataBackfill(), cancel: () => CancelLocalMetadataBackfill() },
-  local_metadata_export: { cancel: () => CancelLocalMetadataExport() },
+  local_metadata: {
+    start: () => StartLocalMetadataBackfill(),
+    cancel: () => cancelAny(() => CancelLocalMetadataBackfill(), () => CancelLocalMetadataExport())
+  },
   semantic: { cancel: () => CancelSemanticIndex() },
   // 人脸分析的启动要选范围（视频/图片/全部），按 D-029 的口径不进面板；
   // 但它在跑的时候得能取消，与字幕、语义索引同处理。
@@ -47,31 +51,29 @@ const TASK_BINDINGS = {
   // 播放代理的启动一律要选对象（单个视频 / 选中 / 当前筛选），按 D-029 的口径
   // 不进面板；跑起来之后要能取消，与字幕、语义索引、人脸同处理。
   proxy: { cancel: () => CancelPlaybackProxyTask() },
-  image_semantic: { start: () => StartImageSemanticIndex(), cancel: () => CancelImageSemanticIndex() },
-  ai_tagging: { start: () => TriggerAITagging() },
-  ai_review: { cancel: () => CancelAIReviewApproval('video', '') },
-  image_ai_review: { cancel: () => CancelAIReviewApproval('image', '') },
+  // 视频内容分析收口了全片内容分析、AI 章节生成与视频打标；禁止零参静默发起外部计费，仅提供取消。
+  content_analysis: { cancel: () => videoAnalysisAPI.cancelAll() },
   image_ai_tagging: { start: () => StartImageAITagging(), cancel: () => CancelImageAITagging() },
-  exif: { start: () => StartImageEXIFBackfill(), cancel: () => CancelImageEXIFBackfill() },
   image_phash: { start: () => StartImagePerceptualHashBackfill(), cancel: () => CancelImagePerceptualHashBackfill() },
-  cleanup: { start: () => StartCleanupAnalysisFromSettings(), cancel: () => CancelCleanupAnalysis() },
+  cleanup: {
+    start: () => StartCleanupAnalysisFromSettings(),
+    cancel: () => cancelAny(() => CancelCleanupAnalysis(), () => CancelImageCleanupAnalysis())
+  },
   cleanup_consolidation: { cancel: () => CancelCleanupConsolidation() },
-  image_cleanup: { start: () => StartImageCleanupAnalysis(), cancel: () => CancelImageCleanupAnalysis() },
-  collection_suggest: { start: () => StartCollectionSuggestionAnalysis(), cancel: () => CancelCollectionSuggestionAnalysis() },
   backup: { start: () => CreateDatabaseBackup() },
-  movie_chart: { cancel: () => CancelMovieChartRefresh() },
   // 场景画面索引的启动要选范围（全部 / 当前筛选），只在场景检索页发起；在跑时可取消。
-  chapter_summary:{cancel:()=>chapterAPI.cancelAll()},
   scene_index: { cancel: () => CancelSceneIndex() },
-  // 规则「对现有内容运行」要选规则，只在数据维护页发起；在跑时可取消。
-  automation_rules: { cancel: () => CancelAutomationRuleRun() },
-  // 数据体检只在数据维护页「体检」页签发起；在跑时（体检或修复）可取消。
-  data_health: { cancel: () => CancelDataHealthCheck() },
-  // 失联的找回 / 清除 / 孤儿回收只在数据维护页「失联」页签发起；在跑时可取消（已提交的条目保留）。
-  lost_media: { cancel: () => CancelLostMediaTask() },
+  // 数据维护整合（失联、批量编辑、自动规则、数据体检）：在跑时统一取消可取消子项。
+  data_care: {
+    cancel: () => cancelAny(() => CancelLostMediaTask(), () => CancelAutomationRuleRun(), () => CancelDataHealthCheck())
+  },
   // JPG 无损转 JXL 批量任务从图片管理菜单或批量选择发起，运行中可在任务中心取消。
   image_jxl: { cancel: () => CancelImageJXLBatch() }
 };
+
+// 命令面板全局动作里已有 `action:backup-now`（「立即备份数据库」），
+// 空闲态不再重复注册 `task:backup`（「数据库备份 · 启动」）；运行中仍照常显示。
+const COMMAND_PALETTE_SKIP_IDLE_START = new Set(['backup']);
 
 // 「立即运行」恰好落在任务刚被放行之后会收到 idle_gate_task_not_waiting，
 // 那不是失败，只是没什么可放行的了（与设置页、图片任务面板同口径）。
@@ -113,7 +115,8 @@ export function buildTaskCommands({ running = [], waiting = [], onSettled = null
 
   const keys = [];
   for (const key of Object.keys(BACKGROUND_TASK_LABELS)) {
-    if (runningKeys.has(key) || waitingReasons.has(key) || TASK_BINDINGS[key]?.start) keys.push(key);
+    const canOfferIdleStart = Boolean(TASK_BINDINGS[key]?.start) && !COMMAND_PALETTE_SKIP_IDLE_START.has(key);
+    if (runningKeys.has(key) || waitingReasons.has(key) || canOfferIdleStart) keys.push(key);
   }
   // 运行中与等待空闲的任务可能不在标签表里（后端加了新 key 而前端还没同步文案），
   // 它们仍要出现在面板里，名字用中文兜底说法（不显示原始 key，D-PC18）。

@@ -1,6 +1,6 @@
 import { mount, flushPromises } from '@vue/test-utils';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-const api = vi.hoisted(() => ({ GetSystemHealthSection: vi.fn(), CountLibraryVideos: vi.fn(), GetPendingWorkSummary: vi.fn(), GetSubtitleEngineStatuses: vi.fn(), GetSceneRuntimeStatus: vi.fn() }));
+const api = vi.hoisted(() => ({ GetSystemHealthSection: vi.fn(), CountLibraryVideos: vi.fn(), GetPendingWorkSummary: vi.fn(), GetSubtitleEngineStatuses: vi.fn() }));
 vi.mock('../../wailsjs/go/app/App', () => api);
 import CapabilitySetup from './CapabilitySetup.vue';
 import CapabilitySetupPrompt from './CapabilitySetupPrompt.vue';
@@ -16,7 +16,7 @@ describe('goal preparation', () => {
   it('only reads cached facts on mount and probes only after an explicit check', async () => {
     const wrapper = mount(CapabilitySetup); await flushPromises();
     expect(api.GetSystemHealthSection).toHaveBeenCalledTimes(3);
-    expect(api.GetSubtitleEngineStatuses).not.toHaveBeenCalled(); expect(api.GetSceneRuntimeStatus).not.toHaveBeenCalled();
+    expect(api.GetSubtitleEngineStatuses).not.toHaveBeenCalled();
     const subtitles = wrapper.findAll('button').find(button => button.text() === '制作字幕'); await subtitles.trigger('click');
     expect(api.GetSubtitleEngineStatuses).not.toHaveBeenCalled();
     await wrapper.findAll('button').find(button => button.text() === '检查当前状态').trigger('click'); await flushPromises();

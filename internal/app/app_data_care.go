@@ -50,17 +50,74 @@ func (a *App) resumeDataCare() {
 	a.resumeAutomationRules(a.ctx)
 }
 
-// dataCareQuitTasks 报告会被退出打断的写任务。数据体检只读，不阻止退出。
-func (a *App) dataCareQuitTasks(running map[string]bool) []QuitBlockingTask {
-	tasks := []QuitBlockingTask{}
-	for _, key := range []services.BackgroundTaskKey{
-		services.BackgroundTaskLostMedia,
-		services.BackgroundTaskMetadataBatchEdit,
-		services.BackgroundTaskAutomationRules,
-	} {
-		if running[string(key)] {
-			tasks = append(tasks, QuitBlockingTask{Key: string(key), Running: 1, Names: []string{}})
+// taskCenterDataCare 是数据维护四项合并后的统一任务中心适配（BackgroundTaskDataCare）。
+// 聚合失联治理、批量编辑、自动规则与数据体检的运行态、进度与上一轮结果；没有零参启动，
+// 运行中可取消可中断子项（失联治理、自动规则、数据体检）。
+func (a *App) taskCenterDataCare(src *taskCenterSources) taskCenterKeyState {
+	var (
+		lostRunning   bool
+		batchRunning  bool
+		rulesRunning  bool
+		healthRunning bool
+		progress      *TaskProgress
+		lastRun       *TaskLastRun
+	)
+	if a.dataCare.lost != nil {
+		status := a.dataCare.lost.Status()
+		lostRunning = status.Running
+		if status.Running {
+			progress = runningProgress(true, status.Processed, status.Total)
 		}
 	}
-	return tasks
+	if a.dataCare.batchEdit != nil {
+		status := a.dataCare.batchEdit.Status()
+		batchRunning = status.Running
+		if progress == nil && status.Running {
+			progress = runningProgress(true, status.Done, status.Total)
+		}
+		if !status.Running && status.FinishedAt != nil {
+			lastRun = newerTaskLastRun(lastRun, singleOutcomeRun(status.FinishedAt, status.LastError))
+		}
+	}
+	if a.dataCare.rules != nil {
+		status := a.dataCare.rules.GetAutomationRuleRunStatus()
+		rulesRunning = status.Running
+		if progress == nil && status.Running {
+			progress = runningProgress(true, status.Processed, status.Total)
+		}
+		if !status.Running && status.Completed {
+			lastRun = newerTaskLastRun(lastRun, automationRuleLastRun(status))
+		}
+	}
+	if a.dataCare.health != nil {
+		healthRunning = a.dataCare.health.Running()
+	}
+	regRunning := src.running[string(services.BackgroundTaskDataCare)]
+	running := lostRunning || batchRunning || rulesRunning || healthRunning || regRunning
+	cancellable := lostRunning || rulesRunning || healthRunning || (regRunning && !batchRunning)
+	return taskCenterKeyState{
+		running:   running,
+		canCancel: cancellable,
+		progress:  progress,
+		lastRun:   lastRun,
+	}
+}
+
+// dataCareQuitTasks 报告会被退出打断的写任务（仅失联治理、批量编辑、自动规则）。
+// 数据体检只读，不阻止退出；直接读内存运行位，避免把数据体检误算作退出阻塞项。
+func (a *App) dataCareQuitTasks() []QuitBlockingTask {
+	count := 0
+	if a.dataCare.lost != nil && a.dataCare.lost.Status().Running {
+		count++
+	}
+	if a.dataCare.batchEdit != nil && a.dataCare.batchEdit.Status().Running {
+		count++
+	}
+	if a.dataCare.rules != nil && a.dataCare.rules.GetAutomationRuleRunStatus().Running {
+		count++
+	}
+	if count == 0 {
+		return []QuitBlockingTask{}
+	}
+	return []QuitBlockingTask{{Key: string(services.BackgroundTaskDataCare), Running: count, Names: []string{}}}
 }

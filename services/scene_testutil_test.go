@@ -2,7 +2,6 @@ package services
 
 import (
 	"context"
-	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -15,7 +14,7 @@ import (
 	"video-master/models"
 )
 
-// 场景检索测试共用的夹具：库、视频、索引行、可控向量的 worker 替身与计数的外部客户端替身。
+// 场景检索测试共用的夹具：库、视频、索引行、可控向量的图像特征替身。
 
 func setupSceneDB(t *testing.T, provider string) {
 	t.Helper()
@@ -51,8 +50,12 @@ type sceneSegmentFixture struct {
 func seedSceneIndex(t *testing.T, video models.Video, modelID string, intervalMS int, segments []sceneSegmentFixture) {
 	t.Helper()
 	now := time.Now()
+	provider := SceneProviderLocal
+	if modelID == SceneAppleModelID {
+		provider = SceneProviderApple
+	}
 	state := models.SceneIndexState{
-		VideoID: video.ID, ModelID: modelID, Provider: SceneProviderLocal, SourceSize: video.Size, SourceMtimeNS: 1,
+		VideoID: video.ID, ModelID: modelID, Provider: provider, SourceSize: video.Size, SourceMtimeNS: 1,
 		IntervalMS: intervalMS, SegmentCount: len(segments), Status: models.SceneIndexStatusIndexed, IndexedAt: &now,
 	}
 	if err := database.DB.Table(sceneStateTable(modelID)).Create(&state).Error; err != nil {
@@ -77,30 +80,14 @@ func seedSceneIndex(t *testing.T, video models.Video, modelID string, intervalMS
 	}
 }
 
-// fakeSceneVectors 是 worker 替身：文本向量查表，图片向量由 image 回调按帧路径给出。
+// fakeSceneVectors 是原生图像向量编码器替身：按帧路径返回可控向量。
 type fakeSceneVectors struct {
 	mu         sync.Mutex
-	texts      map[string][]float32
 	image      func(path string) []float32
 	imageErr   error
 	textCalls  int
 	imageCalls int
 	onImages   func()
-}
-
-func (f *fakeSceneVectors) EmbedTexts(_ context.Context, texts []string) ([][]float32, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.textCalls++
-	out := make([][]float32, 0, len(texts))
-	for _, text := range texts {
-		vector, ok := f.texts[text]
-		if !ok {
-			return nil, errors.New("scene_worker_error: inference_failed")
-		}
-		out = append(out, vector)
-	}
-	return out, nil
 }
 
 func (f *fakeSceneVectors) EmbedImages(ctx context.Context, paths []string) ([][]float32, error) {
@@ -149,41 +136,4 @@ func configureSceneExternalEndpoint(t *testing.T, model string) func() int {
 		defer mu.Unlock()
 		return requests
 	}
-}
-
-// countingCaptions 是外部描述客户端替身：记录工厂调用与描述请求次数。
-type countingCaptions struct {
-	mu           sync.Mutex
-	model        string
-	factoryCalls int
-	captionCalls int
-	frames       int
-	caption      func(index int) string
-}
-
-func (c *countingCaptions) factory() (SceneCaptionClient, error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.factoryCalls++
-	return c, nil
-}
-
-func (c *countingCaptions) ModelName() string { return c.model }
-
-func (c *countingCaptions) CaptionFrames(_ context.Context, jpegs [][]byte) ([]string, error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.captionCalls++
-	out := make([]string, len(jpegs))
-	for index := range jpegs {
-		out[index] = c.caption(c.frames)
-		c.frames++
-	}
-	return out, nil
-}
-
-func (c *countingCaptions) counts() (int, int) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.factoryCalls, c.captionCalls
 }

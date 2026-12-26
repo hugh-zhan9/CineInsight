@@ -96,28 +96,29 @@ type SceneSearchResult struct {
 	Truncated bool `json:"truncated"`
 }
 
-// SceneSearchService 执行场景检索；与建索引共用运行时可用性判定与常驻 worker。
-// 它不持有外部描述客户端：检索只对已存的描述做字面匹配，从不调用外部接口。
+// SceneSearchService 执行场景检索：对白检索走字幕表，以图搜片走原生 Apple Vision 图像特征。
 type SceneSearchService struct {
-	cursorOnce       sync.Once
-	cursorKey        []byte
-	imageVectors     sceneImageVectorSource
-	imageAvailable   func() bool
-	vectors          sceneVectorSource
-	runtimeAvailable func() bool
-	syncSubtitles    func()
+	cursorOnce     sync.Once
+	cursorKey      []byte
+	imageVectors   sceneImageVectorSource
+	imageAvailable func() bool
+	syncSubtitles  func()
 	// renderFrame 取某部片某一时刻的画面，以图搜片用视频画面找相似时用（SetFrameRenderer）。
 	renderFrame SceneFrameRenderer
 }
 
-// NewSceneSearchService 与建索引服务共用运行时、worker 与外部配置读取。
+// NewSceneSearchService 与建索引服务共用原生 Apple Vision 能力。
 func NewSceneSearchService(index *SceneIndexService) *SceneSearchService {
 	return &SceneSearchService{
-		vectors:      index.vectors,
-		imageVectors: index.imageVectors, imageAvailable: index.imageAvailable,
-		runtimeAvailable: index.runtimeAvailable,
-		syncSubtitles:    func() { _ = syncSubtitleIndexesFromFilesystem() },
+		imageVectors:   index.imageVectors,
+		imageAvailable: index.imageAvailable,
+		syncSubtitles:  func() { _ = syncSubtitleIndexesFromFilesystem() },
 	}
+}
+
+// ImageAvailable 报告原生 Apple Vision 以图搜片是否可用。
+func (s *SceneSearchService) ImageAvailable() bool {
+	return s != nil && s.imageAvailable != nil && s.imageAvailable()
 }
 
 func normalizeSceneSearchRequest(request SceneSearchRequest) (SceneSearchRequest, error) {
@@ -256,11 +257,7 @@ func (s *SceneSearchService) GetCoverage(ctx context.Context, filter *LibraryFil
 	if err != nil {
 		return coverage, err
 	}
-	image, err := sceneCoverage(ctx, filter, SceneProviderApple, SceneAppleModelID, intervalMS)
-	if err != nil {
-		return coverage, err
-	}
-	coverage.ImageIndexed = image.VisualIndexed
+	coverage.ImageIndexed = coverage.VisualIndexed
 	coverage.ImageAvailable = s.imageAvailable != nil && s.imageAvailable()
 	return coverage, nil
 }
@@ -371,42 +368,9 @@ func loadSceneDialogueContext(ctx context.Context, rows []sceneDialogueRow) (map
 	return out, nil
 }
 
-// searchVisual 执行画面部分。本地运行时不可用或推理出错时只给提示、不改用任何其他提供方（TC-18）。
-func (s *SceneSearchService) searchVisual(ctx context.Context, request SceneSearchRequest, provider, modelID string, intervalMS int64, coverage SceneCoverage) ([]SceneHit, string, bool, error) {
-	if provider == SceneProviderExternal {
-		if modelID == "" {
-			return []SceneHit{}, SceneNoticeExternalNotConfigured, false, nil
-		}
-		if coverage.VisualIndexed == 0 {
-			return []SceneHit{}, SceneNoticeVisualIndexEmpty, false, nil
-		}
-		hits, err := searchSceneCaptions(ctx, request.Query, request.Filter, modelID, intervalMS, request.Limit+1)
-		if err != nil {
-			return nil, "", false, err
-		}
-		if len(hits) > request.Limit {
-			return hits[:request.Limit], "", true, nil
-		}
-		return hits, "", false, nil
-	}
-	if s.vectors == nil || s.runtimeAvailable == nil || !s.runtimeAvailable() {
-		return []SceneHit{}, SceneNoticeRuntimeUnavailable, false, nil
-	}
-	if coverage.VisualIndexed == 0 {
-		return []SceneHit{}, SceneNoticeVisualIndexEmpty, false, nil
-	}
-	vectors, err := s.vectors.EmbedTexts(ctx, []string{request.Query})
-	if err != nil || len(vectors) != 1 {
-		if ctx.Err() != nil {
-			return nil, "", false, ctx.Err()
-		}
-		return []SceneHit{}, SceneNoticeVisualFailed, false, nil
-	}
-	candidates, truncated, err := scanSceneVisualSegmentsCapped(ctx, request.Filter, modelID, intervalMS, vectors[0], request.Limit)
-	if err != nil {
-		return nil, "", false, err
-	}
-	return sceneVisualHits(mergeAdjacentSceneCandidates(candidates)), "", truncated, nil
+// searchVisual 执行文字搜画面部分：Python CLIP 与旧外部逐帧描述已下线，统一返回不可用提示。
+func (s *SceneSearchService) searchVisual(_ context.Context, _ SceneSearchRequest, _, _ string, _ int64, _ SceneCoverage) ([]SceneHit, string, bool, error) {
+	return []SceneHit{}, SceneNoticeRuntimeUnavailable, false, nil
 }
 
 // scanSceneVisualSegmentsCapped 多取一个候选判断 limit 之外还有没有：返回最好的 limit 个与「截掉了」。

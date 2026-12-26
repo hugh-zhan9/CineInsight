@@ -16,23 +16,15 @@ func (a *App) initAutomationRules(dataDir string) {
 	rules := services.NewAutomationRuleService(dataDir)
 	a.dataCare.rules = rules
 	rules.SetBackgroundTaskRegistry(a.backgroundTasks)
-	// 入队方（D-RA-05）：新建的视频、新建的图片、补探测成功的视频、EXIF 补解析成功的图片。观察者只记 id，评估在规则队列里做。
+	// 入队方（D-RA-05）：新建的视频、新建的图片、补探测成功的视频。观察者只记 id，评估在规则队列里做。
 	if a.videoService != nil {
-		a.videoService.SetNewVideoObserver(func(id uint) {
-			rules.EnqueueVideo(id)
-			if a.videoStructure != nil {
-				a.videoStructure.RequestDiscovery()
-			}
-		})
+		a.videoService.SetNewVideoObserver(rules.EnqueueVideo)
 	}
 	if a.imageService != nil {
 		a.imageService.SetNewImageObserver(rules.EnqueueImage)
 	}
 	if a.technicalBackfill != nil {
 		a.technicalBackfill.SetProbedObserver(rules.EnqueueVideo)
-	}
-	if a.imageEXIFBackfill != nil {
-		a.imageEXIFBackfill.SetParsedObserver(rules.EnqueueImage)
 	}
 }
 
@@ -54,25 +46,6 @@ func (a *App) resumeAutomationRules(ctx context.Context) {
 	if a.dataCare.rules != nil {
 		a.dataCare.rules.Resume()
 	}
-}
-
-// taskCenterAutomationRules 是任务中心适配（BackgroundTaskAutomationRules）；运行与否以登记表为准。
-// 只反映手动运行（新入库队列是轻量写，不进任务中心）；取消用零参的 CancelAutomationRuleRun。
-func (a *App) taskCenterAutomationRules(src *taskCenterSources) taskCenterKeyState {
-	if a.dataCare.rules == nil {
-		return taskCenterKeyState{}
-	}
-	status := a.dataCare.rules.GetAutomationRuleRunStatus()
-	state := taskCenterKeyState{
-		running:   status.Running,
-		canCancel: status.Running,
-		progress:  runningProgress(status.Running, status.Processed, status.Total),
-	}
-	if status.Running || !status.Completed {
-		return state
-	}
-	state.lastRun = automationRuleLastRun(status)
-	return state
 }
 
 // automationRuleLastRun 是一次手动运行的结果；被取消的那一轮单独标出（D-P3-05，服务按 Completed + Cancelled 记）。

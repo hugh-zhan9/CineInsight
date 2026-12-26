@@ -199,6 +199,21 @@ type Settings struct {
 	AITaggingAPIKey              string     `json:"ai_tagging_api_key"`  // AI 标签 API Key
 	AITaggingModel               string     `json:"ai_tagging_model"`    // AI 标签模型
 	SemanticEmbeddingModel       string     `gorm:"type:text;not null;default:''" json:"semantic_embedding_model"`
+	// 能力路由覆盖项（留空继承 AITaggingBaseURL / AITaggingAPIKey / AITaggingModel）
+	AIVisionBaseURL    string `gorm:"type:text;not null;default:''" json:"ai_vision_base_url"`
+	AIVisionAPIKey     string `gorm:"type:text;not null;default:''" json:"ai_vision_api_key"`
+	AIVisionModel      string `gorm:"type:text;not null;default:''" json:"ai_vision_model"`
+	AITextBaseURL      string `gorm:"type:text;not null;default:''" json:"ai_text_base_url"`
+	AITextAPIKey       string `gorm:"type:text;not null;default:''" json:"ai_text_api_key"`
+	AITextModel        string `gorm:"type:text;not null;default:''" json:"ai_text_model"`
+	AIEmbeddingBaseURL string `gorm:"type:text;not null;default:''" json:"ai_embedding_base_url"`
+	AIEmbeddingAPIKey  string `gorm:"type:text;not null;default:''" json:"ai_embedding_api_key"`
+	// 新增外部用途与分类能力独立开关（严格默认 false，升级绝不隐式开启）
+	ContentAnalysisEnabled     bool   `gorm:"not null;default:false" json:"content_analysis_enabled"`
+	VisualChapterEnabled       bool   `gorm:"not null;default:false" json:"visual_chapter_enabled"`
+	VideoQAEnabled             bool   `gorm:"not null;default:false" json:"video_qa_enabled"`
+	AITaggingSuggestNewTags    bool   `gorm:"not null;default:false" json:"ai_tagging_suggest_new_tags"`
+	ContentAnalysisQualityTier string `gorm:"size:16;not null;default:''" json:"content_analysis_quality_tier"`
 	AITaggingFrameCount          int        `gorm:"default:0" json:"ai_tagging_frame_count"` // 兼容旧设置；抽帧现按视频时长自动规划
 	AITaggingImagesPerRequest    int        `gorm:"default:10" json:"ai_tagging_images_per_request"`
 	AITaggingSubtitleCharLimit   int        `gorm:"default:4000" json:"ai_tagging_subtitle_char_limit"`

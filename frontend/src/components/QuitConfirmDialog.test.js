@@ -77,6 +77,34 @@ describe('退出确认（MEDIA-10）', () => {
     expect(wrapper.text()).not.toContain('重新推送');
   });
 
+  it('不常驻任务中心的瞬时/交互退出拦截任务仍显示明确中文名', async () => {
+    const wrapper = mountDialog();
+    handlers['quit-confirm-required']({
+      tasks: [
+        { key: 'media_processing', running: 1, queued: 0, names: ['IMG_1.JPG'] },
+        { key: 'ai_review', running: 1, queued: 0, names: [] }
+      ]
+    });
+    await flushPromises();
+
+    expect(wrapper.get('[data-test="quit-task-media_processing"]').text()).toContain('图片编辑与试处理');
+    expect(wrapper.get('[data-test="quit-task-ai_review"]').text()).toContain('视频标签批量审阅');
+    expect(wrapper.text()).toContain('尚未导出的图片修改和临时试处理结果不会保留');
+  });
+
+  it('视频内容分析进行中退出时提示已中断并保留检查点，不会自动继续外发', async () => {
+    const wrapper = mountDialog();
+    handlers['quit-confirm-required']({
+      tasks: [{ key: 'content_analysis', running: 1, queued: 1, names: ['纪录片.mp4'] }]
+    });
+    await flushPromises();
+
+    expect(wrapper.get('[data-test="quit-task-content_analysis"]').text()).toContain('视频内容分析');
+    expect(wrapper.get('[data-test="quit-task-content_analysis"]').text()).toContain('进行中 1 · 排队 1');
+    expect(wrapper.text()).toContain('保留已完成时间窗检查点');
+    expect(wrapper.text()).toContain('不会自动继续外部请求');
+  });
+
   it('MEDIA-10 「仍然退出」调用 ConfirmQuit，退出过程中按钮置灰', async () => {
     let finish;
     api.ConfirmQuit.mockReturnValue(new Promise(resolve => { finish = resolve; }));

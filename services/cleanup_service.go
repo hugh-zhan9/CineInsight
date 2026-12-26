@@ -717,46 +717,16 @@ func (s *CleanupService) analyzeCleanupCandidates(ctx context.Context, criteria 
 		excludedPairs[pair] = struct{}{}
 	}
 
-	// 帧哈希序列只读取一次，先补齐轻剪辑近似重复（时长比 > 0.9），再做截取片段匹配（时长比 <= 0.9）。
-	sequences, staleFrameHashCount, err := loadUsableClipSequences(ctx, presentVideoIDs, files)
-	if err != nil {
-		return nil, 0, err
-	}
-	result.StaleFrameHashCount = staleFrameHashCount
-	if len(sequences) >= 2 {
-		frameNearGroups, frameNearPairs, skippedFrameVerification, err := s.findFrameAlignedNearDuplicateGroups(ctx, sequences, excludedPairs)
-		if err != nil {
-			return nil, 0, err
-		}
-		result.NearDuplicateGroups = append(result.NearDuplicateGroups, frameNearGroups...)
-		result.SkippedClipVerification += skippedFrameVerification
-		for pair := range frameNearPairs {
-			excludedPairs[pair] = struct{}{}
-		}
-	}
-
 	sameSourceGroups, err := loadCleanupSameSourceGroups(ctx, excludedPairs)
 	if err != nil {
 		return nil, 0, err
 	}
 	result.SameSourceGroups = sameSourceGroups
+	// M1 下线帧哈希序列与截取片段分析，保留字段兼容空值；近重复（pHash）与同源照常工作。
+	result.ClipGroups = []CleanupClipGroup{}
+	result.StaleFrameHashCount = 0
 
-	// 已否认同片/同源的对也不能换成截取候选再问；尚未否认的近似/同源候选不排除。
-	clipExcluded := cleanupExactDuplicatePairs(result.DuplicateGroups)
-	for pair := range symlinkAliasPairs {
-		clipExcluded[pair] = struct{}{}
-	}
-	for pair := range dismissed {
-		clipExcluded[pair] = struct{}{}
-	}
-	clipGroups, skippedClipVerification, err := s.matchLoadedClipSequences(ctx, sequences, staleFrameHashCount, clipExcluded)
-	if err != nil {
-		return nil, 0, err
-	}
-	result.ClipGroups = clipGroups
-	result.SkippedClipVerification += skippedClipVerification
-
-	// 覆盖率放在截取匹配之后：它只读指纹表的窄列，不影响前面几类的输入。
+	// 覆盖率只读指纹表的窄列，不影响前面几类的输入。
 	coverage, err := loadCleanupCoverage(ctx, videos, fingerprints)
 	if err != nil {
 		return nil, 0, err
@@ -1129,7 +1099,6 @@ func loadCleanupCoverage(ctx context.Context, videos []models.Video, fingerprint
 	total := int64(len(eligible))
 	coverage := CleanupCoverage{
 		PerceptualHash: CleanupCoverageCount{Total: total},
-		FrameHash:      CleanupCoverageCount{Total: total},
 		SameSource:     CleanupSameSourceCoverage{Total: total},
 	}
 	if total == 0 {
@@ -1149,17 +1118,6 @@ func loadCleanupCoverage(ctx context.Context, videos []models.Video, fingerprint
 	for _, row := range perceptual {
 		if _, ok := eligible[row.VideoID]; ok && perceptualHashRowComplete(row) && matchesFile(row.VideoID, row.SourceSize, row.SourceModTimeNS) {
 			coverage.PerceptualHash.Done++
-		}
-	}
-
-	var sequences []models.VideoFrameHashSequence
-	if err := db.Select("video_id", "interval_ms", "frame_count", "source_size", "source_mod_time_ns", "last_error").
-		Find(&sequences).Error; err != nil {
-		return CleanupCoverage{}, err
-	}
-	for _, row := range sequences {
-		if _, ok := eligible[row.VideoID]; ok && frameHashRowCurrent(row) && matchesFile(row.VideoID, row.SourceSize, row.SourceModTimeNS) {
-			coverage.FrameHash.Done++
 		}
 	}
 

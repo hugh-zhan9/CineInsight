@@ -17,7 +17,6 @@ const api = vi.hoisted(() => Object.fromEntries([
   'RememberDeleteFileChoice', 'SearchImagePage', 'GetImageDetail', 'SetImageFavorite', 'SetImageRating',
   'AddTagToImage', 'BatchAddTagToImages', 'RemoveTagFromImage', 'GetAllImageDirectories', 'SyncImageDirectories',
   'StartImageCleanupAnalysis', 'GetImageCleanupStatus', 'DismissImageNearDuplicateGroup', 'BatchDeleteImages',
-  'GetImageSemanticIndexStatus', 'SearchImagesSemantic',
   'RetagImage', 'ListImageAITagCandidates', 'ApproveImageAITagCandidate', 'RejectImageAITagCandidate',
   'GetImageAITaggingSummary',
   'ListImageFolderGroups', 'ListImageTimelineBuckets', 'GetImageTags', 'OpenImageDirectory', 'RevealImage',
@@ -185,8 +184,6 @@ beforeEach(() => {
   api.DismissImageNearDuplicateGroup.mockResolvedValue();
   api.BatchDeleteImages.mockResolvedValue({ requested: 0, succeeded: 0, failed: 0, errors: [] });
   api.BatchAddTagToImages.mockResolvedValue({ requested: 0, succeeded: 0, failed: 0, errors: [] });
-  api.GetImageSemanticIndexStatus.mockResolvedValue({ available: true, running: false, completed: true, unavailable: '' });
-  api.SearchImagesSemantic.mockResolvedValue({ hits: [], coverage: { indexed: 0, total: 0 }, has_more: false });
   api.RetagImage.mockResolvedValue([]);
   api.ListImageAITagCandidates.mockResolvedValue([]);
   api.ApproveImageAITagCandidate.mockResolvedValue({ id: 1, status: 'approved' });
@@ -983,134 +980,13 @@ describe('PhotoLibraryPage AI retag and candidate review', () => {
   });
 });
 
-describe('PhotoLibraryPage semantic search', () => {
-  it('switches to semantic mode, renders scored hits and appends by offset', async () => {
+describe('PhotoLibraryPage semantic search retired', () => {
+  it('不再渲染已退役的图片语义搜索入口与状态提示', async () => {
     api.SearchImagePage.mockResolvedValue(makePage([makeImage(1)]));
     const wrapper = await mountPage();
-
-    await wrapper.get('[data-test="photo-mode-semantic"]').trigger('click');
-    await flushPromises();
-
-    expect(api.SearchImagesSemantic).not.toHaveBeenCalled();
-    expect(wrapper.find('[data-test="photo-semantic-prompt"]').exists()).toBe(true);
-
-    api.SearchImagesSemantic
-      .mockResolvedValueOnce(semanticPage([{ image: makeImage(21), score: 0.9 }], true, { indexed: 4, total: 6 }))
-      .mockResolvedValueOnce(semanticPage([{ image: makeImage(22), score: 0.42 }], false, { indexed: 4, total: 6 }));
-
-    await typeKeyword(wrapper, '海边日落');
-
-    expect(api.SearchImagesSemantic).toHaveBeenCalledTimes(1);
-    const firstRequest = api.SearchImagesSemantic.mock.calls[0][0];
-    expect(firstRequest.query).toBe('海边日落');
-    expect(firstRequest.offset).toBe(0);
-    expect(firstRequest.limit).toBe(60);
-    expect(firstRequest.filter).toEqual({
-      tag_ids: [], favorite_only: false, min_rating: null, max_rating: null, min_size: 0, max_size: 0
-    });
-    expect(firstRequest.filter.sort_mode).toBeUndefined();
-    expect(wrapper.findAll('.photo-card')).toHaveLength(1);
-    expect(wrapper.text()).toContain('相关度 0.90');
-
-    await wrapper.get('[data-test="photo-load-more"]').trigger('click');
-    await flushPromises();
-
-    expect(api.SearchImagesSemantic.mock.calls[1][0].offset).toBe(1);
-    expect(wrapper.findAll('.photo-card')).toHaveLength(2);
-    expect(wrapper.find('[data-test="photo-load-more"]').exists()).toBe(false);
-    wrapper.unmount();
-  });
-
-  it('carries the shared filters that semantic search supports', async () => {
-    api.SearchImagePage.mockResolvedValue(makePage([]));
-    api.GetImageTags.mockResolvedValue([{ id: 5, name: '风景', color: '#123456' }]);
-    const wrapper = await mountPage({ tags: [{ id: 5, name: '风景', color: '#123456' }] });
-
-    await openPhotoFilter(wrapper);
-
-    await wrapper.get('[data-test="photo-favorite-only"]').setValue(true);
-    await flushPromises();
-    await wrapper.findAll('[data-test="photo-tag-filter"] .ui-filter-chip__toggle')[0].trigger('click');
-    await flushPromises();
-    await openPhotoFilter(wrapper);
-    await wrapper.get('[data-test="photo-min-rating"]').setValue('6');
-    await flushPromises();
-
-    await wrapper.get('[data-test="photo-mode-semantic"]').trigger('click');
-    await flushPromises();
-    api.SearchImagesSemantic.mockResolvedValueOnce(semanticPage([]));
-    await typeKeyword(wrapper, '雪山');
-
-    expect(api.SearchImagesSemantic.mock.calls[0][0].filter).toEqual({
-      tag_ids: [5], favorite_only: true, min_rating: 6, max_rating: null, min_size: 0, max_size: 0
-    });
-    wrapper.unmount();
-  });
-
-  it('disables the semantic mode with the backend reason when the capability is unavailable', async () => {
-    api.GetImageSemanticIndexStatus.mockResolvedValue({ available: false, unavailable: 'pgvector 扩展不可用' });
-    const wrapper = await mountPage();
-
-    const modeButton = wrapper.get('[data-test="photo-mode-semantic"]');
-    expect(modeButton.attributes('disabled')).toBeDefined();
-    expect(wrapper.get('[data-test="photo-semantic-unavailable"]').text()).toContain('pgvector 扩展不可用');
-
-    wrapper.vm.setSearchMode('semantic');
-    await flushPromises();
-
-    expect(wrapper.vm.searchMode).toBe('name');
-    expect(api.SearchImagesSemantic).not.toHaveBeenCalled();
-  });
-
-  it('reports a semantic search failure and drops back to filename mode when the capability is gone', async () => {
-    api.SearchImagePage.mockResolvedValue(makePage([makeImage(1)]));
-    const wrapper = await mountPage();
-
-    await wrapper.get('[data-test="photo-mode-semantic"]').trigger('click');
-    await flushPromises();
-    expect(wrapper.vm.searchMode).toBe('semantic');
-
-    api.SearchImagesSemantic.mockRejectedValueOnce('语义查询向量生成失败: embedding 模型未配置');
-    api.GetImageSemanticIndexStatus.mockResolvedValue({ available: false, unavailable: 'embedding 模型未配置' });
-    await typeKeyword(wrapper, '雨天的街道');
-
-    expect(wrapper.get('[data-test="photo-semantic-unavailable"]').text()).toContain('语义搜索失败');
-    expect(wrapper.get('[data-test="photo-semantic-unavailable"]').text()).toContain('embedding 模型未配置');
-    expect(wrapper.vm.searchMode).toBe('name');
-    expect(wrapper.get('[data-test="photo-mode-semantic"]').attributes('disabled')).toBeDefined();
-    wrapper.unmount();
-  });
-
-  it('keeps cursor paging and semantic offset paging isolated across mode switches', async () => {
-    const cursor = { sort_mode: 'recent', created_at: '2026-08-07T09:00:00Z', size: 0, rating_is_null: false, id: 1 };
-    api.SearchImagePage.mockResolvedValue(makePage([makeImage(1)], cursor));
-    const wrapper = await mountPage();
-
-    await wrapper.get('[data-test="photo-load-more"]').trigger('click');
-    await flushPromises();
-    expect(api.SearchImagePage.mock.calls[1][0].cursor).toEqual(cursor);
-
-    api.SearchImagesSemantic.mockResolvedValue(semanticPage([{ image: makeImage(31), score: 0.7 }], true));
-    await wrapper.get('[data-test="photo-mode-semantic"]').trigger('click');
-    await typeKeyword(wrapper, '猫');
-
-    expect(api.SearchImagesSemantic.mock.calls[0][0].offset).toBe(0);
-    expect(api.SearchImagesSemantic.mock.calls[0][0].cursor).toBeUndefined();
-    await wrapper.get('[data-test="photo-load-more"]').trigger('click');
-    await flushPromises();
-    expect(api.SearchImagesSemantic.mock.calls[1][0].offset).toBe(1);
-
-    api.SearchImagePage.mockClear();
-    await wrapper.get('[data-test="photo-mode-name"]').trigger('click');
-    await flushPromises();
-
-    expect(api.SearchImagePage).toHaveBeenCalledTimes(1);
-    const backRequest = api.SearchImagePage.mock.calls[0][0];
-    expect(backRequest.cursor).toBeUndefined();
-    expect(backRequest.offset).toBeUndefined();
-    expect(wrapper.vm.semanticOffset).toBe(0);
-    expect(wrapper.findAll('.photo-card')).toHaveLength(1);
-    expect(wrapper.text()).not.toContain('相关度');
+    expect(wrapper.find('[data-test="photo-mode-semantic"]').exists()).toBe(false);
+    expect(wrapper.find('[data-test="photo-semantic-unavailable"]').exists()).toBe(false);
+    expect(wrapper.get('[data-test="photo-keyword"]').attributes('placeholder')).toBe('按文件名搜索');
     wrapper.unmount();
   });
 });
@@ -1175,7 +1051,7 @@ describe('PhotoLibraryPage delete', () => {
     wrapper.unmount();
   });
 
-  it('D-MC-04 管理菜单「批量编辑当前筛选…」不用选中，带当前筛选打开；语义搜索时不给', async () => {
+  it('D-MC-04 管理菜单「批量编辑当前筛选…」不用选中，带当前筛选打开；文件夹总览时不给', async () => {
     api.SearchImagePage.mockResolvedValueOnce(makePage([makeImage(1)]));
     const wrapper = await mountPage();
     const item = wrapper.vm.photoManageItems.find(entry => entry.id === 'batch-edit-filter');
@@ -1187,7 +1063,7 @@ describe('PhotoLibraryPage delete', () => {
     expect(dialog.props('filter')).toMatchObject({ keyword: '', tag_ids: [] });
     dialog.vm.$emit('close');
     await flushPromises();
-    wrapper.vm.searchMode = 'semantic';
+    wrapper.vm.displayMode = 'folders';
     expect(wrapper.vm.photoManageItems.some(entry => entry.id === 'batch-edit-filter')).toBe(false);
     wrapper.vm.onPhotoManageSelect({ id: 'batch-edit-filter' });
     await flushPromises();
@@ -1260,15 +1136,6 @@ describe('PhotoLibraryPage AI tag filter', () => {
     await wrapper.get('[data-test="photo-ai-state"]').setValue('untagged');
     await flushPromises();
     expect(api.SearchImagePage.mock.calls.at(-1)[0].filter.ai_tag_state).toBe('untagged');
-  });
-
-  it('disables the AI filter in semantic search mode', async () => {
-    api.SearchImagePage.mockResolvedValue(makePage([]));
-    const wrapper = await mountPage();
-    await wrapper.get('[data-test="photo-mode-semantic"]').trigger('click');
-    await flushPromises();
-    await openPhotoFilter(wrapper);
-    expect(wrapper.get('[data-test="photo-ai-state"]').attributes('disabled')).toBeDefined();
   });
 });
 
@@ -1409,17 +1276,6 @@ describe('PhotoLibraryPage timeline grouping', () => {
 
     expect(wrapper.get('[data-test="photo-timeline-header"]').text()).toBe('2026 年 8 月');
     expect(wrapper.text()).toContain('加载时间线分组失败');
-    wrapper.unmount();
-  });
-
-  it('disables timeline grouping in semantic mode', async () => {
-    api.SearchImagePage.mockResolvedValue(makePage([makeImage(1)]));
-    const wrapper = await mountPage();
-
-    await wrapper.get('[data-test="photo-mode-semantic"]').trigger('click');
-    await flushPromises();
-
-    expect(wrapper.get('[data-test="photo-timeline-toggle"]').attributes('disabled')).toBeDefined();
     wrapper.unmount();
   });
 });
@@ -1847,16 +1703,6 @@ describe('PhotoLibraryPage 删除与回收站（P-030）', () => {
     expect(api.DeleteImagesWithResult).toHaveBeenCalledTimes(1);
     expect(wrapper.vm.images.map(image => image.id)).toEqual([1, 2]);
     expect(wrapper.vm.error).toBe('');
-    wrapper.unmount();
-  });
-
-  it('IMG-06 语义搜索如实写「按文件名与标签匹配」，不再引导生成 AI 描述', async () => {
-    const wrapper = await mountPage();
-    expect(wrapper.get('[data-test="photo-mode-semantic"]').attributes('title')).toContain('按文件名与标签匹配');
-    await wrapper.get('[data-test="photo-mode-semantic"]').trigger('click');
-    await flushPromises();
-    expect(wrapper.get('[data-test="photo-keyword"]').attributes('placeholder')).toContain('按文件名与标签匹配');
-    expect(wrapper.html()).not.toContain('AI 描述');
     wrapper.unmount();
   });
 

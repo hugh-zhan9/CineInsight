@@ -186,7 +186,7 @@ describe('结果整理', () => {
   });
 
   it('错误与提示的中文说法：场景三组认得错误代码，其余给后端原话；提示只取第一条', () => {
-    expect(groupErrorText('visual', new Error('scene_runtime_unsupported'))).toBe('本地画面模型仅支持 macOS Apple Silicon。');
+    expect(groupErrorText('visual', new Error('scene_runtime_unsupported'))).toBe('当前平台不支持苹果系统图像特征提取。');
     expect(groupErrorText('image', new Error('scene_image_invalid'))).toContain('20 MB');
     expect(groupErrorText('video', new Error('数据库不可用'))).toBe('数据库不可用');
     expect(groupErrorText('person', '')).toBe('搜索失败');

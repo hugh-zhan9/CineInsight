@@ -14,6 +14,7 @@ import (
 	"math"
 	"strconv"
 	"strings"
+	"sync"
 	"unicode/utf8"
 	"video-master/database"
 	"video-master/models"
@@ -66,12 +67,30 @@ type ChapterResolution struct {
 	SourceVersion string `json:"source_version"`
 }
 type ChapterService struct {
-	textAI *TextAIService
-	owner  chapterOwner
+	textAI     *TextAIService
+	owner      chapterOwner
+	analysisMu sync.RWMutex
+	analysis   ContentAnalysisReader
 }
 
 func NewChapterService(textAI *TextAIService) *ChapterService {
 	return &ChapterService{textAI: textAI, owner: chapterOwner{budget: chapterDraftBudget, active: map[uint]chapterRuntime{}, work: NewMediaWorkSlot(), previews: map[string]*chapterApplicationSnapshot{}}}
+}
+func (s *ChapterService) SetContentAnalysisReader(reader ContentAnalysisReader) {
+	if s == nil {
+		return
+	}
+	s.analysisMu.Lock()
+	defer s.analysisMu.Unlock()
+	s.analysis = reader
+}
+func (s *ChapterService) contentAnalysisReader() ContentAnalysisReader {
+	if s == nil {
+		return nil
+	}
+	s.analysisMu.RLock()
+	defer s.analysisMu.RUnlock()
+	return s.analysis
 }
 func chapterDuration(video models.Video) int64 {
 	ms := video.Duration * 1000
@@ -184,13 +203,6 @@ func (s *ChapterService) GetVideoChapterSets(ctx context.Context, id uint) (*Vid
 				return err
 			}
 			result.Embedded = embedded
-			if video.ID != 0 {
-				automatic, err := readVideoStructureView(db, id, info, sourceErr)
-				if err != nil {
-					return err
-				}
-				result.Automatic = automatic
-			}
 			return nil
 		}, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
 	})

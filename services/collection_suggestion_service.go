@@ -164,15 +164,14 @@ func (s *CollectionSuggestionService) Analyze(parent context.Context) (Collectio
 	ctx, cancel := context.WithCancel(parent)
 	s.cancel = cancel
 	s.status = CollectionSuggestionStatus{Running: true, Total: total, StartedAt: &now, UpdatedAt: &now}
-	status, emitter, registry := s.status, s.emitter, s.registry
+	status, emitter := s.status, s.emitter
 	s.worker.Add(1)
 	s.mu.Unlock()
 
-	registry.Begin(BackgroundTaskCollectionSuggest)
 	if emitter != nil {
 		emitter(status)
 	}
-	go s.run(ctx, registry)
+	go s.run(ctx)
 	return status, nil
 }
 
@@ -210,9 +209,8 @@ func (s *CollectionSuggestionService) StopAndWait() {
 	s.mu.Unlock()
 }
 
-func (s *CollectionSuggestionService) run(ctx context.Context, registry *BackgroundTaskRegistry) {
+func (s *CollectionSuggestionService) run(ctx context.Context) {
 	defer s.worker.Done()
-	defer registry.End(BackgroundTaskCollectionSuggest)
 	err := s.analyzeOnce(ctx)
 	cancelled := ctx.Err() != nil
 	s.update(func(status *CollectionSuggestionStatus) {

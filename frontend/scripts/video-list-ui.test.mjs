@@ -83,9 +83,10 @@ for (const event of ['technical-backfill-state', 'perceptual-hash-state', 'local
 }
 assert.match(libraryTasksSource, /key === 'localMetadataBackfill' && data\?\.completed && data\?\.succeeded\) this\.reloadCurrentView\(\)/, 'a finished local metadata backfill still reloads the library');
 assert.match(toolbarSource, /`补全技术信息（\$\{this\.technicalBackfill\.processed\}\/\$\{this\.technicalBackfill\.total\}）`/, 'the manage menu still shows backfill progress');
-for (const [key, cancel] of [['technical', 'CancelTechnicalBackfill'], ['phash', 'CancelPerceptualHashBackfill'], ['local_metadata_export', 'CancelLocalMetadataExport']]) {
+for (const [key, cancel] of [['technical', 'CancelTechnicalBackfill'], ['phash', 'CancelPerceptualHashBackfill']]) {
   assert.match(taskCommandsSource, new RegExp(`${key}: \\{[^}]*cancel: \\(\\) => ${cancel}\\(\\)`), `the task center can cancel ${key}`);
 }
+assert.match(taskCommandsSource, /local_metadata: \{[\s\S]*?CancelLocalMetadataExport\(\)/, 'the task center can cancel local_metadata (including NFO export)');
 assert.match(taskCenterSource, /<ProgressBar class="task-item__bar"/, 'running tasks show the shared progress bar in the task center');
 
 // 结果条是新工具栏的回显机制：条件折叠进浮层后，靠它让用户知道还开着什么。
@@ -161,7 +162,7 @@ assert.match(cleanupPanelSource, /activeCleanupDirectory/, 'the sidebar should d
 assert.match(cleanupPanelSource, /data-test="cleanup-category"/, 'cleanup should offer a category filter with counts');
 // 三条安全边界不能被重排破坏。
 // 2026-09-30 P-032（D-PC49 / D-PC01）：默认勾选改为「只勾精确重复的非保留项」，删除改为移到系统废纸篓。
-assert.match(cleanupPanelSource, /默认只勾选精确重复里保留项以外的副本；近似重复、同源、截取片段默认不勾选/, 'IMG-05 the default-selection boundary must stay stated in the UI');
+assert.match(cleanupPanelSource, /默认只勾选精确重复里保留项以外的副本；近似重复、同源默认不勾选/, 'IMG-05 the default-selection boundary must stay stated in the UI');
 assert.match(cleanupPanelSource, /移到废纸篓后可在回收站撤销；在访达清空废纸篓才会释放空间/, 'the footer must keep saying the delete is undoable');
 assert.match(cleanupPanelSource, /:disabled="cleanupSelection\.length === 0/, 'the trash button stays disabled while nothing is selected');
 assert.match(cleanupPanelSource, /RejectSameSourceRelation/, 'same-source rejection must still be reachable');

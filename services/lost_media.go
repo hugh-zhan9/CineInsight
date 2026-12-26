@@ -163,14 +163,14 @@ func (s *LostMediaService) begin(parent context.Context, operation string, total
 	s.running, s.cancel, s.done = true, cancel, done
 	s.status = LostMediaStatus{Running: true, Operation: operation, Total: total}
 	s.mu.Unlock()
-	s.registry.Begin(BackgroundTaskLostMedia)
+	s.registry.Begin(BackgroundTaskDataCare)
 	finish := func() {
 		cancel()
 		s.mu.Lock()
 		s.running, s.cancel, s.done = false, nil, nil
 		s.status.Running = false
 		s.mu.Unlock()
-		s.registry.End(BackgroundTaskLostMedia)
+		s.registry.End(BackgroundTaskDataCare)
 		close(done)
 	}
 	return ctx, finish, nil

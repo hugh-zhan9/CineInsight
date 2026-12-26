@@ -899,3 +899,47 @@ input:checked + .slider::before {
 .playback-controls__button { display: inline-flex; flex: none; align-items: center; justify-content: center; width: 36px; height: 36px; padding: 0; border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--media-badge-fg); cursor: pointer; }
 .playback-controls__button:hover, .playback-controls__button[aria-expanded=true] { background: var(--media-badge-bg); }
 .playback-controls__button:focus-visible { outline: 2px solid var(--media-badge-fg); outline-offset: -2px; }
+
+/* AI 审阅证据帧与视频内问答引用帧的单实例悬浮预览层（Teleport 到 body，跨组件共用）。 */
+.ai-evidence-preview-popover {
+  position: fixed;
+  z-index: var(--z-menu);
+  width: 272px;
+  padding: var(--space-2);
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-color);
+  background: var(--panel-solid-bg);
+  box-shadow: var(--shadow-popover);
+  display: grid;
+  gap: var(--space-2);
+}
+
+.ai-evidence-preview-popover__frame {
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  border-radius: var(--radius-sm);
+  background: var(--thumb-bg);
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-muted);
+  font-size: var(--fs-caption);
+}
+
+.ai-evidence-preview-popover__frame img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.ai-evidence-preview-popover__meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  font-size: var(--fs-caption);
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}

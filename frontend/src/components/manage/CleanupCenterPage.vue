@@ -53,11 +53,9 @@
       <CleanupReviewPanel
         ref="videoPanel"
         :perceptual-hash-running="perceptualHash.running"
-        :frame-hash-running="frameHash.running"
         :trash-videos="trashCleanupVideos"
         :after-trash-videos="afterTrashCleanupVideos"
         @start-perceptual-hash="startPerceptualHashBackfill"
-        @start-frame-hash="startFrameHashBackfill"
         @state-change="videoState = $event"
       />
     </div>
@@ -77,7 +75,7 @@
 
 <script>
 import {
-  GetFrameHashBackfillStatus, GetPerceptualHashBackfillStatus, StartFrameHashBackfill, StartPerceptualHashBackfill
+  GetPerceptualHashBackfillStatus, StartPerceptualHashBackfill
 } from '../../../wailsjs/go/app/App';
 import PhotoCleanupPage from '../PhotoCleanupPage.vue';
 import AppTabs from '../ui/AppTabs.vue';
@@ -133,9 +131,8 @@ export default {
       videoMounted: false,
       videoState: idleReviewState(),
       imageState: idleImageState(),
-      // 「补全感知哈希 / 帧哈希」按钮的运行态（视频标签的两个补全入口）。
+      // 「补全感知哈希」按钮的运行态。
       perceptualHash: { running: false },
-      frameHash: { running: false },
       pendingVideoRequest: null,
       lastRequestToken: 0
     };
@@ -228,7 +225,6 @@ export default {
       }
     ]);
     this.registerRuntimeEvent('perceptual-hash-state', data => { this.perceptualHash = { ...this.perceptualHash, ...(data || {}) }; });
-    this.registerRuntimeEvent('frame-hash-backfill-state', data => { this.frameHash = { ...this.frameHash, ...(data || {}) }; });
     this.refreshHashStatus();
   },
   beforeUnmount() {
@@ -290,12 +286,7 @@ export default {
       try {
         this.perceptualHash = { ...this.perceptualHash, ...(await GetPerceptualHashBackfillStatus()) };
       } catch (err) {
-        // 读不到只影响两个补全按钮的运行态，不挡清理审阅。
-      }
-      try {
-        this.frameHash = { ...this.frameHash, ...(await GetFrameHashBackfillStatus()) };
-      } catch (err) {
-        // 同上。
+        // 读不到只影响补全按钮的运行态，不挡清理审阅。
       }
     },
     async startPerceptualHashBackfill() {
@@ -303,13 +294,6 @@ export default {
         this.perceptualHash = { ...this.perceptualHash, ...(await StartPerceptualHashBackfill()) };
       } catch (err) {
         notifyError('启动近重复指纹补全失败: ' + err);
-      }
-    },
-    async startFrameHashBackfill() {
-      try {
-        this.frameHash = { ...this.frameHash, ...(await StartFrameHashBackfill()) };
-      } catch (err) {
-        notifyError('启动帧哈希补全失败: ' + err);
       }
     },
     // 视频审阅面板勾中的候选由这里删除（原片库页的 trashCleanupVideos）：经删除宿主执行（进度、取消、

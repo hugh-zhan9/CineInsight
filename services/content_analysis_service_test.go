@@ -1,0 +1,920 @@
+package services
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"image"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+	"video-master/database"
+	"video-master/models"
+
+	"github.com/google/uuid"
+)
+
+func seedContentAnalysisVideo(t *testing.T, dir, name string, durationSec float64, srtContent string) models.Video {
+	t.Helper()
+	videoPath := filepath.Join(dir, name)
+	if err := os.WriteFile(videoPath, []byte("synthetic-video-payload-"+name), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(videoPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := database.DB.FirstOrCreate(&models.ScanDirectory{}, models.ScanDirectory{Path: dir}).Error; err != nil {
+		t.Fatal(err)
+	}
+	video := models.Video{
+		Name:      name,
+		Path:      videoPath,
+		Directory: dir,
+		Size:      info.Size(),
+		Duration:  durationSec,
+		Width:     1920,
+		Height:    1080,
+	}
+	if err := database.DB.Create(&video).Error; err != nil {
+		t.Fatal(err)
+	}
+	if srtContent != "" {
+		srtPath := strings.TrimSuffix(videoPath, filepath.Ext(videoPath)) + ".srt"
+		if err := os.WriteFile(srtPath, []byte(srtContent), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return video
+}
+
+func configureContentAnalysisRouting(t *testing.T, visionURL, textURL string) {
+	t.Helper()
+	if err := database.DB.Model(&models.Settings{}).Where("id > 0").Updates(map[string]any{
+		"ai_vision_base_url":            visionURL,
+		"ai_vision_api_key":             "secret-vision-key-xyz",
+		"ai_vision_model":               "vlm-test",
+		"ai_text_base_url":              textURL,
+		"ai_text_api_key":               "secret-text-key-xyz",
+		"ai_text_model":                 "llm-test",
+		"content_analysis_enabled":      true,
+		"video_qa_enabled":              true,
+		"content_analysis_quality_tier": models.ContentAnalysisTierBalanced,
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+}
+
+func waitContentAnalysisJobDone(t *testing.T, svc *ContentAnalysisService, jobID uint) models.VideoContentAnalysisJob {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		var job models.VideoContentAnalysisJob
+		if err := database.DB.First(&job, jobID).Error; err == nil {
+			if job.Status != models.ContentAnalysisJobQueued && job.Status != models.ContentAnalysisJobRunning {
+				return job
+			}
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for job %d", jobID)
+	return models.VideoContentAnalysisJob{}
+}
+
+func TestContentTimelineCrossWindowNormalizationAndRepClamp(t *testing.T) {
+	// 1. 轻度跨窗重叠（4000ms <= 5000ms）应按中点切分，且 RepresentativeMS 严格 < EndMS。
+	w0 := windowCheckpointPayload{
+		WindowIndex:    0,
+		StartMS:        0,
+		EndMS:          60_000,
+		CellTimestamps: map[int]int64{1: 10_000, 2: 59_999},
+		MapOutput: ContentMapOutput{
+			SchemaVersion: contentMapSchemaVersion,
+			WindowSummary: "第一窗",
+			Events: []ContentMapEvent{
+				{StartMS: 0, EndMS: 60_000, FrameCells: []int{1, 2}, Title: "段落一", Description: "开场", Importance: 4},
+			},
+		},
+	}
+	w1 := windowCheckpointPayload{
+		WindowIndex:    1,
+		StartMS:        56_000,
+		EndMS:          120_000,
+		CellTimestamps: map[int]int64{1: 58_000, 2: 120_000},
+		MapOutput: ContentMapOutput{
+			SchemaVersion: contentMapSchemaVersion,
+			WindowSummary: "第二窗",
+			Events: []ContentMapEvent{
+				{StartMS: 56_000, EndMS: 120_000, FrameCells: []int{1, 2}, Title: "段落二", Description: "结尾", Importance: 3},
+			},
+		},
+	}
+	events, err := normalizeMergedTimelineEvents([]windowCheckpointPayload{w0, w1}, 120_000)
+	if err != nil {
+		t.Fatalf("expected midpoint split for 4000ms overlap, got err=%v", err)
+	}
+	if len(events) != 2 || events[0].EndMS != 58_000 || events[1].StartMS != 58_000 {
+		t.Fatalf("midpoint split wrong: %+v", events)
+	}
+	for _, ev := range events {
+		if ev.RepresentativeMS < ev.StartMS || ev.RepresentativeMS >= ev.EndMS {
+			t.Fatalf("RepresentativeMS out of [StartMS, EndMS): %+v", ev)
+		}
+	}
+
+	// 2. 重度重叠（>5000ms）必须整体拒绝。
+	w1Bad := w1
+	w1Bad.MapOutput.Events = []ContentMapEvent{{StartMS: 50_000, EndMS: 120_000, FrameCells: []int{1}, Title: "重度重叠", Description: "非法", Importance: 3}}
+	if _, err := normalizeMergedTimelineEvents([]windowCheckpointPayload{w0, w1Bad}, 120_000); !errors.Is(err, ErrContentAnalysisOutputInvalid) {
+		t.Fatalf("overlap > 5s must be rejected: %v", err)
+	}
+
+	// 3. 严格 JSON 校验：拒绝未知字段、杂散文字、非法 cell、visual_only 编造 audio_cues。
+	validCells := map[int]int64{1: 5000, 2: 15000}
+	badPayloads := []struct {
+		name       string
+		body       string
+		visualOnly bool
+	}{
+		{"unknown field", `{"schema_version":"content-map-v1","window_summary":"ok","extra":1,"events":[{"start_ms":0,"end_ms":10000,"frame_cells":[1],"title":"t","description":"d","visual_facts":[],"ocr_texts":[],"audio_cues":[],"importance":3}]}`, true},
+		{"trailing prose", `{"schema_version":"content-map-v1","window_summary":"ok","events":[{"start_ms":0,"end_ms":10000,"frame_cells":[1],"title":"t","description":"d","visual_facts":[],"ocr_texts":[],"audio_cues":[],"importance":3}]} 说明`, true},
+		{"invalid cell", `{"schema_version":"content-map-v1","window_summary":"ok","events":[{"start_ms":0,"end_ms":10000,"frame_cells":[9],"title":"t","description":"d","visual_facts":[],"ocr_texts":[],"audio_cues":[],"importance":3}]}`, true},
+		{"visual_only hallucinated audio", `{"schema_version":"content-map-v1","window_summary":"ok","events":[{"start_ms":0,"end_ms":10000,"frame_cells":[1],"title":"t","description":"d","visual_facts":[],"ocr_texts":[],"audio_cues":["编造对白"],"importance":3}]}`, true},
+	}
+	for _, tc := range badPayloads {
+		if _, err := parseAndValidateMapOutput(tc.body, 0, 30_000, 30_000, validCells, tc.visualOnly); !errors.Is(err, ErrContentAnalysisOutputInvalid) {
+			t.Fatalf("%s should be rejected: %v", tc.name, err)
+		}
+	}
+	// 单个干净 JSON 代码块围栏应允许。
+	fenced := "```json\n" + `{"schema_version":"content-map-v1","window_summary":"ok","events":[{"start_ms":0,"end_ms":10000,"frame_cells":[1],"title":"开场","description":"清晰画面","visual_facts":["街道"],"ocr_texts":[],"audio_cues":[],"importance":4,"is_highlight":true,"highlight_reason":"构图佳"}]}` + "\n```"
+	if parsed, err := parseAndValidateMapOutput(fenced, 0, 30_000, 30_000, validCells, true); err != nil || len(parsed.Events) != 1 {
+		t.Fatalf("clean single code fence should pass: %+v err=%v", parsed, err)
+	}
+}
+
+func TestContentAnalysisEndToEndMapZoomReduceAndReader(t *testing.T) {
+	setupVideoServiceTestDB(t)
+	dir := t.TempDir()
+	srt := "1\n00:00:05,000 --> 00:00:12,000\n雨夜里的街道灯光闪烁\n\n2\n00:00:40,000 --> 00:00:50,000\n黑板上写着核心公式\n\n"
+	video := seedContentAnalysisVideo(t, dir, "demo-film.mp4", 90, srt)
+
+	var mapCalls, zoomCalls, reduceCalls atomic.Int64
+	var leakedPath atomic.Bool
+
+	visionSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		bodyStr := string(raw)
+		if strings.Contains(bodyStr, dir) || strings.Contains(bodyStr, video.Path) || strings.Contains(bodyStr, "secret-vision-key-xyz") {
+			leakedPath.Store(true)
+		}
+		if strings.Contains(bodyStr, "content-zoom-v1") {
+			zoomCalls.Add(1)
+			textAIReply(w, `{"schema_version":"content-zoom-v1","updates":[{"event_seq":2,"added_visual_facts":["高清板书特写"],"added_ocr_texts":["E=mc^2"]}]}`)
+			return
+		}
+		mapCalls.Add(1)
+		textAIReply(w, `{
+			"schema_version":"content-map-v1",
+			"window_summary":"雨夜开场随后进入黑板讲解。",
+			"events":[
+				{"start_ms":0,"end_ms":40000,"frame_cells":[1,2],"title":"雨夜街景","description":"霓虹倒映湿润路面","visual_facts":["雨伞"],"ocr_texts":["东口"],"audio_cues":["雨夜里的街道灯光闪烁"],"scene_setting":"城市夜景","mood":"沉静","importance":4,"is_highlight":true,"highlight_reason":"开场氛围突出","chapter_boundary_hint":true},
+				{"start_ms":40000,"end_ms":90000,"frame_cells":[3,4],"title":"黑板讲解","description":"展示核心公式推导","visual_facts":["粉笔板书"],"ocr_texts":[],"audio_cues":["黑板上写着核心公式"],"scene_setting":"教室","mood":"严谨","importance":5,"is_highlight":true,"highlight_reason":"核心知识点","chapter_boundary_hint":true}
+			],
+			"zoom_requests":[{"start_ms":42000,"end_ms":48000,"reason":"放大黑板公式"}]
+		}`)
+	}))
+	defer visionSrv.Close()
+
+	textSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		bodyStr := string(raw)
+		if strings.Contains(bodyStr, dir) || strings.Contains(bodyStr, video.Path) || strings.Contains(bodyStr, "secret-text-key-xyz") {
+			leakedPath.Store(true)
+		}
+		reduceCalls.Add(1)
+		textAIReply(w, `{
+			"schema_version":"content-reduce-v1",
+			"one_line_summary":"雨夜街景引入与黑板公式讲解",
+			"full_summary":"影片先呈现雨夜街头氛围，随后转入室内黑板核心公式推导。",
+			"key_takeaways":["雨夜霓虹开场","核心公式高清推导","双场景清晰过渡"],
+			"highlights":[{"event_id":2,"title":"黑板核心公式","reason":"包含完整高清公式","score":5}],
+			"chapter_seeds":[
+				{"title":"雨夜序幕","summary":"街景引入","event_ids":[1]},
+				{"title":"公式推导","summary":"黑板讲解","event_ids":[2]}
+			],
+			"structured_facets":{
+				"genre":[{"value":"教学演示","confidence":"high","event_ids":[2]}],
+				"setting":[{"value":"城市夜景","confidence":"high","event_ids":[1]},{"value":"教室","confidence":"medium","event_ids":[2]}],
+				"mood":[{"value":"低置信度应过滤","confidence":"low","event_ids":[1]}]
+			},
+			"tag_evidence":[
+				{"label":"教学演示","facet_key":"genre","confidence":"high","reasoning":"板书推导","event_ids":[2]}
+			]
+		}`)
+	}))
+	defer textSrv.Close()
+
+	configureContentAnalysisRouting(t, visionSrv.URL+"/v1", textSrv.URL+"/v1")
+	textAI := NewTextAIService()
+	t.Cleanup(textAI.Invalidate)
+	svc := NewContentAnalysisService(textAI, NewMediaWorkSlot())
+	t.Cleanup(svc.StopAndWait)
+	svc.extractFrame = func(_ context.Context, _ string, atMS int64, _ string, w, h int) (image.Image, error) {
+		return syntheticTexturedFrame(w, h, int(atMS/1000)+1), nil
+	}
+
+	var mu sync.Mutex
+	var events []ContentAnalysisStateEvent
+	svc.SetEventEmitter(func(ev ContentAnalysisStateEvent) {
+		mu.Lock()
+		events = append(events, ev)
+		mu.Unlock()
+	})
+
+	prep, err := svc.PrepareContentAnalysis(context.Background(), PrepareContentAnalysisRequest{VideoID: video.ID})
+	if err != nil {
+		t.Fatalf("PrepareContentAnalysis failed: %v", err)
+	}
+	if prep.AnalysisMode != models.ContentAnalysisModeAudiovisualHybrid || prep.SubtitleFingerprint == "" || prep.EstimatedMapRequests != 1 || prep.ReusableExisting {
+		t.Fatalf("unexpected preparation: %+v", prep)
+	}
+
+	start, err := svc.StartContentAnalysis(context.Background(), StartContentAnalysisRequest{
+		RequestID:           uuid.NewString(),
+		VideoID:             video.ID,
+		SourceVersion:       prep.SourceVersion,
+		SubtitleFingerprint: prep.SubtitleFingerprint,
+		QualityTier:         prep.QualityTier,
+		PurposeRevision:     prep.PurposeRevision,
+		ConfirmedScope:      true,
+	})
+	if err != nil {
+		t.Fatalf("StartContentAnalysis failed: %v", err)
+	}
+	doneJob := waitContentAnalysisJobDone(t, svc, start.JobID)
+	if doneJob.Status != models.ContentAnalysisJobReady || mapCalls.Load() != 1 || zoomCalls.Load() != 1 || reduceCalls.Load() != 1 {
+		t.Fatalf("unexpected job completion: job=%+v map=%d zoom=%d reduce=%d", doneJob, mapCalls.Load(), zoomCalls.Load(), reduceCalls.Load())
+	}
+	if leakedPath.Load() {
+		t.Fatal("outbound HTTP payload leaked local path or API key")
+	}
+
+	// 验证 ContentAnalysisReader.GetAnalysis
+	view, err := svc.GetAnalysis(context.Background(), video.ID)
+	if err != nil {
+		t.Fatalf("GetAnalysis failed: %v", err)
+	}
+	if view.Freshness != AnalysisFreshnessFresh || view.AnalysisFingerprint == "" || view.DurationMS != 90_000 ||
+		len(view.Events) != 2 || len(view.Highlights) != 1 || len(view.ChapterSeeds) != 2 || len(view.Facets) != 3 || len(view.TagEvidence) != 1 {
+		t.Fatalf("unexpected published analysis view: %+v", view)
+	}
+	if !view.Events[1].ZoomRefined || len(view.Events[1].OCRTexts) != 1 || view.Events[1].OCRTexts[0] != "E=mc^2" {
+		t.Fatalf("zoom refinement did not merge into event 2: %+v", view.Events[1])
+	}
+
+	// 验证 QueryTimelineEvents（高光过滤 + 关键词 + 时间窗）
+	hlOnly, err := svc.QueryTimelineEvents(context.Background(), TimelineEventQuery{VideoID: video.ID, HighlightsOnly: true})
+	if err != nil || len(hlOnly) != 1 || hlOnly[0].EventSeq != 2 {
+		t.Fatalf("highlights query mismatch: %+v err=%v", hlOnly, err)
+	}
+	kwHits, err := svc.QueryTimelineEvents(context.Background(), TimelineEventQuery{VideoID: video.ID, Keyword: "E=mc^2"})
+	if err != nil || len(kwHits) != 1 || kwHits[0].EventSeq != 2 {
+		t.Fatalf("keyword query mismatch: %+v err=%v", kwHits, err)
+	}
+
+	// 验证 ResolveContentAnalysisPoint 钳制片尾并核验源版本
+	res, err := svc.ResolveContentAnalysisPoint(context.Background(), ResolveAnalysisPointRequest{
+		VideoID: video.ID, AnalysisID: view.ID, StartMS: 999_999, SourceVersion: view.SourceVersion,
+	})
+	if err != nil || res.StartMS != 89_999 || res.VideoID != video.ID {
+		t.Fatalf("ResolveContentAnalysisPoint mismatch: %+v err=%v", res, err)
+	}
+
+	// 验证 PrepareContentAnalysis 标记 ReusableExisting=true
+	prep2, err := svc.PrepareContentAnalysis(context.Background(), PrepareContentAnalysisRequest{VideoID: video.ID})
+	if err != nil || !prep2.ReusableExisting || prep2.ReusableAnalysisID != view.ID {
+		t.Fatalf("expected reusable existing analysis: %+v err=%v", prep2, err)
+	}
+
+	// 验证四态新鲜度演进：stale_subtitle -> stale_source -> source_unavailable（不删旧分析！）
+	srtPath := strings.TrimSuffix(video.Path, ".mp4") + ".srt"
+	if err := os.WriteFile(srtPath, []byte("1\n00:00:01,000 --> 00:00:02,000\n修改后的字幕\n\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if vSub, err := svc.GetAnalysis(context.Background(), video.ID); err != nil || vSub.Freshness != AnalysisFreshnessStaleSubtitle {
+		t.Fatalf("expected stale_subtitle, got %+v err=%v", vSub, err)
+	}
+	if err := os.WriteFile(video.Path, []byte("modified-source-video-longer-payload"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if vSrc, err := svc.GetAnalysis(context.Background(), video.ID); err != nil || vSrc.Freshness != AnalysisFreshnessStaleSource {
+		t.Fatalf("expected stale_source, got %+v err=%v", vSrc, err)
+	}
+	if err := os.Remove(video.Path); err != nil {
+		t.Fatal(err)
+	}
+	if vOff, err := svc.GetAnalysis(context.Background(), video.ID); err != nil || vOff.Freshness != AnalysisFreshnessSourceUnavailable || vOff.OneLineSummary == "" {
+		t.Fatalf("expected source_unavailable keeping summary intact, got %+v err=%v", vOff, err)
+	}
+
+	// 验证 DeleteVideoContentAnalysis 级联清理分析，不动视频与作业墓碑
+	deleted, err := svc.DeleteVideoContentAnalysis(context.Background(), video.ID)
+	if err != nil || !deleted {
+		t.Fatalf("DeleteVideoContentAnalysis failed: deleted=%v err=%v", deleted, err)
+	}
+	if _, err := svc.GetAnalysis(context.Background(), video.ID); !errors.Is(err, ErrContentAnalysisNotFound) {
+		t.Fatalf("expected ErrContentAnalysisNotFound after delete, got %v", err)
+	}
+}
+
+func TestContentAnalysisReleasesMediaWorkSlotBeforeNetworkIO(t *testing.T) {
+	setupVideoServiceTestDB(t)
+	dir := t.TempDir()
+	video := seedContentAnalysisVideo(t, dir, "slot-test.mp4", 60, "")
+
+	inHTTP := make(chan struct{})
+	releaseHTTP := make(chan struct{})
+	t.Cleanup(func() { close(releaseHTTP) })
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		select {
+		case <-inHTTP:
+		default:
+			close(inHTTP)
+		}
+		select {
+		case <-releaseHTTP:
+		case <-r.Context().Done():
+			return
+		}
+		textAIReply(w, `{"schema_version":"content-map-v1","window_summary":"ok","events":[{"start_ms":0,"end_ms":60000,"frame_cells":[1],"title":"全片","description":"内容","visual_facts":[],"ocr_texts":[],"audio_cues":[],"importance":3}]}`)
+	}))
+	defer srv.Close()
+
+	textSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		textAIReply(w, `{"schema_version":"content-reduce-v1","one_line_summary":"摘要","full_summary":"完整摘要","key_takeaways":["要点"],"highlights":[],"chapter_seeds":[{"title":"全片","summary":"概要","event_ids":[1]}],"structured_facets":{},"tag_evidence":[]}`)
+	}))
+	defer textSrv.Close()
+
+	configureContentAnalysisRouting(t, srv.URL+"/v1", textSrv.URL+"/v1")
+	textAI := NewTextAIService()
+	t.Cleanup(textAI.Invalidate)
+	sharedSlot := NewMediaWorkSlot()
+	svc := NewContentAnalysisService(textAI, sharedSlot)
+	t.Cleanup(svc.StopAndWait)
+	svc.extractFrame = func(_ context.Context, _ string, atMS int64, _ string, w, h int) (image.Image, error) {
+		return syntheticTexturedFrame(w, h, int(atMS)+1), nil
+	}
+
+	prep, err := svc.PrepareContentAnalysis(context.Background(), PrepareContentAnalysisRequest{VideoID: video.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	start, err := svc.StartContentAnalysis(context.Background(), StartContentAnalysisRequest{
+		RequestID: uuid.NewString(), VideoID: video.ID, SourceVersion: prep.SourceVersion,
+		SubtitleFingerprint: prep.SubtitleFingerprint, QualityTier: prep.QualityTier,
+		PurposeRevision: prep.PurposeRevision, ConfirmedScope: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	select {
+	case <-inHTTP:
+	case <-time.After(5 * time.Second):
+		t.Fatal("vision HTTP request did not start")
+	}
+
+	// 网络 I/O 期间：另一个消费者必须能立即拿到共享 MediaWorkSlot 和片库路径写锁！
+	acquireCtx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+	defer cancel()
+	if err := sharedSlot.Acquire(acquireCtx); err != nil {
+		t.Fatalf("MediaWorkSlot was held across network I/O: %v", err)
+	}
+	sharedSlot.Release()
+
+	unlockWrite, err := LockLibraryPathsContext(acquireCtx)
+	if err != nil {
+		t.Fatalf("library path lock was held across network I/O: %v", err)
+	}
+	unlockWrite()
+
+	// 同时验证纯内存 ActiveQuitSnapshot 无需数据库即可准确报告运行中任务。
+	prevDB := database.DB
+	database.DB = nil
+	quitSnap := svc.ActiveQuitSnapshot()
+	database.DB = prevDB
+	if quitSnap.Running != 1 || len(quitSnap.Names) != 1 || quitSnap.Names[0] != "slot-test.mp4" {
+		t.Fatalf("ActiveQuitSnapshot mismatch while running: %+v", quitSnap)
+	}
+
+	// 取消后验证 worker 干净退出。
+	changed, err := svc.CancelContentAnalysis(context.Background(), start.JobID, 0)
+	if err != nil || !changed {
+		t.Fatalf("CancelContentAnalysis(rev=0) failed: changed=%v err=%v", changed, err)
+	}
+}
+
+func TestContentAnalysisWindowCheckpointResumePartialAndRecovery(t *testing.T) {
+	setupVideoServiceTestDB(t)
+	dir := t.TempDir()
+	// 10 分钟中片 balanced = 3 窗口（27 帧 / 3 张 3x3）。
+	video := seedContentAnalysisVideo(t, dir, "resume-test.mp4", 10*60, "")
+
+	var visionCallCount atomic.Int64
+	var failSecondWindow atomic.Bool
+	failSecondWindow.Store(true)
+
+	visionSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := visionCallCount.Add(1)
+		raw, _ := io.ReadAll(r.Body)
+		var req struct {
+			Messages []struct {
+				Content json.RawMessage `json:"content"`
+			} `json:"messages"`
+		}
+		_ = json.Unmarshal(raw, &req)
+		var parts []map[string]any
+		_ = json.Unmarshal(req.Messages[1].Content, &parts)
+		var meta struct {
+			WindowIndex   int   `json:"window_index"`
+			WindowStartMS int64 `json:"window_start_ms"`
+			WindowEndMS   int64 `json:"window_end_ms"`
+		}
+		_ = json.Unmarshal([]byte(parts[0]["text"].(string)), &meta)
+
+		if failSecondWindow.Load() && meta.WindowIndex == 1 {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		_ = n
+		reply := fmt.Sprintf(`{"schema_version":"content-map-v1","window_summary":"窗%d","events":[{"start_ms":%d,"end_ms":%d,"frame_cells":[1],"title":"窗%d事件","description":"描述%d","visual_facts":["事实"],"ocr_texts":[],"audio_cues":[],"importance":3}]}`,
+			meta.WindowIndex, meta.WindowStartMS, meta.WindowEndMS, meta.WindowIndex, meta.WindowIndex)
+		textAIReply(w, reply)
+	}))
+	defer visionSrv.Close()
+
+	textSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		var req struct {
+			Messages []struct {
+				Content string `json:"content"`
+			} `json:"messages"`
+		}
+		_ = json.Unmarshal(raw, &req)
+		var payload struct {
+			Events []struct {
+				EventID int `json:"event_id"`
+			} `json:"events"`
+		}
+		_ = json.Unmarshal([]byte(req.Messages[1].Content), &payload)
+		ids := make([]int, 0, len(payload.Events))
+		for _, ev := range payload.Events {
+			ids = append(ids, ev.EventID)
+		}
+		idsJSON, _ := json.Marshal(ids)
+		textAIReply(w, fmt.Sprintf(`{"schema_version":"content-reduce-v1","one_line_summary":"续跑成功","full_summary":"完整汇总","key_takeaways":["检查点有效"],"highlights":[],"chapter_seeds":[{"title":"全片","summary":"概要","event_ids":%s}],"structured_facets":{},"tag_evidence":[]}`, idsJSON))
+	}))
+	defer textSrv.Close()
+
+	configureContentAnalysisRouting(t, visionSrv.URL+"/v1", textSrv.URL+"/v1")
+	textAI := NewTextAIService()
+	t.Cleanup(textAI.Invalidate)
+	svc := NewContentAnalysisService(textAI, NewMediaWorkSlot())
+	t.Cleanup(svc.StopAndWait)
+	svc.extractFrame = func(_ context.Context, _ string, atMS int64, _ string, w, h int) (image.Image, error) {
+		return syntheticTexturedFrame(w, h, int(atMS/1000)+1), nil
+	}
+
+	prep, err := svc.PrepareContentAnalysis(context.Background(), PrepareContentAnalysisRequest{VideoID: video.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if prep.EstimatedMapRequests != 3 {
+		t.Fatalf("expected 3 windows for 10m balanced, got %d", prep.EstimatedMapRequests)
+	}
+
+	// 1. 首轮：窗 0 成功落检查点，窗 1 HTTP 500 失败（0 次重试）。
+	start, err := svc.StartContentAnalysis(context.Background(), StartContentAnalysisRequest{
+		RequestID: uuid.NewString(), VideoID: video.ID, SourceVersion: prep.SourceVersion,
+		SubtitleFingerprint: prep.SubtitleFingerprint, QualityTier: prep.QualityTier,
+		PurposeRevision: prep.PurposeRevision, ConfirmedScope: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	failedJob := waitContentAnalysisJobDone(t, svc, start.JobID)
+	if failedJob.Status != models.ContentAnalysisJobFailed || failedJob.CompletedWindows != 1 || visionCallCount.Load() != 2 {
+		t.Fatalf("expected failed at window 1 with 1 completed checkpoint: job=%+v calls=%d", failedJob, visionCallCount.Load())
+	}
+
+	// 2. 续跑：窗 0 从检查点跳过，只发窗 1 + 窗 2（2 次 Vision 调用，总计 4 次，而非 5 次！）。
+	failSecondWindow.Store(false)
+	resumed, err := svc.ResumeContentAnalysis(context.Background(), ResumeContentAnalysisRequest{
+		JobID: failedJob.ID, RequestID: uuid.NewString(), PurposeRevision: prep.PurposeRevision,
+	})
+	if err != nil {
+		t.Fatalf("ResumeContentAnalysis failed: %v", err)
+	}
+	readyJob := waitContentAnalysisJobDone(t, svc, resumed.JobID)
+	if readyJob.Status != models.ContentAnalysisJobReady || visionCallCount.Load() != 4 {
+		t.Fatalf("resume should skip window 0 and only invoke 2 remaining windows: job=%+v calls=%d", readyJob, visionCallCount.Load())
+	}
+
+	// 3. 部分降级汇总（allow_partial=true）：构造 5 窗里已完成 4 窗（80%）的 interrupted 作业。
+	videoID := video.ID
+	partialJob := models.VideoContentAnalysisJob{
+		RequestID: uuid.NewString(), RequestDigest: "partial-digest", VideoID: &videoID,
+		TitleSnapshot: "resume-test.mp4", Status: models.ContentAnalysisJobInterrupted, Revision: 1, Attempt: 1,
+		SourceSize: video.Size, SourceModTimeNS: func() int64 { info, _ := os.Stat(video.Path); return info.ModTime().UnixNano() }(),
+		SourceVersion: prep.SourceVersion, AnalysisMode: models.ContentAnalysisModeVisualOnly,
+		QualityTier: models.ContentAnalysisTierDetailed, PipelineVersion: contentAnalysisPipelineVersion,
+		VisionModel: "vlm-test", TextModel: "llm-test", TotalWindows: 5, CompletedWindows: 4, DurationMS: 600_000,
+	}
+	if err := database.DB.Create(&partialJob).Error; err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 4; i++ {
+		ckpt := windowCheckpointPayload{
+			WindowIndex:    i,
+			StartMS:        int64(i) * 120_000,
+			EndMS:          int64(i+1) * 120_000,
+			CellTimestamps: map[int]int64{1: int64(i)*120_000 + 5000},
+			MapOutput: ContentMapOutput{
+				SchemaVersion: contentMapSchemaVersion,
+				WindowSummary: "ok",
+				Events:        []ContentMapEvent{{StartMS: int64(i) * 120_000, EndMS: int64(i+1) * 120_000, FrameCells: []int{1}, Title: fmt.Sprintf("段%d", i), Description: "内容", Importance: 3}},
+			},
+		}
+		raw, _ := json.Marshal(ckpt)
+		if err := database.DB.Create(&models.VideoContentAnalysisWindow{
+			JobID: partialJob.ID, WindowIndex: i, StartMS: ckpt.StartMS, EndMS: ckpt.EndMS, Status: models.ContentAnalysisWindowCompleted, ResultJSON: string(raw),
+		}).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	callsBeforePartial := visionCallCount.Load()
+	partialStart, err := svc.ResumeContentAnalysis(context.Background(), ResumeContentAnalysisRequest{
+		JobID: partialJob.ID, RequestID: uuid.NewString(), PurposeRevision: prep.PurposeRevision, AllowPartial: true,
+	})
+	if err != nil {
+		t.Fatalf("allow_partial resume failed: %v", err)
+	}
+	partialDone := waitContentAnalysisJobDone(t, svc, partialStart.JobID)
+	if partialDone.Status != models.ContentAnalysisJobReady || visionCallCount.Load() != callsBeforePartial {
+		t.Fatalf("allow_partial should not call Vision again: job=%+v calls=%d/%d", partialDone, visionCallCount.Load(), callsBeforePartial)
+	}
+	partialView, err := svc.GetAnalysis(context.Background(), video.ID)
+	if err != nil || !partialView.IsPartial || len(partialView.MissingRanges) == 0 || partialView.CoverageRatio >= 1.0 {
+		t.Fatalf("expected partial analysis view with missing ranges: %+v err=%v", partialView, err)
+	}
+
+	// 4. 启动恢复（RecoverInterrupted）：残留 queued/running 翻为 interrupted，0 次自动外部请求。
+	staleRunning := models.VideoContentAnalysisJob{
+		RequestID: uuid.NewString(), RequestDigest: "d-running", VideoID: &videoID,
+		Status: models.ContentAnalysisJobRunning, Revision: 1,
+	}
+	if err := database.DB.Create(&staleRunning).Error; err != nil {
+		t.Fatal(err)
+	}
+	callsBeforeRecover := visionCallCount.Load()
+	if err := svc.RecoverInterrupted(context.Background()); err != nil {
+		t.Fatalf("RecoverInterrupted failed: %v", err)
+	}
+	var recovered models.VideoContentAnalysisJob
+	if err := database.DB.First(&recovered, staleRunning.ID).Error; err != nil || recovered.Status != models.ContentAnalysisJobInterrupted || visionCallCount.Load() != callsBeforeRecover {
+		t.Fatalf("RecoverInterrupted must mark interrupted with 0 external calls: %+v", recovered)
+	}
+}
+
+func TestContentAnalysisIdempotencyCompactionAndZoomProvider(t *testing.T) {
+	setupVideoServiceTestDB(t)
+	dir := t.TempDir()
+	video := seedContentAnalysisVideo(t, dir, "idem.mp4", 60, "")
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		if strings.Contains(string(raw), "zoom-check") {
+			textAIReply(w, `{"answer":"zoom ok"}`)
+			return
+		}
+		if strings.Contains(string(raw), "content-map-v1") {
+			textAIReply(w, `{"schema_version":"content-map-v1","window_summary":"ok","events":[{"start_ms":0,"end_ms":60000,"frame_cells":[1],"title":"全片","description":"内容","visual_facts":[],"ocr_texts":[],"audio_cues":[],"importance":3}]}`)
+			return
+		}
+		textAIReply(w, `{"schema_version":"content-reduce-v1","one_line_summary":"摘要","full_summary":"完整摘要","key_takeaways":["要点"],"highlights":[],"chapter_seeds":[{"title":"全片","summary":"概要","event_ids":[1]}],"structured_facets":{},"tag_evidence":[]}`)
+	}))
+	defer srv.Close()
+
+	configureContentAnalysisRouting(t, srv.URL+"/v1", srv.URL+"/v1")
+	textAI := NewTextAIService()
+	t.Cleanup(textAI.Invalidate)
+	svc := NewContentAnalysisService(textAI, NewMediaWorkSlot())
+	t.Cleanup(svc.StopAndWait)
+	svc.extractFrame = func(_ context.Context, _ string, atMS int64, _ string, w, h int) (image.Image, error) {
+		return syntheticTexturedFrame(w, h, int(atMS)+1), nil
+	}
+
+	prep, err := svc.PrepareContentAnalysis(context.Background(), PrepareContentAnalysisRequest{VideoID: video.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	reqID := uuid.NewString()
+	req := StartContentAnalysisRequest{
+		RequestID: reqID, VideoID: video.ID, SourceVersion: prep.SourceVersion,
+		SubtitleFingerprint: prep.SubtitleFingerprint, QualityTier: prep.QualityTier,
+		PurposeRevision: prep.PurposeRevision, ConfirmedScope: true,
+	}
+	first, err := svc.StartContentAnalysis(context.Background(), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitContentAnalysisJobDone(t, svc, first.JobID)
+
+	// 相同 RequestID + 相同参数 -> 幂等返回原 job
+	dup, err := svc.StartContentAnalysis(context.Background(), req)
+	if err != nil || dup.JobID != first.JobID {
+		t.Fatalf("idempotent start failed: got=%+v want=%+v err=%v", dup, first, err)
+	}
+	// 相同 RequestID + 不同参数 -> ErrContentAnalysisRequestUsed
+	changedReq := req
+	changedReq.QualityTier = models.ContentAnalysisTierDetailed
+	if _, err := svc.StartContentAnalysis(context.Background(), changedReq); !errors.Is(err, ErrContentAnalysisRequestUsed) {
+		t.Fatalf("reusing request_id with different params must return ErrContentAnalysisRequestUsed, got %v", err)
+	}
+
+	// 终态压缩：写入 25 条终态作业 + 窗口子行，触发压缩后仅保留最新 20 条，老作业被压缩但墓碑永存。
+	videoID := video.ID
+	for i := 0; i < 25; i++ {
+		j := models.VideoContentAnalysisJob{
+			RequestID: uuid.NewString(), RequestDigest: fmt.Sprintf("digest-%d", i),
+			VideoID: &videoID, TitleSnapshot: "idem.mp4", Status: models.ContentAnalysisJobReady, Revision: 1,
+		}
+		if err := database.DB.Create(&j).Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := database.DB.Create(&models.VideoContentAnalysisWindow{
+			JobID: j.ID, WindowIndex: 0, StartMS: 0, EndMS: 1000, Status: models.ContentAnalysisWindowCompleted, ResultJSON: "{}",
+		}).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := compactContentAnalysisJobs(database.DB); err != nil {
+		t.Fatalf("compactContentAnalysisJobs failed: %v", err)
+	}
+	// 原始 first.JobID 已被压缩，重放相同 RequestID 必须返回 status="job_compacted"！
+	compactedReplay, err := svc.StartContentAnalysis(context.Background(), req)
+	if err != nil || compactedReplay.Status != "job_compacted" || compactedReplay.JobID != first.JobID {
+		t.Fatalf("compacted tombstone replay mismatch: %+v err=%v", compactedReplay, err)
+	}
+	var compactedRow models.VideoContentAnalysisJob
+	if err := database.DB.First(&compactedRow, first.JobID).Error; err != nil || !compactedRow.Compacted || compactedRow.VideoID != nil {
+		t.Fatalf("compacted row should clear video_id while keeping tombstone: %+v", compactedRow)
+	}
+
+	// 验证 VideoVisualZoomProvider 接口：VisionStatus + ValidateVisionGrant + ExtractZoomFrames + CompleteZoomVision
+	vStatus, err := svc.VisionStatus(context.Background())
+	if err != nil || !vStatus.Available || vStatus.Revision == "" {
+		t.Fatalf("VisionStatus failed: %+v err=%v", vStatus, err)
+	}
+	if err := svc.ValidateVisionGrant(context.Background(), AIPurposeVideoQAZoom, vStatus.Revision); err != nil {
+		t.Fatalf("ValidateVisionGrant failed: %v", err)
+	}
+	frames, err := svc.ExtractZoomFrames(context.Background(), VisualZoomExtractRequest{
+		VideoID: video.ID, SourceVersion: prep.SourceVersion,
+		Intervals: []TimeIntervalMS{{StartMS: 10_000, EndMS: 25_000}}, MaxFrames: 2, MaxWidth: 768,
+	})
+	if err != nil || len(frames) != 2 || len(frames[0].JPEG) == 0 || len(frames[0].JPEG) > contentZoomFrameSoftBytes {
+		t.Fatalf("ExtractZoomFrames failed: frames=%d err=%v", len(frames), err)
+	}
+	zoomReply, err := svc.CompleteZoomVision(context.Background(), VisualZoomVisionRequest{
+		Purpose: AIPurposeVideoQAZoom, Revision: vStatus.Revision,
+		Instruction: "zoom-check", TextPayload: "zoom-check", Frames: frames, TimeoutSec: 60,
+	})
+	if err != nil || zoomReply != `{"answer":"zoom ok"}` {
+		t.Fatalf("CompleteZoomVision failed: reply=%q err=%v", zoomReply, err)
+	}
+	// 源版本失配时 ExtractZoomFrames 拒绝。
+	if _, err := svc.ExtractZoomFrames(context.Background(), VisualZoomExtractRequest{
+		VideoID: video.ID, SourceVersion: "wrong-source", Intervals: []TimeIntervalMS{{StartMS: 0, EndMS: 5000}}, MaxFrames: 1,
+	}); !errors.Is(err, ErrContentAnalysisSourceChanged) {
+		t.Fatalf("expected ErrContentAnalysisSourceChanged on mismatch, got %v", err)
+	}
+
+	// 验证严格 CAS 取消失败与 ListRecentJobsWithOpen
+	if _, err := svc.CancelContentAnalysis(context.Background(), first.JobID, 999); !errors.Is(err, ErrContentAnalysisConflict) {
+		t.Fatalf("expected ErrContentAnalysisConflict on stale revision cancel, got %v", err)
+	}
+	recent, err := svc.ListRecentJobsWithOpen(context.Background(), 5)
+	if err != nil || len(recent) != 5 {
+		t.Fatalf("ListRecentJobsWithOpen mismatch: len=%d err=%v", len(recent), err)
+	}
+}
+
+func TestContentAnalysisHierarchicalReduceForLargeTimelines(t *testing.T) {
+	setupVideoServiceTestDB(t)
+	var hierCalls, topCalls atomic.Int64
+	var capturedTopPayload atomic.Value
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		var reqBody struct {
+			Messages []struct {
+				Role    string `json:"role"`
+				Content string `json:"content"`
+			} `json:"messages"`
+		}
+		_ = json.Unmarshal(raw, &reqBody)
+		userContent := ""
+		for _, m := range reqBody.Messages {
+			if m.Role == "user" {
+				userContent = m.Content
+			}
+		}
+		if strings.Contains(string(raw), "content-hier-v1") {
+			hierCalls.Add(1)
+			var groupBody struct {
+				Events []struct {
+					EventID int `json:"event_id"`
+				} `json:"events"`
+			}
+			_ = json.Unmarshal([]byte(userContent), &groupBody)
+			ids := make([]int, 0, len(groupBody.Events))
+			for _, ev := range groupBody.Events {
+				ids = append(ids, ev.EventID)
+			}
+			idsJSON, _ := json.Marshal(ids)
+			textAIReply(w, fmt.Sprintf(`{"schema_version":"content-hier-v1","segments":[{"event_ids":%s,"title":"分段","summary":"压缩摘要","key_facts":"事实"}]}`, string(idsJSON)))
+			return
+		}
+		capturedTopPayload.Store(userContent)
+		topCalls.Add(1)
+		textAIReply(w, `{"schema_version":"content-reduce-v1","one_line_summary":"超长视频归约","full_summary":"分段归约结果","key_takeaways":["层级归约成功"],"highlights":[],"chapter_seeds":[{"title":"全片","summary":"概要","event_ids":[1,2]}],"structured_facets":{},"tag_evidence":[]}`)
+	}))
+	defer srv.Close()
+
+	configureContentAnalysisRouting(t, srv.URL+"/v1", srv.URL+"/v1")
+	textAI := NewTextAIService()
+	t.Cleanup(textAI.Invalidate)
+	svc := NewContentAnalysisService(textAI, NewMediaWorkSlot())
+
+	routing, err := textAI.RoutingStatus(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 构造 > 24,000 runes 的超长事件序列，触发两级分层文本归约。
+	events := make([]normalizedTimelineEvent, 0, 120)
+	longDesc := strings.Repeat("这是一段详细描述画面动作与场景变化的文本", 12) // ~216 runes
+	for i := 0; i < 120; i++ {
+		events = append(events, normalizedTimelineEvent{
+			EventSeq: i + 1, StartMS: int64(i) * 60_000, EndMS: int64(i+1) * 60_000, RepresentativeMS: int64(i)*60_000 + 1000,
+			Title: fmt.Sprintf("事件%d", i+1), Description: longDesc, Importance: 3,
+		})
+	}
+	reply, calls, err := svc.runReduceWithHierarchy(
+		context.Background(),
+		routing.Purposes[AIPurposeContentAnalysis].Revision,
+		models.Video{ID: 1, Name: "long.mp4"},
+		120*60_000,
+		models.ContentAnalysisModeVisualOnly,
+		events,
+		"secret",
+	)
+	if err != nil {
+		t.Fatalf("hierarchical reduce failed: %v", err)
+	}
+	if hierCalls.Load() < 3 || topCalls.Load() != 1 || calls != int(hierCalls.Load()+topCalls.Load()) {
+		t.Fatalf("expected >=3 hierarchical calls + 1 top call, got hier=%d top=%d total=%d", hierCalls.Load(), topCalls.Load(), calls)
+	}
+	if topStr, _ := capturedTopPayload.Load().(string); !json.Valid([]byte(topStr)) {
+		t.Fatalf("top reduce payload must be valid JSON, got %q", topStr)
+	}
+	if !strings.Contains(reply, "content-reduce-v1") {
+		t.Fatalf("unexpected reply: %q", reply)
+	}
+
+	// 验证 parseAndValidateHierarchicalOutput 拒绝错误 schema_version、越组 event_ids 与空 event_ids。
+	group := events[10:20] // EventSeq 11..20
+	if _, err := parseAndValidateHierarchicalOutput(`{"schema_version":"wrong-v1","segments":[{"event_ids":[11],"title":"段","summary":"摘要","key_facts":""}]}`, group); !errors.Is(err, ErrContentAnalysisOutputInvalid) {
+		t.Fatalf("expected invalid on wrong schema_version, got %v", err)
+	}
+	if _, err := parseAndValidateHierarchicalOutput(`{"schema_version":"content-hier-v1","segments":[{"event_ids":[1],"title":"段","summary":"摘要","key_facts":""}]}`, group); !errors.Is(err, ErrContentAnalysisOutputInvalid) {
+		t.Fatalf("expected invalid on out-of-group event_id, got %v", err)
+	}
+	if _, err := parseAndValidateHierarchicalOutput(`{"schema_version":"content-hier-v1","segments":[{"event_ids":[],"title":"段","summary":"摘要","key_facts":""}]}`, group); !errors.Is(err, ErrContentAnalysisOutputInvalid) {
+		t.Fatalf("expected invalid on empty event_ids, got %v", err)
+	}
+
+	// 验证超大 segments 结构化收缩后仍是合法 JSON 且 <= 24,000 runes / 128 KiB（绝不截断字节流）。
+	hugeSegs := make([]hierarchicalSegment, 0, 60)
+	for i := 0; i < 60; i++ {
+		hugeSegs = append(hugeSegs, hierarchicalSegment{
+			EventIDs: []int{i + 1},
+			Title:    strings.Repeat("标", 100),
+			Summary:  strings.Repeat("摘", 500),
+			KeyFacts: strings.Repeat("事", 350),
+		})
+	}
+	boundedTop, err := marshalBoundedTopReducePayload(models.Video{ID: 1, Name: "huge.mp4"}, 3600_000, models.ContentAnalysisModeVisualOnly, 60, hugeSegs, "secret")
+	if err != nil {
+		t.Fatalf("marshalBoundedTopReducePayload failed: %v", err)
+	}
+	if !json.Valid([]byte(boundedTop)) || len([]rune(boundedTop)) > contentReduceMaxRunes || len(boundedTop) > contentReduceMaxBytes {
+		t.Fatalf("bounded top payload invalid or oversized: valid=%v runes=%d bytes=%d", json.Valid([]byte(boundedTop)), len([]rune(boundedTop)), len(boundedTop))
+	}
+
+	// 验证 forbidden auto tag（短视频 / 低清）在任意 facet 键与 tag_evidence 中均被拒绝。
+	for _, badReduce := range []string{
+		`{"schema_version":"content-reduce-v1","one_line_summary":"摘","full_summary":"全","key_takeaways":["点"],"highlights":[],"chapter_seeds":[{"title":"章","summary":"概","event_ids":[1]}],"structured_facets":{"genre":[{"value":"短视频","confidence":"high","event_ids":[1]}]},"tag_evidence":[]}`,
+		`{"schema_version":"content-reduce-v1","one_line_summary":"摘","full_summary":"全","key_takeaways":["点"],"highlights":[],"chapter_seeds":[{"title":"章","summary":"概","event_ids":[1]}],"structured_facets":{},"tag_evidence":[{"label":"低清","facet_key":"content_highlight","confidence":"high","reasoning":"r","event_ids":[1]}]}`,
+	} {
+		if _, err := parseAndValidateReduceOutput(badReduce, events[:1], 60_000, "src", ""); !errors.Is(err, ErrContentAnalysisOutputInvalid) {
+			t.Fatalf("expected forbidden auto tag rejected, got %v", err)
+		}
+	}
+}
+
+func TestContentAnalysisFinalizeTerminalSurvivesRevisionDriftAndDetailedZoomCeiling(t *testing.T) {
+	setupVideoServiceTestDB(t)
+	dir := t.TempDir()
+	video := seedContentAnalysisVideo(t, dir, "drift-zoom.mp4", 3600, "")
+	configureContentAnalysisRouting(t, "https://vision.example.test/v1", "https://text.example.test/v1")
+
+	textAI := NewTextAIService()
+	t.Cleanup(textAI.Invalidate)
+	svc := NewContentAnalysisService(textAI, NewMediaWorkSlot())
+	svc.extractFrame = func(_ context.Context, _ string, atMS int64, _ string, w, h int) (image.Image, error) {
+		return syntheticTexturedFrame(w, h, int(atMS/1000)+1), nil
+	}
+
+	// 1. 验证 ExtractZoomFrames 允许 detailed 档位满额 8 帧（不再静默截断为 6 帧）。
+	info, err := os.Stat(video.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srcVer := videoSourceVersion(video.ID, info.Size(), info.ModTime().UnixNano())
+	intervals := make([]TimeIntervalMS, 0, 8)
+	for i := 0; i < 8; i++ {
+		intervals = append(intervals, TimeIntervalMS{StartMS: int64(i*60_000 + 1000), EndMS: int64(i*60_000 + 10_000)})
+	}
+	zoomFrames, err := svc.ExtractZoomFrames(context.Background(), VisualZoomExtractRequest{
+		VideoID: video.ID, SourceVersion: srcVer, Intervals: intervals, MaxFrames: 8, MaxWidth: 768,
+	})
+	if err != nil || len(zoomFrames) != 8 {
+		t.Fatalf("expected 8 zoom frames for detailed ceiling, got %d err=%v", len(zoomFrames), err)
+	}
+
+	// 2. 模拟作业运行中且前序事务回滚导致内存 job.Revision 漂移领先于 DB，finalizeJobTerminal 仍必须收口到 failed（绝不卡死在 running）。
+	vid := video.ID
+	row := models.VideoContentAnalysisJob{
+		RequestID:       uuid.NewString(),
+		RequestDigest:   "digest-drift",
+		VideoID:         &vid,
+		TitleSnapshot:   "drift-zoom.mp4",
+		Status:          models.ContentAnalysisJobRunning,
+		Phase:           "committing",
+		Revision:        4,
+		Attempt:         1,
+		SourceVersion:   srcVer,
+		AnalysisMode:    models.ContentAnalysisModeVisualOnly,
+		QualityTier:     models.ContentAnalysisTierDetailed,
+		PipelineVersion: contentAnalysisPipelineVersion,
+		DurationMS:      0,
+	}
+	if err := database.DB.Create(&row).Error; err != nil {
+		t.Fatal(err)
+	}
+	if row.DurationMS != 0 {
+		t.Fatalf("new job DurationMS should start at 0, got %d", row.DurationMS)
+	}
+	var lastEvent ContentAnalysisStateEvent
+	var emitted bool
+	svc.SetEventEmitter(func(ev ContentAnalysisStateEvent) {
+		lastEvent = ev
+		emitted = true
+	})
+
+	driftedCopy := row
+	driftedCopy.Revision = row.Revision + 3 // 模拟内存 revision 漂移
+	svc.finalizeJobTerminal(database.DB, &driftedCopy, models.ContentAnalysisJobFailed, "content_analysis_failed", errors.New("tx commit failed"), 2, 1, 0, 3, 1234)
+
+	var persisted models.VideoContentAnalysisJob
+	if err := database.DB.First(&persisted, row.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if persisted.Status != models.ContentAnalysisJobFailed || persisted.Revision != row.Revision+1 || persisted.DurationMS != 1234 {
+		t.Fatalf("finalizeJobTerminal failed to rescue drifted running job: %+v", persisted)
+	}
+	if !emitted || lastEvent.Status != models.ContentAnalysisJobFailed || lastEvent.Revision != persisted.Revision {
+		t.Fatalf("emitted state mismatch after drift rescue: emitted=%v ev=%+v", emitted, lastEvent)
+	}
+}

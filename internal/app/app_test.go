@@ -952,21 +952,13 @@ func TestScanSyncGatesAutomaticAITaggingWake(t *testing.T) {
 		t.Fatalf("应新增 1 个视频，实际 %+v", result)
 	}
 
-	waitForIdleGateWaiting(t, app, "ai_tagging")
-
-	// 空闲之后唤醒被放行（worker 没起来，Trigger 什么也不做，等待清单清空即可）。
-	probeMu.Lock()
-	idle = 30 * time.Minute
-	probeMu.Unlock()
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
-		if len(app.idleGate.GetIdleSchedulerStatus().Waiting) == 0 {
-			return
+	// M1 下线扫描后静默自动 AI 打标：新增视频后空闲门等待清单中不应出现 content_analysis。
+	time.Sleep(50 * time.Millisecond)
+	for _, item := range app.idleGate.GetIdleSchedulerStatus().Waiting {
+		if item.TaskKey == string(services.BackgroundTaskContentAnalysis) {
+			t.Fatalf("扫描新增视频不应自动唤醒 AI 打标: %+v", item)
 		}
-		time.Sleep(5 * time.Millisecond)
 	}
-	t.Fatalf("空闲之后唤醒应被放行，实际仍在等待: %+v",
-		app.idleGate.GetIdleSchedulerStatus().Waiting)
 }
 
 // 前后台上报（D-013）：前端调 SetWindowForeground，后端的通知中心随之改标记。
@@ -1168,9 +1160,8 @@ func TestNewAppWiresWatchStateObserversAcrossMovieChartRebuildAPP05(t *testing.T
 	}
 }
 
-// APP-04：AI 打标 worker 的启动批次经空闲门。用户活跃时它停在门口（出现在等待清单里），
-// 不接空闲门的话启动批次会直接执行、清单里什么都没有。
-func TestNewAppGatesAITaggingWorkerStartupBatchAPP04(t *testing.T) {
+// M1：AI 打标 worker 启动后不再静默发起自动打标批次（零静默计费），空闲门等待清单保持为空。
+func TestNewAppAITaggingWorkerDoesNotAutoRunOnStartup(t *testing.T) {
 	setupAppTestDB(t)
 	settings := models.Settings{VideoExtensions: ".mp4", PlayWeight: 2, IdleSchedulingEnabled: true, IdleThresholdMinutes: 5}
 	if err := database.DB.Create(&settings).Error; err != nil {
@@ -1185,17 +1176,15 @@ func TestNewAppGatesAITaggingWorkerStartupBatchAPP04(t *testing.T) {
 	t.Cleanup(func() {
 		cancel()
 		app.aiTaggingService.StopAndWait()
-		// 门口的等待随 worker 的上下文一起撤走；等它真的离开，免得拖到下一个用例的数据库上。
-		deadline := time.Now().Add(5 * time.Second)
-		for time.Now().Before(deadline) && len(app.idleGate.GetIdleSchedulerStatus().Waiting) > 0 {
-			time.Sleep(5 * time.Millisecond)
-		}
 	})
 	app.aiTaggingService.Start(ctx)
-	waitForIdleGateWaiting(t, app, string(services.BackgroundTaskAITagging))
+	time.Sleep(50 * time.Millisecond)
+	if waiting := app.idleGate.GetIdleSchedulerStatus().Waiting; len(waiting) != 0 {
+		t.Fatalf("启动后不应自动触发 AI 打标进空闲门: %+v", waiting)
+	}
 }
 
-// IMG-12：图片清理分析登记为 image_cleanup，任务中心与退出判定才看得到它。
+// IMG-12：图片清理分析合并登记为 cleanup，任务中心看得到它。
 func TestNewAppRegistersImageCleanupAnalysisIMG12(t *testing.T) {
 	setupAppTestDB(t)
 	app := NewApp()
@@ -1205,7 +1194,7 @@ func TestNewAppRegistersImageCleanupAnalysisIMG12(t *testing.T) {
 		mu.Lock()
 		defer mu.Unlock()
 		for _, key := range running {
-			if key == string(services.BackgroundTaskImageCleanup) {
+			if key == string(services.BackgroundTaskCleanup) {
 				seen = true
 			}
 		}
@@ -1220,7 +1209,7 @@ func TestNewAppRegistersImageCleanupAnalysisIMG12(t *testing.T) {
 	mu.Lock()
 	defer mu.Unlock()
 	if !seen {
-		t.Fatal("图片清理分析运行期间登记表应包含 image_cleanup")
+		t.Fatal("图片清理分析运行期间登记表应包含 cleanup")
 	}
 }
 
@@ -1683,12 +1672,11 @@ func p029ParseFile(t *testing.T, path string) (*token.FileSet, *ast.File, []byte
 	return fset, file, source
 }
 
-// APP-03：语义索引、图片 AI 打标、图片语义索引的状态事件同样要触发任务中心刷新（与其余后台任务的事件一致）。
+// APP-03：语义索引、图片 AI 打标的状态事件同样要触发任务中心刷新（与其余后台任务的事件一致）。
 func TestTaskCenterRefreshWiredToIndexAndImageTaggingEventsAPP03(t *testing.T) {
 	for _, tc := range []struct{ file, event string }{
 		{"app_ai.go", "semantic-index-state"},
 		{"app_image.go", "image-ai-tagging-progress"},
-		{"app_image.go", "image-semantic-index-state"},
 	} {
 		source, err := os.ReadFile(tc.file)
 		if err != nil {

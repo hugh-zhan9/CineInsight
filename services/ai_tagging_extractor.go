@@ -19,10 +19,14 @@ import (
 	"video-master/services/subtitleparser"
 )
 
-const aiTaggingPromptSchemaVersion = "ai-tagging-v5-agent-evidence"
+const (
+	aiTaggingPromptSchemaVersion      = "ai-tagging-v6-direct"
+	aiTaggingPromptSchemaVersionReuse = "ai-tagging-v6-analysis-reuse"
+)
 
 const (
 	aiTaggingFrameMaxWidth       = 512
+	aiTaggingZoomFrameMaxWidth   = 768
 	aiTaggingFrameQuality        = 8
 	aiTaggingFrameMinimumCount   = 10
 	aiTaggingFramePolicyVersion  = "one-per-minute-v1"
@@ -30,19 +34,28 @@ const (
 )
 
 type AITaggingEvidence struct {
-	FileName             string            `json:"file_name"`
-	Path                 string            `json:"path"`
-	Directory            string            `json:"directory"`
-	SubtitleText         string            `json:"subtitle_text,omitempty"`
-	SubtitleTemporary    bool              `json:"-"`
-	SubtitlePath         string            `json:"subtitle_path,omitempty"`
-	SubtitleModTime      int64             `json:"subtitle_mod_time,omitempty"`
-	SubtitleSize         int64             `json:"subtitle_size,omitempty"`
-	Frames               []AITaggingFrame  `json:"frames,omitempty"`
-	FrameSamplingConfig  string            `json:"frame_sampling_config"`
-	PromptSchemaVersion  string            `json:"prompt_schema_version"`
-	Warnings             []string          `json:"warnings,omitempty"`
-	AdditionalProperties map[string]string `json:"additional_properties,omitempty"`
+	FileName             string               `json:"file_name"`
+	Path                 string               `json:"path"`
+	Directory            string               `json:"directory"`
+	SubtitleText         string               `json:"subtitle_text,omitempty"`
+	SubtitleTemporary    bool                 `json:"-"`
+	SubtitlePath         string               `json:"subtitle_path,omitempty"`
+	SubtitleModTime      int64                `json:"subtitle_mod_time,omitempty"`
+	SubtitleSize         int64                `json:"subtitle_size,omitempty"`
+	Frames               []AITaggingFrame     `json:"frames,omitempty"`
+	FrameSamplingConfig  string               `json:"frame_sampling_config"`
+	PromptSchemaVersion  string               `json:"prompt_schema_version"`
+	Warnings             []string             `json:"warnings,omitempty"`
+	AdditionalProperties map[string]string    `json:"additional_properties,omitempty"`
+	AnalysisReused       bool                 `json:"analysis_reused,omitempty"`
+	AnalysisID           uint                 `json:"analysis_id,omitempty"`
+	AnalysisFingerprint  string               `json:"analysis_fingerprint,omitempty"`
+	DurationMS           int64                `json:"-"`
+	ContentSummary       string               `json:"-"`
+	TimelineEvents       []TimelineEventView  `json:"-"`
+	StructuredFacets     []ContentFacetView   `json:"-"`
+	TagEvidence          []ContentTagEvidence `json:"-"`
+	SuggestNewTags       bool                 `json:"-"`
 }
 
 type AITaggingFrame struct {
@@ -66,9 +79,61 @@ func (e *AITaggingExtractor) Collect(ctx context.Context, video models.Video, co
 		Directory:           video.Directory,
 		FrameSamplingConfig: formatAITaggingFrameSamplingConfig(video.Duration, frameCount),
 		PromptSchemaVersion: aiTaggingPromptSchemaVersion,
+		DurationMS:          int64(math.Round(video.Duration * 1000)),
+		SuggestNewTags:      config.SuggestNewTags,
 	}
 	e.collectSubtitle(video, config, &evidence)
 	e.collectFrames(ctx, video, &evidence)
+	return evidence
+}
+
+// CollectFromContentAnalysis builds tagging evidence by reusing a persisted published content
+// analysis without re-sampling any initial video frames. Local .srt subtitles are still loaded
+// incrementally when present (including when analysis.Freshness == "stale_subtitle").
+func (e *AITaggingExtractor) CollectFromContentAnalysis(video models.Video, analysis *VideoContentAnalysisView, config AITaggingConfig) AITaggingEvidence {
+	var summaryParts []string
+	if analysis != nil {
+		if s := strings.TrimSpace(analysis.OneLineSummary); s != "" {
+			summaryParts = append(summaryParts, s)
+		}
+		if s := strings.TrimSpace(analysis.FullSummary); s != "" {
+			summaryParts = append(summaryParts, s)
+		}
+		if len(analysis.KeyTakeaways) > 0 {
+			var takeaways []string
+			for _, item := range analysis.KeyTakeaways {
+				if trimmed := strings.TrimSpace(item); trimmed != "" {
+					takeaways = append(takeaways, trimmed)
+				}
+			}
+			if len(takeaways) > 0 {
+				summaryParts = append(summaryParts, "核心要点："+strings.Join(takeaways, "；"))
+			}
+		}
+	}
+	durationMS := int64(math.Round(video.Duration * 1000))
+	if analysis != nil && analysis.DurationMS > 0 {
+		durationMS = analysis.DurationMS
+	}
+	evidence := AITaggingEvidence{
+		FileName:            video.Name,
+		Path:                video.Path,
+		Directory:           video.Directory,
+		FrameSamplingConfig: "analysis_reuse",
+		PromptSchemaVersion: aiTaggingPromptSchemaVersionReuse,
+		AnalysisReused:      true,
+		DurationMS:          durationMS,
+		ContentSummary:      strings.Join(summaryParts, "\n"),
+		SuggestNewTags:      config.SuggestNewTags,
+	}
+	if analysis != nil {
+		evidence.AnalysisID = analysis.ID
+		evidence.AnalysisFingerprint = analysis.AnalysisFingerprint
+		evidence.TimelineEvents = append([]TimelineEventView(nil), analysis.Events...)
+		evidence.StructuredFacets = append([]ContentFacetView(nil), analysis.Facets...)
+		evidence.TagEvidence = append([]ContentTagEvidence(nil), analysis.TagEvidence...)
+	}
+	e.collectSubtitle(video, config, &evidence)
 	return evidence
 }
 
@@ -141,10 +206,85 @@ func (e *AITaggingExtractor) CollectAdditionalFrames(ctx context.Context, video 
 		existingPositions = append(existingPositions, frame.Position)
 	}
 	positions := planAdditionalAITaggingFramePositions(video.Duration, existingPositions, count)
-	return sampleAITaggingFrames(ctx, video.Path, positions, len(existing)+1)
+	return sampleAITaggingFramesWithWidth(ctx, video.Path, positions, len(existing)+1, aiTaggingFrameMaxWidth)
+}
+
+func (e *AITaggingExtractor) CollectFramesInIntervals(
+	ctx context.Context,
+	video models.Video,
+	slot *MediaWorkSlot,
+	sourceVersion string,
+	intervals []AITagZoomInterval,
+	count int,
+	startIndex int,
+) ([]AITaggingFrame, []string) {
+	if count <= 0 || len(intervals) == 0 {
+		return nil, []string{"invalid zoom interval request"}
+	}
+	positions := planIntervalFramePositions(intervals, count)
+	if len(positions) == 0 {
+		return nil, []string{"no valid zoom positions"}
+	}
+	if slot != nil {
+		if err := slot.Acquire(ctx); err != nil {
+			return nil, []string{"zoom frame sampling cancelled"}
+		}
+		defer slot.Release()
+	}
+	if sourceVersion != "" && sourceVersion != "unavailable" {
+		fp, err := mediaProbeStat(video.Path)
+		if err != nil || videoSourceVersion(video.ID, fp.size, fp.modTimeNS) != sourceVersion {
+			return nil, []string{"video source changed before zoom sampling"}
+		}
+	}
+	frames, warnings := sampleAITaggingFramesWithWidth(ctx, video.Path, positions, startIndex, aiTaggingZoomFrameMaxWidth)
+	if sourceVersion != "" && sourceVersion != "unavailable" {
+		fp, err := mediaProbeStat(video.Path)
+		if err != nil || videoSourceVersion(video.ID, fp.size, fp.modTimeNS) != sourceVersion {
+			return nil, append(warnings, "video source changed during zoom sampling")
+		}
+	}
+	return frames, warnings
+}
+
+func planIntervalFramePositions(intervals []AITagZoomInterval, count int) []float64 {
+	if count <= 0 || len(intervals) == 0 {
+		return nil
+	}
+	perInterval := make([]int, len(intervals))
+	base := count / len(intervals)
+	rem := count % len(intervals)
+	for i := range intervals {
+		perInterval[i] = base
+		if i < rem {
+			perInterval[i]++
+		}
+	}
+	positions := make([]float64, 0, count)
+	for idx, iv := range intervals {
+		n := perInterval[idx]
+		if n <= 0 || iv.EndMS <= iv.StartMS {
+			continue
+		}
+		startSec := float64(iv.StartMS) / 1000.0
+		spanSec := float64(iv.EndMS-iv.StartMS) / 1000.0
+		for i := 0; i < n; i++ {
+			ratio := float64(i+1) / float64(n+1)
+			positions = append(positions, startSec+spanSec*ratio)
+		}
+	}
+	sort.Float64s(positions)
+	return positions
 }
 
 func sampleAITaggingFrames(ctx context.Context, videoPath string, positions []float64, startIndex int) ([]AITaggingFrame, []string) {
+	return sampleAITaggingFramesWithWidth(ctx, videoPath, positions, startIndex, aiTaggingFrameMaxWidth)
+}
+
+func sampleAITaggingFramesWithWidth(ctx context.Context, videoPath string, positions []float64, startIndex int, maxWidth int) ([]AITaggingFrame, []string) {
+	if maxWidth <= 0 {
+		maxWidth = aiTaggingFrameMaxWidth
+	}
 	if strings.TrimSpace(videoPath) == "" || len(positions) == 0 {
 		return nil, nil
 	}
@@ -175,7 +315,7 @@ func sampleAITaggingFrames(ctx context.Context, videoPath string, positions []fl
 			"-ss", strconv.FormatFloat(position, 'f', 2, 64),
 			"-i", videoPath,
 			"-frames:v", "1",
-			"-vf", fmt.Sprintf("scale='min(%d,iw)':-2", aiTaggingFrameMaxWidth),
+			"-vf", fmt.Sprintf("scale='min(%d,iw)':-2", maxWidth),
 			"-q:v", strconv.Itoa(aiTaggingFrameQuality),
 			outPath,
 		)
@@ -293,6 +433,23 @@ func planAdditionalAITaggingFramePositions(duration float64, existing []float64,
 }
 
 func (e AITaggingEvidence) SummaryJSON() string {
+	if e.AnalysisReused {
+		payload := map[string]any{
+			"mode":            "analysis_reuse",
+			"analysis_id":     e.AnalysisID,
+			"analysis_reused": true,
+			"events":          len(e.TimelineEvents),
+			"zoom_frames":     len(e.Frames),
+		}
+		if e.SubtitleTemporary {
+			payload["temporary_transcript"] = "used_not_persisted"
+		}
+		data, err := json.Marshal(payload)
+		if err != nil {
+			return "{}"
+		}
+		return string(data)
+	}
 	summary := e
 	if summary.SubtitleTemporary {
 		summary.SubtitleText = ""
@@ -327,6 +484,13 @@ func buildEvidenceFingerprint(video models.Video, tags []models.Tag, evidence AI
 		"subtitle_size":         evidence.SubtitleSize,
 		"frame_sampling_config": evidence.FrameSamplingConfig,
 		"prompt_schema_version": evidence.PromptSchemaVersion,
+	}
+	if evidence.AnalysisReused {
+		payload["analysis_reused"] = true
+		payload["analysis_fingerprint"] = evidence.AnalysisFingerprint
+	}
+	if evidence.SuggestNewTags {
+		payload["suggest_new_tags"] = true
 	}
 	data, _ := json.Marshal(payload)
 	sum := sha256.Sum256(data)

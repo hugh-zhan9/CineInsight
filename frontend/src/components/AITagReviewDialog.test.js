@@ -2,10 +2,14 @@ import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const api = vi.hoisted(() => Object.fromEntries([
-  'ApproveAITagCandidate', 'GetAIReviewCandidates', 'PreviewAIReviewApproval', 'StartAIReviewApproval', 'GetAIReviewApproval', 'CancelAIReviewApproval',
+  'ApproveAITagCandidate', 'ApproveStructuredFacetCandidate', 'GetAIReviewCandidates', 'PreviewAIReviewApproval', 'StartAIReviewApproval', 'GetAIReviewApproval', 'CancelAIReviewApproval',
   'ConfirmSameSourceRelation', 'DeleteVideo', 'DeleteVideosWithResult', 'RestoreTrashBatch', 'GetAITaggingStatusSummary', 'ListAITagCandidatePage', 'ListSameSourceRelations',
   'MarkSameSourceRelationRead', 'PreviewExternally', 'RejectAITagCandidate', 'RejectAITagCandidatesByVideo',
   'RejectSameSourceRelation', 'RenameVideo', 'RetryAITagging', 'SearchAITagCandidatePage',
+  'AskVideo', 'CancelAllContentAnalyses', 'CancelContentAnalysis', 'CancelVideoQA', 'DeleteVideoContentAnalysis',
+  'GetAIRoutingStatus', 'GetVideoContentAnalysis', 'ListContentAnalysisJobs', 'PrepareContentAnalysis',
+  'PrepareVideoQA', 'ResolveContentAnalysisPoint', 'ResumeContentAnalysis', 'SaveVideoQAToBookmark',
+  'StartContentAnalysis', 'TestAICapabilityConnection',
 ].map(name => [name, vi.fn()])));
 vi.mock('../../wailsjs/go/app/App', () => api);
 // 批量批准走应用内确认框：默认答「确定」，需要「取消」的用例单独设置。
@@ -848,6 +852,340 @@ describe('AITagReviewDialog unified dialogs', () => {
     await rejectAll().trigger('click');
     await flushPromises();
     expect(api.RejectAITagCandidatesByVideo).toHaveBeenCalledWith(10);
+    wrapper.unmount();
+  });
+});
+
+describe('AITagReviewDialog Goal C structured facets, evidence preview, and reused analysis', () => {
+  it('exposes controlled/custom namespaces (excluding 人物/自动), wires filters to search/batch, and resets on reopen', async () => {
+    vi.useFakeTimers();
+    const wrapper = mount(AITagReviewDialog, {
+      props: {
+        visible: false,
+        tags: [
+          { id: 1, name: '张三', namespace: '人物' },
+          { id: 2, name: '短视频', namespace: '自动' },
+          { id: 3, name: '胶片感', namespace: '风格' },
+        ],
+      },
+    });
+    try {
+      await wrapper.setProps({ visible: true });
+      await flushPromises();
+
+      const nsOptions = wrapper.findAll('[data-test="ai-review-filter-namespace"] option').map(opt => opt.element.value);
+      expect(nsOptions).toEqual(['', '题材', '场景', '氛围', '人物特征', '内容看点', '画质特征', '风格', '未分类']);
+      expect(nsOptions).not.toContain('人物');
+      expect(nsOptions).not.toContain('自动');
+
+      const kindOptions = wrapper.findAll('[data-test="ai-review-filter-kind"] option').map(opt => opt.element.value);
+      expect(kindOptions).toEqual(['', 'existing_tag', 'structured_facet']);
+
+      api.SearchAITagCandidatePage.mockResolvedValueOnce(candidatePage([
+        tagCandidate({ id: 50, suggested_name: '航拍全景', suggested_namespace: '内容看点', candidate_kind: 'structured_facet', matched_tag_id: null }),
+      ], 50));
+
+      await wrapper.get('[data-test="ai-review-filter-namespace"]').setValue('内容看点');
+      await wrapper.get('[data-test="ai-review-filter-kind"]').setValue('structured_facet');
+      expect(wrapper.vm.hasActiveFilter).toBe(true);
+      await vi.advanceTimersByTimeAsync(250);
+      await flushPromises();
+
+      expect(api.SearchAITagCandidatePage).toHaveBeenLastCalledWith(expect.objectContaining({
+        suggested_namespace: '内容看点',
+        candidate_kind: 'structured_facet',
+        cursor_id: 0,
+      }));
+      expect(wrapper.findComponent({ name: 'AIReviewBatchControls' }).props('query')).toEqual(expect.objectContaining({
+        suggested_namespace: '内容看点',
+        candidate_kind: 'structured_facet',
+      }));
+
+      // Load-more keeps namespace & kind filters instead of dropping back to unfiltered list.
+      api.SearchAITagCandidatePage.mockResolvedValueOnce(candidatePage([]));
+      await wrapper.get('[data-test="ai-candidate-load-more"]').trigger('click');
+      await flushPromises();
+      expect(api.SearchAITagCandidatePage).toHaveBeenLastCalledWith(expect.objectContaining({
+        suggested_namespace: '内容看点',
+        candidate_kind: 'structured_facet',
+        cursor_id: 50,
+      }));
+
+      // Closing and reopening resets both filters and sortMode.
+      await wrapper.get('[data-test="ai-review-sort-mode"]').setValue('namespace');
+      await wrapper.setProps({ visible: false });
+      await wrapper.setProps({ visible: true });
+      await flushPromises();
+      expect(wrapper.vm.filterNamespace).toBe('');
+      expect(wrapper.vm.filterCandidateKind).toBe('');
+      expect(wrapper.vm.sortMode).toBe('confidence');
+    } finally {
+      wrapper.unmount();
+      vi.useRealTimers();
+    }
+  });
+
+  it('groups candidates by namespace with virtual facet dividers when sortMode switches to namespace', async () => {
+    api.ListAITagCandidatePage.mockResolvedValueOnce(candidatePage([
+      tagCandidate({ id: 1, suggested_name: '杂项', suggested_namespace: '', matched_tag_id: 1, matched_tag: { id: 1, name: '杂项', namespace: '' } }),
+      tagCandidate({ id: 2, suggested_name: '海边', suggested_namespace: '场景', matched_tag_id: 2, matched_tag: { id: 2, name: '海边', namespace: '场景' } }),
+      tagCandidate({ id: 3, suggested_name: '纪录片', suggested_namespace: '题材', matched_tag_id: 3, matched_tag: { id: 3, name: '纪录片', namespace: '题材' } }),
+    ]));
+    const wrapper = mount(AITagReviewDialog, { props: { visible: true } });
+    await wrapper.vm.loadCandidates();
+    await flushPromises();
+
+    expect(wrapper.findAll('[data-test="ai-review-facet-divider"]')).toHaveLength(0);
+    expect(wrapper.findAll('[data-test="ai-candidate-namespace"]').map(el => el.text())).toEqual(['未分类', '场景', '题材']);
+
+    await wrapper.get('[data-test="ai-review-sort-mode"]').setValue('namespace');
+    await flushPromises();
+
+    expect(wrapper.findAll('[data-test="ai-review-facet-divider"]').map(el => el.text())).toEqual(['题材', '场景', '未分类']);
+    expect(wrapper.vm.groups[0].candidates.map(c => c.suggested_name)).toEqual(['纪录片', '海边', '杂项']);
+    expect(wrapper.findComponent({ name: 'ReviewCandidateWindow' }).vm.rows.map(r => r.id)).toEqual([
+      'group:10',
+      'facet:10:题材',
+      'candidate:3',
+      'facet:10:场景',
+      'candidate:2',
+      'facet:10:未分类',
+      'candidate:1',
+    ]);
+  });
+
+  it('isolates unmatched structured_facet from bulk approval, promotes via micro-dialog, blocks 人物/自动, and refreshes auto-bound siblings', async () => {
+    const unmatchedA = tagCandidate({
+      id: 101,
+      video_id: 10,
+      video: { id: 10, name: 'drone-1.mp4', path: '/library/drone-1.mp4', tags: [] },
+      suggested_name: '航拍全景',
+      suggested_namespace: '内容看点',
+      candidate_kind: 'structured_facet',
+      matched_tag_id: null,
+      matched_tag: null,
+      confidence: 'high',
+    });
+    const unmatchedB = tagCandidate({
+      id: 102,
+      video_id: 11,
+      video: { id: 11, name: 'drone-2.mp4', path: '/library/drone-2.mp4', tags: [] },
+      suggested_name: '航拍全景',
+      suggested_namespace: '内容看点',
+      candidate_kind: 'structured_facet',
+      matched_tag_id: null,
+      matched_tag: null,
+      confidence: 'high',
+    });
+    const boundB = {
+      ...unmatchedB,
+      suggested_name: '航拍广角',
+      suggested_namespace: '画质特征',
+      matched_tag_id: 88,
+      matched_tag: { id: 88, name: '航拍广角', namespace: '画质特征' },
+    };
+
+    api.ListAITagCandidatePage
+      .mockResolvedValueOnce(candidatePage([unmatchedA, unmatchedB]))
+      .mockResolvedValueOnce(candidatePage([boundB]));
+    api.ApproveStructuredFacetCandidate.mockResolvedValueOnce({
+      ...unmatchedA,
+      suggested_name: '航拍广角',
+      suggested_namespace: '画质特征',
+      matched_tag_id: 88,
+      status: 'approved',
+    });
+
+    const wrapper = mount(AITagReviewDialog, { props: { visible: true }, attachTo: document.body });
+    await wrapper.vm.loadCandidates();
+    await flushPromises();
+
+    // Unmatched structured_facet rows are never included in bulk approval.
+    expect(wrapper.vm.filteredApprovableIDs).toEqual([]);
+    expect(wrapper.get('[data-test="ai-approve-filtered"]').attributes('disabled')).toBeDefined();
+    expect(wrapper.get('[data-test="ai-approve-group-10"]').attributes('disabled')).toBeDefined();
+    expect(wrapper.findAll('[data-test="ai-candidate-new-tag-badge"]')[0].text()).toContain('新标签建议 · 内容看点');
+
+    // Open promotion micro-dialog.
+    await wrapper.findAll('[data-test="ai-approve-create-tag"]')[0].trigger('click');
+    await flushPromises();
+    expect(wrapper.find('[data-test="ai-promote-facet-dialog"]').exists()).toBe(true);
+    expect(wrapper.get('[data-test="ai-promote-facet-name"]').element.value).toBe('航拍全景');
+    expect(wrapper.get('[data-test="ai-promote-facet-namespace"]').element.value).toBe('内容看点');
+
+    const promoteOptions = wrapper.findAll('[data-test="ai-promote-facet-namespace"] option').map(opt => opt.element.value);
+    expect(promoteOptions).not.toContain('人物');
+    expect(promoteOptions).not.toContain('自动');
+
+    // Programmatically attempting forbidden namespace is blocked before calling backend.
+    wrapper.vm.promoteFacetDialog.overrideNamespace = '人物';
+    await wrapper.get('[data-test="ai-promote-facet-confirm"]').trigger('click');
+    await flushPromises();
+    expect(api.ApproveStructuredFacetCandidate).not.toHaveBeenCalled();
+    expect(wrapper.get('[data-test="ai-promote-facet-error"]').text()).toContain('人物');
+
+    // Adjust name & namespace and confirm.
+    await wrapper.get('[data-test="ai-promote-facet-name"]').setValue('航拍广角');
+    await wrapper.get('[data-test="ai-promote-facet-namespace"]').setValue('画质特征');
+    await wrapper.get('[data-test="ai-promote-facet-confirm"]').trigger('click');
+    await flushPromises();
+
+    expect(api.ApproveStructuredFacetCandidate).toHaveBeenCalledWith({
+      candidate_id: 101,
+      override_name: '航拍广角',
+      override_namespace: '画质特征',
+    });
+    expect(wrapper.find('[data-test="ai-promote-facet-dialog"]').exists()).toBe(false);
+    expect(wrapper.emitted('changed')).toHaveLength(1);
+    // Refreshed list now shows candidate 102 bound to tag 88 and eligible for bulk approval!
+    expect(wrapper.vm.candidates.map(c => c.id)).toEqual([102]);
+    expect(wrapper.vm.filteredApprovableIDs).toEqual([102]);
+    wrapper.unmount();
+  });
+
+  it('renders up to 5 evidence chips, disables deleted videos, previews on 180ms hover without source_version, pins on click, and cleans up on close', async () => {
+    vi.useFakeTimers();
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      blob: () => Promise.resolve(new Blob(['img'], { type: 'image/jpeg' })),
+    });
+    const origFetch = globalThis.fetch;
+    const origCreateObjectURL = URL.createObjectURL;
+    const origRevokeObjectURL = URL.revokeObjectURL;
+    globalThis.fetch = fetchMock;
+    URL.createObjectURL = vi.fn(() => 'blob:frame-preview');
+    URL.revokeObjectURL = vi.fn();
+
+    api.ListAITagCandidatePage.mockResolvedValueOnce(candidatePage([
+      tagCandidate({
+        id: 201,
+        video_id: 10,
+        matched_tag_id: 20,
+        evidence_timestamps_ms: [15000, 65000, 125000, 185000, 245000, 305000],
+      }),
+      tagCandidate({
+        id: 202,
+        video_id: 12,
+        video: { id: 12, name: 'gone.mp4', path: '/gone.mp4', tags: [] },
+        video_deleted: true,
+        evidence_timestamps_ms: [30000],
+      }),
+    ]));
+
+    const wrapper = mount(AITagReviewDialog, { props: { visible: true }, attachTo: document.body });
+    try {
+      await wrapper.vm.loadCandidates();
+      await flushPromises();
+
+      // Active video shows at most 5 clickable button chips; deleted video shows plain span.
+      const buttonChips = wrapper.findAll('button[data-test="ai-candidate-evidence-chip"]');
+      expect(buttonChips).toHaveLength(5);
+      expect(buttonChips[0].text()).toBe('00:15');
+      expect(buttonChips[1].text()).toBe('01:05');
+
+      const disabledChips = wrapper.findAll('span[data-test="ai-candidate-evidence-chip"]');
+      expect(disabledChips).toHaveLength(1);
+      expect(disabledChips[0].text()).toBe('00:30');
+
+      // Hover starts 180ms timer; leaving before 180ms cancels without fetching.
+      await buttonChips[0].trigger('mouseenter');
+      await vi.advanceTimersByTimeAsync(100);
+      expect(fetchMock).not.toHaveBeenCalled();
+      await buttonChips[0].trigger('mouseleave');
+      await vi.advanceTimersByTimeAsync(200);
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(document.body.querySelector('[data-test="ai-evidence-preview-popover"]')).toBeNull();
+
+      // Hovering >= 180ms opens single teleported popover and requests /preview/frame/10?ms=15000&w=320 with NO source_version.
+      await buttonChips[0].trigger('mouseenter');
+      await vi.advanceTimersByTimeAsync(180);
+      await flushPromises();
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      const requestedURL = fetchMock.mock.calls[0][0];
+      expect(requestedURL).toBe('/preview/frame/10?ms=15000&w=320');
+      expect(requestedURL).not.toContain('source_version');
+      expect(document.body.querySelector('[data-test="ai-evidence-preview-popover"] img')?.getAttribute('src')).toBe('blob:frame-preview');
+
+      // Mouseleave closes unpinned popover.
+      await buttonChips[0].trigger('mouseleave');
+      await flushPromises();
+      expect(document.body.querySelector('[data-test="ai-evidence-preview-popover"]')).toBeNull();
+
+      // Click pins popover with "打开视频预览" button and survives mouseleave.
+      await buttonChips[1].trigger('click');
+      await flushPromises();
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      expect(fetchMock.mock.calls[1][0]).toBe('/preview/frame/10?ms=65000&w=320');
+      await buttonChips[1].trigger('mouseleave');
+      await flushPromises();
+      const pinnedPopover = document.body.querySelector('[data-test="ai-evidence-preview-popover"]');
+      expect(pinnedPopover).not.toBeNull();
+      const openBtn = pinnedPopover.querySelector('[data-test="ai-evidence-open-video"]');
+      expect(openBtn).not.toBeNull();
+      expect(openBtn.textContent).toContain('打开视频预览');
+
+      api.PreviewExternally.mockResolvedValueOnce();
+      openBtn.click();
+      await flushPromises();
+      expect(api.PreviewExternally).toHaveBeenCalledWith(10);
+
+      // Closing dialog cleans up popover and cancels reader.
+      await wrapper.setProps({ visible: false });
+      await flushPromises();
+      expect(document.body.querySelector('[data-test="ai-evidence-preview-popover"]')).toBeNull();
+      expect(URL.revokeObjectURL).toHaveBeenCalled();
+    } finally {
+      wrapper.unmount();
+      globalThis.fetch = origFetch;
+      URL.createObjectURL = origCreateObjectURL;
+      URL.revokeObjectURL = origRevokeObjectURL;
+      vi.useRealTimers();
+    }
+  });
+
+  it('shows reused analysis badge and quick summary dialog displaying summaries and top 5 highlights', async () => {
+    api.ListAITagCandidatePage.mockResolvedValueOnce(candidatePage([
+      tagCandidate({ id: 301, video_id: 10, analysis_reused: true, matched_tag_id: 20 }),
+      tagCandidate({ id: 302, video_id: 11, video: { id: 11, name: 'plain.mp4', path: '/plain.mp4', tags: [] }, analysis_reused: false, matched_tag_id: 20 }),
+      tagCandidate({ id: 303, video_id: 12, video: { id: 12, name: 'deleted.mp4', path: '/deleted.mp4', tags: [] }, analysis_reused: true, video_deleted: true }),
+    ]));
+    api.GetVideoContentAnalysis.mockResolvedValueOnce({
+      status: 'ok',
+      data: {
+        id: 77,
+        video_id: 10,
+        one_line_summary: '雨夜城市霓虹航拍短片',
+        full_summary: '全片记录了雨夜高楼与街头车流的变化过程。',
+        highlights: Array.from({ length: 7 }, (_, i) => ({
+          start_ms: (i + 1) * 10000,
+          title: `看点 ${i + 1}`,
+          highlight_reason: `理由 ${i + 1}`,
+        })),
+      },
+    });
+
+    const wrapper = mount(AITagReviewDialog, { props: { visible: true }, attachTo: document.body });
+    await wrapper.vm.loadCandidates();
+    await flushPromises();
+
+    // Badge shown for both reused groups (video 10 and deleted video 12), not for video 11.
+    expect(wrapper.findAll('[data-test="ai-review-reused-analysis"]')).toHaveLength(2);
+    // Summary button shown ONLY for non-deleted reused video 10.
+    const summaryButtons = wrapper.findAll('[data-test="ai-review-open-summary"]');
+    expect(summaryButtons).toHaveLength(1);
+    expect(summaryButtons[0].text()).toBe('内容摘要');
+
+    await summaryButtons[0].trigger('click');
+    await flushPromises();
+
+    expect(api.GetVideoContentAnalysis).toHaveBeenCalledWith(10);
+    expect(wrapper.get('[data-test="ai-summary-oneline"]').text()).toBe('雨夜城市霓虹航拍短片');
+    expect(wrapper.get('[data-test="ai-summary-full"]').text()).toBe('全片记录了雨夜高楼与街头车流的变化过程。');
+    expect(wrapper.findAll('[data-test="ai-summary-highlights"] li')).toHaveLength(5);
+    expect(wrapper.get('[data-test="ai-summary-highlights"]').text()).toContain('00:10');
+    expect(wrapper.get('[data-test="ai-summary-highlights"]').text()).toContain('看点 5');
+    expect(wrapper.get('[data-test="ai-summary-highlights"]').text()).not.toContain('看点 6');
     wrapper.unmount();
   });
 });

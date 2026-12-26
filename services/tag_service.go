@@ -280,13 +280,13 @@ func (s *TagService) saveAITagLibrary(inputs []AITagLibraryInput, allowEmpty boo
 func resetAITaggingAfterLibraryChange(tx *gorm.DB) error {
 	if err := tx.Model(&models.AITagCandidate{}).
 		Where("status = ?", models.AITagCandidateStatusPending).
-		Where(`matched_tag_id IS NULL OR NOT EXISTS (
+		Where(`(COALESCE(candidate_kind, '') <> ? AND matched_tag_id IS NULL) OR (matched_tag_id IS NOT NULL AND NOT EXISTS (
 				SELECT 1 FROM tags
 				WHERE tags.id = ai_tag_candidates.matched_tag_id
 					AND tags.deleted_at IS NULL
 					AND COALESCE(tags.automatic_kind, '') = ''
 					AND TRIM(COALESCE(tags.namespace, '')) <> ?
-			)`, personTagNamespace).
+			))`, models.AITagCandidateKindStructuredFacet, personTagNamespace).
 		Update("status", models.AITagCandidateStatusSuperseded).Error; err != nil {
 		return err
 	}
@@ -886,6 +886,9 @@ func (s *TagService) createTag(name, color string, category *string) (*models.Ta
 		}
 		if !isAITagEligible(*tag) {
 			return nil
+		}
+		if err := bindPendingStructuredFacetsInTx(tx, *tag, 0); err != nil {
+			return err
 		}
 		return resetAITaggingAfterLibraryChange(tx)
 	})

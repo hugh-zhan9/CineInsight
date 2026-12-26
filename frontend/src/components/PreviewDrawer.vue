@@ -66,7 +66,7 @@
         <div v-if="bookmarkRangeFinished" class="detail-action-row detail-action-row--notice" data-test="bookmark-range-finished"><span>已到书签区间末尾</span><button type="button" class="btn btn--secondary btn--sm" @click="continueBookmarkPlayback">继续整片</button></div>
         <details class="detail-section" @toggle="bookmarkPanelOpen = $event.target.open">
           <summary>片段书签与笔记</summary>
-          <BookmarkPanel v-if="bookmarkPanelOpen" :key="details.video.id" :video="details.video" :session="currentSession" :current-position="bookmarkCurrentPosition" :page-active="pageActive" @open-bookmark="applyBookmarkResolution" @open-video="previewCurrentBookmarkVideo" />
+          <BookmarkPanel v-if="bookmarkPanelOpen" :key="`${details.video.id}-${bookmarkRefreshKey}`" :video="details.video" :session="currentSession" :current-position="bookmarkCurrentPosition" :page-active="pageActive" @open-bookmark="applyBookmarkResolution" @open-video="previewCurrentBookmarkVideo" />
         </details>
 
         <section class="detail-section">
@@ -151,6 +151,56 @@
           </label>
           <button v-if="collectionHasMore" type="button" class="btn btn--secondary btn--sm detail-more" :disabled="collectionSearching" @click="searchCollections(false)">加载更多作品集</button>
         </section>
+
+        <section class="detail-section">
+          <VideoContentAnalysisPanel
+            ref="contentAnalysisPanel"
+            :key="`drawer-analysis-${details.video.id}`"
+            :video-id="Number(details.video.id)"
+            layout="drawer"
+            :page-active="pageActive"
+            @seek="seekFromAnalysis"
+            @open-settings="$emit('open-settings', $event)"
+            @generate-chapters="openDrawerVisualChapters"
+          />
+        </section>
+
+        <details class="detail-section detail-chapters-box" data-test="drawer-chapters-fold" :open="chaptersPanelOpen" @toggle="chaptersPanelOpen = $event.target.open">
+          <summary>章节与自动分段</summary>
+          <div class="detail-chapters-box__fields">
+            <ChapterPanel
+              v-if="chaptersPanelOpen"
+              ref="chapterPanel"
+              compact
+              :key="`drawer-chapters-${details.video.id}`"
+              :video-id="Number(details.video.id)"
+              :page-active="pageActive"
+              @seek="seekFromAnalysis"
+              @subtitle-tools="$emit('subtitle-tools', { videoID: Number($event || details.video.id) })"
+              @settings="$emit('open-settings', 'ai-tags')"
+              @analysis-settings="$emit('open-settings', 'ai-analysis')"
+              @request-analysis="openDrawerAnalysisPrepare"
+            />
+          </div>
+        </details>
+
+        <details class="detail-section detail-ask-box" data-test="drawer-video-qa-fold" :open="qaPanelOpen" @toggle="qaPanelOpen = $event.target.open">
+          <summary>问这部片（AI 问答）</summary>
+          <div class="detail-ask-box__fields">
+            <VideoAskPanel
+              v-if="qaPanelOpen"
+              :key="`drawer-ask-${details.video.id}`"
+              :video-id="Number(details.video.id)"
+              layout="drawer"
+              :page-active="pageActive"
+              @seek="seekFromAnalysis"
+              @open-settings="$emit('open-settings', $event)"
+              @request-analysis="openDrawerAnalysisPrepare"
+              @subtitle-tools="$emit('subtitle-tools', { videoID: Number($event || details.video.id) })"
+              @bookmark-saved="bookmarkRefreshKey += 1"
+            />
+          </div>
+        </details>
 
         <section class="detail-section">
           <div class="detail-section__heading">
@@ -418,6 +468,9 @@ import { subtitleCueAt } from '../utils/quoteCard.js';
 import { shortcutActionForEvent } from '../utils/keyboardShortcuts.js';
 import { confirmAction } from '../utils/feedback.js';
 import { playbackProxyStrategyLabel } from '../utils/playbackProxy.js';
+import ChapterPanel from './ChapterPanel.vue';
+import VideoAskPanel from './VideoAskPanel.vue';
+import VideoContentAnalysisPanel from './VideoContentAnalysisPanel.vue';
 
 // 动作条的三个状态开关：字段名、绑定与失败时的说法。
 const VIDEO_STATE_TOGGLES = {
@@ -434,7 +487,7 @@ const sameIDSet = (a, b) => {
 
 export default {
   name: 'PreviewDrawer',
-  components: { PlaybackEndScreen, QueueActionButton, BookmarkPanel, ImageLibraryPicker, RelatedVideoItem, ImageSourceDialog, ImageBatchTagControls, PersonMediaDeleteDialog, WallpaperButton, QuoteCardDialog, InlineVideoPlayer, AppBanner, AppIcon, SkeletonBlock },
+  components: { PlaybackEndScreen, QueueActionButton, BookmarkPanel, ChapterPanel, VideoAskPanel, VideoContentAnalysisPanel, ImageLibraryPicker, RelatedVideoItem, ImageSourceDialog, ImageBatchTagControls, PersonMediaDeleteDialog, WallpaperButton, QuoteCardDialog, InlineVideoPlayer, AppBanner, AppIcon, SkeletonBlock },
   props: {
     // 宿主的 @media-restored（见 handlePersonMediaRestored）。声明成 prop 而不是放进 emits：从「最近操作」撤销人物媒体删除时
     // 抽屉可能早已关掉，Vue 会丢掉已卸下组件的 $emit，拿着宿主传进来的这个监听才能照样通知到宿主。宿主写法不变。
@@ -450,7 +503,7 @@ export default {
   // watch-progress 载荷：{ videoID, positionSeconds, completed, origin: resume|start|jump, durationSeconds（未知为 0）}（D-PC42）。
   // media-restored：人物媒体删除后被撤销或从回收站恢复，载荷 { kind, ids }，宿主据此重读列表。
   // playback-attempted：动作条「播放」的 PlaybackAttemptResult，宿主可按自己的列表口径处理失效与重定位。
-  emits: ['close', 'preview-externally', 'watch-progress', 'details-updated', 'collection-deleted', 'person-deleted', 'relations-updated', 'media-deleted', 'open-local-metadata', 'export-local-metadata', 'enhance', 'find-similar', 'find-similar-scenes', 'shortcut', 'preview-session-stale', 'playback-attempted'],
+  emits: ['close', 'preview-externally', 'watch-progress', 'details-updated', 'collection-deleted', 'person-deleted', 'relations-updated', 'media-deleted', 'open-local-metadata', 'export-local-metadata', 'enhance', 'find-similar', 'find-similar-scenes', 'shortcut', 'preview-session-stale', 'playback-attempted', 'subtitle-tools', 'open-settings'],
   data() {
     return {
       selectedPersonImageIDs: [], imagePreview: null, avatarPickerOpen: false, avatarSaving: false, avatarError: '',
@@ -469,7 +522,8 @@ export default {
       personImages: [], personImageCursor: 0, personImagesLoading: false, personImageUpdatingIDs: [], personImageError: '',
       collectionDetail: null, collectionEdit: { name: '', description: '' }, draggedMemberIndex: -1,
       relatedVideoKeyword: '', relatedVideoDirectory: '', relatedVideoDirectories: [], relatedVideoCandidates: [], relatedVideoSelection: [], relatedVideoCursor: null, relatedVideoHasMore: false, relatedVideoSearching: false, relatedVideoSearchPerformed: false, relatedVideoUpdatingIDs: [], relatedVideoError: '',
-      bookmarkPanelOpen: false, bookmarkRequest: null, bookmarkRangeFinished: false,
+      bookmarkPanelOpen: false, bookmarkRequest: null, bookmarkRangeFinished: false, bookmarkRefreshKey: 0,
+      chaptersPanelOpen: false, qaPanelOpen: false,
       // 当前视频条目的内嵌播放器实例（InlineVideoPlayer，D-UI-11）。经函数 ref 存进 data，
       // 下面转发它状态的计算属性才会在它挂载、换会话时跟着更新（$refs 不是响应式的）。
       player: null,
@@ -658,6 +712,24 @@ export default {
       if (result?.status !== 'ready' || Number(result.video?.id) !== Number(this.currentEntry?.id)) return;
       this._localBookmarkRequestID = (this._localBookmarkRequestID || 0) + 1;
       this.setBookmarkRequest({ videoID: result.video.id, startMS: result.bookmark.start_ms, endMS: result.bookmark.end_ms, sourceToken: result.source_token, requestID: `local:${this._localBookmarkRequestID}` });
+    },
+    seekFromAnalysis(resolved) {
+      if (!resolved || Number(resolved.video_id) !== Number(this.details?.video?.id) || !resolved.source_version) return;
+      this.applyBookmarkResolution({
+        status: 'ready',
+        video: this.details.video,
+        bookmark: { start_ms: resolved.start_ms, end_ms: null },
+        source_token: resolved.source_version
+      });
+      this.player?.scrollIntoView?.({ block: 'center' });
+    },
+    openDrawerAnalysisPrepare() {
+      this.$refs.contentAnalysisPanel?.openPrepareDialog?.();
+    },
+    async openDrawerVisualChapters() {
+      this.chaptersPanelOpen = true;
+      await this.$nextTick();
+      this.$refs.chapterPanel?.prepareVisualFromAnalysis?.();
     },
     async previewCurrentBookmarkVideo() {
       this.setBookmarkRequest(null);
@@ -1285,6 +1357,7 @@ span.entity-chip { padding-left: 10px; }
 .candidate-list__item { display: flex; justify-content: space-between; align-items: center; gap: 10px; height: auto; min-height: var(--h-unit); padding: var(--space-2) 10px; border: 1px solid var(--border-color); border-radius: var(--radius-sm); color: var(--text-primary); font-weight: var(--fw-regular); text-align: left; white-space: normal; }
 .candidate-list small { color: var(--text-muted); font-size: var(--fs-caption); }
 .detail-create-box { display: grid; gap: var(--space-2); }.detail-create-box summary { cursor: pointer; color: var(--accent-text); font-size: var(--fs-secondary); }.detail-create-box__fields { display: grid; gap: var(--space-2); justify-items: start; }.detail-create-box__fields input { width: 100%; }
+.detail-chapters-box__fields,.detail-ask-box__fields { display: grid; gap: var(--space-2); margin-top: var(--space-2); }
 .detail-more { justify-self: start; }
 .related-video-editor { display: grid; gap: 9px; padding-bottom: var(--space-3); border-bottom: 1px solid var(--border-color); }.related-video-results,.related-video-list { display: grid; gap: var(--space-2); }
 .related-video-directory-filter { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: var(--space-2); }.related-video-directory-filter select { min-width: 0; }.related-video-directory-hint { margin: -3px 0 0; color: var(--text-muted); font-size: var(--fs-caption); }

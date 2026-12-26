@@ -315,10 +315,6 @@ func (s *WatchlistService) runEnrichmentOnce(ctx context.Context) {
 		return
 	}
 
-	tasks := s.backgroundTasks()
-	tasks.Begin(BackgroundTaskWatchlistEnrich)
-	defer tasks.End(BackgroundTaskWatchlistEnrich)
-
 	// 出网件装配失败（多半是代理地址填错）不让这一轮悄悄什么都不做：照常认领，
 	// 每条都落 failed 加分类码，用户才看得见「去看代理配置」这件待办。
 	sources, sourcesErr := s.enrichmentSources()

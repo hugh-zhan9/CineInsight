@@ -18,7 +18,7 @@ import (
 	"gorm.io/gorm/clause"
 )
 
-// 画面索引任务（场景检索合同「画面索引」）：显式启动、单 worker、FIFO、可取消；每项先取
+// 画面索引任务（原生 Apple Vision 以图搜片）：显式启动、单 worker、FIFO、可取消；每项先取
 // 共享 MediaWorkSlot，登记表键 scene_index，事件 scene-index-state。没有自动触发；退出时
 // StopAndWait 但不阻止退出（派生数据，已完成项已落库）。失败写 failed 状态与抹掉路径的
 // 原因，下一轮重试。worker 是每个视频派生行的唯一写者。
@@ -26,13 +26,16 @@ const (
 	sceneIndexFailureLimit        = 50
 	sceneIndexFailureWriteTimeout = 2 * time.Second
 	sceneIndexInsertBatch         = 500
+	sceneWorkerMaxImages          = 32
 	// sceneErrorSourceChanged：建索引途中源文件变了，结果整批丢弃。
 	sceneErrorSourceChanged = "source_changed"
-	// sceneErrorExternalRevoked：外部描述已被撤销，剩余外部项跳过。
-	sceneErrorExternalRevoked = "scene_external_revoked"
 )
 
 var (
+	// ErrSceneRuntimeUnavailable 表示本地画面特征能力当前不可用。
+	ErrSceneRuntimeUnavailable = errors.New("scene_runtime_unavailable")
+	// ErrSceneDataDirUnavailable 表示应用数据目录没解析出来；此时一律不在相对路径上动手。
+	ErrSceneDataDirUnavailable = errors.New("scene_data_dir_unavailable")
 	// ErrSceneIndexNotRunning：当前没有建索引任务可取消。
 	ErrSceneIndexNotRunning = errors.New("scene_index_not_running")
 	// ErrSceneIndexRunning：建索引进行中，清理旧索引须等它结束。
@@ -41,8 +44,6 @@ var (
 	ErrSceneIndexStopping = errors.New("scene_index_stopping")
 	// ErrSceneIndexCancelling：上一轮已取消、尚未收尾，稍后再启动。
 	ErrSceneIndexCancelling = errors.New("scene_index_cancelling")
-	// errSceneExternalRevoked：外部描述在入队之后被关掉或换了接口/模型/Key，不再发请求。
-	errSceneExternalRevoked = errors.New(sceneErrorExternalRevoked)
 	// errSceneSourceUnreadable：源文件读不到（例如移动硬盘未接），已有索引原样保留。
 	errSceneSourceUnreadable = errors.New("source_unreadable")
 	errSceneSourceChanged    = errors.New(sceneErrorSourceChanged)
@@ -50,7 +51,7 @@ var (
 )
 
 // SceneIndexRequest 是 StartSceneIndex 的参数：video_ids 非空时只考虑这些视频，否则按
-// filter（为空即全库）解析；provider 为空时取设置里的提供方。
+// filter（为空即全库）解析；画面索引统一使用原生 Apple Vision（SceneProviderApple）。
 type SceneIndexRequest struct {
 	VideoIDs []uint         `json:"video_ids"`
 	Filter   *LibraryFilter `json:"filter"`
@@ -90,34 +91,19 @@ type sceneIndexItem struct {
 	Provider   string
 	ModelID    string
 	IntervalMS int64
-	captioner  SceneCaptionClient
-	// externalFingerprint 是入队时外部配置的摘要；外部项每次发请求前都要与当前设置比对。
-	externalFingerprint string
 }
 
-// sceneFrameExtractor 把视频按间隔抽成 224×224 JPEG，返回按时间排序的帧路径。
+// sceneFrameExtractor 把视频按间隔抽成特征计算用 JPEG，返回按时间排序的帧路径。
 type sceneFrameExtractor func(ctx context.Context, sourcePath, dir string, intervalMS int64) ([]string, error)
 
-// sceneVectorSource 是本地向量的来源（真实实现是常驻 worker 宿主）。
-type sceneVectorSource interface {
-	EmbedImages(ctx context.Context, paths []string) ([][]float32, error)
-	EmbedTexts(ctx context.Context, texts []string) ([][]float32, error)
-}
-
-// SceneIndexService 构建与维护 scene_visual_segments / scene_index_states。
+// SceneIndexService 构建与维护 Apple Vision 以图搜片使用的 scene_visual_segments / scene_image_index_states。
 type SceneIndexService struct {
-	imageVectors     sceneImageVectorSource
-	imageAvailable   func() bool
-	extractImages    sceneFrameExtractor
-	runtime          *SceneRuntime
-	host             *sceneWorkerHost
-	vectors          sceneVectorSource
-	captions         sceneCaptionClientFactory
-	extract          sceneFrameExtractor
-	runtimeAvailable func() bool
-	tempRoot         func() string
-	slot             *MediaWorkSlot
-	now              func() time.Time
+	imageVectors   sceneImageVectorSource
+	imageAvailable func() bool
+	extractImages  sceneFrameExtractor
+	tempRoot       func() string
+	slot           *MediaWorkSlot
+	now            func() time.Time
 
 	mu       sync.Mutex
 	stopMu   sync.Mutex
@@ -131,22 +117,21 @@ type SceneIndexService struct {
 	stopping bool
 }
 
-// NewSceneIndexService 构造建索引服务；runtime 提供可用性、worker 与临时目录。
-func NewSceneIndexService(runtime *SceneRuntime, slot *MediaWorkSlot) *SceneIndexService {
-	host := newSceneRuntimeWorkerHost(runtime)
+// NewSceneIndexService 构造建索引服务（仅原生 Apple Vision 以图搜片）；dataDir 为空时不写临时文件。
+func NewSceneIndexService(dataDir string, slot *MediaWorkSlot) *SceneIndexService {
 	apple := appleImageVectors{run: runAppleAI}
+	tempDir := ""
+	if dataDir != "" {
+		tempDir = filepath.Join(dataDir, "scene-tmp")
+	}
 	return &SceneIndexService{
-		runtime:      runtime,
-		imageVectors: apple, imageAvailable: apple.Available, extractImages: ffmpegAppleSceneFrames,
-		host:             host,
-		vectors:          host,
-		captions:         defaultSceneCaptionClientFactory,
-		extract:          ffmpegSceneFrames,
-		runtimeAvailable: runtime.Available,
-		tempRoot:         runtime.TempDir,
-		slot:             slot,
-		now:              time.Now,
-		status:           SceneIndexStatus{Failures: []SceneIndexFailure{}},
+		imageVectors:   apple,
+		imageAvailable: apple.Available,
+		extractImages:  ffmpegAppleSceneFrames,
+		tempRoot:       func() string { return tempDir },
+		slot:           slot,
+		now:            time.Now,
+		status:         SceneIndexStatus{Failures: []SceneIndexFailure{}},
 	}
 }
 
@@ -169,37 +154,14 @@ func (s *SceneIndexService) Status() SceneIndexStatus {
 	return cloneSceneIndexStatus(s.status)
 }
 
-// resolveProvider 决定这一轮用哪个提供方，并确认它此刻可用。外部提供方只有在设置里
-// 显式选了 external 时才允许；本地不可用时只报错，绝不改用外部（TC-18）。
-func (s *SceneIndexService) resolveProvider(requested string, settings sceneSettings) (string, string, SceneCaptionClient, error) {
-	if requested == SceneProviderApple {
-		if s.imageAvailable == nil || !s.imageAvailable() {
-			return "", "", nil, errors.New("apple_image_unavailable")
-		}
-		return SceneProviderApple, SceneAppleModelID, nil, nil
+// resolveProvider 统一解析为原生 Apple Vision 以图搜片能力，确认系统支持可用。
+func (s *SceneIndexService) resolveProvider(_ string) (string, string, error) {
+	if s.imageAvailable == nil || !s.imageAvailable() {
+		return "", "", errors.New("apple_image_unavailable")
 	}
-	provider := settings.Provider
-	if requested != "" {
-		provider = NormalizeSceneVisualProvider(requested)
-	}
-	if provider == SceneProviderExternal {
-		if settings.Provider != SceneProviderExternal {
-			return "", "", nil, ErrSceneExternalNotEnabled
-		}
-		client, err := s.captions()
-		if err != nil {
-			return "", "", nil, ErrSceneExternalNotConfigured
-		}
-		return provider, sceneExternalModelID(client.ModelName()), client, nil
-	}
-	if s.runtimeAvailable == nil || !s.runtimeAvailable() {
-		return "", "", nil, ErrSceneRuntimeUnavailable
-	}
-	return SceneProviderLocal, SceneLocalModelID, nil, nil
+	return SceneProviderApple, SceneAppleModelID, nil
 }
 
-// sceneIndexJob 是一次 StartSceneIndex：入队时定下提供方、模型与间隔，由 worker 按 FIFO
-// 逐个解析成候选视频并处理。
 type sceneIndexKey struct {
 	VideoID uint
 	ModelID string
@@ -210,9 +172,6 @@ type sceneIndexJob struct {
 	provider   string
 	modelID    string
 	intervalMS int64
-	captioner  SceneCaptionClient
-	// externalFingerprint 同 sceneIndexItem 的同名字段，只对外部提供方有意义。
-	externalFingerprint string
 }
 
 // Start 是唯一的启动入口（没有自动触发）。已有一轮在跑时把这次请求排到队尾（FIFO）。
@@ -227,14 +186,11 @@ func (s *SceneIndexService) Start(parent context.Context, request SceneIndexRequ
 	if err != nil {
 		return s.Status(), err
 	}
-	provider, modelID, captioner, err := s.resolveProvider(request.Provider, settings)
+	provider, modelID, err := s.resolveProvider(request.Provider)
 	if err != nil {
 		return s.Status(), err
 	}
-	job := sceneIndexJob{request: request, provider: provider, modelID: modelID, intervalMS: settings.IntervalMS, captioner: captioner}
-	if provider == SceneProviderExternal {
-		job.externalFingerprint = settings.ExternalFingerprint
-	}
+	job := sceneIndexJob{request: request, provider: provider, modelID: modelID, intervalMS: settings.IntervalMS}
 
 	s.mu.Lock()
 	if s.stopping {
@@ -242,7 +198,6 @@ func (s *SceneIndexService) Start(parent context.Context, request SceneIndexRequ
 		return SceneIndexStatus{}, ErrSceneIndexStopping
 	}
 	if s.status.Running && s.status.Cancelled {
-		// 上一轮已取消、正在收尾：此时排进去的请求会随那一轮一起被丢掉，明确告诉调用方（M-3）。
 		s.mu.Unlock()
 		return s.Status(), ErrSceneIndexCancelling
 	}
@@ -301,7 +256,7 @@ func (s *SceneIndexService) Cancel() error {
 	return nil
 }
 
-// StopAndWait 在应用退出时取消并等 worker 收尾，再关掉常驻 sidecar。
+// StopAndWait 在应用退出时取消并等 worker 收尾。
 func (s *SceneIndexService) StopAndWait() {
 	if s == nil {
 		return
@@ -316,7 +271,6 @@ func (s *SceneIndexService) StopAndWait() {
 		cancel()
 	}
 	s.worker.Wait()
-	s.host.Close()
 	s.mu.Lock()
 	s.stopping = false
 	s.mu.Unlock()
@@ -342,7 +296,6 @@ func (s *SceneIndexService) run(ctx context.Context) {
 			status.Provider, status.ModelID = job.provider, job.modelID
 		})
 		if s.processItems(ctx, items) {
-			// 本地运行时没了：整轮停止，排队中的请求一并放弃（M-4）。
 			s.mu.Lock()
 			s.pending = nil
 			s.mu.Unlock()
@@ -350,8 +303,6 @@ func (s *SceneIndexService) run(ctx context.Context) {
 	}
 }
 
-// processItems 逐项处理一个请求的候选。外部描述被撤销时这一请求的剩余项全部跳过（I-1）；
-// 本地运行时不可用或 worker 起不来时返回 true，调用方据此结束整轮（M-4）。
 func (s *SceneIndexService) processItems(ctx context.Context, items []sceneIndexItem) (abort bool) {
 	for index, item := range items {
 		if ctx.Err() != nil {
@@ -363,9 +314,6 @@ func (s *SceneIndexService) processItems(ctx context.Context, items []sceneIndex
 		case ctx.Err() != nil:
 		case errors.Is(err, errSceneSkipped):
 			s.update(func(status *SceneIndexStatus) { status.Processed++; status.Skipped++ })
-		case errors.Is(err, errSceneExternalRevoked):
-			s.recordStopped("外部描述", sceneErrorExternalRevoked, len(items)-index)
-			return false
 		case errors.Is(err, ErrSceneRuntimeUnavailable):
 			s.recordFailure(item, ErrSceneRuntimeUnavailable)
 			s.recordStopped("", "", len(items)-index-1)
@@ -377,7 +325,6 @@ func (s *SceneIndexService) processItems(ctx context.Context, items []sceneIndex
 	return false
 }
 
-// recordStopped 把 count 项记为跳过；code 非空时附一条说明原因的记录（不计入失败数）。
 func (s *SceneIndexService) recordStopped(name, code string, count int) {
 	s.update(func(status *SceneIndexStatus) {
 		status.Processed += count
@@ -388,7 +335,6 @@ func (s *SceneIndexService) recordStopped(name, code string, count int) {
 	})
 }
 
-// nextJob 取下一个请求；没有请求或已取消时收尾并返回 false。
 func (s *SceneIndexService) nextJob(ctx context.Context) (sceneIndexJob, bool) {
 	s.mu.Lock()
 	if ctx.Err() == nil && len(s.pending) > 0 {
@@ -420,7 +366,6 @@ func (s *SceneIndexService) nextJob(ctx context.Context) (sceneIndexJob, bool) {
 
 var errSceneSkipped = errors.New("scene_index_skipped")
 
-// sceneVideoRow 是解析范围时读出的视频字段。
 type sceneVideoRow struct {
 	ID       uint
 	Name     string
@@ -430,7 +375,6 @@ type sceneVideoRow struct {
 }
 
 // sceneScopeQuery 返回"活跃、非失效、在扫描范围内"并满足筛选条件的视频查询。
-// 复用 applyLibraryFilter 的范围；排序与折叠版本不参与。失效视图也不会让失效视频进来。
 func sceneScopeQuery(ctx context.Context, filter *LibraryFilter) (*gorm.DB, error) {
 	if database.DB == nil {
 		return nil, errSceneDatabaseUnavailable
@@ -447,8 +391,6 @@ func sceneScopeQuery(ctx context.Context, filter *LibraryFilter) (*gorm.DB, erro
 	return query.Where("videos.is_stale = ?", false), nil
 }
 
-// resolveItems 把一次请求解析成待处理视频：当前模型没有状态、状态失败、源 size/mtime
-// 或采样间隔变化的视频。本轮已排过的视频不重复计入。
 func (s *SceneIndexService) resolveItems(ctx context.Context, job sceneIndexJob) ([]sceneIndexItem, error) {
 	var query *gorm.DB
 	if ids := uniqueUintIDs(job.request.VideoIDs); len(ids) > 0 {
@@ -469,7 +411,6 @@ func (s *SceneIndexService) resolveItems(ctx context.Context, job sceneIndexJob)
 	if err != nil {
 		return nil, err
 	}
-	// 先在锁外 stat（可能很慢），再在锁内去重：Status / Cancel 不该被文件系统拖住。
 	stale := make([]sceneVideoRow, 0, len(rows))
 	for _, row := range rows {
 		if err := ctx.Err(); err != nil {
@@ -490,7 +431,7 @@ func (s *SceneIndexService) resolveItems(ctx context.Context, job sceneIndexJob)
 		s.queued[sceneIndexKey{VideoID: row.ID, ModelID: job.modelID}] = struct{}{}
 		items = append(items, sceneIndexItem{
 			VideoID: row.ID, Name: row.Name, Provider: job.provider, ModelID: job.modelID,
-			IntervalMS: job.intervalMS, captioner: job.captioner, externalFingerprint: job.externalFingerprint,
+			IntervalMS: job.intervalMS,
 		})
 	}
 	return items, nil
@@ -515,7 +456,6 @@ func loadSceneIndexStates(ctx context.Context, rows []sceneVideoRow, modelID str
 	return states, nil
 }
 
-// sceneStateIsFresh 判断一行状态是否仍对应磁盘上的文件、当前模型与当前间隔。
 func sceneStateIsFresh(state models.SceneIndexState, modelID string, intervalMS int64, path string) bool {
 	if state.Status != models.SceneIndexStatusIndexed || state.ModelID != modelID || int64(state.IntervalMS) != intervalMS {
 		return false
@@ -527,10 +467,7 @@ func sceneStateIsFresh(state models.SceneIndexState, modelID string, intervalMS 
 	return info.Size() == state.SourceSize && info.ModTime().UnixNano() == state.SourceMtimeNS
 }
 
-// processItem 处理一个视频：取媒体槽 → 重读记录并记下源 size/mtime → 抽帧 → 取向量或描述
-// → 分段 → 源未变化才在一个事务里替换该视频的段与状态。返回 errSceneSkipped 表示不必处理。
 func (s *SceneIndexService) processItem(ctx context.Context, item sceneIndexItem) error {
-	// 先确认提供方此刻仍可用，再去抢媒体槽与抽帧（I-1、M-4）。
 	if err := s.checkProvider(ctx, item); err != nil {
 		return err
 	}
@@ -557,7 +494,6 @@ func (s *SceneIndexService) processItem(ctx context.Context, item sceneIndexItem
 	}
 	before, err := os.Stat(video.Path)
 	if err != nil || !before.Mode().IsRegular() {
-		// 读不到源（移动硬盘未接）不是索引失效：已有索引原样保留（I-2）。
 		s.recordUnreadableSource(ctx, item)
 		return errSceneSourceUnreadable
 	}
@@ -571,10 +507,7 @@ func (s *SceneIndexService) processItem(ctx context.Context, item sceneIndexItem
 		switch {
 		case ctx.Err() != nil:
 			return ctx.Err()
-		case errors.Is(err, errSceneExternalRevoked):
-			return err
-		case errors.Is(err, ErrSceneRuntimeUnavailable) || errors.Is(err, errSceneWorkerStartup):
-			// 运行时或 worker 的问题不是这个视频的错，不写失败状态（M-4）。
+		case errors.Is(err, ErrSceneRuntimeUnavailable):
 			return ErrSceneRuntimeUnavailable
 		}
 		if _, statErr := os.Stat(video.Path); statErr != nil {
@@ -590,7 +523,6 @@ func (s *SceneIndexService) processItem(ctx context.Context, item sceneIndexItem
 		return errSceneSourceUnreadable
 	}
 	if after.Size() != before.Size() || !after.ModTime().Equal(before.ModTime()) {
-		// 源文件在抽帧或推理期间变了：结果对应的不是现在的文件，整批丢弃。
 		s.recordStateFailure(ctx, item, before.Size(), before.ModTime().UnixNano(), errSceneSourceChanged)
 		return errSceneSourceChanged
 	}
@@ -607,7 +539,6 @@ func (s *SceneIndexService) processItem(ctx context.Context, item sceneIndexItem
 	return nil
 }
 
-// buildDrafts 抽帧并按提供方算出段。临时目录在 <runtime>/.tmp/<videoID>/，每项结束删除。
 func (s *SceneIndexService) buildDrafts(ctx context.Context, item sceneIndexItem, video sceneVideoRow) ([]sceneSegmentDraft, error) {
 	root := ""
 	if s.tempRoot != nil {
@@ -622,11 +553,7 @@ func (s *SceneIndexService) buildDrafts(ctx context.Context, item sceneIndexItem
 		return nil, err
 	}
 	defer os.RemoveAll(dir)
-	extract := s.extract
-	if item.Provider == SceneProviderApple {
-		extract = s.extractImages
-	}
-	frames, err := extract(ctx, video.Path, dir, item.IntervalMS)
+	frames, err := s.extractImages(ctx, video.Path, dir, item.IntervalMS)
 	if err != nil {
 		return nil, err
 	}
@@ -634,33 +561,18 @@ func (s *SceneIndexService) buildDrafts(ctx context.Context, item sceneIndexItem
 		return nil, errSceneNoFrames
 	}
 	durationMS := int64(video.Duration * 1000)
-	if item.Provider == SceneProviderExternal {
-		captions, err := s.captionFrames(ctx, item, frames)
-		if err != nil {
-			return nil, err
-		}
-		return buildSceneCaptionSegments(captions, item.IntervalMS, durationMS), nil
-	}
-	source := sceneImageVectorSource(s.vectors)
-	if item.Provider == SceneProviderApple {
-		source = s.imageVectors
-	}
-	vectors, err := embedSceneFrames(ctx, source, frames)
+	vectors, err := embedSceneFrames(ctx, s.imageVectors, frames)
 	if err != nil {
 		return nil, err
 	}
-	if item.Provider == SceneProviderApple {
-		drafts := make([]sceneSegmentDraft, len(vectors))
-		for i, v := range vectors {
-			at := int64(i) * item.IntervalMS
-			drafts[i] = sceneSegmentDraft{StartMS: at, EndMS: sceneSegmentEnd(at, at+item.IntervalMS, durationMS), Vector: v}
-		}
-		return drafts, nil
+	drafts := make([]sceneSegmentDraft, len(vectors))
+	for i, v := range vectors {
+		at := int64(i) * item.IntervalMS
+		drafts[i] = sceneSegmentDraft{StartMS: at, EndMS: sceneSegmentEnd(at, at+item.IntervalMS, durationMS), Vector: v}
 	}
-	return buildSceneSegments(vectors, item.IntervalMS, durationMS), nil
+	return drafts, nil
 }
 
-// embedFrames 按每批至多 32 张请求本地向量；批间检查取消。
 func embedSceneFrames(ctx context.Context, source sceneImageVectorSource, frames []string) ([][]float32, error) {
 	if source == nil {
 		return nil, ErrSceneRuntimeUnavailable
@@ -683,58 +595,20 @@ func embedSceneFrames(ctx context.Context, source sceneImageVectorSource, frames
 	return vectors, nil
 }
 
-// captionFrames 按每批 8 帧请求外部描述；只在该项的提供方为 external 时被调用。
-func (s *SceneIndexService) captionFrames(ctx context.Context, item sceneIndexItem, frames []string) ([]string, error) {
-	if item.captioner == nil {
-		return nil, ErrSceneExternalNotConfigured
-	}
-	captions := make([]string, 0, len(frames))
-	for start := 0; start < len(frames); start += sceneCaptionFramesPerRequest {
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
-		}
-		// 每批发出前重读设置：改回本地或换了接口/模型/Key 之后一个请求也不再发（I-1）。
-		if err := checkSceneExternalAllowed(ctx, item.externalFingerprint); err != nil {
-			return nil, err
-		}
-		end := min(start+sceneCaptionFramesPerRequest, len(frames))
-		jpegs := make([][]byte, 0, end-start)
-		for _, frame := range frames[start:end] {
-			data, err := os.ReadFile(frame)
-			if err != nil {
-				return nil, errors.New("frame_unreadable")
-			}
-			jpegs = append(jpegs, data)
-		}
-		batch, err := item.captioner.CaptionFrames(ctx, jpegs)
-		if err != nil {
-			return nil, err
-		}
-		if len(batch) != len(jpegs) {
-			return nil, fmt.Errorf("scene_external_caption_count: %d/%d", len(batch), len(jpegs))
-		}
-		captions = append(captions, batch...)
-	}
-	return captions, nil
-}
-
-// replaceVideoSegments 只替换所属表示的旧段与状态：苹果以图与文字提供方互不影响。
 func (s *SceneIndexService) replaceVideoSegments(ctx context.Context, item sceneIndexItem, source os.FileInfo, drafts []sceneSegmentDraft) error {
 	rows := make([]models.SceneVisualSegment, 0, len(drafts))
 	for _, draft := range drafts {
-		row := models.SceneVisualSegment{VideoID: item.VideoID, ModelID: item.ModelID, StartMS: draft.StartMS, EndMS: draft.EndMS, Caption: draft.Caption}
-		if item.Provider != SceneProviderExternal {
-			encode := quantizeSceneVector
-			if item.Provider == SceneProviderApple {
-				encode = encodeAppleImageVector
-			}
-			blob, err := encode(draft.Vector)
-			if err != nil {
-				return err
-			}
-			row.Embedding = blob
+		blob, err := encodeAppleImageVector(draft.Vector)
+		if err != nil {
+			return err
 		}
-		rows = append(rows, row)
+		rows = append(rows, models.SceneVisualSegment{
+			VideoID:   item.VideoID,
+			ModelID:   item.ModelID,
+			StartMS:   draft.StartMS,
+			EndMS:     draft.EndMS,
+			Embedding: blob,
+		})
 	}
 	now := s.now()
 	state := models.SceneIndexState{
@@ -755,8 +629,6 @@ func (s *SceneIndexService) replaceVideoSegments(ctx context.Context, item scene
 	})
 }
 
-// recordStateFailure 写所属表示的 failed 状态并删掉其旧段（它们对应的已不是当前文件或模型）。
-// 任务被取消时父 ctx 已失效，失败原因仍要落库，因此单独给一个短窗口。
 func (s *SceneIndexService) recordStateFailure(parent context.Context, item sceneIndexItem, size, mtimeNS int64, cause error) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(parent), sceneIndexFailureWriteTimeout)
 	defer cancel()
@@ -812,7 +684,7 @@ type SceneIndexCleanupResult struct {
 	ModelID         string `json:"model_id"`
 }
 
-// ClearStaleIndex 删除非当前模型的全部段与状态（当前模型由设置里的提供方决定）。
+// ClearStaleIndex 删除非原生 Apple Vision 模型的全部旧段与状态（含历史 Python CLIP / 外部描述遗留）。
 // 建索引进行中拒绝执行：worker 是派生行的唯一写者。
 func (s *SceneIndexService) ClearStaleIndex(ctx context.Context) (SceneIndexCleanupResult, error) {
 	s.mu.Lock()
@@ -821,21 +693,16 @@ func (s *SceneIndexService) ClearStaleIndex(ctx context.Context) (SceneIndexClea
 	if running {
 		return SceneIndexCleanupResult{}, ErrSceneIndexRunning
 	}
-	settings, err := loadSceneSettings(ctx)
-	if err != nil {
-		return SceneIndexCleanupResult{}, err
+	if database.DB == nil {
+		return SceneIndexCleanupResult{}, errSceneDatabaseUnavailable
 	}
-	modelID := settings.currentModelID()
-	if modelID == "" {
-		return SceneIndexCleanupResult{}, ErrSceneExternalNotConfigured
-	}
-	result := SceneIndexCleanupResult{ModelID: modelID}
-	err = database.TransactionWithContext(ctx, func(tx *gorm.DB) error {
-		segments := tx.Where("model_id NOT IN ?", []string{modelID, SceneAppleModelID}).Delete(&models.SceneVisualSegment{})
+	result := SceneIndexCleanupResult{ModelID: SceneAppleModelID}
+	err := database.TransactionWithContext(ctx, func(tx *gorm.DB) error {
+		segments := tx.Where("model_id <> ?", SceneAppleModelID).Delete(&models.SceneVisualSegment{})
 		if segments.Error != nil {
 			return segments.Error
 		}
-		states := tx.Where("model_id <> ?", modelID).Delete(&models.SceneIndexState{})
+		states := tx.Where("1 = 1").Delete(&models.SceneIndexState{})
 		if states.Error != nil {
 			return states.Error
 		}
@@ -849,14 +716,10 @@ func (s *SceneIndexService) ClearStaleIndex(ctx context.Context) (SceneIndexClea
 	return result, err
 }
 
-// ffmpegSceneFrames 单趟按间隔抽 224×224 帧（场景检索合同「画面索引」的命令）；
-// 第 n 帧（从 0 起）代表 n×间隔毫秒。-map 0:V:0 跳过封面这类附带图片流。
-func ffmpegSceneFrames(ctx context.Context, sourcePath, dir string, intervalMS int64) ([]string, error) {
-	return ffmpegSceneFramesScaled(ctx, sourcePath, dir, intervalMS, "scale=224:224:flags=bicubic")
-}
 func ffmpegAppleSceneFrames(ctx context.Context, sourcePath, dir string, intervalMS int64) ([]string, error) {
 	return ffmpegSceneFramesScaled(ctx, sourcePath, dir, intervalMS, "scale=640:640:force_original_aspect_ratio=decrease:flags=bicubic")
 }
+
 func ffmpegSceneFramesScaled(ctx context.Context, sourcePath, dir string, intervalMS int64, scale string) ([]string, error) {
 	binary, err := findThumbnailFFmpeg()
 	if err != nil {
@@ -886,34 +749,13 @@ func ffmpegSceneFramesScaled(ctx context.Context, sourcePath, dir string, interv
 	return frames, nil
 }
 
-// checkProvider 在每项开始前确认提供方仍可用：本地看运行时是否就绪；外部重读设置，
-// 只有仍是 external 且接口/模型/Key 与入队时一致才放行。读不到设置一律按撤销处理（宁可不发）。
-func (s *SceneIndexService) checkProvider(ctx context.Context, item sceneIndexItem) error {
-	if item.Provider == SceneProviderApple {
-		if s.imageAvailable == nil || !s.imageAvailable() {
-			return ErrSceneRuntimeUnavailable
-		}
-		return nil
-	}
-	if item.Provider == SceneProviderExternal {
-		return checkSceneExternalAllowed(ctx, item.externalFingerprint)
-	}
-	if s.runtimeAvailable == nil || !s.runtimeAvailable() {
+func (s *SceneIndexService) checkProvider(_ context.Context, _ sceneIndexItem) error {
+	if s.imageAvailable == nil || !s.imageAvailable() {
 		return ErrSceneRuntimeUnavailable
 	}
 	return nil
 }
 
-func checkSceneExternalAllowed(ctx context.Context, fingerprint string) error {
-	settings, err := loadSceneSettings(ctx)
-	if err != nil || !settings.externalAllowed(fingerprint) {
-		return errSceneExternalRevoked
-	}
-	return nil
-}
-
-// recordUnreadableSource 是源文件读不到时的记账：已有 indexed 状态（任何模型）原样保留，
-// 段一行不动；没有有效状态时才写一条 failed / source_unreadable，同样不删任何段（I-2）。
 func (s *SceneIndexService) recordUnreadableSource(parent context.Context, item sceneIndexItem) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(parent), sceneIndexFailureWriteTimeout)
 	defer cancel()

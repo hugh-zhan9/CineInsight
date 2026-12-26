@@ -186,7 +186,7 @@ func (s *ChapterService) ApplyChapterDraft(ctx context.Context, token string) (*
 	}
 	request := chapterJobRequest(snapshot.job)
 	var view *ChapterSetView
-	_, err := s.withChapterInput(ctx, request.VideoID, request.Scope, func(current *chapterInputSnapshot, db *gorm.DB) error {
+	_, err := s.withChapterInputForMode(ctx, request.VideoID, request.Scope, request.InputMode, func(current *chapterInputSnapshot, db *gorm.DB) error {
 		if !chapterMatchesRequest(current, request) {
 			return ErrChapterDraftObsolete
 		}

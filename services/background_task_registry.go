@@ -13,94 +13,54 @@ const (
 	BackgroundTaskEnhancement          BackgroundTaskKey = "enhancement"
 	BackgroundTaskProxy                BackgroundTaskKey = "proxy"
 	BackgroundTaskFace                 BackgroundTaskKey = "face"
-	BackgroundTaskCropDetection        BackgroundTaskKey = "crop_detection"
-	BackgroundTaskFrameHash            BackgroundTaskKey = "frame_hash"
 	BackgroundTaskPerceptualHash       BackgroundTaskKey = "phash"
 	BackgroundTaskTechnical            BackgroundTaskKey = "technical"
 	BackgroundTaskLocalMetadata        BackgroundTaskKey = "local_metadata"
-	BackgroundTaskLocalMetadataExport  BackgroundTaskKey = "local_metadata_export" // NFO 写出，D-P3-05 起与补全分开登记
 	BackgroundTaskSemantic             BackgroundTaskKey = "semantic"
-	BackgroundTaskImageSemantic        BackgroundTaskKey = "image_semantic"
-	BackgroundTaskAITagging            BackgroundTaskKey = "ai_tagging"
-	BackgroundTaskAIReview             BackgroundTaskKey = "ai_review"
-	BackgroundTaskImageAIReview        BackgroundTaskKey = "image_ai_review"
+	// BackgroundTaskContentAnalysis 统一承载视频内容分析、章节草稿与视频 AI 打标三类内容理解任务，
+	// 归并在任务中心单一入口展示，不进空闲门，退出时经纯内存 ActiveQuitSnapshot 守卫。
+	BackgroundTaskContentAnalysis      BackgroundTaskKey = "content_analysis"
 	BackgroundTaskImageAITagging       BackgroundTaskKey = "image_ai_tagging"
-	BackgroundTaskEXIF                 BackgroundTaskKey = "exif"
 	BackgroundTaskImagePerceptualHash  BackgroundTaskKey = "image_phash"
 	BackgroundTaskCleanup              BackgroundTaskKey = "cleanup"
 	BackgroundTaskCleanupConsolidation BackgroundTaskKey = "cleanup_consolidation"
-	// BackgroundTaskImageCleanup 是图片清理分析（D-PC18）。排在 cleanup 之后，
-	// 与视频侧清理分析并列出现在任务中心。
-	BackgroundTaskImageCleanup      BackgroundTaskKey = "image_cleanup"
-	BackgroundTaskCollectionSuggest BackgroundTaskKey = "collection_suggest"
-	BackgroundTaskBackup            BackgroundTaskKey = "backup"
+	BackgroundTaskBackup               BackgroundTaskKey = "backup"
 	// BackgroundTaskBrowserDownload 是浏览器插件桥接推过来的下载任务（D-B04）。
 	// 它不进空闲门——那道门只挡自动触发的任务，而这些是用户在浏览器里点出来的。
 	BackgroundTaskBrowserDownload BackgroundTaskKey = "browser_download"
-	// BackgroundTaskWatchlistEnrich 是想看片单的在线补全（D-WM13）。
-	// 同样不进空闲门：补全由用户添加条目或点重试触发，与上面那条同口径。
-	BackgroundTaskWatchlistEnrich BackgroundTaskKey = "watchlist_enrich"
-	// BackgroundTaskMovieChart 是年度电影榜单的抓取与详情补全（D-MC12）。
-	// 同样不进空闲门：刷新由用户打开榜单页或点刷新按钮触发，仍属用户显式动作。
-	BackgroundTaskMovieChart BackgroundTaskKey = "movie_chart"
-	// BackgroundTaskSceneIndex 是场景检索的画面索引（D-MW-SCENES）。只有显式启动，
+	// BackgroundTaskSceneIndex 是场景检索的画面索引（原生 Apple Vision 以图搜片）。只有显式启动，
 	// 不进空闲门；它也不阻止退出（派生数据，已完成项已落库）。
-	BackgroundTaskSceneIndex     BackgroundTaskKey = "scene_index"
-	BackgroundTaskChapterSummary BackgroundTaskKey = "chapter_summary"
-	BackgroundTaskVideoStructure BackgroundTaskKey = "video_structure"
+	BackgroundTaskSceneIndex BackgroundTaskKey = "scene_index"
 	// BackgroundTaskVideoEdit 是视频工作台的导出队列（视频编辑合同）。用户显式排队，不进空闲门；
 	// 有排队或运行项时退出走既有退出确认。
 	BackgroundTaskVideoEdit BackgroundTaskKey = "video_edit"
-	// 数据维护四项（docs/loopx/design/2026-10-12-data-care）：都由用户显式触发，不进空闲门。
-	// lost_media 是失联找回、清除与孤儿文件回收；metadata_batch_edit 是批量编辑与撤销；
-	// automation_rules 是规则的手动运行（新入库的规则队列是轻量写，不登记）；
-	// data_health 是数据体检（只读，不阻止退出）。
-	BackgroundTaskLostMedia         BackgroundTaskKey = "lost_media"
-	BackgroundTaskMetadataBatchEdit BackgroundTaskKey = "metadata_batch_edit"
-	BackgroundTaskAutomationRules   BackgroundTaskKey = "automation_rules"
-	BackgroundTaskDataHealth        BackgroundTaskKey = "data_health"
-	BackgroundTaskMediaProcessing   BackgroundTaskKey = "media_processing"
-	BackgroundTaskImageJXL          BackgroundTaskKey = "image_jxl"
+	// BackgroundTaskDataCare 聚合数据维护四项（失联治理、批量编辑、自动规则、数据体检），
+	// 均由用户显式触发，不进空闲门。
+	BackgroundTaskDataCare BackgroundTaskKey = "data_care"
+	BackgroundTaskImageJXL BackgroundTaskKey = "image_jxl"
 )
 
 // backgroundTaskKeyOrder 既是合法 key 的全集，也是 Snapshot 的稳定顺序。
-// 顺序取自 D-014 的清单，不按字典序：它对应设置页面板的排布。
+// 顺序对应任务中心的固定排布（共 19 项）。
 var backgroundTaskKeyOrder = []BackgroundTaskKey{
 	BackgroundTaskSubtitle,
 	BackgroundTaskEnhancement,
 	BackgroundTaskProxy,
 	BackgroundTaskFace,
-	BackgroundTaskFrameHash,
-	BackgroundTaskCropDetection,
 	BackgroundTaskPerceptualHash,
 	BackgroundTaskTechnical,
 	BackgroundTaskLocalMetadata,
-	BackgroundTaskLocalMetadataExport,
 	BackgroundTaskSemantic,
-	BackgroundTaskImageSemantic,
-	BackgroundTaskAITagging,
+	BackgroundTaskContentAnalysis,
 	BackgroundTaskImageAITagging,
-	BackgroundTaskAIReview,
-	BackgroundTaskImageAIReview,
-	BackgroundTaskEXIF,
 	BackgroundTaskImagePerceptualHash,
 	BackgroundTaskCleanup,
-	BackgroundTaskImageCleanup,
 	BackgroundTaskCleanupConsolidation,
-	BackgroundTaskCollectionSuggest,
 	BackgroundTaskBackup,
 	BackgroundTaskBrowserDownload,
-	BackgroundTaskWatchlistEnrich,
-	BackgroundTaskMovieChart,
 	BackgroundTaskSceneIndex,
-	BackgroundTaskChapterSummary,
-	BackgroundTaskVideoStructure,
 	BackgroundTaskVideoEdit,
-	BackgroundTaskLostMedia,
-	BackgroundTaskMetadataBatchEdit,
-	BackgroundTaskAutomationRules,
-	BackgroundTaskDataHealth,
-	BackgroundTaskMediaProcessing,
+	BackgroundTaskDataCare,
 	BackgroundTaskImageJXL,
 }
 
@@ -125,9 +85,9 @@ func BackgroundTaskKeys() []string {
 
 // BackgroundTaskRegistry 记录当前正在跑的长任务（D-014）。
 //
-// 用计数而不是集合：同一个 key 可能有几条 worker 同时在跑（例如插件下载每个任务各登记一次），
-// 任一在跑就算这项在跑，各自 Begin/End 时只有计数能配得上。本地资料的补全与 NFO 写出此前共用
-// local_metadata，D-P3-05 起写出单独登记为 local_metadata_export，任务中心才分得清、取消得准。
+// 用计数而不是集合：同一个 key 可能有几条 worker 同时在跑（例如插件下载每个任务各登记一次，
+// 本地资料的补全与 NFO 写出也共用 local_metadata，数据维护四项共用 data_care），
+// 任一在跑就算这项在跑，各自 Begin/End 时只有计数能配得上。
 //
 // 不持久化：进程重启即清零。
 type BackgroundTaskRegistry struct {

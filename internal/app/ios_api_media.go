@@ -60,11 +60,6 @@ func (s *iosHTTPServer) handleMediaVideo(w http.ResponseWriter, r *http.Request,
 		return
 	}
 
-	if s.app != nil && s.app.videoStructure != nil {
-		s.app.videoStructure.MediaTransfer(true)
-		defer s.app.videoStructure.MediaTransfer(false)
-	}
-
 	contentType := mime.TypeByExtension(strings.ToLower(filepath.Ext(source)))
 	if contentType == "" {
 		contentType = "application/octet-stream"

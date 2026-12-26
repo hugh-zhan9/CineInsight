@@ -87,15 +87,14 @@ async function openCleanupReview() {
 }
 
 describe('清理候选审阅', () => {
-  it.each(['near', 'same-source', 'clip'])('保存 %s 决策后，重开与迟到的旧回读都不能恢复候选', async (kind) => {
+  it.each(['near', 'same-source'])('保存 %s 决策后，重开与迟到的旧回读都不能恢复候选', async (kind) => {
     const wrapper = mountPanel();
     await flushPromises();
     const a = { id: 11, name: 'full.mp4' };
     const b = { id: 12, name: 'clip.mp4' };
     const group = kind === 'near' ? { original: a, candidates: [b] }
-      : kind === 'clip' ? { full: a, clip: b }
-        : { relation_id: 8, preferred: a, alternative: b };
-    const key = kind === 'near' ? 'near_duplicate_groups' : kind === 'clip' ? 'clip_groups' : 'same_source_groups';
+      : { relation_id: 8, preferred: a, alternative: b };
+    const key = kind === 'near' ? 'near_duplicate_groups' : 'same_source_groups';
     const oldStatus = { completed: true, analysis: { [key]: [group] } };
     wrapper.vm.applyCleanupStatus(oldStatus);
     wrapper.vm.cleanupSelection = [12];
@@ -105,7 +104,7 @@ describe('清理候选审阅', () => {
     const pendingRead = wrapper.vm.refreshStatus();
     // 服务端已按落库决策过滤，成功后的回读以及重新打开拿到同一份结果。
     api.GetCleanupStatus.mockResolvedValue({ completed: true, analysis: { [key]: [] } });
-    const method = kind === 'near' ? 'dismissNearDuplicateGroup' : kind === 'clip' ? 'dismissClipCandidate' : 'rejectCleanupSameSource';
+    const method = kind === 'near' ? 'dismissNearDuplicateGroup' : 'rejectCleanupSameSource';
     await wrapper.vm[method](group);
     expect(wrapper.vm.cleanupDialog.analysis[key]).toEqual([]);
     // 「不是重复」「忽略」可撤销（D-P3-06）：带「撤销」的提示，并记进「最近操作」；「不是同源」没有撤销接口，照旧只提示。
@@ -388,7 +387,7 @@ describe('面板与片库页之间的接口', () => {
     await flushPromises();
     wrapper.vm.cleanupDialog.show = true;
     wrapper.vm.cleanupDialog.analysis = {
-      skipped_unavailable: 1316, skipped_metadata: 4, skipped_clip_verification: 2,
+      skipped_unavailable: 1316, skipped_metadata: 4,
       duplicate_groups: [], near_duplicate_groups: [], same_source_groups: [], low_duration: [], low_resolution: []
     };
     await flushPromises();
@@ -397,7 +396,6 @@ describe('面板与片库页之间的接口', () => {
     expect(hint.exists()).toBe(true);
     expect(hint.text()).toContain('1316');
     expect(hint.text()).toContain('4');
-    expect(wrapper.find('[data-test="cleanup-clip-verification-skipped"]').text()).toContain('2 组');
     wrapper.unmount();
   });
 
@@ -412,7 +410,6 @@ describe('面板与片库页之间的接口', () => {
     await flushPromises();
 
     expect(wrapper.find('[data-test="cleanup-skipped-hint"]').exists()).toBe(false);
-    expect(wrapper.find('[data-test="cleanup-clip-verification-skipped"]').exists()).toBe(false);
     wrapper.unmount();
   });
 
@@ -435,155 +432,23 @@ describe('面板与片库页之间的接口', () => {
   });
 });
 
-// 截取片段（P-008 / AC-17、AC-18）：新类别的安全边界与判断依据。
-describe('截取片段类别', () => {
-  const clipAnalysis = () => ({
-    duplicate_groups: [],
-    near_duplicate_groups: [],
-    same_source_groups: [],
-    clip_groups: [{
-      full: { id: 11, name: 'feature.mkv', directory: '/lib/a', path: '/lib/a/feature.mkv', size: 4000, duration: 3600, resolution: '1920x1080' },
-      clip: { id: 12, name: 'excerpt.mp4', directory: '/lib/a', path: '/lib/a/excerpt.mp4', size: 500, duration: 600, resolution: '1920x1080' },
-      offset_seconds: 1200,
-      match_rate: 0.93,
-      estimated_savings: 500
-    }],
-    low_duration: [],
-    low_resolution: []
-  });
-
-  async function openClipReview(options = {}) {
-    const wrapper = mountPanel({ deep: true, attachTo: document.body, ...options });
-    await flushPromises();
-    wrapper.vm.cleanupDialog.show = true;
-    wrapper.vm.cleanupDialog.analysis = clipAnalysis();
-    await flushPromises();
-    return wrapper;
-  }
-
-  // 「全选候选」已随 D-PC49 退役（界面上本来没有入口），这里改为钉住默认勾选规则。
-  it('IMG-05 默认不勾选，按默认规则套用新结果也不会把截取片段选上', async () => {
-    const wrapper = await openClipReview();
-    wrapper.vm.applyCleanupStatus({ completed: true, started_at: 'clip-run', analysis: clipAnalysis() });
-    await flushPromises();
-
-    expect(wrapper.vm.cleanupSelection).toEqual([]);
-    const checkboxes = wrapper.findAll('[data-test="cleanup-clip-select"]');
-    // 只有片段（B）有勾选框，完整片（A）是建议保留项，不给勾选框。
-    expect(checkboxes).toHaveLength(1);
-    expect(checkboxes[0].element.checked).toBe(false);
-    wrapper.unmount();
-  });
-
-  it('并排给出 A / B 与对齐偏移、命中率，判断依据不用去别处找', async () => {
-    const wrapper = await openClipReview();
-
-    expect(wrapper.find('[data-test="cleanup-clip-pair"]').exists()).toBe(true);
-    const pair = wrapper.get('[data-test="cleanup-clip-pair"]').text();
-    expect(pair).toContain('A · 完整片（建议保留）');
-    expect(pair).toContain('feature.mkv');
-    expect(pair).toContain('B · 截取片段（可清理）');
-    expect(pair).toContain('excerpt.mp4');
-
-    const evidence = wrapper.get('[data-test="cleanup-clip-evidence"]').text();
-    expect(evidence).toContain('20:00');
-    expect(evidence).toContain('93%');
-    wrapper.unmount();
-  });
-
-  it('偏移 0 的片头截取也要显示成 00:00，而不是空白', async () => {
-    const wrapper = await openClipReview();
-    wrapper.vm.cleanupDialog.analysis.clip_groups[0].offset_seconds = 0;
-    await flushPromises();
-
-    expect(wrapper.get('[data-test="cleanup-clip-evidence"]').text()).toContain('00:00');
-    wrapper.unmount();
-  });
-
-  it('勾选片段后走既有的回收站路径，不会另开一条删除口子', async () => {
-    const wrapper = await openClipReview();
-    feedback.confirmAction.mockResolvedValue(false);
-
-    await wrapper.get('[data-test="cleanup-clip-select"]').setValue(true);
-    expect(wrapper.vm.cleanupSelection).toEqual([12]);
-    await wrapper.get('[data-test="cleanup-trash-selected"]').trigger('click');
-    await flushPromises();
-    await wrapper.get('[data-test="cleanup-delete-confirm"]').trigger('click');
-    await flushPromises();
-
-    expect(wrapper.props('trashVideos')).toHaveBeenCalledWith([12], { names: { 12: 'excerpt.mp4' } });
-    wrapper.unmount();
-  });
-
-  it('「忽略」调 DismissClipCandidate 并把这条候选摘掉', async () => {
-    const wrapper = await openClipReview();
-
-    await wrapper.get('[data-test="cleanup-dismiss-clip"]').trigger('click');
-    await flushPromises();
-
-    expect(api.DismissClipCandidate).toHaveBeenCalledWith(11, 12);
-    expect(wrapper.vm.cleanupDialog.analysis.clip_groups).toEqual([]);
-    expect(wrapper.vm.cleanupSelection).toEqual([]);
-    wrapper.unmount();
-  });
-
-  it('忽略失败时要说出来，不能静默地留在界面上', async () => {
-    const wrapper = await openClipReview();
-    api.DismissClipCandidate.mockRejectedValueOnce(new Error('no sequence'));
-
-    await wrapper.get('[data-test="cleanup-dismiss-clip"]').trigger('click');
-    await flushPromises();
-
-    expect(feedback.notifyError.mock.calls.map(call => String(call[0])).join('\n')).toContain('忽略截取片段失败');
-    expect(wrapper.vm.cleanupDialog.analysis.clip_groups).toHaveLength(1);
-    wrapper.unmount();
-  });
-
-  it('没有截取候选时不出现这个类别，也不留空卡片', async () => {
+// 截取片段 / 帧哈希类别已随 Option B 退役，清理中心不再渲染相关卡片与补全入口。
+describe('截取片段类别已退役', () => {
+  it('即使后端返回历史 clip_groups 或 stale_frame_hash_count，也不再渲染截取片段卡片与补全帧哈希入口', async () => {
     const wrapper = mountPanel({ deep: true, attachTo: document.body });
-    await flushPromises();
-    wrapper.vm.cleanupDialog.show = true;
-    wrapper.vm.cleanupDialog.analysis = {
-      duplicate_groups: [], near_duplicate_groups: [], same_source_groups: [],
-      clip_groups: [], low_duration: [], low_resolution: []
-    };
-    await flushPromises();
-
-    expect(wrapper.find('[data-test="cleanup-clip-pair"]').exists()).toBe(false);
-    expect(wrapper.vm.cleanupCategoryOptions.find(option => option.key === 'same-source').count).toBe(0);
-    expect(wrapper.text()).toContain('当前没有命中轻量清理规则的候选项');
-    wrapper.unmount();
-  });
-
-  it('「补全帧哈希」不自己发起任务，交给片库页的补全状态条', async () => {
-    const wrapper = mountPanel({
-      deep: true, attachTo: document.body,
-      props: { trashVideos: makeTrashVideos(), afterTrashVideos: vi.fn(), frameHashRunning: false }
-    });
     await flushPromises();
     wrapper.vm.cleanupDialog.show = true;
     wrapper.vm.cleanupDialog.analysis = {
       stale_frame_hash_count: 4,
       duplicate_groups: [], near_duplicate_groups: [], same_source_groups: [],
-      clip_groups: [], low_duration: [], low_resolution: []
+      clip_groups: [{ full: { id: 11, name: 'feature.mkv' }, clip: { id: 12, name: 'excerpt.mp4' }, offset_seconds: 0, match_rate: 0.9 }],
+      low_duration: [], low_resolution: []
     };
     await flushPromises();
 
-    expect(wrapper.get('[data-test="cleanup-stale-frame-hash-hint"]').text()).toContain('4 个视频还没有帧哈希');
-    await wrapper.get('[data-test="cleanup-start-frame-hash"]').trigger('click');
-    expect(wrapper.emitted('start-frame-hash')).toHaveLength(1);
-    expect(api.StartFrameHashBackfill).not.toHaveBeenCalled();
-    wrapper.unmount();
-  });
-
-  it('截取候选计入管理菜单的徽标，否则新类别在菜单上是隐形的', async () => {
-    const wrapper = mountPanel();
-    await flushPromises();
-    wrapper.vm.cleanupDialog.analysis = clipAnalysis();
-    await wrapper.vm.$nextTick();
-
-    expect(wrapper.emitted('badge-change').at(-1)).toEqual([1]);
-    expect(wrapper.vm.getAllCleanupCandidates().map(video => video.id)).toEqual([12]);
+    expect(wrapper.find('[data-test="cleanup-clip-pair"]').exists()).toBe(false);
+    expect(wrapper.find('[data-test="cleanup-stale-frame-hash-hint"]').exists()).toBe(false);
+    expect(wrapper.vm.cleanupCategoryOptions.find(option => option.key === 'same-source').count).toBe(0);
     wrapper.unmount();
   });
 });
@@ -857,45 +722,6 @@ describe('IMG-03 保留建议与合并元数据', () => {
     wrapper.unmount();
   });
 
-  // §9.1 主代理裁决（P-032 评审 I-2）：截取片段组不合并观看状态与字幕；同一保留项的两组按组分别调用。
-  it('D-PC48 截取片段组只合并标签、人物、作品集、收藏 / 点赞 / 评分，与同一保留项的精确重复组分开调用', async () => {
-    feedback.confirmAction.mockResolvedValue(false);
-    api.MergeMediaMetadata.mockResolvedValue({ warnings: [] });
-    const { wrapper, trashVideos } = await openWith(baseAnalysis({
-      duplicate_groups: [{ original: video(1), candidates: [video(2)], reason: '一致' }],
-      clip_groups: [{ full: video(1), clip: video(3), offset_seconds: 30, match_rate: 0.95, estimated_savings: 300 }]
-    }));
-    wrapper.vm.toggleCleanupSelection(3);
-    expect(wrapper.vm.cleanupSelection).toEqual([2, 3]);
-
-    await clickTrash(wrapper);
-    const dialog = wrapper.get('[data-test="cleanup-delete-confirm-dialog"]');
-    expect(dialog.get('[data-test="cleanup-merge-scope-full"]').text()).toContain('观看状态（已看、断点）');
-    expect(dialog.get('[data-test="cleanup-merge-scope-full"]').text()).toContain('复制一份给保留项');
-    expect(dialog.get('[data-test="cleanup-merge-scope-clip"]').text()).toBe('截取片段组只合并标签、人物、作品集、收藏 / 点赞 / 评分，不合并观看状态和字幕。');
-    const note = dialog.get('[data-test="cleanup-merge-note"]').text();
-    expect(note).toContain('标签只合并手动标签');
-    expect(note).toContain('撤销删除不会撤回合并');
-    await dialog.get('[data-test="cleanup-delete-confirm"]').trigger('click');
-    await flushPromises();
-
-    expect(api.MergeMediaMetadata.mock.calls).toEqual([['video', 1, [2], FULL_MERGE], ['video', 1, [3], CLIP_MERGE]]);
-    expect(trashVideos).toHaveBeenCalledWith([2, 3], { names: { 2: 'v2.mp4', 3: 'v3.mp4' } });
-    wrapper.unmount();
-  });
-
-  it('D-PC48 只删截取片段时，确认框只说截取片段组的合并范围', async () => {
-    const { wrapper } = await openWith(baseAnalysis({
-      clip_groups: [{ full: video(1), clip: video(3), offset_seconds: 30, match_rate: 0.95, estimated_savings: 300 }]
-    }));
-    wrapper.vm.toggleCleanupSelection(3);
-    await clickTrash(wrapper);
-    expect(wrapper.find('[data-test="cleanup-merge-scope-full"]').exists()).toBe(false);
-    expect(wrapper.find('[data-test="cleanup-merge-scope-clip"]').exists()).toBe(true);
-    await wrapper.get('[data-test="cleanup-delete-cancel"]').trigger('click');
-    wrapper.unmount();
-  });
-
   it('IMG-03 取消勾选「合并元数据」时只删除、不合并', async () => {
     feedback.confirmAction.mockResolvedValue(false);
     const { wrapper, trashVideos } = await openWith(exactAnalysis());
@@ -943,19 +769,18 @@ describe('IMG-03 保留建议与合并元数据', () => {
     wrapper.unmount();
   });
 
-  it('IMG-05 删除汇总报出条数、体积与近似 / 同源 / 截取各几条，并提醒按相似度判断', async () => {
+  it('IMG-05 删除汇总报出条数、体积与近似 / 同源各几条，并提醒按相似度判断', async () => {
     const { wrapper } = await openWith(baseAnalysis({
       near_duplicate_groups: [{ original: video(1), candidates: [video(2)], reason: '感知哈希接近' }],
-      same_source_groups: [{ relation_id: 9, preferred: video(3), alternative: video(4), reason: 'AI 判断同源', estimated_savings: 400 }],
-      clip_groups: [{ full: video(5), clip: video(6), offset_seconds: 0, match_rate: 0.9, estimated_savings: 600 }]
+      same_source_groups: [{ relation_id: 9, preferred: video(3), alternative: video(4), reason: 'AI 判断同源', estimated_savings: 400 }]
     }));
     expect(wrapper.vm.cleanupSelection).toEqual([]);
-    for (const id of [2, 4, 6]) wrapper.vm.toggleCleanupSelection(id);
+    for (const id of [2, 4]) wrapper.vm.toggleCleanupSelection(id);
     await clickTrash(wrapper);
     const dialog = wrapper.get('[data-test="cleanup-delete-confirm-dialog"]');
-    expect(dialog.get('[data-test="cleanup-delete-summary"]').text()).toContain('将把 3 个视频移到废纸篓，共 1.2 KB');
-    expect(dialog.get('[data-test="cleanup-delete-kinds"]').text()).toBe('其中近似重复 1 个、同源视频 1 个、截取片段 1 个。');
-    expect(dialog.get('[data-test="cleanup-delete-similarity"]').text()).toContain('3 个是按画面相似度判断的');
+    expect(dialog.get('[data-test="cleanup-delete-summary"]').text()).toContain('将把 2 个视频移到废纸篓');
+    expect(dialog.get('[data-test="cleanup-delete-kinds"]').text()).toBe('其中近似重复 1 个、同源视频 1 个。');
+    expect(dialog.get('[data-test="cleanup-delete-similarity"]').text()).toContain('2 个是按画面相似度判断的');
     await dialog.get('[data-test="cleanup-delete-cancel"]').trigger('click');
     wrapper.unmount();
   });
@@ -1200,7 +1025,7 @@ describe('IMG-07 忽略可控：确认、移出单个成员、「已忽略」与
     // 记录种类是单选的分段（SegmentedControl，role=radio）。
     const kinds = wrapper.get('[data-test="cleanup-dismissed-kinds"]');
     expect(kinds.attributes('role')).toBe('radiogroup');
-    expect(kinds.findAll('[role="radio"]').map(node => node.text())).toEqual(['近似重复', '截取片段', '极短片段', '极低分辨率']);
+    expect(kinds.findAll('[role="radio"]').map(node => node.text())).toEqual(['近似重复', '极短片段', '极低分辨率']);
     const shortKind = kinds.findAll('[role="radio"]').find(node => node.text() === '极短片段');
     await shortKind.trigger('click');
     expect(shortKind.attributes('aria-checked')).toBe('true');
@@ -1256,14 +1081,13 @@ describe('IMG-11 覆盖率与空态', () => {
   });
 
   it('IMG-11 只算了一部分时类别上标「已算 X / Y」，完全没算时标「尚未计算」', async () => {
-    const { wrapper } = await openWith(baseAnalysis({ coverage: coverage([3, 10], [0, 10], [10, 10]) }));
+    const { wrapper } = await openWith(baseAnalysis({ coverage: coverage([3, 10], [0, 10], [0, 10]) }));
     const tile = key => wrapper.vm.cleanupCategoryOptions.find(option => option.key === key);
     expect(tile('near').coverage).toBe('已算 3 / 10');
-    // 同源与截取合在「同源片段」一张卡上：只标没算完的那一类。
-    expect(tile('same-source').coverage).toBe('截取片段尚未计算');
+    expect(tile('same-source').coverage).toBe('同源视频尚未计算');
     expect(tile('exact').coverage).toBe('');
     expect(tile('low').coverage).toBe('');
-    expect(wrapper.findAll('[data-test="cleanup-coverage-chip"]').map(node => node.text())).toEqual(['已算 3 / 10', '截取片段尚未计算']);
+    expect(wrapper.findAll('[data-test="cleanup-coverage-chip"]').map(node => node.text())).toEqual(['已算 3 / 10', '同源视频尚未计算']);
     // D-P3-02：分类是一排统计卡（与图片标签一致），顺序固定：精确重复 · 疑似重复 · 同源片段 · 极短 / 低清，然后是「已忽略」；
     // 卡上是条数、单位与名称，悬停说明是完整的判定规则；点一下只看这一类。
     const tiles = wrapper.findAll('[data-test="cleanup-category"]');
@@ -1292,15 +1116,14 @@ describe('IMG-11 覆盖率与空态', () => {
     const note = key => tile(key).get('[data-test="stat-tile-note"]').text();
     expect(tile('exact').get('[data-test="stat-tile-value"]').text()).toBe('1组');
     expect(note('exact')).toBe('3 个视频 · 已勾 2 个');
-    expect(tile('same-source').get('[data-test="stat-tile-value"]').text()).toBe('2组');
-    expect(note('same-source')).toBe('4 个视频 · 已勾 0 个');
+    expect(tile('same-source').get('[data-test="stat-tile-value"]').text()).toBe('1组');
+    expect(note('same-source')).toBe('2 个视频 · 已勾 0 个');
     expect(tile('low').get('[data-test="stat-tile-value"]').text()).toBe('2个');
     wrapper.vm.toggleCleanupSelection(5);
     await flushPromises();
     expect(note('near')).toBe('2 个视频 · 已勾 1 个');
-    // 点「同源片段」：同源与截取两类的候选卡都在这一页，原类别标注不变。
     await tile('same-source').trigger('click');
-    expect(wrapper.findAll('[data-test="cleanup-group-card"]').map(card => card.attributes('data-kind'))).toEqual(['same-source', 'clip']);
+    expect(wrapper.findAll('[data-test="cleanup-group-card"]').map(card => card.attributes('data-kind'))).toEqual(['same-source']);
     expect(wrapper.get('.cleanup-area__title').text()).toBe('同源片段');
     wrapper.unmount();
   });
@@ -1319,20 +1142,16 @@ describe('IMG-11 覆盖率与空态', () => {
     await empty().get('[data-test="cleanup-empty-start-perceptual-hash"]').trigger('click');
     expect(wrapper.emitted('start-perceptual-hash')).toHaveLength(1);
 
-    // 「同源片段」合了同源与截取：两类都没算，两条说明都在，下一步是补全帧哈希。
     wrapper.vm.cleanupCategory = 'same-source';
     await flushPromises();
     expect(empty().get('.ui-empty__title').text()).toBe('尚未计算');
     expect(empty().text()).toContain('AI 打标的「查找同源」');
-    expect(empty().text()).toContain('还没有视频算过帧哈希');
-    await empty().get('[data-test="cleanup-empty-start-frame-hash"]').trigger('click');
-    expect(wrapper.emitted('start-frame-hash')).toHaveLength(1);
     wrapper.unmount();
   });
 
   it('IMG-11 全部算完仍为空时才说「没有发现」，部分覆盖时附上已算比例；不用补全时下一步是重新分析', async () => {
     api.StartCleanupAnalysisFromSettings.mockResolvedValue({ running: true, progress: { stage: 'load' } });
-    const { wrapper } = await openWith(baseAnalysis({ coverage: coverage([10, 10], [4, 10], [10, 10]) }));
+    const { wrapper } = await openWith(baseAnalysis({ coverage: coverage([10, 10], [0, 10], [4, 10]) }));
     wrapper.vm.cleanupCategory = 'near';
     await flushPromises();
     const empty = () => wrapper.get('[data-test="cleanup-empty-state"]');
@@ -1341,7 +1160,7 @@ describe('IMG-11 覆盖率与空态', () => {
     wrapper.vm.cleanupCategory = 'same-source';
     await flushPromises();
     expect(empty().get('.ui-empty__title').text()).toBe('没有发现同源片段候选。');
-    expect(empty().text()).toContain('帧哈希已算 4 / 10');
+    expect(empty().text()).toContain('4 / 10');
     await empty().get('[data-test="cleanup-empty-reanalyze"]').trigger('click');
     await flushPromises();
     expect(api.StartCleanupAnalysisFromSettings).toHaveBeenCalledTimes(1);
@@ -2072,7 +1891,7 @@ describe('D-P3-02 视频标签的页面状态', () => {
 
   it('没点过分类时看第一类有候选的；点过的分类跨新一轮分析保留，空了也停在那一类', async () => {
     const { wrapper } = await openWith(baseAnalysis({
-      clip_groups: [{ full: video(6), clip: video(7), offset_seconds: 0, match_rate: 0.9, estimated_savings: 700 }],
+      same_source_groups: [{ relation_id: 9, preferred: video(6), alternative: video(7), reason: 'AI 判断同源', estimated_savings: 700 }],
       low_duration: [video(8)]
     }));
     expect(wrapper.vm.activeCleanupCategory).toBe('same-source');
@@ -2168,15 +1987,14 @@ describe('D-P3-06 清理忽略可撤销', () => {
   });
 
   it('已经在「已忽略」里撤销过（找不到记录）：按撤销完成处理、说一声；撤销接口失败时记录留着可再试', async () => {
-    const { wrapper } = await openWith({ ...nearOnly(), clip_groups: [{ full: v(11), clip: v(12), reason: '片段' }] });
-    await wrapper.vm.dismissClipCandidate({ full: v(11), clip: v(12) });
+    const { wrapper } = await openWith(nearOnly());
+    await wrapper.vm.dismissCleanupVideo({ kind: 'low-duration', keeper: v(9, { duration: 1 }) });
     await wrapper.vm.dismissNearDuplicateGroup(wrapper.vm.cleanupDialog.analysis.near_duplicate_groups[0]);
     await flushPromises();
-    const [nearOp, clipOp] = recentOperations.list();
+    const [nearOp, shortOp] = recentOperations.list();
 
-    api.ListCleanupDismissals.mockResolvedValue({ items: [record(70, 'clip', 12, 11)], next_cursor: 70, has_more: false });
-    await recentOperations.undo(clipOp.id);
-    // 记录的方向是（完整片, 片段）：(12, 11) 不是这一对。
+    api.ListCleanupDismissals.mockResolvedValue({ items: [record(70, 'short', 99)], next_cursor: 70, has_more: false });
+    await recentOperations.undo(shortOp.id);
     expect(api.UndoCleanupDismissals).not.toHaveBeenCalled();
     expect(feedback.notify).toHaveBeenCalledWith('这条忽略已经撤销过了。');
     expect(recentOperations.list().map(item => item.id)).toEqual([nearOp.id]);

@@ -51,58 +51,66 @@
           <li v-for="(warning, index) in warnings" :key="`warning-${index}`">{{ warning }}</li>
         </ul>
 
+        <p v-if="!hasActiveOrRecentRunItems" class="task-center__empty" data-test="task-center-all-idle">当前没有运行中或等待空闲的后台任务。</p>
         <section v-for="section in itemSections" :key="section.key" class="task-center__section" :data-test="`task-center-section-${section.key}`">
-          <h3>{{ section.label }}<span class="task-center__count">{{ section.items.length }}</span></h3>
-          <ul class="task-center__items">
-            <li
-              v-for="item in section.items"
-              :key="item.key"
-              :class="['task-item', `task-item--${item.state}`, { 'task-item--failed': lastRunFailed(item) }]"
-              :data-test="`task-item-${item.key}`"
-            >
-              <div class="task-item__main">
-                <span class="task-item__name">{{ taskLabel(item.key) }}</span>
-                <span class="task-item__state" :data-test="`task-item-state-${item.key}`">{{ stateText(item) }}</span>
-                <span class="task-item__spacer"></span>
-                <button
-                  v-for="action in itemActions(item)"
-                  :key="action.action"
-                  type="button"
-                  class="btn btn--secondary btn--sm task-item__action"
-                  :disabled="isBusy(`item:${item.key}`)"
-                  :data-test="`task-action-${item.key}-${action.action}`"
-                  @click="runItemAction(item, action)"
-                >{{ action.label }}</button>
-              </div>
-              <div v-if="item.progress && item.progress.total > 0" class="task-item__progress" :data-test="`task-item-progress-${item.key}`">
-                <ProgressBar class="task-item__bar" :value="progressPercent(item) / 100" />
-                <span class="task-item__progress-text">{{ item.progress.done }}/{{ item.progress.total }}</span>
-              </div>
-              <TaskFailureDetails v-if="['ai_tagging', 'technical', 'proxy'].includes(item.key)" :task-key="item.key" />
-              <p v-if="runCountsText(item)" class="task-item__last" :data-test="`task-item-run-counts-${item.key}`">{{ runCountsText(item) }}</p>
-              <p v-if="lastRunText(item)" class="task-item__last" :data-test="`task-item-last-${item.key}`">{{ lastRunText(item) }}</p>
-              <p v-for="(note, index) in itemNotes(item)" :key="`${item.key}-note-${index}`" class="task-item__note" :data-test="`task-item-note-${item.key}`">{{ note }}</p>
-              <details v-if="failures(item).length" class="task-item__failures" :data-test="`task-item-failures-${item.key}`">
-                <summary>失败明细 {{ failures(item).length }} 条<template v-if="failuresTruncated(item)">（共 {{ item.last_run.failed }} 条失败，<template v-if="['ai_tagging', 'technical', 'proxy'].includes(item.key)">摘要显示前 {{ failures(item).length }} 条，请展开完整失败记录</template><template v-else>只保留了前 {{ failures(item).length }} 条明细</template>）</template></summary>
-                <ul>
-                  <li v-for="(failure, index) in failures(item)" :key="`${item.key}-failure-${index}`" :title="failure">{{ failure }}</li>
-                </ul>
-              </details>
-              <p v-if="failureLink(item)" class="task-item__note">
-                <button
-                  type="button"
-                  class="btn-link"
-                  :data-test="`task-item-failure-link-${item.key}`"
-                  @click="openFailureLink(item)"
-                >{{ failureLink(item).label }}</button>
-              </p>
-            </li>
-          </ul>
+          <component
+            :is="section.collapsible ? 'details' : 'div'"
+            :class="section.collapsible ? 'task-center__idle-fold' : undefined"
+            :data-test="section.collapsible ? 'task-center-idle-fold' : undefined"
+          >
+            <summary v-if="section.collapsible" class="task-center__idle-summary" data-test="task-center-idle-summary">{{ section.label }}<span class="task-center__count">{{ section.items.length }}</span></summary>
+            <h3 v-else>{{ section.label }}<span class="task-center__count">{{ section.items.length }}</span></h3>
+            <ul class="task-center__items">
+              <li
+                v-for="item in section.items"
+                :key="item.key"
+                :class="['task-item', `task-item--${item.state}`, { 'task-item--failed': lastRunFailed(item) }]"
+                :data-test="`task-item-${item.key}`"
+              >
+                <div class="task-item__main">
+                  <span class="task-item__name">{{ taskLabel(item.key) }}</span>
+                  <span class="task-item__state" :data-test="`task-item-state-${item.key}`">{{ stateText(item) }}</span>
+                  <span class="task-item__spacer"></span>
+                  <button
+                    v-for="action in itemActions(item)"
+                    :key="action.action"
+                    type="button"
+                    class="btn btn--secondary btn--sm task-item__action"
+                    :disabled="isBusy(`item:${item.key}`)"
+                    :data-test="`task-action-${item.key}-${action.action}`"
+                    @click="runItemAction(item, action)"
+                  >{{ action.label }}</button>
+                </div>
+                <div v-if="item.progress && item.progress.total > 0" class="task-item__progress" :data-test="`task-item-progress-${item.key}`">
+                  <ProgressBar class="task-item__bar" :value="progressPercent(item) / 100" />
+                  <span class="task-item__progress-text">{{ item.progress.done }}/{{ item.progress.total }}</span>
+                </div>
+                <TaskFailureDetails v-if="['content_analysis', 'technical', 'proxy'].includes(item.key)" :task-key="item.key === 'content_analysis' ? 'ai_tagging' : item.key" />
+                <p v-if="runCountsText(item)" class="task-item__last" :data-test="`task-item-run-counts-${item.key}`">{{ runCountsText(item) }}</p>
+                <p v-if="lastRunText(item)" class="task-item__last" :data-test="`task-item-last-${item.key}`">{{ lastRunText(item) }}</p>
+                <p v-for="(note, index) in itemNotes(item)" :key="`${item.key}-note-${index}`" class="task-item__note" :data-test="`task-item-note-${item.key}`">{{ note }}</p>
+                <details v-if="failures(item).length" class="task-item__failures" :data-test="`task-item-failures-${item.key}`">
+                  <summary>失败明细 {{ failures(item).length }} 条<template v-if="failuresTruncated(item)">（共 {{ item.last_run.failed }} 条失败，<template v-if="['content_analysis', 'technical', 'proxy'].includes(item.key)">摘要显示前 {{ failures(item).length }} 条，请展开完整失败记录</template><template v-else>只保留了前 {{ failures(item).length }} 条明细</template>）</template></summary>
+                  <ul>
+                    <li v-for="(failure, index) in failures(item)" :key="`${item.key}-failure-${index}`" :title="failure">{{ failure }}</li>
+                  </ul>
+                </details>
+                <p v-if="failureLink(item)" class="task-item__note">
+                  <button
+                    type="button"
+                    class="btn-link"
+                    :data-test="`task-item-failure-link-${item.key}`"
+                    @click="openFailureLink(item)"
+                  >{{ failureLink(item).label }}</button>
+                </p>
+              </li>
+            </ul>
+          </component>
         </section>
 
         <section class="task-center__section" data-test="task-center-recent">
           <h3>最近任务</h3>
-          <p v-if="!recentGroups.length" class="task-center__empty">还没有字幕、超分、下载、播放代理、集中整理或视频工作台任务。</p>
+          <p v-if="!recentGroups.length" class="task-center__empty">还没有字幕、内容分析、超分、下载、播放代理、集中整理或视频工作台任务。</p>
           <div v-for="group in recentGroups" :key="group.kind" class="task-recent-group" :data-test="`task-recent-${group.kind}`">
             <h4>{{ group.label }}</h4>
             <ul class="task-center__items">
@@ -142,6 +150,7 @@
 
 <script>
 import {CHAPTER_JOB_LABELS} from '../utils/chapters.js';
+import { CONTENT_ANALYSIS_STATUS_LABELS, videoAnalysisAPI } from '../utils/videoAnalysisAPI.js';
 import TaskFailureDetails from './TaskFailureDetails.vue';
 import {
   CancelBrowserDownloadTask, CancelEditProject, CancelEnhancementTask, CancelSubtitleTask, CreatePlaybackProxy, AddDownloadDirectoryToScan,
@@ -172,7 +181,8 @@ const CLOCK_TICK_MS = 30000;
 const ITEM_SECTIONS = [
   { key: 'running', label: '运行中' },
   { key: 'waiting_idle', label: '等待空闲' },
-  { key: 'idle', label: '空闲' }
+  { key: 'recent_runs', label: '最近结果' },
+  { key: 'idle', label: '空闲任务', collapsible: true }
 ];
 
 const ITEM_ACTION_LABELS = { start: '启动', cancel: '取消', run_now: '立即运行' };
@@ -180,14 +190,14 @@ const ITEM_ACTION_LABELS = { start: '启动', cancel: '取消', run_now: '立即
 // 有失败时能在片库管理里看到全部失败对象的任务：视频 AI 打标 → 「AI 打标失败」视图（失败数与它同口径）；
 // 技术信息 → 缺失筛选「技术信息」（探测失败的视频都在里面，另含还没探测的）。明细只保留前 50 条，这里看全部。
 const FAILURE_LINKS = {
-  ai_tagging: { command: 'nav:smart:ai_tag_failed', label: '在片库管理中查看' },
+  content_analysis: { command: 'nav:smart:ai_tag_failed', label: '在片库管理中查看' },
   technical: { missing: 'technical', label: '在片库管理中查看缺技术信息的视频' }
 };
 
 // 片库页后台任务状态条原有的几种说法（D-P3-05 收进任务中心，文案照搬）。
 const PREPARING_TEXT = '正在统计待处理项…';
 // 「总数为 0」的一轮：补全类沿用状态条的「无需补全」，其余任务（索引、打标、代理、写出）说「无需处理」。
-const BACKFILL_TASK_KEYS = new Set(['technical', 'frame_hash', 'phash', 'local_metadata', 'exif', 'image_phash']);
+const BACKFILL_TASK_KEYS = new Set(['technical', 'phash', 'local_metadata', 'image_phash']);
 const NOTHING_TO_DO_TEXT = { backfill: '无需补全（已是最新状态）', other: '无需处理（已是最新状态）' };
 // 近重复指纹条上的两句说明：指纹的用途（在跑、在等空闲或有过一轮时说），以及「失败」是什么意思（上一轮有失败时说）。
 const TASK_NOTES = {
@@ -205,12 +215,14 @@ const RECENT_KINDS = [
   { kind: 'bt_download', label: 'BT 下载' },
   { kind: 'proxy', label: '播放代理' },
   { kind: 'cleanup_consolidation', label: '集中整理' },
-  {kind:'chapter_summary',label:'章节摘要'},
+  { kind: 'content_analysis', label: '视频内容分析' },
+  {kind:'chapter_summary',label:'AI 章节生成'},
   { kind: 'video_edit', label: '视频工作台' }
 ];
 
 // 各类任务自己的状态码 → 中文。超分的这份在 P-033 的 utils/enhancement.js 落地后应改为引用那里。
 const RECENT_STATUS_LABELS = {
+ content_analysis: CONTENT_ANALYSIS_STATUS_LABELS,
  chapter_summary:CHAPTER_JOB_LABELS,
   bt_download: { queued: '待执行', running: '处理中 / 下载中', stopped: '已停止', importing: '待入库', done: '已完成（可继续做种）', failed: '需处理', needs_confirmation: '待确认', cancelled: '已取消', abandoned: '已放弃管理', released: '已解除管理' },
   cleanup_consolidation: CONSOLIDATION_STATUS,
@@ -229,6 +241,7 @@ const RECENT_STATUS_LABELS = {
 };
 
 const RECENT_ACTION_LABELS = {
+ content_analysis: { cancel: '取消', open_analysis: '查看分析' },
  chapter_summary:{open_chapters:'查看章节'},
   bt_download: { open_bt_downloads: '查看下载' },
   cleanup_consolidation: { open_consolidation: '查看整理结果' },
@@ -280,7 +293,7 @@ export default {
   props: {
     open: { type: Boolean, default: false }
   },
-  emits: ['open-chapters','open-bt-downloads', 'close', 'badge-change', 'open-video', 'open-consolidation', 'open-video-edit', 'open-library-missing'],
+  emits: ['open-content-analysis', 'open-chapters','open-bt-downloads', 'close', 'badge-change', 'open-video', 'open-consolidation', 'open-video-edit', 'open-library-missing'],
   data() {
     return {
       snapshot: { items: [], recent: [], warnings: [] },
@@ -310,9 +323,20 @@ export default {
       return asArray(this.snapshot.warnings);
     },
     itemSections() {
+      const bySection = {
+        running: this.items.filter(item => item.state === 'running'),
+        waiting_idle: this.items.filter(item => item.state === 'waiting_idle'),
+        recent_runs: this.items.filter(item => item.state === 'idle' && Boolean(item.last_run)),
+        idle: this.items
+          .filter(item => item.state === 'idle' && !item.last_run)
+          .sort((a, b) => Number(this.itemActions(b).length > 0) - Number(this.itemActions(a).length > 0))
+      };
       return ITEM_SECTIONS
-        .map(section => ({ ...section, items: this.items.filter(item => item.state === section.key) }))
+        .map(section => ({ ...section, items: bySection[section.key] || [] }))
         .filter(section => section.items.length > 0);
+    },
+    hasActiveOrRecentRunItems() {
+      return this.items.some(item => item.state !== 'idle' || Boolean(item.last_run));
     },
     recentGroups() {
       const recent = asArray(this.snapshot.recent);
@@ -605,6 +629,15 @@ export default {
         else if (action === 'add_directory_to_scan' || action === 'reimport') notify('已提交入库，完成后片库会自动刷新');
         return result;
       }
+      if (job.kind === 'content_analysis') {
+        const jobID = numericID(job.id);
+        if (action === 'cancel') return videoAnalysisAPI.cancelAnalysis(jobID, 0);
+        if (action === 'open_analysis') {
+          this.$emit('open-content-analysis', { videoID: numericID(job.video_id), jobID });
+          this.$emit('close');
+        }
+        return undefined;
+      }
       if(job.kind==='chapter_summary'&&action==='open_chapters'){this.$emit('open-chapters',{videoID:numericID(job.video_id),jobID:numericID(job.id)});this.$emit('close');return;}
       if (job.kind === 'video_edit') {
         const projectID = numericID(job.id);
@@ -690,6 +723,15 @@ export default {
   letter-spacing: 0.04em;
 }
 .task-center__count { margin-left: 6px; color: var(--text-muted); font-family: var(--font-mono); }
+.task-center__idle-fold { display: grid; gap: var(--space-2); }
+.task-center__idle-summary {
+  cursor: pointer;
+  color: var(--text-secondary);
+  font-size: var(--fs-caption);
+  font-weight: var(--fw-semibold);
+  letter-spacing: 0.04em;
+  user-select: none;
+}
 .task-center__empty { color: var(--text-muted); font-size: var(--fs-secondary); }
 .task-center__items { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--space-2); }
 .task-recent-group h4 { margin: var(--space-3) 0 var(--space-2); color: var(--text-muted); font-size: var(--fs-caption); font-weight: var(--fw-semibold); }

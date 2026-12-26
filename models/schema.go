@@ -141,5 +141,12 @@ func AllModels() []interface{} {
 		&VideoStructureState{},
 		&VideoStructureSegment{},
 		&JellyfinRecommendationHistory{},
+		// 视频内容分析（多模态 Map-Reduce）：jobs 在 windows 之前；analyses 指向 videos，
+		// events 与 facets 级联指向 analyses，严格满足拓扑序。
+		&VideoContentAnalysisJob{},
+		&VideoContentAnalysisWindow{},
+		&VideoContentAnalysis{},
+		&VideoTimelineEvent{},
+		&VideoContentFacet{},
 	}
 }

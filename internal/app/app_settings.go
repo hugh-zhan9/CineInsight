@@ -167,29 +167,73 @@ func (a *App) UpdateSettings(input models.Settings) error {
 
 	err := a.settingsService.UpdateSettings(input)
 	if err == nil {
-		if bridgeErr != nil || bridgeBefore == nil || bridgeBefore.AutoCropDetection != input.AutoCropDetection {
-			a.configureCropDetection(input.AutoCropDetection)
-		}
-		if a.videoStructure != nil && (bridgeErr != nil || bridgeBefore == nil || bridgeBefore.AutoStructureEnabled != input.AutoStructureEnabled || bridgeBefore.ScanExcludePaths != input.ScanExcludePaths || bridgeBefore.IdleThresholdMinutes != input.IdleThresholdMinutes || bridgeBefore.IdleRequireACPower != input.IdleRequireACPower || bridgeBefore.IdleWindowStart != input.IdleWindowStart || bridgeBefore.IdleWindowEnd != input.IdleWindowEnd) {
-			a.videoStructure.Wake()
-		}
-		sharedTextChanged := bridgeErr != nil || bridgeBefore == nil || bridgeBefore.AITaggingBaseURL != input.AITaggingBaseURL || bridgeBefore.AITaggingModel != input.AITaggingModel || bridgeBefore.AITaggingAPIKey != input.AITaggingAPIKey
-		queryChanged := sharedTextChanged || bridgeBefore.QueryParseEnabled != input.QueryParseEnabled
-		summaryChanged := sharedTextChanged || bridgeBefore.ChapterSummaryEnabled != input.ChapterSummaryEnabled
-		if a.textAI != nil {
-			if sharedTextChanged {
-				a.textAI.Invalidate()
-			} else {
-				if queryChanged {
-					a.textAI.InvalidatePurpose(services.TextAIQueryPurpose)
-				}
-				if summaryChanged {
-					a.textAI.InvalidatePurpose(services.TextAIChapterPurpose)
-				}
+		// 按三槽位生效指纹与 6 用途开关做最小粒度失效与定向取消，避免改视觉模型误伤纯文本任务。
+		beforeVision := services.ResolveCapabilityConfig(bridgeBefore, services.AICapabilityVision)
+		afterVision := services.ResolveCapabilityConfig(&input, services.AICapabilityVision)
+		beforeText := services.ResolveCapabilityConfig(bridgeBefore, services.AICapabilityText)
+		afterText := services.ResolveCapabilityConfig(&input, services.AICapabilityText)
+
+		unknownBefore := bridgeErr != nil || bridgeBefore == nil
+		visionChanged := unknownBefore || beforeVision.Fingerprint != afterVision.Fingerprint
+		textChanged := unknownBefore || beforeText.Fingerprint != afterText.Fingerprint
+		tierChanged := unknownBefore || services.NormalizeContentAnalysisQualityTier(bridgeBefore.ContentAnalysisQualityTier) != services.NormalizeContentAnalysisQualityTier(input.ContentAnalysisQualityTier)
+
+		queryChanged := textChanged || bridgeBefore.QueryParseEnabled != input.QueryParseEnabled
+		chapterSummaryChanged := textChanged || bridgeBefore.ChapterSummaryEnabled != input.ChapterSummaryEnabled
+		contentAnalysisChanged := visionChanged || textChanged || tierChanged || bridgeBefore.ContentAnalysisEnabled != input.ContentAnalysisEnabled
+		visualChapterChanged := textChanged || bridgeBefore.VisualChapterEnabled != input.VisualChapterEnabled
+		videoQAChanged := textChanged || bridgeBefore.VideoQAEnabled != input.VideoQAEnabled
+		videoQAZoomChanged := visionChanged || bridgeBefore.VideoQAEnabled != input.VideoQAEnabled
+
+		invalidatedPurposes := make([]string, 0, 6)
+		invalidatePurpose := func(purpose string) {
+			invalidatedPurposes = append(invalidatedPurposes, purpose)
+			if a.textAI != nil {
+				a.textAI.InvalidatePurpose(purpose)
 			}
 		}
-		if summaryChanged && a.chapters != nil {
-			a.chapters.CancelActiveDrafts()
+		if queryChanged {
+			invalidatePurpose(services.TextAIQueryPurpose)
+		}
+		if chapterSummaryChanged {
+			invalidatePurpose(services.TextAIChapterPurpose)
+		}
+		if contentAnalysisChanged {
+			invalidatePurpose(services.AIPurposeContentAnalysis)
+		}
+		if visualChapterChanged {
+			invalidatePurpose(services.AIPurposeVisualChapter)
+		}
+		if videoQAChanged {
+			invalidatePurpose(services.AIPurposeVideoQA)
+		}
+		if videoQAZoomChanged {
+			invalidatePurpose(services.AIPurposeVideoQAZoom)
+		}
+
+		if contentAnalysisChanged && a.contentAnalysis != nil {
+			_, _ = a.contentAnalysis.CancelAllContentAnalyses(a.backgroundContext())
+		}
+		if a.chapters != nil {
+			if chapterSummaryChanged && visualChapterChanged {
+				a.chapters.CancelActiveDrafts()
+			} else if chapterSummaryChanged {
+				a.chapters.CancelActiveDraftsByMode(services.ChapterInputModeSubtitle)
+			} else if visualChapterChanged {
+				a.chapters.CancelActiveDraftsByMode(services.ChapterInputModeVisual, services.ChapterInputModeHybrid)
+			}
+		}
+		if a.videoQA != nil {
+			if videoQAChanged {
+				a.videoQA.InvalidateSessions()
+			} else if videoQAZoomChanged {
+				a.videoQA.CancelActiveZoomRequests()
+			}
+		}
+		if len(invalidatedPurposes) > 0 {
+			a.emitFunctionalPolishEvent("ai-purpose-grants-changed", map[string]any{
+				"invalidated_purposes": invalidatedPurposes,
+			})
 		}
 
 		// 空闲调度改了要立刻生效：门自己 30 秒才刷一次快照，用户关掉开关后
@@ -376,9 +420,6 @@ func (a *App) enterDatabaseRestoreMode(closeConnection bool) error {
 			return err
 		}
 	}
-	if err := a.stopVideoStructure(ctx); err != nil {
-		return err
-	}
 	if err := a.quiesceBT(ctx); err != nil {
 		return err
 	}
@@ -432,17 +473,6 @@ func (a *App) enterDatabaseRestoreMode(closeConnection bool) error {
 	if a.perceptualHash != nil {
 		a.perceptualHash.StopAndWait()
 	}
-	// 帧哈希回填同样逐项写 video_frame_hash_sequences，此前漏在清单外（清理检测遗留 Q5）。
-	a.stopCropDetection()
-	if a.frameHash != nil {
-		a.frameHash.StopAndWait()
-	}
-	if a.imageEXIFBackfill != nil {
-		a.imageEXIFBackfill.StopAndWait()
-	}
-	// 与上面几个后台任务同理：恢复备份会 Close 掉旧连接再把 database.DB 换成新库。
-	// 这个任务还跑着的话，它会拿旧行的路径去 stat、拿新库的行去判新鲜度，记出一堆
-	// 与两边都对不上的成功/失败，同时并发读写包级 *gorm.DB。
 	if a.imagePHashBackfill != nil {
 		a.imagePHashBackfill.StopAndWait()
 	}
@@ -450,9 +480,6 @@ func (a *App) enterDatabaseRestoreMode(closeConnection bool) error {
 		svc.StopAndWait()
 	}
 	if svc := a.imageAITaggingService(); svc != nil {
-		svc.StopAndWait()
-	}
-	if svc := a.imageSemanticIndexService(); svc != nil {
 		svc.StopAndWait()
 	}
 	// 年度榜单抓取与上面几个同理，而且更急：它握着的是**构造时注入**的那个
@@ -504,7 +531,6 @@ func (a *App) resumeAfterDatabaseRestoreFailure() {
 		log.Printf("失败诊断恢复未完成，批量重试暂不可用: %v", err)
 	}
 	a.resumeMediaProcessing()
-	a.startVideoStructure(a.backgroundContext())
 	if a.nativePlayback != nil {
 		a.nativePlayback.Resume()
 	}
@@ -512,9 +538,6 @@ func (a *App) resumeAfterDatabaseRestoreFailure() {
 	a.resumeCleanupConsolidation()
 	if a.videoEdit != nil {
 		a.videoEdit.Resume()
-		if settings, e := a.settingsService.GetSettings(); e == nil {
-			a.configureCropDetection(settings.AutoCropDetection)
-		}
 	}
 	a.resumeDataCare()
 	// Rule and publication consumers must accept events before BT can import again.
@@ -530,7 +553,6 @@ func (a *App) resumeAfterDatabaseRestoreFailure() {
 	}
 	a.startDiagnosticOwner(a.ctx)
 	a.resetSemanticIndexService()
-	a.resetImageSemanticIndexService()
 	a.resetImageAITaggingService()
 	// 恢复失败续跑：database.Init 已经把 database.DB 换成了新的连接，而榜单服务
 	// 握的是进入恢复模式之前那一个（已 Close）。不重建的话榜单页从此每次读都报

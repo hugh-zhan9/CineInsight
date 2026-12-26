@@ -152,7 +152,7 @@
         @open-setup="capabilitySetupOpen = true"
       />
       <!-- 整页详情（D-UI-05）：每次打开或返回都是一次新挂载（key），参数来自 detailRoute。 -->
-      <VideoDetailPage @chapter-settings="openSettingsSectionFromCommand('ai-tags')" @subtitle-tools="openSubtitleTool($event.videoID,'edit')"
+      <VideoDetailPage @chapter-settings="openSettingsSectionFromCommand('ai-tags')" @open-settings="openSettingsSectionFromCommand($event)" @subtitle-tools="openSubtitleTool($event.videoID,'edit')"
         ref="videoDetailPage"
         v-if="currentPage === 'video-detail'"
         :key="detailRoute.token"
@@ -227,6 +227,7 @@
         @trash-restored="handleLibraryTrashRestored"
         @open-task-center="openTaskCenter"
         @open-query="libraryQueryOpen = true"
+        @open-settings="openSettingsSectionFromCommand($event)"
       />
 
       <!-- 观看回顾：首次进入才挂载，之后只隐藏；不可见时停掉实时刷新。 -->
@@ -417,7 +418,7 @@
     />
 
     <!-- 任务中心常挂载（关着也在），顶栏任务指示才能跟着事件走。待处理角标由 App 自己定时读（refreshPendingWorkTotal）。 -->
-    <TaskCenterDrawer @open-chapters="openChapterReview"
+    <TaskCenterDrawer @open-content-analysis="openContentAnalysisFromTaskCenter" @open-chapters="openChapterReview"
       @open-bt-downloads="navigateTo('downloads')"
       v-if="appReady"
       :open="taskCenterOpen"
@@ -1225,6 +1226,11 @@ export default {
     // 书签定位（观看笔记）：观看区进整页详情、从书签起点起播（D-UI-07）；其他来源沿片库页既有的书签入口开抽屉。
     openChapterPosition(result) { return this.openBookmark({status:'ready',video:{id:result.video_id},bookmark:{start_ms:result.start_ms,end_ms:null},source_token:result.source_version},{from:'lists'}); },
     async openChapterReview({videoID,jobID}) { if(await this.navigateTo('lists',{tab:'viewing-notes'})===false||this.currentPage!=='lists')return;this._handOffSeq++;this.chapterReviewRequest={videoID,jobID,token:this._handOffSeq}; },
+    openContentAnalysisFromTaskCenter({ videoID } = {}) {
+      const id = Number(videoID);
+      if (!Number.isInteger(id) || id <= 0) return false;
+      return this.openVideoDetail(id);
+    },
     async openBookmark(resolution, { from } = {}) {
       if (opensVideoDetail(from, this.currentPage)) {
         if (resolution?.status !== 'ready' || !resolution.video) return false;

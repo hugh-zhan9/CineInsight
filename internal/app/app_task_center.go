@@ -39,8 +39,9 @@ const (
 	TaskCenterActionRunNow = "run_now"
 )
 
-// TaskRecentJob.Kind 的取值（D-PC18：字幕、超分、下载、播放代理与集中整理另附最近的任务）。
+// TaskRecentJob.Kind 的取值（D-PC18：内容分析、章节、字幕、超分、下载、播放代理与集中整理另附最近的任务）。
 const (
+	TaskRecentKindContentAnalysis      = "content_analysis"
 	TaskRecentKindSubtitle             = "subtitle"
 	TaskRecentKindEnhancement          = "enhancement"
 	TaskRecentKindDownload             = "download"
@@ -159,8 +160,9 @@ type taskCenterSources struct {
 	proxy          services.PlaybackProxyStatus
 	consolidations []services.CleanupConsolidationSummary
 	videoEdits     []services.EditProjectSummary
-	btDownloads    []bt.BTTaskSummary
-	chapterJobs    []models.ChapterDraftJob
+	btDownloads         []bt.BTTaskSummary
+	contentAnalysisJobs []models.VideoContentAnalysisJob
+	chapterJobs         []models.ChapterDraftJob
 }
 
 func (src *taskCenterSources) warn(message string) {
@@ -222,6 +224,14 @@ func (a *App) loadTaskCenterSources() *taskCenterSources {
 			src.downloads = a.browserDownloads.ListTasks()
 		}
 		return src
+	}
+	if a.contentAnalysis != nil {
+		jobs, err := a.contentAnalysis.ListRecentJobsWithOpen(a.backgroundContext(), taskCenterRecentPerKind)
+		if err != nil {
+			src.warn("视频内容分析任务读取失败")
+		} else {
+			src.contentAnalysisJobs = jobs
+		}
 	}
 	if a.chapters != nil {
 		jobs, err := a.chapters.ListChapterJobsWithOpen(a.backgroundContext(), 100)
@@ -335,12 +345,16 @@ func buildTaskCenterItem(key string, state taskCenterKeyState, src *taskCenterSo
 
 func (a *App) taskCenterRecent(src *taskCenterSources) []TaskRecentJob {
 	recent := make([]TaskRecentJob, 0)
+	for _, job := range src.contentAnalysisJobs {
+		recent = append(recent, contentAnalysisRecentJob(job))
+	}
 	for _, job := range src.chapterJobs {
 		id := uint(0)
 		if job.VideoID != nil {
 			id = *job.VideoID
 		}
-		recent = append(recent, TaskRecentJob{Kind: "chapter_summary", ID: strconv.FormatUint(uint64(job.ID), 10), VideoID: id, Title: job.TitleSnapshot, Status: job.Status, ErrorCode: job.ErrorCode, Message: fmt.Sprintf("字幕范围 %.3f–%.3f 秒；%d/%d 段", float64(job.ScopeStartMS)/1000, float64(job.ScopeEndMS)/1000, job.CompletedChunks, job.TotalChunks), FinishedAt: &job.UpdatedAt, Actions: []string{"open_chapters"}})
+		modeLabel := chapterModeLabel(job.InputMode)
+		recent = append(recent, TaskRecentJob{Kind: "chapter_summary", ID: strconv.FormatUint(uint64(job.ID), 10), VideoID: id, Title: job.TitleSnapshot, Status: job.Status, ErrorCode: job.ErrorCode, Message: fmt.Sprintf("%s %.3f–%.3f 秒；%d/%d 段", modeLabel, float64(job.ScopeStartMS)/1000, float64(job.ScopeEndMS)/1000, job.CompletedChunks, job.TotalChunks), FinishedAt: &job.UpdatedAt, Actions: []string{"open_chapters"}})
 	}
 	for _, task := range src.btDownloads {
 		recent = append(recent, TaskRecentJob{Kind: "bt_download", ID: task.ID, Title: task.Title, Status: task.Status, ErrorCode: task.ErrorCode, Message: task.Message, Actions: []string{"open_bt_downloads"}})
@@ -379,6 +393,89 @@ func (a *App) taskCenterRecent(src *taskCenterSources) []TaskRecentJob {
 		recent = append(recent, videoEditRecentJob(project))
 	}
 	return append(recent, proxyRecentJobs(src.proxy)...)
+}
+
+func contentAnalysisPhaseLabel(phase string) string {
+	switch phase {
+	case "planning":
+		return "规划采样"
+	case "extracting":
+		return "抽帧拼图"
+	case "mapping":
+		return "画面分析"
+	case "zooming":
+		return "局部补帧"
+	case "reducing":
+		return "汇总摘要"
+	case "committing":
+		return "写入结果"
+	default:
+		return "准备中"
+	}
+}
+
+func chapterModeLabel(mode string) string {
+	switch mode {
+	case services.ChapterInputModeVisual:
+		return "画面范围"
+	case services.ChapterInputModeHybrid:
+		return "音画混合"
+	default:
+		return "字幕范围"
+	}
+}
+
+func contentAnalysisRecentJob(job models.VideoContentAnalysisJob) TaskRecentJob {
+	videoID := uint(0)
+	if job.VideoID != nil {
+		videoID = *job.VideoID
+	}
+	finishedAt := job.CompletedAt
+	if finishedAt == nil {
+		ts := job.UpdatedAt
+		finishedAt = &ts
+	}
+	var message string
+	switch job.Status {
+	case models.ContentAnalysisJobQueued:
+		message = "排队等待分析"
+	case models.ContentAnalysisJobRunning:
+		if job.TotalWindows > 0 {
+			message = fmt.Sprintf("%s · %d/%d 个时间窗", contentAnalysisPhaseLabel(job.Phase), job.CompletedWindows, job.TotalWindows)
+		} else {
+			message = contentAnalysisPhaseLabel(job.Phase)
+		}
+	case models.ContentAnalysisJobReady:
+		if job.FailedWindows > 0 && job.TotalWindows > 0 {
+			message = fmt.Sprintf("部分完成（已完成 %d/%d 个时间窗）", job.CompletedWindows, job.TotalWindows)
+		} else if job.TotalWindows > 0 {
+			message = fmt.Sprintf("已完成 %d/%d 个时间窗", job.CompletedWindows, job.TotalWindows)
+		}
+	default:
+		message = job.ErrorMessage
+		if message == "" && job.TotalWindows > 0 {
+			message = fmt.Sprintf("已完成 %d/%d 个时间窗", job.CompletedWindows, job.TotalWindows)
+		}
+	}
+	// 付费任务刻意不提供 retry，失败/中断由用户回详情页经披露确认后手动续跑。
+	actions := make([]string, 0, 2)
+	if job.Status == models.ContentAnalysisJobQueued || job.Status == models.ContentAnalysisJobRunning {
+		actions = append(actions, "cancel")
+	}
+	if videoID != 0 {
+		actions = append(actions, "open_analysis")
+	}
+	return TaskRecentJob{
+		Kind:       TaskRecentKindContentAnalysis,
+		ID:         strconv.FormatUint(uint64(job.ID), 10),
+		VideoID:    videoID,
+		Title:      job.TitleSnapshot,
+		Status:     job.Status,
+		ErrorCode:  job.ErrorCode,
+		Message:    message,
+		FinishedAt: finishedAt,
+		Actions:    actions,
+	}
 }
 
 func enhancementRecentJob(task services.EnhancementTaskView) TaskRecentJob {

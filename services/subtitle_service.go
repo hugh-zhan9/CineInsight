@@ -1271,6 +1271,19 @@ func (s *SubtitleService) downloadFFmpeg(ctx context.Context) error {
 	return ErrSubtitleDependencyUnsupportedPlatform
 }
 
+const subtitlePrepareWaitDelay = 5 * time.Second
+
+func preparationCommand(ctx context.Context, name string, args ...string) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, name, args...)
+	applyEnhancementProcessGroup(cmd)
+	cmd.Cancel = func() error {
+		killEnhancementProcessGroup(cmd)
+		return nil
+	}
+	cmd.WaitDelay = subtitlePrepareWaitDelay
+	return cmd
+}
+
 func (s *SubtitleService) installBrewPackage(ctx context.Context, pkg, displayName string) error {
 	brewPath, err := exec.LookPath("brew")
 	if err != nil {

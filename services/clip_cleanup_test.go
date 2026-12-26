@@ -63,76 +63,7 @@ func randomFrameHashes(seed int64, count int) []uint64 {
 	return hashes
 }
 
-// 截取片段成候选（AC-17）：完整片 40 帧（40 秒），片段是它第 10 帧起的 15 帧。
-func TestCleanupAnalysisReportsClipCandidate(t *testing.T) {
-	setupCleanupServiceTestDB(t)
-	root := t.TempDir()
-	mockFFProbe(t, root)
-	full := clipFixtureVideo(t, root, "feature.mp4", "feature-content-original")
-	clip := clipFixtureVideo(t, root, "excerpt.mp4", "excerpt")
-	unrelated := clipFixtureVideo(t, root, "other.mp4", "other-content")
-
-	fullHashes := randomFrameHashes(1, 40)
-	seedFrameHashSequence(t, full, fullHashes)
-	seedFrameHashSequence(t, clip, fullHashes[10:25])
-	seedFrameHashSequence(t, unrelated, randomFrameHashes(2, 15))
-
-	result, err := newClipFixtureCleanupService().AnalyzeCleanupCandidates(CleanupCriteria{})
-	if err != nil {
-		t.Fatalf("分析失败: %v", err)
-	}
-	if len(result.ClipGroups) != 1 {
-		t.Fatalf("应产出 1 个截取候选，实际 %d: %#v", len(result.ClipGroups), result.ClipGroups)
-	}
-	group := result.ClipGroups[0]
-	if group.Full.ID != full.ID || group.Clip.ID != clip.ID {
-		t.Fatalf("完整片与片段的角色不对: full=%d clip=%d", group.Full.ID, group.Clip.ID)
-	}
-	if group.OffsetSeconds != 10 {
-		t.Fatalf("偏移应为 10 秒（第 10 帧 × 1 秒），实际 %.1f", group.OffsetSeconds)
-	}
-	if group.MatchRate != 1 {
-		t.Fatalf("逐帧相同时命中率应为 1，实际 %.3f", group.MatchRate)
-	}
-	if group.EstimatedSavings != clip.Size {
-		t.Fatalf("可释放空间应等于片段体积: %d != %d", group.EstimatedSavings, clip.Size)
-	}
-	// 有序列的视频不再计入待补全数；这三个都补过了。
-	if result.StaleFrameHashCount != 0 {
-		t.Fatalf("三个视频都有有效序列时待补全数应为 0，实际 %d", result.StaleFrameHashCount)
-	}
-}
-
-// 没有序列与序列失效都算"待补全"，面板据此提示可以补全帧哈希（设计 4.6.4）。
-func TestCleanupAnalysisCountsPendingAndStaleFrameHashes(t *testing.T) {
-	setupCleanupServiceTestDB(t)
-	root := t.TempDir()
-	mockFFProbe(t, root)
-	fresh := clipFixtureVideo(t, root, "fresh.mp4", "fresh-content")
-	stale := clipFixtureVideo(t, root, "stale.mp4", "stale-content")
-	clipFixtureVideo(t, root, "never.mp4", "never-computed")
-
-	seedFrameHashSequence(t, fresh, randomFrameHashes(3, 30))
-	seedFrameHashSequence(t, stale, randomFrameHashes(4, 30))
-	// 源文件重编码：这一行的指纹失效。
-	mustWriteSizedFile(t, stale.Path, []byte("stale-content-re-encoded"))
-
-	result, err := newClipFixtureCleanupService().AnalyzeCleanupCandidates(CleanupCriteria{})
-	if err != nil {
-		t.Fatalf("分析失败: %v", err)
-	}
-	if result.StaleFrameHashCount != 2 {
-		t.Fatalf("失效 1 个 + 从未回填 1 个 = 2，实际 %d", result.StaleFrameHashCount)
-	}
-	if len(result.ClipGroups) != 0 {
-		t.Fatalf("只剩一条有效序列时不该有截取候选: %#v", result.ClipGroups)
-	}
-}
-
 // 已经被精确重复认领的对不再作为截取出现（设计 4.6.4）。
-//
-// 两个文件内容一致（因此是精确重复），序列却按"完整片 + 片段"手工写入——
-// 现实里不会这样，但这正是这道排除线唯一能被独立验证的形态。
 func TestCleanupAnalysisExcludesExactDuplicatePairsFromClips(t *testing.T) {
 	setupCleanupServiceTestDB(t)
 	root := t.TempDir()
@@ -157,131 +88,8 @@ func TestCleanupAnalysisExcludesExactDuplicatePairsFromClips(t *testing.T) {
 	}
 }
 
-// 忽略之后不再出现；任一侧重编码（指纹变了）则重新出现（D-028）。
-func TestDismissClipCandidateHidesPairUntilFingerprintChanges(t *testing.T) {
-	setupCleanupServiceTestDB(t)
-	root := t.TempDir()
-	mockFFProbe(t, root)
-	full := clipFixtureVideo(t, root, "movie.mp4", "movie-content-original")
-	clip := clipFixtureVideo(t, root, "cut.mp4", "cut")
-
-	fullHashes := randomFrameHashes(6, 40)
-	seedFrameHashSequence(t, full, fullHashes)
-	seedFrameHashSequence(t, clip, fullHashes[8:24])
-
-	result, err := newClipFixtureCleanupService().AnalyzeCleanupCandidates(CleanupCriteria{})
-	if err != nil {
-		t.Fatalf("分析失败: %v", err)
-	}
-	if len(result.ClipGroups) != 1 {
-		t.Fatalf("忽略之前应有 1 个候选，实际 %d", len(result.ClipGroups))
-	}
-
-	if err := DismissClipCandidate(full.ID, clip.ID); err != nil {
-		t.Fatalf("忽略失败: %v", err)
-	}
-	// 重复忽略同一对是幂等的：唯一键 + 刷新指纹。
-	if err := DismissClipCandidate(full.ID, clip.ID); err != nil {
-		t.Fatalf("重复忽略应当幂等: %v", err)
-	}
-	var dismissals int64
-	if err := database.DB.Model(&models.ClipDismissal{}).Count(&dismissals).Error; err != nil {
-		t.Fatalf("统计忽略记录失败: %v", err)
-	}
-	if dismissals != 1 {
-		t.Fatalf("同一对只该有一条忽略记录，实际 %d", dismissals)
-	}
-
-	result, err = newClipFixtureCleanupService().AnalyzeCleanupCandidates(CleanupCriteria{})
-	if err != nil {
-		t.Fatalf("分析失败: %v", err)
-	}
-	if len(result.ClipGroups) != 0 {
-		t.Fatalf("忽略之后不该再报出: %#v", result.ClipGroups)
-	}
-
-	// 片段重编码：指纹变了，这是一份新素材，候选重新出现。
-	mustWriteSizedFile(t, clip.Path, []byte("cut-re-encoded"))
-	seedFrameHashSequenceReplacing(t, clip, fullHashes[8:24])
-	result, err = newClipFixtureCleanupService().AnalyzeCleanupCandidates(CleanupCriteria{})
-	if err != nil {
-		t.Fatalf("分析失败: %v", err)
-	}
-	if len(result.ClipGroups) != 1 {
-		t.Fatalf("重编码之后忽略应失效、候选重新出现，实际 %d", len(result.ClipGroups))
-	}
-
-	// 没有序列的视频无法记录指纹，忽略要明确失败而不是悄悄存一条空指纹。
-	other := clipFixtureVideo(t, root, "nosequence.mp4", "no-sequence-content")
-	if err := DismissClipCandidate(full.ID, other.ID); err == nil {
-		t.Fatal("缺少帧哈希序列时忽略应当报错")
-	}
-	if err := DismissClipCandidate(full.ID, full.ID); err == nil {
-		t.Fatal("完整片与片段相同时应当报错")
-	}
-	if err := DismissClipCandidate(0, clip.ID); err == nil {
-		t.Fatal("缺少视频 ID 时应当报错")
-	}
-}
-
-func seedFrameHashSequenceReplacing(t *testing.T, video models.Video, hashes []uint64) {
-	t.Helper()
-	if err := database.DB.Where("video_id = ?", video.ID).Delete(&models.VideoFrameHashSequence{}).Error; err != nil {
-		t.Fatalf("删除旧序列失败: %v", err)
-	}
-	seedFrameHashSequence(t, video, hashes)
-}
-
-// 一个片段只报一条候选：同一段素材同时对上两个完整片时，报命中率最高的那一条，
-// 否则"可释放空间"会把同一个文件算好几遍。
-func TestCleanupAnalysisReportsOneCandidatePerClip(t *testing.T) {
-	setupCleanupServiceTestDB(t)
-	root := t.TempDir()
-	mockFFProbe(t, root)
-	first := clipFixtureVideo(t, root, "version-a.mp4", "version-a-content-long")
-	second := clipFixtureVideo(t, root, "version-b.mp4", "version-b-content-longer")
-	clip := clipFixtureVideo(t, root, "shared-cut.mp4", "shared")
-
-	fullHashes := randomFrameHashes(7, 40)
-	seedFrameHashSequence(t, first, fullHashes)
-	seedFrameHashSequence(t, second, fullHashes)
-	seedFrameHashSequence(t, clip, fullHashes[12:30])
-
-	result, err := newClipFixtureCleanupService().AnalyzeCleanupCandidates(CleanupCriteria{})
-	if err != nil {
-		t.Fatalf("分析失败: %v", err)
-	}
-	if len(result.ClipGroups) != 1 {
-		t.Fatalf("同一片段只该报一条候选，实际 %d: %#v", len(result.ClipGroups), result.ClipGroups)
-	}
-	if result.ClipGroups[0].Clip.ID != clip.ID {
-		t.Fatalf("被报出的片段应是 shared-cut.mp4，实际 %d", result.ClipGroups[0].Clip.ID)
-	}
-	// 哈希同分但第一个完整片复核失败时，第二个仍可成为最佳候选。
-	svc := newClipFixtureCleanupService()
-	svc.clipFrame = func(_ context.Context, path string, _ float64) ([]byte, error) {
-		frame := clipTestRGB(120, 80, 40)
-		if path == first.Path {
-			return clipDifferentStructure(frame), nil
-		}
-		return frame, nil
-	}
-	result, err = svc.AnalyzeCleanupCandidates(CleanupCriteria{})
-	if err != nil || len(result.ClipGroups) != 1 || result.ClipGroups[0].Full.ID != second.ID {
-		t.Fatalf("应选择通过复核的另一完整片: %+v err=%v", result, err)
-	}
-}
-
-// 旧五类的计算路径与结果快照（AC-18）：截取片段是加在分析末尾的独立一步，
-// 精确重复 / 近似重复 / 同源 / 短视频 / 低清的结果一个字节都不许变。
-//
-// 这条用例在加入截取片段之前就该是绿的——把 analyzeCleanupCandidates 末尾那一段
-// 摘掉重跑仍然通过，才算证明了"路径没被碰过"。
-//
-// **扫描根裁剪是既有行为**（本批开工前工作树里就有的未提交改动：`library_service.go`
-// 的 applyScanRootScope 已经把旧五类的输入集限制在扫描根之内），本快照钉住的是
-// **含裁剪的现状**：夹具在扫描根内外各放一整套五类素材，断言只有根内那一套出现。
-// 没有这一层，`loadScanRootScope` 为空时裁剪是 no-op，快照对这道筛是结构性失明的。
+// 旧五类的计算路径与结果快照（AC-18）：M1 下线帧哈希序列与截取片段后，
+// 精确重复 / 近似重复 / 同源 / 短视频 / 低清的结果与扫描根裁剪保持不变。
 func TestCleanupAnalysisLegacyCategoriesSnapshot(t *testing.T) {
 	setupCleanupServiceTestDB(t)
 	root := t.TempDir()
@@ -427,12 +235,12 @@ func TestCleanupAnalysisLegacyCategoriesSnapshot(t *testing.T) {
 		}
 	}
 
-	// 新增的两项同样按扫描根裁剪：根内 8 个视频都还没有帧哈希序列。
-	if result.StaleFrameHashCount != 8 {
-		t.Fatalf("待补全帧哈希数应只数根内的 8 个视频，实际 %d", result.StaleFrameHashCount)
+	// M1 下线帧哈希序列与截取片段：StaleFrameHashCount 与 ClipGroups 恒为空值。
+	if result.StaleFrameHashCount != 0 {
+		t.Fatalf("M1 下线帧哈希后待补全帧哈希数应为 0，实际 %d", result.StaleFrameHashCount)
 	}
 	if len(result.ClipGroups) != 0 {
-		t.Fatalf("没有任何序列时不该有截取候选: %#v", result.ClipGroups)
+		t.Fatalf("M1 下线截取片段后不应有截取候选: %#v", result.ClipGroups)
 	}
 }
 
@@ -486,7 +294,7 @@ func TestCleanupAnalysisExcludesUnavailableVideosFromStaleCounts(t *testing.T) {
 	setupCleanupServiceTestDB(t)
 	root := t.TempDir()
 	mockFFProbe(t, root)
-	present := clipFixtureVideo(t, root, "present.mp4", "present-content")
+	_ = clipFixtureVideo(t, root, "present.mp4", "present-content")
 	missing := clipFixtureVideo(t, root, "missing.mp4", "missing-content")
 	// 模拟外置盘没挂载：库里有行，文件没了。
 	if err := os.Remove(missing.Path); err != nil {
@@ -500,77 +308,11 @@ func TestCleanupAnalysisExcludesUnavailableVideosFromStaleCounts(t *testing.T) {
 	if result.SkippedUnavailable != 1 {
 		t.Fatalf("读不到的那个应计入本轮跳过，实际 %d", result.SkippedUnavailable)
 	}
-	if result.StaleFrameHashCount != 1 {
-		t.Fatalf("待补全帧哈希数应只数读得到的那个（id=%d），实际 %d", present.ID, result.StaleFrameHashCount)
+	if result.StaleFrameHashCount != 0 {
+		t.Fatalf("M1 下线帧哈希后待补全帧哈希数应为 0，实际 %d", result.StaleFrameHashCount)
 	}
 	if result.StaleHashCount != 1 {
-		t.Fatalf("待补全感知哈希数应与帧哈希同口径，实际 %d", result.StaleHashCount)
-	}
-}
-
-// 单对异常不能抹掉其他类别，或阻止同一片段找到另一个可复核的完整片。
-func TestCleanupAnalysisSkipsClipVerificationErrors(t *testing.T) {
-	for _, failure := range []string{"read", "timeout", "changed", "all_failed"} {
-		t.Run(failure, func(t *testing.T) {
-			setupCleanupServiceTestDB(t)
-			root := t.TempDir()
-			mockFFProbe(t, root)
-			first := clipFixtureVideo(t, root, "first.mp4", "first-full")
-			second := clipFixtureVideo(t, root, "second.mp4", "second-full-content")
-			clip := clipFixtureVideo(t, root, "cut.mp4", "cut")
-			hashes := randomFrameHashes(71, 40)
-			seedFrameHashSequence(t, first, hashes)
-			secondHashes := randomFrameHashes(72, 40)
-			copy(secondHashes[10:25], hashes[10:25])
-			seedFrameHashSequence(t, second, secondHashes)
-			seedFrameHashSequence(t, clip, hashes[10:25])
-			svc := newClipFixtureCleanupService()
-			read := svc.clipFrame
-			svc.clipTimeout = 200 * time.Millisecond
-			svc.clipFrame = func(ctx context.Context, path string, second float64) ([]byte, error) {
-				if path == first.Path || failure == "all_failed" {
-					switch failure {
-					case "timeout":
-						<-ctx.Done()
-						return nil, ctx.Err()
-					case "changed":
-						if err := os.WriteFile(path, []byte("changed-source-size"), 0o600); err != nil {
-							t.Fatal(err)
-						}
-					default:
-						return nil, errors.New("decoder failure")
-					}
-				}
-				return read(ctx, path, second)
-			}
-			result, err := svc.AnalyzeCleanupCandidates(CleanupCriteria{MinDuration: time.Hour})
-			if err != nil {
-				t.Fatalf("单对错误不应中止分析: %v", err)
-			}
-			wantSkipped, wantGroups := 1, 1
-			if failure == "all_failed" {
-				wantSkipped, wantGroups = 2, 0
-			}
-			if result.SkippedClipVerification != wantSkipped || len(result.ClipGroups) != wantGroups {
-				t.Fatalf("跳过计数或候选错误: %+v", result)
-			}
-			if wantGroups > 0 && result.ClipGroups[0].Full.ID != second.ID {
-				t.Fatalf("应保留通过复核的第二个完整片: %+v", result.ClipGroups)
-			}
-			if len(result.LowDuration) != 3 {
-				t.Fatalf("其他类别丢失: %+v", result.LowDuration)
-			}
-			svc.status = CleanupStatus{Completed: true, Analysis: result}
-			if svc.Status().Analysis.SkippedClipVerification != wantSkipped {
-				t.Fatal("缓存读取丢失跳过计数")
-			}
-			// 新一轮重新尝试，跳过计数不能沿用上一轮。
-			svc.clipFrame = read
-			again, err := svc.AnalyzeCleanupCandidates(CleanupCriteria{})
-			if err != nil || again.SkippedClipVerification != 0 || len(again.ClipGroups) != 1 {
-				t.Fatalf("重新分析未恢复: %+v err=%v", again, err)
-			}
-		})
+		t.Fatalf("待补全感知哈希数应只数读得到的那个，实际 %d", result.StaleHashCount)
 	}
 }
 

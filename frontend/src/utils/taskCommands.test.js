@@ -29,7 +29,7 @@ function backendAdapterCapabilities() {
     .filter(name => /^app.*\.go$/.test(name) && !name.endsWith('_test.go'))
     .map(name => readFileSync(resolve(appDir, name), 'utf8'));
   return [...table[1].matchAll(/services\.(BackgroundTask\w+):\s*\(\*App\)\.(\w+),/g)].map(([, constName, fn]) => {
-    // 适配函数多数在 app_tasks.go，数据维护四项的在各自的 app_*.go 里：在所有 App 层源码里找。
+    // 适配函数多数在 app_tasks.go，数据维护等在各自的 app_*.go 里：在所有 App 层源码里找。
     const source = appSources.find(text => text.includes(`func (a *App) ${fn}(`));
     if (!source) throw new Error(`App 层源码里找不到适配函数 ${fn}`);
     const start = source.indexOf(`func (a *App) ${fn}(`);
@@ -46,17 +46,9 @@ beforeEach(() => {
 });
 
 describe('任务中心动作与绑定对齐（APP-03）', () => {
-  it('cancels the current review batch of the requested media kind', async () => {
-    expect(taskActionRunner('ai_review', 'start')).toBeNull();
-    await taskActionRunner('ai_review', 'cancel')();
-    expect(api.CancelAIReviewApproval).toHaveBeenLastCalledWith('video', '');
-    await taskActionRunner('image_ai_review', 'cancel')();
-    expect(api.CancelAIReviewApproval).toHaveBeenLastCalledWith('image', '');
-  });
-
-  it('APP-03 后端适配表覆盖 36 个 key；给出 start / cancel 的 key，前端都有对应的零参绑定', () => {
+  it('APP-03 后端适配表覆盖 19 个 key；给出 start / cancel 的 key，前端都有对应的零参绑定', () => {
     const capabilities = backendAdapterCapabilities();
-    expect(capabilities).toHaveLength(36);
+    expect(capabilities).toHaveLength(19);
     const missing = [];
     for (const { key, canStart, canCancel } of capabilities) {
       expect(key, '适配表里的常量应当能在登记表里找到取值').toBeTruthy();
@@ -70,48 +62,48 @@ describe('任务中心动作与绑定对齐（APP-03）', () => {
     for (const actions of Object.values(taskBindingActions())) {
       for (const action of actions) expect(['start', 'cancel']).toContain(action);
     }
-    await taskActionRunner('exif', 'run_now')();
-    expect(api.RunGatedTaskNow).toHaveBeenCalledWith('exif');
+    await taskActionRunner('phash', 'run_now')();
+    expect(api.RunGatedTaskNow).toHaveBeenCalledWith('phash');
   });
 
-  it('APP-03 清理分析、图片清理、建议作品集、榜单抓取可从任务中心启动或取消', async () => {
+  it('合并后的 local_metadata、cleanup 与 data_care 取消可同时收口子任务', async () => {
+    await taskActionRunner('local_metadata', 'start')();
+    expect(api.StartLocalMetadataBackfill).toHaveBeenCalledTimes(1);
+    await taskActionRunner('local_metadata', 'cancel')();
+    expect(api.CancelLocalMetadataBackfill).toHaveBeenCalledTimes(1);
+    expect(api.CancelLocalMetadataExport).toHaveBeenCalledTimes(1);
+
     await taskActionRunner('cleanup', 'start')();
     expect(api.StartCleanupAnalysisFromSettings).toHaveBeenCalledTimes(1);
     await taskActionRunner('cleanup', 'cancel')();
     expect(api.CancelCleanupAnalysis).toHaveBeenCalledTimes(1);
-    await taskActionRunner('image_cleanup', 'start')();
-    expect(api.StartImageCleanupAnalysis).toHaveBeenCalledTimes(1);
-    await taskActionRunner('collection_suggest', 'cancel')();
-    expect(api.CancelCollectionSuggestionAnalysis).toHaveBeenCalledTimes(1);
-    await taskActionRunner('movie_chart', 'cancel')();
-    expect(api.CancelMovieChartRefresh).toHaveBeenCalledTimes(1);
+    expect(api.CancelImageCleanupAnalysis).toHaveBeenCalledTimes(1);
+
+    expect(taskActionRunner('data_care', 'start')).toBeNull();
+    await taskActionRunner('data_care', 'cancel')();
+    expect(api.CancelLostMediaTask).toHaveBeenCalledTimes(1);
+    expect(api.CancelAutomationRuleRun).toHaveBeenCalledTimes(1);
+    expect(api.CancelDataHealthCheck).toHaveBeenCalledTimes(1);
+
+    expect(taskActionRunner('content_analysis', 'start')).toBeNull();
+    api.CancelAllContentAnalyses.mockResolvedValueOnce({ status: 'ok', data: { changed: true }, error: null });
+    await taskActionRunner('content_analysis', 'cancel')();
+    expect(api.CancelAllContentAnalyses).toHaveBeenCalledTimes(1);
   });
 
-  it('D-P3-05 NFO 写出与本地资料补全各取消各的；写出没有零参启动', async () => {
-    await taskActionRunner('local_metadata_export', 'cancel')();
-    expect(api.CancelLocalMetadataExport).toHaveBeenCalledTimes(1);
-    expect(api.CancelLocalMetadataBackfill).not.toHaveBeenCalled();
-    await taskActionRunner('local_metadata', 'cancel')();
-    expect(api.CancelLocalMetadataBackfill).toHaveBeenCalledTimes(1);
-    expect(api.CancelLocalMetadataExport).toHaveBeenCalledTimes(1);
-    expect(taskActionRunner('local_metadata_export', 'start')).toBeNull();
-    const capabilities = Object.fromEntries(backendAdapterCapabilities().map(item => [item.key, item]));
-    expect(capabilities.local_metadata_export).toEqual({ key: 'local_metadata_export', canStart: false, canCancel: true });
-  });
+  it('命令面板空闲态不再重复列出 task:backup（全局已有 action:backup-now），但运行中照常显示且任务中心可启动', () => {
+    expect(taskActionRunner('backup', 'start')).toBeTypeOf('function');
+    const idleIDs = buildTaskCommands({ running: [], waiting: [] }).map(item => item.id);
+    expect(idleIDs).not.toContain('task:backup');
+    expect(idleIDs).toContain('task:local_metadata');
 
-  it('D-P3-05 写出在跑时命令面板任务组给「NFO 写出 · 运行中 · 取消」，不给启动', async () => {
-    const running = buildTaskCommands({ running: ['local_metadata_export'], waiting: [] }).find(item => item.id === 'task:local_metadata_export');
-    expect(running.label).toBe('NFO 写出 · 运行中 · 取消');
-    await running.run();
-    expect(api.CancelLocalMetadataExport).toHaveBeenCalledTimes(1);
-    const idle = buildTaskCommands({ running: [], waiting: [] }).map(item => item.id);
-    expect(idle).not.toContain('task:local_metadata_export');
-    expect(idle).toContain('task:local_metadata');
+    const running = buildTaskCommands({ running: ['backup'], waiting: [] }).find(item => item.id === 'task:backup');
+    expect(running?.label).toBe('数据库备份 · 运行中');
   });
 
   it('没有绑定的动作返回 null，调用方据此不渲染按钮', () => {
     expect(taskActionRunner('enhancement', 'start')).toBeNull();
-    expect(taskActionRunner('watchlist_enrich', 'cancel')).toBeNull();
+    expect(taskActionRunner('video_edit', 'cancel')).toBeNull();
     expect(taskActionRunner('phash', 'retry_failed')).toBeNull();
   });
 
@@ -129,13 +121,10 @@ describe('命令面板任务组的任务名（APP-03）', () => {
     expect(command.label).not.toContain('brand_new_task');
   });
 
-  it('APP-03 新补标签的三个 key 在运行中时显示中文名', () => {
-    const commands = buildTaskCommands({ running: ['image_cleanup', 'watchlist_enrich', 'movie_chart'], waiting: [] });
+  it('运行中的合并键显示对应中文名与取消能力', () => {
+    const commands = buildTaskCommands({ running: ['data_care', 'scene_index'], waiting: [] });
     const labels = Object.fromEntries(commands.map(item => [item.id, item.label]));
-    expect(labels['task:image_cleanup']).toBe('图片清理分析 · 运行中 · 取消');
-    expect(labels['task:watchlist_enrich']).toBe('片单补全 · 运行中');
-    expect(labels['task:movie_chart']).toBe('榜单抓取 · 运行中 · 取消');
+    expect(labels['task:data_care']).toBe('数据维护 · 运行中 · 取消');
+    expect(labels['task:scene_index']).toBe('场景画面索引 · 运行中 · 取消');
   });
 });
-
-it('黑边识别使用明确启动与取消绑定',async()=>{await taskActionRunner('crop_detection','start')();expect(api.StartCropDetection).toHaveBeenCalledTimes(1);await taskActionRunner('crop_detection','cancel')();expect(api.CancelCropDetection).toHaveBeenCalledTimes(1);});

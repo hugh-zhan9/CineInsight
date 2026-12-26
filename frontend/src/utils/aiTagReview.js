@@ -1,3 +1,91 @@
+export const UNCLASSIFIED_NAMESPACE = '未分类';
+export const FORBIDDEN_FACET_NAMESPACES = ['人物', '自动'];
+const CONTROLLED_FACET_NAMESPACES = ['题材', '场景', '氛围', '人物特征', '内容看点', '画质特征'];
+
+export function isForbiddenFacetNamespace(namespace) {
+  return FORBIDDEN_FACET_NAMESPACES.includes(String(namespace || '').trim());
+}
+
+export function candidateNamespace(candidate) {
+  return String(candidate?.suggested_namespace || '').trim()
+    || String(candidate?.matched_tag?.namespace || '').trim()
+    || UNCLASSIFIED_NAMESPACE;
+}
+
+export function candidateKind(candidate) {
+  return String(candidate?.candidate_kind || '').trim().toLowerCase() === 'structured_facet'
+    ? 'structured_facet'
+    : 'existing_tag';
+}
+
+export function isUnmatchedStructuredFacet(candidate) {
+  return candidateKind(candidate) === 'structured_facet' && !Number(candidate?.matched_tag_id);
+}
+
+export function evidenceTimestampsMS(candidate, limit = 5) {
+  const raw = Array.isArray(candidate?.evidence_timestamps_ms) ? candidate.evidence_timestamps_ms : [];
+  const cap = Math.max(0, Number(limit) || 0);
+  if (!raw.length || !cap) return [];
+  const seen = new Set();
+  const out = [];
+  for (const value of raw) {
+    const ms = Number(value);
+    if (!Number.isFinite(ms) || ms < 0) continue;
+    const rounded = Math.round(ms);
+    if (seen.has(rounded)) continue;
+    seen.add(rounded);
+    out.push(rounded);
+    if (out.length >= cap) break;
+  }
+  return out;
+}
+
+export function compareNamespaceOrder(a, b) {
+  const nsA = String(a || '').trim() || UNCLASSIFIED_NAMESPACE;
+  const nsB = String(b || '').trim() || UNCLASSIFIED_NAMESPACE;
+  if (nsA === nsB) return 0;
+  if (nsA === UNCLASSIFIED_NAMESPACE) return 1;
+  if (nsB === UNCLASSIFIED_NAMESPACE) return -1;
+  const idxA = CONTROLLED_FACET_NAMESPACES.indexOf(nsA);
+  const idxB = CONTROLLED_FACET_NAMESPACES.indexOf(nsB);
+  if (idxA !== -1 && idxB !== -1) return idxA - idxB;
+  if (idxA !== -1) return -1;
+  if (idxB !== -1) return 1;
+  return nsA.localeCompare(nsB, 'zh-Hans-CN');
+}
+
+export function sortCandidatesByNamespace(candidates) {
+  return (Array.isArray(candidates) ? candidates : []).slice().sort((a, b) => {
+    const nsDiff = compareNamespaceOrder(candidateNamespace(a), candidateNamespace(b));
+    if (nsDiff !== 0) return nsDiff;
+    return confidenceMeta(a.confidence).rank - confidenceMeta(b.confidence).rank;
+  });
+}
+
+export function buildNamespaceOptions(tags = [], controlledNamespaces = CONTROLLED_FACET_NAMESPACES, extraNamespaces = []) {
+  const ordered = [];
+  const seen = new Set();
+  for (const ns of Array.isArray(controlledNamespaces) ? controlledNamespaces : CONTROLLED_FACET_NAMESPACES) {
+    const trimmed = String(ns || '').trim();
+    if (!trimmed || trimmed === UNCLASSIFIED_NAMESPACE || isForbiddenFacetNamespace(trimmed) || seen.has(trimmed)) continue;
+    seen.add(trimmed);
+    ordered.push(trimmed);
+  }
+  const extras = [];
+  const candidates = [
+    ...(Array.isArray(tags) ? tags.map(tag => tag?.namespace) : []),
+    ...(Array.isArray(extraNamespaces) ? extraNamespaces : []),
+  ];
+  for (const ns of candidates) {
+    const trimmed = String(ns || '').trim();
+    if (!trimmed || trimmed === UNCLASSIFIED_NAMESPACE || isForbiddenFacetNamespace(trimmed) || seen.has(trimmed)) continue;
+    seen.add(trimmed);
+    extras.push(trimmed);
+  }
+  extras.sort((a, b) => a.localeCompare(b, 'zh-Hans-CN'));
+  return [...ordered, ...extras, UNCLASSIFIED_NAMESPACE];
+}
+
 export function confidenceMeta(confidence) {
   const value = String(confidence || '').toLowerCase();
   if (value === 'high') {
@@ -21,7 +109,8 @@ export function confidenceMeta(confidence) {
   };
 }
 
-export function groupCandidatesByVideo(candidates) {
+export function groupCandidatesByVideo(candidates, options = {}) {
+  const sortMode = options?.sortMode === 'namespace' ? 'namespace' : 'confidence';
   const groupsByKey = new Map();
   for (const candidate of Array.isArray(candidates) ? candidates : []) {
     const video = candidate?.video || {};
@@ -34,16 +123,20 @@ export function groupCandidatesByVideo(candidates) {
         video,
         videoTags: Array.isArray(video.tags) ? video.tags : [],
         videoDeleted: Boolean(candidate?.video_deleted),
+        analysisReused: Boolean(candidate?.analysis_reused),
         candidates: [],
       });
     }
     const group = groupsByKey.get(key);
     group.videoDeleted = group.videoDeleted || Boolean(candidate?.video_deleted);
+    group.analysisReused = group.analysisReused || Boolean(candidate?.analysis_reused);
     group.candidates.push(candidate);
   }
   return Array.from(groupsByKey.values()).map(group => ({
     ...group,
-    candidates: group.candidates.slice().sort((a, b) => confidenceMeta(a.confidence).rank - confidenceMeta(b.confidence).rank),
+    candidates: sortMode === 'namespace'
+      ? sortCandidatesByNamespace(group.candidates)
+      : group.candidates.slice().sort((a, b) => confidenceMeta(a.confidence).rank - confidenceMeta(b.confidence).rank),
   }));
 }
 
@@ -58,7 +151,9 @@ export function filterCandidatesForReview(candidates, searchTerm, mediaField = '
       video.path,
       ...(Array.isArray(video.tags) ? video.tags.map(tag => tag?.name) : []),
       candidate?.suggested_name,
+      candidate?.suggested_namespace,
       candidate?.matched_tag?.name,
+      candidate?.matched_tag?.namespace,
       candidate?.reasoning,
     ].some(value => String(value || '').toLowerCase().includes(keyword));
   });
@@ -134,11 +229,13 @@ export function removeCandidatesForManualTags(candidates, videoId, tagIds) {
   return list.filter(candidate => Number(candidate?.video_id) !== id || !tags.has(candidateTagKey(candidate)));
 }
 
-// 只有高、中置信且视频未删除的候选能被批准（后端 ApproveCandidate 的同一口径），
-// 批量批准只把这些 ID 交出去，避免一批结果里塞满必然失败的项。
+// 只有已匹配正式标签、高/中置信且视频未删除的候选能被批量批准（后端 eligibleReviewCandidate 的同一口径）；
+// 未绑定的 structured_facet 新标签建议绝不混入批量批准池，必须显式走「采纳并建标签…」。
 export function isApprovableCandidate(candidate) {
   const confidence = String(candidate?.confidence || '').toLowerCase();
-  return !candidate?.video_deleted && (confidence === 'high' || confidence === 'medium');
+  return Boolean(Number(candidate?.matched_tag_id))
+    && !candidate?.video_deleted
+    && (confidence === 'high' || confidence === 'medium');
 }
 
 export function approvableCandidateIDs(candidates) {
@@ -148,14 +245,18 @@ export function approvableCandidateIDs(candidates) {
     .filter(Boolean);
 }
 
-// 审阅列表的结构化筛选：置信度精确匹配、候选标签按 matched_tag_id 精确匹配。
+// 审阅列表的结构化筛选：置信度、候选标签、分类维度与候选类型精确匹配。
 // 关键词检索另走 filterCandidatesForReview，两者叠加就是「当前筛选结果」。
-export function filterCandidatesByAttributes(candidates, { confidence = '', tagId = 0 } = {}) {
+export function filterCandidatesByAttributes(candidates, { confidence = '', tagId = 0, namespace = '', suggestedNamespace = '', candidateKind: kind = '' } = {}) {
   const wantedConfidence = String(confidence || '').toLowerCase();
   const wantedTag = Number(tagId) || 0;
+  const wantedNamespace = String(namespace || suggestedNamespace || '').trim();
+  const wantedKind = String(kind || '').trim().toLowerCase();
   return (Array.isArray(candidates) ? candidates : []).filter(candidate => {
     if (wantedConfidence && String(candidate?.confidence || '').toLowerCase() !== wantedConfidence) return false;
     if (wantedTag && candidateTagKey(candidate) !== wantedTag) return false;
+    if (wantedNamespace && candidateNamespace(candidate) !== wantedNamespace) return false;
+    if (wantedKind && candidateKind(candidate) !== wantedKind) return false;
     return true;
   });
 }

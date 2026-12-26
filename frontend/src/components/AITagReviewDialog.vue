@@ -54,6 +54,19 @@
             <option :value="0">全部候选标签</option>
             <option v-for="option in tagOptions" :key="option.id" :value="option.id">{{ option.name }}</option>
           </select>
+          <select v-model="filterNamespace" class="select-input ai-tag-review-filter" aria-label="按分类维度筛选" data-test="ai-review-filter-namespace">
+            <option value="">全部维度</option>
+            <option v-for="ns in namespaceOptions" :key="ns" :value="ns">{{ ns }}</option>
+          </select>
+          <select v-model="filterCandidateKind" class="select-input ai-tag-review-filter" aria-label="按候选类型筛选" data-test="ai-review-filter-kind">
+            <option value="">全部类型</option>
+            <option value="existing_tag">匹配已有标签</option>
+            <option value="structured_facet">结构化新标签建议</option>
+          </select>
+          <select v-model="sortMode" class="select-input ai-tag-review-filter" aria-label="组内排序方式" data-test="ai-review-sort-mode">
+            <option value="confidence">按置信度</option>
+            <option value="namespace">按分类维度分组</option>
+          </select>
           <button
             type="button"
             class="btn btn--primary btn--sm"
@@ -70,7 +83,7 @@
             title="先统计数量，再批准当前全部筛选结果，包括未加载的候选"
             @click="approveByTag"
           >批准全部筛选结果…</button>
-          <span class="help-text ai-tag-review-batch-hint">手动添加标签只会让同一标签的候选退出待审，不会作废这个视频的其他候选。</span>
+          <span class="help-text ai-tag-review-batch-hint">手动添加标签只会让同一标签的候选退出待审，不会作废这个视频的其他候选；新标签建议不会加入一键批量批准。</span>
         </div>
 
         <AIReviewBatchControls ref="reviewBatch" kind="video" :visible="visible && reviewSection === 'tags'" :query="candidateQuery" @busy="reviewBatchBusy = $event" @outcomes="applyBatchOutcomes" @settled="batchSettled" />
@@ -151,7 +164,7 @@
           <template v-else>
             <!-- 还有下一页时不能说"暂无"：那只是当页被处理空了。 -->
             <div v-if="groups.length === 0 && !candidateCursor" class="ai-tag-review-empty">{{ hasActiveFilter ? '没有匹配的待审 AI 标签' : '暂无待审 AI 标签' }}</div>
-            <ReviewCandidateWindow v-if="groups.length" class="ai-tag-review-list" :groups="groups" kind="video" :query-key="candidateQueryKey" :active="visible && reviewSection === 'tags'" scroll-owner-selector=".ai-review-workbench-content">
+            <ReviewCandidateWindow v-if="groups.length" class="ai-tag-review-list" :groups="groups" kind="video" :query-key="candidateQueryKey" :sort-mode="sortMode" :active="visible && reviewSection === 'tags'" scroll-owner-selector=".ai-review-workbench-content">
               <template #header="{ group }">
               <section class="ai-video-group">
                 <div class="ai-video-title">
@@ -173,6 +186,12 @@
                     <div class="ai-video-name-row">
                       <span class="ai-video-name-text" :title="group.videoName">{{ group.videoName }}</span>
                       <span v-if="group.videoDeleted" class="ai-video-deleted-badge">已删除</span>
+                      <AppBadge
+                        v-if="group.analysisReused"
+                        tone="accent"
+                        data-test="ai-review-reused-analysis"
+                        title="本轮打标复用了该视频的内容分析时间线与摘要，未重复抽帧调用视觉模型"
+                      >已复用内容分析</AppBadge>
                     </div>
                     <div v-if="formatMediaMeta(group.video).length" class="ai-video-meta" data-test="ai-video-meta">
                       <span v-for="part in formatMediaMeta(group.video)" :key="part">{{ part }}</span>
@@ -193,6 +212,13 @@
                   <button type="button" class="btn btn--secondary btn--sm" @click="openManualTagDialog(group)" :disabled="group.videoDeleted">手动添加标签</button>
                   <button type="button" class="btn btn--secondary btn--sm" @click="rejectVideoGroup(group)" :disabled="processingIds.includes(`reject-video-${group.videoId}`)">全部拒绝</button>
                   <button type="button" class="btn btn--secondary btn--sm" @click="retryVideo(group.videoId)" :disabled="group.videoDeleted || processingIds.includes(group.videoId)">重新分析</button>
+                  <button
+                    v-if="!group.videoDeleted && group.analysisReused"
+                    type="button"
+                    class="btn btn--secondary btn--sm"
+                    data-test="ai-review-open-summary"
+                    @click="openSummaryDialog(group)"
+                  >内容摘要</button>
                 </div>
                 <div class="ai-video-existing-tags">
                   <span class="ai-video-existing-tags-label">已有标签</span>
@@ -221,14 +247,62 @@
                     >
                       {{ confidenceMeta(candidate.confidence).label }}
                     </span>
+                    <span class="ai-candidate-namespace" data-test="ai-candidate-namespace">{{ candidateNamespace(candidate) }}</span>
                     <span class="ai-candidate-name">{{ candidate.suggested_name }}</span>
-                    <span v-if="candidate.matched_tag" class="ai-match-note">匹配已有：{{ candidate.matched_tag.name }}</span>
+                    <span v-if="candidate.matched_tag" class="ai-match-note">匹配已有：{{ candidate.matched_tag.namespace ? `${candidate.matched_tag.namespace} / ` : '' }}{{ candidate.matched_tag.name }}</span>
+                    <AppBadge
+                      v-else-if="isUnmatchedStructuredFacet(candidate)"
+                      tone="neutral"
+                      class="ai-candidate-new-tag-badge"
+                      data-test="ai-candidate-new-tag-badge"
+                    >新标签建议 · {{ candidate.suggested_namespace || '未分类' }}</AppBadge>
                     <span v-else class="ai-match-note">新标签候选</span>
                     <p v-if="candidate.reasoning" class="ai-candidate-reason">{{ candidate.reasoning }}</p>
+                    <div v-if="evidenceTimestampsMS(candidate).length" class="ai-candidate-evidence" data-test="ai-candidate-evidence">
+                      <span class="ai-candidate-evidence-label">证据时间</span>
+                      <template v-for="ms in evidenceTimestampsMS(candidate)" :key="ms">
+                        <span
+                          v-if="candidate.video_deleted"
+                          class="ai-evidence-chip ai-evidence-chip--disabled"
+                          data-test="ai-candidate-evidence-chip"
+                          aria-disabled="true"
+                        >{{ formatAnalysisTimestamp(ms) }}</span>
+                        <button
+                          v-else
+                          type="button"
+                          class="btn btn--ghost btn--sm ai-evidence-chip"
+                          :class="{ 'ai-evidence-chip--active': isEvidencePreviewPinned(candidate.video_id, ms) }"
+                          data-test="ai-candidate-evidence-chip"
+                          @mouseenter="onEvidenceMouseEnter($event, candidate, ms)"
+                          @mouseleave="onEvidenceMouseLeave"
+                          @click="onEvidenceClick($event, candidate, ms)"
+                        >{{ formatAnalysisTimestamp(ms) }}</button>
+                      </template>
+                    </div>
                   </div>
                   <div class="ai-candidate-actions">
-                    <button type="button" class="btn btn--primary" @click="approve(candidate)" :disabled="candidate.video_deleted || processingIds.includes(candidate.id)">批准</button>
-                    <button type="button" class="btn btn--secondary" @click="reject(candidate)" :disabled="processingIds.includes(candidate.id)">拒绝</button>
+                    <button
+                      v-if="isUnmatchedStructuredFacet(candidate)"
+                      type="button"
+                      class="btn btn--primary btn--sm"
+                      data-test="ai-approve-create-tag"
+                      :disabled="candidate.video_deleted || isLowConfidenceCandidate(candidate) || processingIds.includes(candidate.id)"
+                      @click="openPromoteFacetDialog(candidate)"
+                    >采纳并建标签…</button>
+                    <button
+                      v-else
+                      type="button"
+                      class="btn btn--primary"
+                      @click="approve(candidate)"
+                      :disabled="candidate.video_deleted || processingIds.includes(candidate.id)"
+                    >批准</button>
+                    <button
+                      type="button"
+                      class="btn btn--secondary"
+                      :class="{ 'btn--sm': isUnmatchedStructuredFacet(candidate) }"
+                      @click="reject(candidate)"
+                      :disabled="processingIds.includes(candidate.id)"
+                    >拒绝</button>
                   </div>
                 </div>
               </template>
@@ -274,6 +348,89 @@
         </template>
       </DialogShell>
 
+      <DialogShell
+        v-if="promoteFacetDialog.show"
+        title="采纳并创建标签"
+        size="sm"
+        class="ai-promote-facet-dialog"
+        data-test="ai-promote-facet-dialog"
+        :busy="Boolean(promoteFacetDialog.candidate && processingIds.includes(promoteFacetDialog.candidate.id))"
+        @close="closePromoteFacetDialog"
+      >
+        <p class="ai-confirm-note">确认标签名称与所属分类；创建后会同步关联到当前视频，并将同库同名待审建议自动绑定到此标签。</p>
+        <div class="ai-promote-facet-field">
+          <label for="ai-promote-facet-name">标签名称</label>
+          <input
+            id="ai-promote-facet-name"
+            ref="promoteFacetNameInput"
+            v-model="promoteFacetDialog.overrideName"
+            type="text"
+            class="text-input"
+            maxlength="32"
+            placeholder="输入标签名"
+            data-test="ai-promote-facet-name"
+            @keyup.enter="confirmPromoteFacet"
+          />
+        </div>
+        <div class="ai-promote-facet-field">
+          <label for="ai-promote-facet-namespace">分类维度</label>
+          <select
+            id="ai-promote-facet-namespace"
+            v-model="promoteFacetDialog.overrideNamespace"
+            class="select-input"
+            data-test="ai-promote-facet-namespace"
+          >
+            <option v-if="!promoteFacetDialog.candidate?.suggested_namespace" value="">未分类</option>
+            <option v-for="ns in promoteNamespaceOptions" :key="ns" :value="ns">{{ ns }}</option>
+          </select>
+          <p class="help-text">不允许选择「人物」或「自动」系统分类。</p>
+        </div>
+        <p v-if="promoteFacetDialog.error" class="ai-tag-review-error" role="alert" data-test="ai-promote-facet-error">{{ promoteFacetDialog.error }}</p>
+        <template #footer>
+          <button type="button" class="btn btn--secondary" @click="closePromoteFacetDialog">取消</button>
+          <button
+            type="button"
+            class="btn btn--primary"
+            data-test="ai-promote-facet-confirm"
+            :disabled="Boolean(promoteFacetDialog.candidate && processingIds.includes(promoteFacetDialog.candidate.id))"
+            @click="confirmPromoteFacet"
+          >采纳并建标签</button>
+        </template>
+      </DialogShell>
+
+      <DialogShell
+        v-if="summaryDialog.show"
+        :title="summaryDialogTitle"
+        size="md"
+        class="ai-summary-dialog"
+        data-test="ai-review-summary-dialog"
+        @close="closeSummaryDialog"
+      >
+        <p v-if="summaryDialog.loading" class="help-text" role="status">正在加载内容摘要…</p>
+        <p v-else-if="summaryDialog.error" class="ai-tag-review-error" role="alert">{{ summaryDialog.error }}</p>
+        <div v-else-if="summaryDialog.analysis" class="ai-summary-content">
+          <p v-if="summaryDialog.analysis.one_line_summary" class="ai-summary-oneline" data-test="ai-summary-oneline">{{ summaryDialog.analysis.one_line_summary }}</p>
+          <p v-if="summaryDialog.analysis.full_summary" class="ai-summary-full" data-test="ai-summary-full">{{ summaryDialog.analysis.full_summary }}</p>
+          <section v-if="summaryHighlights.length" class="ai-summary-highlights" data-test="ai-summary-highlights">
+            <h4 class="ai-summary-highlights-title">高能看点</h4>
+            <ul class="ai-summary-highlight-list">
+              <li v-for="(item, idx) in summaryHighlights" :key="`${item.start_ms}-${idx}`" class="ai-summary-highlight-item">
+                <span class="ai-summary-highlight-time">{{ formatAnalysisTimestamp(item.start_ms) }}</span>
+                <div class="ai-summary-highlight-body">
+                  <strong v-if="item.title">{{ item.title }}</strong>
+                  <p v-if="item.highlight_reason || item.description">{{ item.highlight_reason || item.description }}</p>
+                </div>
+              </li>
+            </ul>
+          </section>
+          <p v-if="!summaryDialog.analysis.one_line_summary && !summaryDialog.analysis.full_summary && !summaryHighlights.length" class="help-text">当前内容分析暂无可展示的摘要文本。</p>
+        </div>
+        <p v-else class="help-text">暂无可展示的内容摘要。</p>
+        <template #footer>
+          <button type="button" class="btn btn--secondary" @click="closeSummaryDialog">关闭</button>
+        </template>
+      </DialogShell>
+
       <AddTagDialog
         :visible="manualTagDialog.show"
         :video="manualTagDialog.video"
@@ -281,27 +438,70 @@
         @close="closeManualTagDialog"
         @tag-added="handleManualTagAdded"
       />
+
+      <Teleport to="body">
+        <div
+          v-if="evidencePreview"
+          class="ai-evidence-preview-popover"
+          data-test="ai-evidence-preview-popover"
+          :style="{ top: `${evidencePreview.top}px`, left: `${evidencePreview.left}px` }"
+          role="dialog"
+          aria-label="证据时间帧预览"
+        >
+          <div class="ai-evidence-preview-popover__frame">
+            <img
+              v-if="evidencePreview.imageUrl && !evidencePreview.failed"
+              :src="evidencePreview.imageUrl"
+              :alt="`${evidencePreview.videoName} ${formatAnalysisTimestamp(evidencePreview.ms)} 证据帧`"
+            />
+            <span v-else-if="evidencePreview.loading" role="status">正在加载帧预览…</span>
+            <span v-else>帧预览暂不可用</span>
+          </div>
+          <div class="ai-evidence-preview-popover__meta">
+            <span>{{ formatAnalysisTimestamp(evidencePreview.ms) }}</span>
+            <button
+              v-if="evidencePreview.pinned"
+              type="button"
+              class="btn btn--secondary btn--sm"
+              data-test="ai-evidence-open-video"
+              :disabled="processingIds.includes(`preview-${evidencePreview.videoId}`)"
+              @click="previewVideo(evidencePreview.videoId)"
+            >打开视频预览</button>
+            <button
+              v-if="evidencePreview.pinned"
+              type="button"
+              class="btn-icon btn--sm"
+              aria-label="关闭帧预览"
+              data-test="ai-evidence-close-popover"
+              @click="closeEvidencePreview"
+            ><AppIcon name="close" :size="16" /></button>
+          </div>
+        </div>
+      </Teleport>
   </DialogShell>
 </template>
 
 <script>
-import { ApproveAITagCandidate, ConfirmSameSourceRelation, GetAIReviewCandidates, GetAITaggingStatusSummary, ListAITagCandidatePage, SearchAITagCandidatePage, ListSameSourceRelations, MarkSameSourceRelationRead, PreviewExternally, RejectAITagCandidate, RejectAITagCandidatesByVideo, RejectSameSourceRelation, RenameVideo, RetryAITagging } from '../../wailsjs/go/app/App';
+import { ApproveAITagCandidate, ApproveStructuredFacetCandidate, ConfirmSameSourceRelation, GetAIReviewCandidates, GetAITaggingStatusSummary, ListAITagCandidatePage, SearchAITagCandidatePage, ListSameSourceRelations, MarkSameSourceRelationRead, PreviewExternally, RejectAITagCandidate, RejectAITagCandidatesByVideo, RejectSameSourceRelation, RenameVideo, RetryAITagging } from '../../wailsjs/go/app/App';
 import AddTagDialog from './AddTagDialog.vue';
 import AIReviewBatchControls from './AIReviewBatchControls.vue';
 import ReviewCandidateWindow from './ReviewCandidateWindow.vue';
 import AIQualityPanel from './AIQualityPanel.vue';
 import FaceClusterReviewPanel from './FaceClusterReviewPanel.vue';
+import AppBadge from './ui/AppBadge.vue';
 import AppIcon from './ui/AppIcon.vue';
 import AppTabs from './ui/AppTabs.vue';
 import DialogShell from './ui/DialogShell.vue';
 import TrashUndoBanner from './video-list/TrashUndoBanner.vue';
-import { appendCandidates, applyReviewCandidateRefresh, reviewOutcomeCandidateIDs, approvableCandidateIDs, candidateTagOptions, confidenceMeta, createRejectVideoConfirm, filterCandidatesByAttributes, filterCandidatesForReview, groupCandidatesByVideo, removeCandidateById, removeCandidatesAfterApproval, removeCandidatesByMedia, removeCandidatesForManualTags } from '../utils/aiTagReview.js';
+import { appendCandidates, applyReviewCandidateRefresh, reviewOutcomeCandidateIDs, approvableCandidateIDs, buildNamespaceOptions, candidateNamespace, candidateTagOptions, confidenceMeta, createRejectVideoConfirm, evidenceTimestampsMS, filterCandidatesByAttributes, filterCandidatesForReview, groupCandidatesByVideo, isForbiddenFacetNamespace, isUnmatchedStructuredFacet, removeCandidateById, removeCandidatesAfterApproval, removeCandidatesByMedia, removeCandidatesForManualTags, UNCLASSIFIED_NAMESPACE } from '../utils/aiTagReview.js';
 import { formatMediaMeta } from '../utils/mediaDetails.js';
 import { confirmAction } from '../utils/feedback.js';
+import { formatAnalysisTimestamp, formatContentAnalysisError, STRUCTURED_FACET_NAMESPACES, videoAnalysisAPI } from '../utils/videoAnalysisAPI.js';
+import { createThumbnailReader } from '../utils/videoThumbnail.js';
 
 export default {
   name: 'AITagReviewDialog',
-  components: { ReviewCandidateWindow, AIReviewBatchControls, AddTagDialog, AIQualityPanel, AppIcon, AppTabs, DialogShell, FaceClusterReviewPanel, TrashUndoBanner },
+  components: { ReviewCandidateWindow, AIReviewBatchControls, AddTagDialog, AIQualityPanel, AppBadge, AppIcon, AppTabs, DialogShell, FaceClusterReviewPanel, TrashUndoBanner },
   props: {
     visible: { type: Boolean, default: false },
     tags: { type: Array, default: () => [] },
@@ -319,6 +519,9 @@ export default {
       reviewRefreshCount: 0,
       filterConfidence: '',
       filterTagID: 0,
+      filterNamespace: '',
+      filterCandidateKind: '',
+      sortMode: 'confidence',
       // 批量批准结果、手动加标签之后的说明。与 error 分开：error 会把整个列表换成报错。
       notice: '',
       // 候选按 id 游标分页：candidateCursor 非 0 表示后端还有下一页。
@@ -334,7 +537,7 @@ export default {
       searchTimer: null,
       requestedQueryKey: '',
       loadedQueryKey: '',
-      loadedQuery: { keyword: '', confidence: '', tag_id: 0 },
+      loadedQuery: { keyword: '', confidence: '', tag_id: 0, suggested_namespace: '', candidate_kind: '' },
       reviewSection: 'tags',
       sameSourceRelations: [],
       summary: null,
@@ -347,28 +550,68 @@ export default {
       rejectConfirm: { show: false, videoId: 0, videoName: '', count: 0, candidateIds: [] },
       renameConfirm: { show: false, videoId: 0, videoName: '', videoPath: '', newName: '', ext: '(无)' },
       sameSourceDeleteConfirm: { show: false, relationId: 0, side: 'a', videoId: 0, videoName: '', videoPath: '' },
+      promoteFacetDialog: { show: false, candidate: null, overrideName: '', overrideNamespace: '', error: '' },
+      summaryDialog: { show: false, videoId: 0, videoName: '', loading: false, error: '', analysis: null },
+      summaryLoadToken: 0,
+      evidencePreview: null,
+      evidenceHoverTimer: null,
     };
   },
   computed: {
     candidateQuery() {
-      return { media_id: 0, keyword: String(this.reviewSearch || '').trim(), confidence: this.filterConfidence, tag_id: Number(this.filterTagID) || 0, status: 'pending' };
+      return {
+        media_id: 0,
+        keyword: String(this.reviewSearch || '').trim(),
+        confidence: this.filterConfidence,
+        tag_id: Number(this.filterTagID) || 0,
+        suggested_namespace: this.filterNamespace,
+        candidate_kind: this.filterCandidateKind,
+        status: 'pending',
+      };
     },
     candidateQueryKey() {
       return JSON.stringify({ ...this.candidateQuery, keyword: this.candidateQuery.keyword.toLowerCase() });
     },
     filteredCandidates() {
-      const structured = filterCandidatesByAttributes(this.candidates, { confidence: this.loadedQuery.confidence, tagId: this.loadedQuery.tag_id });
+      const structured = filterCandidatesByAttributes(this.candidates, {
+        confidence: this.loadedQuery.confidence,
+        tagId: this.loadedQuery.tag_id,
+        namespace: this.loadedQuery.suggested_namespace,
+        candidateKind: this.loadedQuery.candidate_kind,
+      });
       return filterCandidatesForReview(structured, this.loadedQuery.keyword);
     },
     groups() {
-      return groupCandidatesByVideo(this.filteredCandidates);
+      return groupCandidatesByVideo(this.filteredCandidates, { sortMode: this.sortMode });
     },
     hasActiveFilter() {
-      return Boolean(String(this.reviewSearch || '').trim() || this.filterConfidence || this.filterTagID);
+      return Boolean(
+        String(this.reviewSearch || '').trim()
+        || this.filterConfidence
+        || this.filterTagID
+        || this.filterNamespace
+        || this.filterCandidateKind
+      );
     },
     // 已加载范围以当前成功查询为准；新筛选尚未加载时不可使用旧列表。
     filteredApprovableIDs() {
       return this.loadedQueryKey === this.candidateQueryKey ? approvableCandidateIDs(this.filteredCandidates) : [];
+    },
+    namespaceOptions() {
+      return buildNamespaceOptions(this.tags, STRUCTURED_FACET_NAMESPACES);
+    },
+    promoteNamespaceOptions() {
+      const current = String(this.promoteFacetDialog.candidate?.suggested_namespace || '').trim();
+      const extra = current && !isForbiddenFacetNamespace(current) ? [current] : [];
+      return buildNamespaceOptions(this.tags, STRUCTURED_FACET_NAMESPACES, extra)
+        .filter(ns => ns !== UNCLASSIFIED_NAMESPACE);
+    },
+    summaryDialogTitle() {
+      return this.summaryDialog.videoName ? `内容摘要 · ${this.summaryDialog.videoName}` : '内容摘要';
+    },
+    summaryHighlights() {
+      const list = Array.isArray(this.summaryDialog.analysis?.highlights) ? this.summaryDialog.analysis.highlights : [];
+      return list.slice(0, 5);
     },
     tagOptions() {
       const options = new Map(candidateTagOptions(this.candidates).map(tag => [Number(tag.id), tag]));
@@ -406,6 +649,7 @@ export default {
     },
     // 同源「已读」的时机（D-PC27）：用户真的切到同源页签才算看过，打开弹窗不算。
     reviewSection(value) {
+      if (value !== 'tags') this.closeEvidencePreview();
       if (value === 'same-source') this.markSameSourceRead();
     },
     visible(value) {
@@ -416,18 +660,226 @@ export default {
         this.reviewSearch = '';
         this.filterConfidence = '';
         this.filterTagID = 0;
+        this.filterNamespace = '';
+        this.filterCandidateKind = '';
+        this.sortMode = 'confidence';
         this.notice = '';
+        this.closePromoteFacetDialog();
+        this.closeSummaryDialog();
+        this.closeEvidencePreview();
         this.loadCandidates();
       } else {
         this.stopCandidateRequests();
+        this.closePromoteFacetDialog();
+        this.closeSummaryDialog();
+        this.closeEvidencePreview();
       }
     },
   },
-  beforeUnmount() { this.stopCandidateRequests(); },
+  beforeUnmount() {
+    this.stopCandidateRequests();
+    this.closeSummaryDialog();
+    this.closeEvidencePreview();
+  },
   methods: {
     confidenceMeta,
     formatMediaMeta,
     approvableCandidateIDs,
+    candidateNamespace,
+    isUnmatchedStructuredFacet,
+    evidenceTimestampsMS,
+    formatAnalysisTimestamp,
+    isLowConfidenceCandidate(candidate) {
+      return String(candidate?.confidence || '').toLowerCase() === 'low';
+    },
+    isEvidencePreviewPinned(videoId, ms) {
+      return Boolean(this.evidencePreview?.pinned && this.evidencePreview.videoId === Number(videoId) && this.evidencePreview.ms === Number(ms));
+    },
+    ensureEvidenceReader() {
+      if (this._evidenceReader) return this._evidenceReader;
+      this._evidenceReader = createThumbnailReader(
+        (imageUrl, atMs) => {
+          if (!this.evidencePreview || this.evidencePreview.ms !== atMs) return;
+          this.evidencePreview = { ...this.evidencePreview, loading: false, failed: false, imageUrl };
+        },
+        () => {
+          if (!this.evidencePreview) return;
+          this.evidencePreview = { ...this.evidencePreview, loading: false, failed: true, imageUrl: '' };
+        },
+        undefined,
+        { width: 320 }
+      );
+      return this._evidenceReader;
+    },
+    evidencePopoverPosition(target) {
+      const width = 272;
+      const height = 212;
+      const margin = 12;
+      const rect = target?.getBoundingClientRect?.();
+      const vw = typeof window !== 'undefined' ? window.innerWidth || 1280 : 1280;
+      const vh = typeof window !== 'undefined' ? window.innerHeight || 800 : 800;
+      if (!rect || (rect.width === 0 && rect.height === 0 && rect.top === 0 && rect.left === 0)) {
+        return { top: margin, left: margin };
+      }
+      const left = Math.min(Math.max(margin, rect.left), Math.max(margin, vw - width - margin));
+      const belowTop = rect.bottom + 8;
+      const top = belowTop + height <= vh - margin
+        ? belowTop
+        : Math.max(margin, rect.top - height - 8);
+      return { top: Math.round(top), left: Math.round(left) };
+    },
+    openEvidencePreview(candidate, ms, pos, pinned) {
+      const videoId = Number(candidate?.video_id || 0);
+      if (!videoId || candidate?.video_deleted) return;
+      const numericMS = Number(ms);
+      const sameTarget = this.evidencePreview
+        && this.evidencePreview.videoId === videoId
+        && this.evidencePreview.ms === numericMS;
+      if (sameTarget) {
+        this.evidencePreview = { ...this.evidencePreview, pinned: Boolean(pinned), top: pos.top, left: pos.left };
+        return;
+      }
+      this._evidenceReader?.cancel();
+      this.evidencePreview = {
+        videoId,
+        videoName: candidate?.video?.name || `视频 #${videoId}`,
+        ms: numericMS,
+        pinned: Boolean(pinned),
+        loading: true,
+        failed: false,
+        imageUrl: '',
+        top: pos.top,
+        left: pos.left,
+      };
+      this.ensureEvidenceReader().request(videoId, numericMS, { width: 320 });
+    },
+    onEvidenceMouseEnter(event, candidate, ms) {
+      if (candidate?.video_deleted || this.evidencePreview?.pinned) return;
+      clearTimeout(this.evidenceHoverTimer);
+      const pos = this.evidencePopoverPosition(event?.currentTarget);
+      this.evidenceHoverTimer = setTimeout(() => {
+        this.evidenceHoverTimer = null;
+        if (!this.visible || this.evidencePreview?.pinned) return;
+        this.openEvidencePreview(candidate, ms, pos, false);
+      }, 180);
+    },
+    onEvidenceMouseLeave() {
+      clearTimeout(this.evidenceHoverTimer);
+      this.evidenceHoverTimer = null;
+      if (this.evidencePreview && !this.evidencePreview.pinned) {
+        this.closeEvidencePreview();
+      }
+    },
+    onEvidenceClick(event, candidate, ms) {
+      if (candidate?.video_deleted) return;
+      clearTimeout(this.evidenceHoverTimer);
+      this.evidenceHoverTimer = null;
+      if (this.isEvidencePreviewPinned(candidate.video_id, ms)) {
+        this.closeEvidencePreview();
+        return;
+      }
+      const pos = this.evidencePopoverPosition(event?.currentTarget);
+      this.openEvidencePreview(candidate, ms, pos, true);
+    },
+    closeEvidencePreview() {
+      clearTimeout(this.evidenceHoverTimer);
+      this.evidenceHoverTimer = null;
+      this._evidenceReader?.cancel();
+      this.evidencePreview = null;
+    },
+    openPromoteFacetDialog(candidate) {
+      if (!candidate || candidate.video_deleted) return;
+      const suggestedNS = String(candidate.suggested_namespace || '').trim();
+      const initialNS = isForbiddenFacetNamespace(suggestedNS) ? STRUCTURED_FACET_NAMESPACES[0] : suggestedNS;
+      this.promoteFacetDialog = {
+        show: true,
+        candidate,
+        overrideName: String(candidate.suggested_name || '').trim(),
+        overrideNamespace: initialNS,
+        error: '',
+      };
+      this.$nextTick(() => {
+        this.$refs.promoteFacetNameInput?.focus?.();
+      });
+    },
+    closePromoteFacetDialog() {
+      this.promoteFacetDialog = { show: false, candidate: null, overrideName: '', overrideNamespace: '', error: '' };
+    },
+    validatePromoteFacet(name, namespace) {
+      if (!name) return '标签名不能为空。';
+      if ([...name].length > 32) return '标签名不能超过 32 个字符。';
+      if (name.includes('/') || name.includes('\\')) return '标签名不能包含 / 或 \\。';
+      if (isForbiddenFacetNamespace(namespace)) return '不能选择「人物」或「自动」作为结构化标签分类。';
+      return '';
+    },
+    async confirmPromoteFacet() {
+      const candidate = this.promoteFacetDialog.candidate;
+      if (!candidate) return;
+      const overrideName = String(this.promoteFacetDialog.overrideName || '').trim();
+      const overrideNamespace = String(this.promoteFacetDialog.overrideNamespace || '').trim();
+      const validationError = this.validatePromoteFacet(overrideName, overrideNamespace);
+      if (validationError) {
+        this.promoteFacetDialog.error = validationError;
+        return;
+      }
+      const processingKey = candidate.id;
+      if (this.processingIds.includes(processingKey)) return;
+      this.processingIds = [...this.processingIds, processingKey];
+      this.promoteFacetDialog.error = '';
+      this.error = '';
+      this.notice = '';
+      try {
+        const approved = await ApproveStructuredFacetCandidate({
+          candidate_id: Number(candidate.id),
+          override_name: overrideName,
+          override_namespace: overrideNamespace,
+        });
+        this.candidates = removeCandidatesAfterApproval(this.candidates, candidate, approved, 'video_id');
+        this.closePromoteFacetDialog();
+        this.notice = `已采纳并创建标签「${approved?.suggested_name || overrideName}」，当前列表已刷新。`;
+        this.$emit('changed');
+        if (this.visible) {
+          await this.loadCandidates({ silent: true, queryOnly: true });
+          this.refreshSummary();
+        }
+      } catch (err) {
+        if (this.isStaleCandidateError(err)) {
+          this.closePromoteFacetDialog();
+          await this.loadCandidates({ silent: true });
+          this.error = '这条候选已被处理或已过期，列表已刷新。';
+        } else {
+          this.promoteFacetDialog.error = String(err?.message || err || '采纳并创建标签失败');
+        }
+      } finally {
+        this.processingIds = this.processingIds.filter(item => item !== processingKey);
+      }
+    },
+    async openSummaryDialog(group) {
+      if (!group?.videoId || group.videoDeleted) return;
+      const token = ++this.summaryLoadToken;
+      this.summaryDialog = {
+        show: true,
+        videoId: group.videoId,
+        videoName: group.videoName || `视频 #${group.videoId}`,
+        loading: true,
+        error: '',
+        analysis: null,
+      };
+      try {
+        const analysis = await videoAnalysisAPI.getAnalysis(group.videoId);
+        if (token !== this.summaryLoadToken || !this.summaryDialog.show) return;
+        this.summaryDialog.analysis = analysis || null;
+      } catch (err) {
+        if (token !== this.summaryLoadToken || !this.summaryDialog.show) return;
+        this.summaryDialog.error = formatContentAnalysisError(err, '加载内容摘要失败');
+      } finally {
+        if (token === this.summaryLoadToken) this.summaryDialog.loading = false;
+      }
+    },
+    closeSummaryDialog() {
+      ++this.summaryLoadToken;
+      this.summaryDialog = { show: false, videoId: 0, videoName: '', loading: false, error: '', analysis: null };
+    },
     thumbnailURL(videoId) {
       return `/preview/thumbnail/${videoId}`;
     },
@@ -445,7 +897,7 @@ export default {
       this.loadingMore = false;
     },
     candidatePageRequest(query, cursor = 0, limit = 0) {
-      return query.keyword || query.confidence || query.tag_id
+      return query.keyword || query.confidence || query.tag_id || query.suggested_namespace || query.candidate_kind
         ? SearchAITagCandidatePage({ ...query, cursor_id: cursor, limit })
         : ListAITagCandidatePage(0, '', 'pending', cursor, limit);
     },
@@ -1359,6 +1811,28 @@ export default {
   color: var(--text-primary);
 }
 
+.ai-candidate-namespace {
+  display: inline-flex;
+  align-items: center;
+  height: 22px;
+  padding: 0 var(--space-2);
+  margin-right: var(--space-2);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-pill);
+  background: var(--panel-subtle-bg);
+  color: var(--text-secondary);
+  font-size: var(--fs-caption);
+  font-weight: var(--fw-medium);
+  vertical-align: middle;
+}
+
+.ai-candidate-new-tag-badge {
+  margin-left: var(--space-2);
+  border-style: dashed;
+  border-color: var(--border-strong);
+  vertical-align: middle;
+}
+
 .ai-match-note {
   margin-left: 8px;
   color: var(--text-muted);
@@ -1370,6 +1844,137 @@ export default {
   margin: 8px 0 0;
   color: var(--text-secondary);
   font-size: var(--fs-secondary);
+  line-height: 1.45;
+}
+
+.ai-candidate-evidence {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1);
+  margin-top: var(--space-2);
+}
+
+.ai-candidate-evidence-label {
+  color: var(--text-muted);
+  font-size: var(--fs-caption);
+  margin-right: var(--space-1);
+}
+
+.ai-evidence-chip {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  border-color: var(--border-color);
+}
+
+.ai-evidence-chip--active {
+  border-color: var(--accent-border);
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
+
+.ai-evidence-chip--disabled {
+  display: inline-flex;
+  align-items: center;
+  height: var(--h-compact);
+  padding: 0 var(--space-2);
+  border: 1px solid var(--hairline-soft);
+  border-radius: var(--radius-sm);
+  color: var(--text-muted);
+  font-size: var(--fs-caption);
+}
+
+.ai-promote-facet-field {
+  display: grid;
+  gap: var(--space-1);
+  margin-bottom: var(--space-3);
+}
+
+.ai-promote-facet-field label {
+  font-size: var(--fs-secondary);
+  font-weight: var(--fw-semibold);
+  color: var(--text-primary);
+}
+
+.ai-summary-content {
+  display: grid;
+  gap: var(--space-3);
+}
+
+.ai-summary-oneline {
+  margin: 0;
+  color: var(--text-primary);
+  font-size: var(--fs-body);
+  font-weight: var(--fw-semibold);
+  line-height: 1.5;
+}
+
+.ai-summary-full {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: var(--fs-secondary);
+  line-height: 1.6;
+  white-space: pre-wrap;
+}
+
+.ai-summary-highlights {
+  display: grid;
+  gap: var(--space-2);
+  padding-top: var(--space-2);
+  border-top: 1px solid var(--hairline-soft);
+}
+
+.ai-summary-highlights-title {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: var(--fs-secondary);
+  font-weight: var(--fw-bold);
+}
+
+.ai-summary-highlight-list {
+  list-style: none;
+  display: grid;
+  gap: var(--space-2);
+  margin: 0;
+  padding: 0;
+}
+
+.ai-summary-highlight-item {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: var(--space-2);
+  align-items: start;
+  padding: var(--space-2);
+  border: 1px solid var(--hairline-soft);
+  border-radius: var(--radius-sm);
+  background: var(--panel-subtle-bg);
+}
+
+.ai-summary-highlight-time {
+  padding: 2px var(--space-2);
+  border-radius: var(--radius-sm);
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  font-family: var(--font-mono);
+  font-size: var(--fs-caption);
+  font-variant-numeric: tabular-nums;
+}
+
+.ai-summary-highlight-body {
+  display: grid;
+  gap: var(--space-1);
+  min-width: 0;
+}
+
+.ai-summary-highlight-body strong {
+  color: var(--text-primary);
+  font-size: var(--fs-secondary);
+}
+
+.ai-summary-highlight-body p {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: var(--fs-caption);
   line-height: 1.45;
 }
 

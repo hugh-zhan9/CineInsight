@@ -337,16 +337,9 @@ func (s *VideoStructureService) loop(ctx context.Context) {
 		s.mu.Lock()
 		s.status.Running = true
 		s.status.CurrentVideoID = state.VideoID
-		registry := s.registry
 		s.mu.Unlock()
 		s.emitStatus()
-		if registry != nil {
-			registry.Begin(BackgroundTaskVideoStructure)
-		}
 		err = s.idleOperation(ctx, func(run context.Context) error { return s.ProcessWindow(run, state.ID) })
-		if registry != nil {
-			registry.End(BackgroundTaskVideoStructure)
-		}
 		s.mu.Lock()
 		s.status.Running = false
 		s.status.CurrentVideoID = 0

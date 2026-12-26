@@ -325,6 +325,8 @@
 	  @find-similar-scenes="$emit('find-similar-scenes', $event)"
 	  @shortcut="handlePreviewShortcut"
 	  @preview-session-stale="refreshPreviewSession"
+	  @subtitle-tools="openSubtitleWorkbenchForID($event?.videoID)"
+	  @open-settings="$emit('open-settings', $event)"
     />
 
     <SubtitleWorkbench
@@ -641,7 +643,7 @@ export default {
   // open-cleanup({ relationId? })：进清理中心的视频标签（AI 审阅「去清理」带上要定位的同源对）；
   // trash-restored({ videoIDs, fromTrashDialog })：本页回收站恢复了视频，清理中心的审阅放掉对应的「已移到废纸篓」标记。
   // open-task-center：「管理」菜单发起的任务，提示里点「查看」打开任务中心。
-  emits: ['open-query', 'reload-tags', 'update-settings', 'reload-directories', 'person-converted', 'search-scenes', 'find-similar-scenes', 'open-video-edit', 'open-cleanup', 'trash-restored', 'open-task-center', 'videos-changed'],
+  emits: ['open-query', 'open-settings', 'reload-tags', 'update-settings', 'reload-directories', 'person-converted', 'search-scenes', 'find-similar-scenes', 'open-video-edit', 'open-cleanup', 'trash-restored', 'open-task-center', 'videos-changed'],
   data() {
     return {
       consolidationRefreshVersions: new Map(),
@@ -1344,6 +1346,15 @@ export default {
     async handleSubtitleTranslated() {
       // 译文覆盖了同一个 .srt，字幕索引已经重建，列表里的字幕命中要跟着刷新。
       await this.reloadCurrentView();
+    },
+    openSubtitleWorkbenchForID(videoID) {
+      const id = Number(videoID);
+      if (!Number.isInteger(id) || id <= 0) return;
+      const target =
+        (Number(this.selectedPreviewVideo?.id) === id ? this.selectedPreviewVideo : null) ||
+        (this.videos || []).find(v => Number(v?.id) === id) ||
+        { id };
+      this.openSubtitleWorkbench(target);
     },
     async openSubtitleWorkbench(video, isCurrent = () => true) {
       if (this.subtitleToolOpening || !isCurrent()) return false;

@@ -154,7 +154,7 @@ func (a *App) quitBlockingTasks() []QuitBlockingTask {
 	if service := a.currentMediaProcessing(); service != nil {
 		views := service.ActiveViews(true)
 		if len(views) > 0 {
-			task := QuitBlockingTask{Key: string(services.BackgroundTaskMediaProcessing), Running: len(views), Names: []string{}}
+			task := QuitBlockingTask{Key: "media_processing", Running: len(views), Names: []string{}}
 			for _, view := range views {
 				task.Names = appendQuitName(task.Names, view.Name)
 			}
@@ -196,7 +196,7 @@ func (a *App) quitBlockingTasks() []QuitBlockingTask {
 	if task, blocking := a.videoEditQuitTask(running); blocking {
 		tasks = append(tasks, task)
 	}
-	tasks = append(tasks, a.dataCareQuitTasks(running)...)
+	tasks = append(tasks, a.dataCareQuitTasks()...)
 
 	proxy := a.playbackProxies.Status()
 	if proxy.Running || running[string(services.BackgroundTaskProxy)] {
@@ -230,9 +230,22 @@ func (a *App) quitBlockingTasks() []QuitBlockingTask {
 	if running[string(services.BackgroundTaskCleanupConsolidation)] {
 		tasks = append(tasks, QuitBlockingTask{Key: string(services.BackgroundTaskCleanupConsolidation), Running: 1, Names: []string{}})
 	}
-	for _, key := range []services.BackgroundTaskKey{services.BackgroundTaskAIReview, services.BackgroundTaskImageAIReview} {
-		if running[string(key)] {
-			tasks = append(tasks, QuitBlockingTask{Key: string(key), Running: 1, Names: []string{}})
+	if a.aiTaggingService != nil && a.aiTaggingService.ReviewApproval().IsRunning() {
+		tasks = append(tasks, QuitBlockingTask{Key: "ai_review", Running: 1, Names: []string{}})
+	}
+	if svc := a.imageAITaggingService(); svc != nil && svc.ReviewApproval().IsRunning() {
+		tasks = append(tasks, QuitBlockingTask{Key: "image_ai_review", Running: 1, Names: []string{}})
+	}
+	if a.contentAnalysis != nil {
+		// 仅读进程内内存态快照，绝不查库（[TASK-04]）。
+		snap := a.contentAnalysis.ActiveQuitSnapshot()
+		if snap.Running+snap.Queued > 0 {
+			tasks = append(tasks, QuitBlockingTask{
+				Key:     string(services.BackgroundTaskContentAnalysis),
+				Running: snap.Running,
+				Queued:  snap.Queued,
+				Names:   snap.Names,
+			})
 		}
 	}
 	return tasks

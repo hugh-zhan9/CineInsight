@@ -1827,6 +1827,8 @@ export namespace models {
 	    status: string;
 	    revision: number;
 	    attempt: number;
+	    input_mode: string;
+	    analysis_id?: number;
 	    model: string;
 	    scope_start_ms: number;
 	    scope_end_ms: number;
@@ -1850,6 +1852,8 @@ export namespace models {
 	        this.status = source["status"];
 	        this.revision = source["revision"];
 	        this.attempt = source["attempt"];
+	        this.input_mode = source["input_mode"];
+	        this.analysis_id = source["analysis_id"];
 	        this.model = source["model"];
 	        this.scope_start_ms = source["scope_start_ms"];
 	        this.scope_end_ms = source["scope_end_ms"];
@@ -2443,6 +2447,19 @@ export namespace models {
 	    ai_tagging_api_key: string;
 	    ai_tagging_model: string;
 	    semantic_embedding_model: string;
+	    ai_vision_base_url: string;
+	    ai_vision_api_key: string;
+	    ai_vision_model: string;
+	    ai_text_base_url: string;
+	    ai_text_api_key: string;
+	    ai_text_model: string;
+	    ai_embedding_base_url: string;
+	    ai_embedding_api_key: string;
+	    content_analysis_enabled: boolean;
+	    visual_chapter_enabled: boolean;
+	    video_qa_enabled: boolean;
+	    ai_tagging_suggest_new_tags: boolean;
+	    content_analysis_quality_tier: string;
 	    ai_tagging_frame_count: number;
 	    ai_tagging_images_per_request: number;
 	    ai_tagging_subtitle_char_limit: number;
@@ -2527,6 +2544,19 @@ export namespace models {
 	        this.ai_tagging_api_key = source["ai_tagging_api_key"];
 	        this.ai_tagging_model = source["ai_tagging_model"];
 	        this.semantic_embedding_model = source["semantic_embedding_model"];
+	        this.ai_vision_base_url = source["ai_vision_base_url"];
+	        this.ai_vision_api_key = source["ai_vision_api_key"];
+	        this.ai_vision_model = source["ai_vision_model"];
+	        this.ai_text_base_url = source["ai_text_base_url"];
+	        this.ai_text_api_key = source["ai_text_api_key"];
+	        this.ai_text_model = source["ai_text_model"];
+	        this.ai_embedding_base_url = source["ai_embedding_base_url"];
+	        this.ai_embedding_api_key = source["ai_embedding_api_key"];
+	        this.content_analysis_enabled = source["content_analysis_enabled"];
+	        this.visual_chapter_enabled = source["visual_chapter_enabled"];
+	        this.video_qa_enabled = source["video_qa_enabled"];
+	        this.ai_tagging_suggest_new_tags = source["ai_tagging_suggest_new_tags"];
+	        this.content_analysis_quality_tier = source["content_analysis_quality_tier"];
 	        this.ai_tagging_frame_count = source["ai_tagging_frame_count"];
 	        this.ai_tagging_images_per_request = source["ai_tagging_images_per_request"];
 	        this.ai_tagging_subtitle_char_limit = source["ai_tagging_subtitle_char_limit"];
@@ -2725,6 +2755,72 @@ export namespace models {
 	        this.present = source["present"];
 	    }
 	}
+	export class VideoContentAnalysisJob {
+	    id: number;
+	    video_id?: number;
+	    title_snapshot: string;
+	    status: string;
+	    phase: string;
+	    revision: number;
+	    attempt: number;
+	    source_version: string;
+	    analysis_mode: string;
+	    quality_tier: string;
+	    pipeline_version: string;
+	    vision_model: string;
+	    text_model: string;
+	    planned_frames: number;
+	    planned_sheets: number;
+	    total_windows: number;
+	    completed_windows: number;
+	    failed_windows: number;
+	    zoom_frames_used: number;
+	    request_count: number;
+	    duration_ms: number;
+	    allow_partial: boolean;
+	    error_code: string;
+	    error_message: string;
+	    compacted: boolean;
+	    completed_at?: string;
+	    created_at: string;
+	    updated_at: string;
+
+	    static createFrom(source: any = {}) {
+	        return new VideoContentAnalysisJob(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.video_id = source["video_id"];
+	        this.title_snapshot = source["title_snapshot"];
+	        this.status = source["status"];
+	        this.phase = source["phase"];
+	        this.revision = source["revision"];
+	        this.attempt = source["attempt"];
+	        this.source_version = source["source_version"];
+	        this.analysis_mode = source["analysis_mode"];
+	        this.quality_tier = source["quality_tier"];
+	        this.pipeline_version = source["pipeline_version"];
+	        this.vision_model = source["vision_model"];
+	        this.text_model = source["text_model"];
+	        this.planned_frames = source["planned_frames"];
+	        this.planned_sheets = source["planned_sheets"];
+	        this.total_windows = source["total_windows"];
+	        this.completed_windows = source["completed_windows"];
+	        this.failed_windows = source["failed_windows"];
+	        this.zoom_frames_used = source["zoom_frames_used"];
+	        this.request_count = source["request_count"];
+	        this.duration_ms = source["duration_ms"];
+	        this.allow_partial = source["allow_partial"];
+	        this.error_code = source["error_code"];
+	        this.error_message = source["error_message"];
+	        this.compacted = source["compacted"];
+	        this.completed_at = source["completed_at"];
+	        this.created_at = source["created_at"];
+	        this.updated_at = source["updated_at"];
+	    }
+	}
 	export class VideoTechnicalMetadata {
 	    video_id: number;
 	    format_name: string;
@@ -2810,6 +2906,88 @@ export namespace models {
 
 export namespace services {
 
+	export class AICapabilitySlotStatus {
+	    slot: string;
+	    available: boolean;
+	    provider: string;
+	    model: string;
+	    inherited_from_default: boolean;
+	    reason: string;
+
+	    static createFrom(source: any = {}) {
+	        return new AICapabilitySlotStatus(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.slot = source["slot"];
+	        this.available = source["available"];
+	        this.provider = source["provider"];
+	        this.model = source["model"];
+	        this.inherited_from_default = source["inherited_from_default"];
+	        this.reason = source["reason"];
+	    }
+	}
+	export class AIConnectionProbeInput {
+	    slot: string;
+	    base_url: string;
+	    api_key: string;
+	    model: string;
+	    check_vision: boolean;
+
+	    static createFrom(source: any = {}) {
+	        return new AIConnectionProbeInput(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.slot = source["slot"];
+	        this.base_url = source["base_url"];
+	        this.api_key = source["api_key"];
+	        this.model = source["model"];
+	        this.check_vision = source["check_vision"];
+	    }
+	}
+	export class AIConnectionProbeResult {
+	    ok: boolean;
+	    slot: string;
+	    provider: string;
+	    model: string;
+	    latency_ms: number;
+	    dimension?: number;
+	    reply?: string;
+	    message: string;
+
+	    static createFrom(source: any = {}) {
+	        return new AIConnectionProbeResult(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.ok = source["ok"];
+	        this.slot = source["slot"];
+	        this.provider = source["provider"];
+	        this.model = source["model"];
+	        this.latency_ms = source["latency_ms"];
+	        this.dimension = source["dimension"];
+	        this.reply = source["reply"];
+	        this.message = source["message"];
+	    }
+	}
+	export class AIPurposeStatus {
+	    enabled: boolean;
+	    revision: string;
+
+	    static createFrom(source: any = {}) {
+	        return new AIPurposeStatus(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.enabled = source["enabled"];
+	        this.revision = source["revision"];
+	    }
+	}
 	export class AIQualityDecisionMetrics {
 	    decided: number;
 	    approved: number;
@@ -3026,6 +3204,90 @@ export namespace services {
 
 
 
+	export class AIRoutingStatus {
+	    vision: AICapabilitySlotStatus;
+	    text: AICapabilitySlotStatus;
+	    embedding: AICapabilitySlotStatus;
+	    purposes: Record<string, AIPurposeStatus>;
+	
+	    static createFrom(source: any = {}) {
+	        return new AIRoutingStatus(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.vision = this.convertValues(source["vision"], AICapabilitySlotStatus);
+	        this.text = this.convertValues(source["text"], AICapabilitySlotStatus);
+	        this.embedding = this.convertValues(source["embedding"], AICapabilitySlotStatus);
+	        this.purposes = this.convertValues(source["purposes"], AIPurposeStatus, true);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class ExperienceError {
+	    code: string;
+	    message: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new ExperienceError(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.code = source["code"];
+	        this.message = source["message"];
+	    }
+	}
+	export class AIRoutingStatusResult {
+	    status: string;
+	    data?: AIRoutingStatus;
+	    error?: ExperienceError;
+
+	    static createFrom(source: any = {}) {
+	        return new AIRoutingStatusResult(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.status = source["status"];
+	        this.data = this.convertValues(source["data"], AIRoutingStatus);
+	        this.error = this.convertValues(source["error"], ExperienceError);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
 	export class AITaggingReviewItem {
 	    id: number;
 	    video_id: number;
@@ -3035,17 +3297,21 @@ export namespace services {
 	    normalized_name: string;
 	    matched_tag_id?: number;
 	    matched_tag?: models.Tag;
+	    candidate_kind: string;
+	    suggested_namespace?: string;
+	    evidence_timestamps_ms?: number[];
+	    analysis_reused?: boolean;
 	    confidence: string;
 	    reasoning: string;
 	    source_summary: string;
 	    status: string;
 	    created_at: string;
 	    updated_at: string;
-	
+
 	    static createFrom(source: any = {}) {
 	        return new AITaggingReviewItem(source);
 	    }
-	
+
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.id = source["id"];
@@ -3056,6 +3322,10 @@ export namespace services {
 	        this.normalized_name = source["normalized_name"];
 	        this.matched_tag_id = source["matched_tag_id"];
 	        this.matched_tag = this.convertValues(source["matched_tag"], models.Tag);
+	        this.candidate_kind = source["candidate_kind"];
+	        this.suggested_namespace = source["suggested_namespace"];
+	        this.evidence_timestamps_ms = source["evidence_timestamps_ms"];
+	        this.analysis_reused = source["analysis_reused"];
 	        this.confidence = source["confidence"];
 	        this.reasoning = source["reasoning"];
 	        this.source_summary = source["source_summary"];
@@ -3063,7 +3333,7 @@ export namespace services {
 	        this.created_at = source["created_at"];
 	        this.updated_at = source["updated_at"];
 	    }
-	
+
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
 		    if (!a) {
 		        return a;
@@ -3085,17 +3355,17 @@ export namespace services {
 	export class AITagCandidatePage {
 	    items: AITaggingReviewItem[];
 	    next_id: number;
-	
+
 	    static createFrom(source: any = {}) {
 	        return new AITagCandidatePage(source);
 	    }
-	
+
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.items = this.convertValues(source["items"], AITaggingReviewItem);
 	        this.next_id = source["next_id"];
 	    }
-	
+
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
 		    if (!a) {
 		        return a;
@@ -3118,11 +3388,11 @@ export namespace services {
 	    base_url: string;
 	    api_key: string;
 	    model: string;
-	
+
 	    static createFrom(source: any = {}) {
 	        return new AITaggingConnectionTestInput(source);
 	    }
-	
+
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.base_url = source["base_url"];
@@ -3263,6 +3533,120 @@ export namespace services {
 	        this.candidates = this.convertValues(source["candidates"], AppleLanguageCandidate);
 	    }
 	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class ApproveStructuredFacetRequest {
+	    candidate_id: number;
+	    override_name?: string;
+	    override_namespace?: string;
+
+	    static createFrom(source: any = {}) {
+	        return new ApproveStructuredFacetRequest(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.candidate_id = source["candidate_id"];
+	        this.override_name = source["override_name"];
+	        this.override_namespace = source["override_namespace"];
+	    }
+	}
+	export class TimeIntervalMS {
+	    start_ms: number;
+	    end_ms: number;
+
+	    static createFrom(source: any = {}) {
+	        return new TimeIntervalMS(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.start_ms = source["start_ms"];
+	        this.end_ms = source["end_ms"];
+	    }
+	}
+	export class VideoQAVisualZoomConfirmation {
+	    vision_revision: string;
+	    ranges: TimeIntervalMS[];
+	    max_frames: number;
+	    confirmed_images: boolean;
+
+	    static createFrom(source: any = {}) {
+	        return new VideoQAVisualZoomConfirmation(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.vision_revision = source["vision_revision"];
+	        this.ranges = this.convertValues(source["ranges"], TimeIntervalMS);
+	        this.max_frames = source["max_frames"];
+	        this.confirmed_images = source["confirmed_images"];
+	    }
+
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class AskVideoRequest {
+	    request_id: string;
+	    session_id?: string;
+	    video_id: number;
+	    source_version: string;
+	    analysis_fingerprint?: string;
+	    subtitle_fingerprint?: string;
+	    provider_revision: string;
+	    question: string;
+	    confirmed_disclosure: boolean;
+	    visual_zoom?: VideoQAVisualZoomConfirmation;
+
+	    static createFrom(source: any = {}) {
+	        return new AskVideoRequest(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.request_id = source["request_id"];
+	        this.session_id = source["session_id"];
+	        this.video_id = source["video_id"];
+	        this.source_version = source["source_version"];
+	        this.analysis_fingerprint = source["analysis_fingerprint"];
+	        this.subtitle_fingerprint = source["subtitle_fingerprint"];
+	        this.provider_revision = source["provider_revision"];
+	        this.question = source["question"];
+	        this.confirmed_disclosure = source["confirmed_disclosure"];
+	        this.visual_zoom = this.convertValues(source["visual_zoom"], VideoQAVisualZoomConfirmation);
+	    }
+
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
 		    if (!a) {
 		        return a;
@@ -4069,20 +4453,6 @@ export namespace services {
 	        this.topic_count = source["topic_count"];
 	    }
 	}
-	export class ExperienceError {
-	    code: string;
-	    message: string;
-	
-	    static createFrom(source: any = {}) {
-	        return new ExperienceError(source);
-	    }
-	
-	    constructor(source: any = {}) {
-	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.code = source["code"];
-	        this.message = source["message"];
-	    }
-	}
 	export class BookmarkTopicReferencesResult {
 	    status: string;
 	    data?: BookmarkTopicReferences;
@@ -4300,7 +4670,9 @@ export namespace services {
 		}
 	}
 	export class ChapterEvidence {
-	    cue_id: number;
+	    kind?: string;
+	    cue_id?: number;
+	    event_id?: number;
 	    start_ms: number;
 	    end_ms: number;
 	
@@ -4310,7 +4682,9 @@ export namespace services {
 	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.kind = source["kind"];
 	        this.cue_id = source["cue_id"];
+	        this.event_id = source["event_id"];
 	        this.start_ms = source["start_ms"];
 	        this.end_ms = source["end_ms"];
 	    }
@@ -4359,13 +4733,19 @@ export namespace services {
 	    title: string;
 	    video_id: number;
 	    source_version: string;
+	    input_mode: string;
 	    subtitle_fingerprint: string;
+	    analysis_id?: number;
+	    analysis_fingerprint?: string;
 	    expected_chapter_revision: number;
 	    provider_revision: string;
 	    scope: ChapterScope;
 	    cue_count: number;
+	    event_count: number;
 	    character_count: number;
 	    chunk_count: number;
+	    reused_from_analysis: boolean;
+	    estimated_requests: number;
 	    provider: string;
 	    model: string;
 	
@@ -4378,13 +4758,19 @@ export namespace services {
 	        this.title = source["title"];
 	        this.video_id = source["video_id"];
 	        this.source_version = source["source_version"];
+	        this.input_mode = source["input_mode"];
 	        this.subtitle_fingerprint = source["subtitle_fingerprint"];
+	        this.analysis_id = source["analysis_id"];
+	        this.analysis_fingerprint = source["analysis_fingerprint"];
 	        this.expected_chapter_revision = source["expected_chapter_revision"];
 	        this.provider_revision = source["provider_revision"];
 	        this.scope = this.convertValues(source["scope"], ChapterScope);
 	        this.cue_count = source["cue_count"];
+	        this.event_count = source["event_count"];
 	        this.character_count = source["character_count"];
 	        this.chunk_count = source["chunk_count"];
+	        this.reused_from_analysis = source["reused_from_analysis"];
+	        this.estimated_requests = source["estimated_requests"];
 	        this.provider = source["provider"];
 	        this.model = source["model"];
 	    }
@@ -6907,16 +7293,292 @@ export namespace services {
 		    return a;
 		}
 	}
+	
+	export class ContentAnalysisJobPage {
+	    items: models.VideoContentAnalysisJob[];
+	    next_cursor: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new ContentAnalysisJobPage(source);
+	    }
 
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.items = this.convertValues(source["items"], models.VideoContentAnalysisJob);
+	        this.next_cursor = source["next_cursor"];
+	    }
+
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class ContentAnalysisJobPageResult {
+	    status: string;
+	    data?: ContentAnalysisJobPage;
+	    error?: ExperienceError;
+
+	    static createFrom(source: any = {}) {
+	        return new ContentAnalysisJobPageResult(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.status = source["status"];
+	        this.data = this.convertValues(source["data"], ContentAnalysisJobPage);
+	        this.error = this.convertValues(source["error"], ExperienceError);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class ContentAnalysisJobQuery {
+	    video_id: number;
+	    cursor_id: number;
+	    limit: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new ContentAnalysisJobQuery(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.video_id = source["video_id"];
+	        this.cursor_id = source["cursor_id"];
+	        this.limit = source["limit"];
+	    }
+	}
+	export class ContentAnalysisJobStart {
+	    job_id: number;
+	    status: string;
+	    revision: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new ContentAnalysisJobStart(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.job_id = source["job_id"];
+	        this.status = source["status"];
+	        this.revision = source["revision"];
+	    }
+	}
+	export class ContentAnalysisJobStartResult {
+	    status: string;
+	    data?: ContentAnalysisJobStart;
+	    error?: ExperienceError;
+
+	    static createFrom(source: any = {}) {
+	        return new ContentAnalysisJobStartResult(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.status = source["status"];
+	        this.data = this.convertValues(source["data"], ContentAnalysisJobStart);
+	        this.error = this.convertValues(source["error"], ExperienceError);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class ContentAnalysisPreparation {
+	    video_id: number;
+	    title: string;
+	    duration_ms: number;
+	    source_version: string;
+	    subtitle_fingerprint: string;
+	    analysis_mode: string;
+	    quality_tier: string;
+	    vision_provider: string;
+	    vision_model: string;
+	    text_provider: string;
+	    text_model: string;
+	    purpose_revision: string;
+	    estimated_frames: number;
+	    estimated_sheets: number;
+	    estimated_map_requests: number;
+	    estimated_reduce_calls: number;
+	    subtitle_chars: number;
+	    estimated_input_tokens: number;
+	    reusable_existing: boolean;
+	    reusable_analysis_id?: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new ContentAnalysisPreparation(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.video_id = source["video_id"];
+	        this.title = source["title"];
+	        this.duration_ms = source["duration_ms"];
+	        this.source_version = source["source_version"];
+	        this.subtitle_fingerprint = source["subtitle_fingerprint"];
+	        this.analysis_mode = source["analysis_mode"];
+	        this.quality_tier = source["quality_tier"];
+	        this.vision_provider = source["vision_provider"];
+	        this.vision_model = source["vision_model"];
+	        this.text_provider = source["text_provider"];
+	        this.text_model = source["text_model"];
+	        this.purpose_revision = source["purpose_revision"];
+	        this.estimated_frames = source["estimated_frames"];
+	        this.estimated_sheets = source["estimated_sheets"];
+	        this.estimated_map_requests = source["estimated_map_requests"];
+	        this.estimated_reduce_calls = source["estimated_reduce_calls"];
+	        this.subtitle_chars = source["subtitle_chars"];
+	        this.estimated_input_tokens = source["estimated_input_tokens"];
+	        this.reusable_existing = source["reusable_existing"];
+	        this.reusable_analysis_id = source["reusable_analysis_id"];
+	    }
+	}
+	export class ContentAnalysisPreparationResult {
+	    status: string;
+	    data?: ContentAnalysisPreparation;
+	    error?: ExperienceError;
+
+	    static createFrom(source: any = {}) {
+	        return new ContentAnalysisPreparationResult(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.status = source["status"];
+	        this.data = this.convertValues(source["data"], ContentAnalysisPreparation);
+	        this.error = this.convertValues(source["error"], ExperienceError);
+	    }
+
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class ContentChapterSeed {
+	    title: string;
+	    summary: string;
+	    start_ms: number;
+	    end_ms: number;
+	    event_seqs: number[];
+
+	    static createFrom(source: any = {}) {
+	        return new ContentChapterSeed(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.title = source["title"];
+	        this.summary = source["summary"];
+	        this.start_ms = source["start_ms"];
+	        this.end_ms = source["end_ms"];
+	        this.event_seqs = source["event_seqs"];
+	    }
+	}
+	export class ContentFacetView {
+	    facet_key: string;
+	    value: string;
+	    normalized_value: string;
+	    confidence: string;
+	    evidence_seqs: number[];
+
+	    static createFrom(source: any = {}) {
+	        return new ContentFacetView(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.facet_key = source["facet_key"];
+	        this.value = source["value"];
+	        this.normalized_value = source["normalized_value"];
+	        this.confidence = source["confidence"];
+	        this.evidence_seqs = source["evidence_seqs"];
+	    }
+	}
+	export class ContentTagEvidence {
+	    label: string;
+	    facet_key: string;
+	    confidence: string;
+	    reasoning: string;
+	    evidence_seqs: number[];
+
+	    static createFrom(source: any = {}) {
+	        return new ContentTagEvidence(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.label = source["label"];
+	        this.facet_key = source["facet_key"];
+	        this.confidence = source["confidence"];
+	        this.reasoning = source["reasoning"];
+	        this.evidence_seqs = source["evidence_seqs"];
+	    }
+	}
 	export class ControlledPlaybackState {
 	    status: string;
 	    video_id: number;
 	    message: string;
-	
+
 	    static createFrom(source: any = {}) {
 	        return new ControlledPlaybackState(source);
 	    }
-	
+
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.status = source["status"];
@@ -6975,7 +7637,7 @@ export namespace services {
 	        this.link = source["link"];
 	        this.duration_ms = source["duration_ms"];
 	    }
-	
+
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
 		    if (!a) {
 		        return a;
@@ -7000,11 +7662,11 @@ export namespace services {
 	    check: string;
 	    done: number;
 	    total: number;
-	
+
 	    static createFrom(source: any = {}) {
 	        return new DataHealthProgress(source);
 	    }
-	
+
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.phase = source["phase"];
@@ -7018,11 +7680,11 @@ export namespace services {
 	    repaired: number;
 	    cancelled: boolean;
 	    result: DataHealthCheckResult;
-	
+
 	    static createFrom(source: any = {}) {
 	        return new DataHealthRepairResult(source);
 	    }
-	
+
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.check = source["check"];
@@ -7030,7 +7692,7 @@ export namespace services {
 	        this.cancelled = source["cancelled"];
 	        this.result = this.convertValues(source["result"], DataHealthCheckResult);
 	    }
-	
+
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
 		    if (!a) {
 		        return a;
@@ -7055,11 +7717,11 @@ export namespace services {
 	    started_at: string;
 	    finished_at: string;
 	    checks: DataHealthCheckResult[];
-	
+
 	    static createFrom(source: any = {}) {
 	        return new DataHealthReportView(source);
 	    }
-	
+
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.id = source["id"];
@@ -10142,80 +10804,6 @@ export namespace services {
 	        this.warning = source["warning"];
 	    }
 	}
-	export class FrameHashFailure {
-	    video_id: number;
-	    name: string;
-	    error: string;
-	
-	    static createFrom(source: any = {}) {
-	        return new FrameHashFailure(source);
-	    }
-	
-	    constructor(source: any = {}) {
-	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.video_id = source["video_id"];
-	        this.name = source["name"];
-	        this.error = source["error"];
-	    }
-	}
-	export class FrameHashStatus {
-	    running: boolean;
-	    preparing: boolean;
-	    cancelled: boolean;
-	    completed: boolean;
-	    total: number;
-	    processed: number;
-	    succeeded: number;
-	    skipped: number;
-	    failed: number;
-	    current_video_id: number;
-	    current_video_name: string;
-	    started_at?: string;
-	    updated_at?: string;
-	    failures: FrameHashFailure[];
-	    gate: TaskGateState;
-	
-	    static createFrom(source: any = {}) {
-	        return new FrameHashStatus(source);
-	    }
-	
-	    constructor(source: any = {}) {
-	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.running = source["running"];
-	        this.preparing = source["preparing"];
-	        this.cancelled = source["cancelled"];
-	        this.completed = source["completed"];
-	        this.total = source["total"];
-	        this.processed = source["processed"];
-	        this.succeeded = source["succeeded"];
-	        this.skipped = source["skipped"];
-	        this.failed = source["failed"];
-	        this.current_video_id = source["current_video_id"];
-	        this.current_video_name = source["current_video_name"];
-	        this.started_at = source["started_at"];
-	        this.updated_at = source["updated_at"];
-	        this.failures = this.convertValues(source["failures"], FrameHashFailure);
-	        this.gate = this.convertValues(source["gate"], TaskGateState);
-	    }
-	
-		convertValues(a: any, classs: any, asMap: boolean = false): any {
-		    if (!a) {
-		        return a;
-		    }
-		    if (a.slice && a.map) {
-		        return (a as any[]).map(elem => this.convertValues(elem, classs));
-		    } else if ("object" === typeof a) {
-		        if (asMap) {
-		            for (const key of Object.keys(a)) {
-		                a[key] = new classs(a[key]);
-		            }
-		            return a;
-		        }
-		        return new classs(a);
-		    }
-		    return a;
-		}
-	}
 	export class HiddenImage {
 	    id: number;
 	    name: string;
@@ -11101,76 +11689,6 @@ export namespace services {
 		    return a;
 		}
 	}
-	export class ImageEXIFBackfillFailure {
-	    image_id: number;
-	    name: string;
-	    error: string;
-	
-	    static createFrom(source: any = {}) {
-	        return new ImageEXIFBackfillFailure(source);
-	    }
-	
-	    constructor(source: any = {}) {
-	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.image_id = source["image_id"];
-	        this.name = source["name"];
-	        this.error = source["error"];
-	    }
-	}
-	export class ImageEXIFBackfillStatus {
-	    running: boolean;
-	    cancelled: boolean;
-	    completed: boolean;
-	    total: number;
-	    processed: number;
-	    succeeded: number;
-	    skipped: number;
-	    failed: number;
-	    current_image_id: number;
-	    started_at?: string;
-	    updated_at?: string;
-	    failures: ImageEXIFBackfillFailure[];
-	    gate: TaskGateState;
-	
-	    static createFrom(source: any = {}) {
-	        return new ImageEXIFBackfillStatus(source);
-	    }
-	
-	    constructor(source: any = {}) {
-	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.running = source["running"];
-	        this.cancelled = source["cancelled"];
-	        this.completed = source["completed"];
-	        this.total = source["total"];
-	        this.processed = source["processed"];
-	        this.succeeded = source["succeeded"];
-	        this.skipped = source["skipped"];
-	        this.failed = source["failed"];
-	        this.current_image_id = source["current_image_id"];
-	        this.started_at = source["started_at"];
-	        this.updated_at = source["updated_at"];
-	        this.failures = this.convertValues(source["failures"], ImageEXIFBackfillFailure);
-	        this.gate = this.convertValues(source["gate"], TaskGateState);
-	    }
-	
-		convertValues(a: any, classs: any, asMap: boolean = false): any {
-		    if (!a) {
-		        return a;
-		    }
-		    if (a.slice && a.map) {
-		        return (a as any[]).map(elem => this.convertValues(elem, classs));
-		    } else if ("object" === typeof a) {
-		        if (asMap) {
-		            for (const key of Object.keys(a)) {
-		                a[key] = new classs(a[key]);
-		            }
-		            return a;
-		        }
-		        return new classs(a);
-		    }
-		    return a;
-		}
-	}
 	export class ImageFilter {
 	    image_id?: number;
 	    keyword: string;
@@ -11671,226 +12189,6 @@ export namespace services {
 	        this.removed = source["removed"];
 	        this.skipped = source["skipped"];
 	        this.errors = this.convertValues(source["errors"], ImageScanError);
-	    }
-	
-		convertValues(a: any, classs: any, asMap: boolean = false): any {
-		    if (!a) {
-		        return a;
-		    }
-		    if (a.slice && a.map) {
-		        return (a as any[]).map(elem => this.convertValues(elem, classs));
-		    } else if ("object" === typeof a) {
-		        if (asMap) {
-		            for (const key of Object.keys(a)) {
-		                a[key] = new classs(a[key]);
-		            }
-		            return a;
-		        }
-		        return new classs(a);
-		    }
-		    return a;
-		}
-	}
-	export class ImageSemanticCoverage {
-	    indexed: number;
-	    total: number;
-	
-	    static createFrom(source: any = {}) {
-	        return new ImageSemanticCoverage(source);
-	    }
-	
-	    constructor(source: any = {}) {
-	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.indexed = source["indexed"];
-	        this.total = source["total"];
-	    }
-	}
-	export class ImageSemanticFilter {
-	    tag_ids: number[];
-	    favorite_only: boolean;
-	    min_rating?: number;
-	    max_rating?: number;
-	    min_size: number;
-	    max_size: number;
-	
-	    static createFrom(source: any = {}) {
-	        return new ImageSemanticFilter(source);
-	    }
-	
-	    constructor(source: any = {}) {
-	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.tag_ids = source["tag_ids"];
-	        this.favorite_only = source["favorite_only"];
-	        this.min_rating = source["min_rating"];
-	        this.max_rating = source["max_rating"];
-	        this.min_size = source["min_size"];
-	        this.max_size = source["max_size"];
-	    }
-	}
-	export class ImageSemanticIndexFailure {
-	    image_id: number;
-	    name: string;
-	    code: string;
-	    error: string;
-	
-	    static createFrom(source: any = {}) {
-	        return new ImageSemanticIndexFailure(source);
-	    }
-	
-	    constructor(source: any = {}) {
-	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.image_id = source["image_id"];
-	        this.name = source["name"];
-	        this.code = source["code"];
-	        this.error = source["error"];
-	    }
-	}
-	export class ImageSemanticIndexStatus {
-	    available: boolean;
-	    running: boolean;
-	    cancelled: boolean;
-	    completed: boolean;
-	    needs_rebuild: boolean;
-	    model: string;
-	    dimension: number;
-	    generation: number;
-	    total: number;
-	    processed: number;
-	    succeeded: number;
-	    skipped: number;
-	    failed: number;
-	    current_image_id: number;
-	    started_at?: string;
-	    updated_at?: string;
-	    failures: ImageSemanticIndexFailure[];
-	    unavailable: string;
-	
-	    static createFrom(source: any = {}) {
-	        return new ImageSemanticIndexStatus(source);
-	    }
-	
-	    constructor(source: any = {}) {
-	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.available = source["available"];
-	        this.running = source["running"];
-	        this.cancelled = source["cancelled"];
-	        this.completed = source["completed"];
-	        this.needs_rebuild = source["needs_rebuild"];
-	        this.model = source["model"];
-	        this.dimension = source["dimension"];
-	        this.generation = source["generation"];
-	        this.total = source["total"];
-	        this.processed = source["processed"];
-	        this.succeeded = source["succeeded"];
-	        this.skipped = source["skipped"];
-	        this.failed = source["failed"];
-	        this.current_image_id = source["current_image_id"];
-	        this.started_at = source["started_at"];
-	        this.updated_at = source["updated_at"];
-	        this.failures = this.convertValues(source["failures"], ImageSemanticIndexFailure);
-	        this.unavailable = source["unavailable"];
-	    }
-	
-		convertValues(a: any, classs: any, asMap: boolean = false): any {
-		    if (!a) {
-		        return a;
-		    }
-		    if (a.slice && a.map) {
-		        return (a as any[]).map(elem => this.convertValues(elem, classs));
-		    } else if ("object" === typeof a) {
-		        if (asMap) {
-		            for (const key of Object.keys(a)) {
-		                a[key] = new classs(a[key]);
-		            }
-		            return a;
-		        }
-		        return new classs(a);
-		    }
-		    return a;
-		}
-	}
-	export class ImageSemanticSearchHit {
-	    image: models.Image;
-	    score: number;
-	
-	    static createFrom(source: any = {}) {
-	        return new ImageSemanticSearchHit(source);
-	    }
-	
-	    constructor(source: any = {}) {
-	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.image = this.convertValues(source["image"], models.Image);
-	        this.score = source["score"];
-	    }
-	
-		convertValues(a: any, classs: any, asMap: boolean = false): any {
-		    if (!a) {
-		        return a;
-		    }
-		    if (a.slice && a.map) {
-		        return (a as any[]).map(elem => this.convertValues(elem, classs));
-		    } else if ("object" === typeof a) {
-		        if (asMap) {
-		            for (const key of Object.keys(a)) {
-		                a[key] = new classs(a[key]);
-		            }
-		            return a;
-		        }
-		        return new classs(a);
-		    }
-		    return a;
-		}
-	}
-	export class ImageSemanticSearchPage {
-	    hits: ImageSemanticSearchHit[];
-	    coverage: ImageSemanticCoverage;
-	    has_more: boolean;
-	
-	    static createFrom(source: any = {}) {
-	        return new ImageSemanticSearchPage(source);
-	    }
-	
-	    constructor(source: any = {}) {
-	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.hits = this.convertValues(source["hits"], ImageSemanticSearchHit);
-	        this.coverage = this.convertValues(source["coverage"], ImageSemanticCoverage);
-	        this.has_more = source["has_more"];
-	    }
-	
-		convertValues(a: any, classs: any, asMap: boolean = false): any {
-		    if (!a) {
-		        return a;
-		    }
-		    if (a.slice && a.map) {
-		        return (a as any[]).map(elem => this.convertValues(elem, classs));
-		    } else if ("object" === typeof a) {
-		        if (asMap) {
-		            for (const key of Object.keys(a)) {
-		                a[key] = new classs(a[key]);
-		            }
-		            return a;
-		        }
-		        return new classs(a);
-		    }
-		    return a;
-		}
-	}
-	export class ImageSemanticSearchRequest {
-	    query: string;
-	    filter: ImageSemanticFilter;
-	    offset: number;
-	    limit: number;
-	
-	    static createFrom(source: any = {}) {
-	        return new ImageSemanticSearchRequest(source);
-	    }
-	
-	    constructor(source: any = {}) {
-	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.query = source["query"];
-	        this.filter = this.convertValues(source["filter"], ImageSemanticFilter);
-	        this.offset = source["offset"];
-	        this.limit = source["limit"];
 	    }
 	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
@@ -16233,6 +16531,8 @@ export namespace services {
 	export class PrepareChapterRequest {
 	    video_id: number;
 	    scope: ChapterScope;
+	    input_mode?: string;
+	    prefer_analysis_seeds?: boolean;
 	
 	    static createFrom(source: any = {}) {
 	        return new PrepareChapterRequest(source);
@@ -16242,6 +16542,8 @@ export namespace services {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.video_id = source["video_id"];
 	        this.scope = this.convertValues(source["scope"], ChapterScope);
+	        this.input_mode = source["input_mode"];
+	        this.prefer_analysis_seeds = source["prefer_analysis_seeds"];
 	    }
 	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
@@ -16261,6 +16563,32 @@ export namespace services {
 		    }
 		    return a;
 		}
+	}
+	export class PrepareContentAnalysisRequest {
+	    video_id: number;
+	    quality_tier?: string;
+
+	    static createFrom(source: any = {}) {
+	        return new PrepareContentAnalysisRequest(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.video_id = source["video_id"];
+	        this.quality_tier = source["quality_tier"];
+	    }
+	}
+	export class PrepareVideoQARequest {
+	    video_id: number;
+
+	    static createFrom(source: any = {}) {
+	        return new PrepareVideoQARequest(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.video_id = source["video_id"];
+	    }
 	}
 	export class PreviewExternalAction {
 	    action_id: string;
@@ -17827,6 +18155,24 @@ export namespace services {
 	        this.message = source["message"];
 	    }
 	}
+	export class ResolveAnalysisPointRequest {
+	    video_id: number;
+	    analysis_id?: number;
+	    start_ms: number;
+	    source_version: string;
+
+	    static createFrom(source: any = {}) {
+	        return new ResolveAnalysisPointRequest(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.video_id = source["video_id"];
+	        this.analysis_id = source["analysis_id"];
+	        this.start_ms = source["start_ms"];
+	        this.source_version = source["source_version"];
+	    }
+	}
 	export class ResolveChapterRequest {
 	    set_id: string;
 	    chapter_id: number;
@@ -17841,6 +18187,24 @@ export namespace services {
 	        this.set_id = source["set_id"];
 	        this.chapter_id = source["chapter_id"];
 	        this.revision = source["revision"];
+	    }
+	}
+	export class ResumeContentAnalysisRequest {
+	    job_id: number;
+	    request_id: string;
+	    purpose_revision: string;
+	    allow_partial?: boolean;
+
+	    static createFrom(source: any = {}) {
+	        return new ResumeContentAnalysisRequest(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.job_id = source["job_id"];
+	        this.request_id = source["request_id"];
+	        this.purpose_revision = source["purpose_revision"];
+	        this.allow_partial = source["allow_partial"];
 	    }
 	}
 	export class ReviewApprovalOutcome {
@@ -17893,6 +18257,8 @@ export namespace services {
 	    media_id: number;
 	    keyword: string;
 	    tag_id: number;
+	    candidate_kind?: string;
+	    suggested_namespace?: string;
 	    confidence: string;
 	    status: string;
 	    cursor_id: number;
@@ -17907,6 +18273,8 @@ export namespace services {
 	        this.media_id = source["media_id"];
 	        this.keyword = source["keyword"];
 	        this.tag_id = source["tag_id"];
+	        this.candidate_kind = source["candidate_kind"];
+	        this.suggested_namespace = source["suggested_namespace"];
 	        this.confidence = source["confidence"];
 	        this.status = source["status"];
 	        this.cursor_id = source["cursor_id"];
@@ -18107,6 +18475,28 @@ export namespace services {
 		    }
 		    return a;
 		}
+	}
+	export class SaveVideoQABookmarkRequest {
+	    session_id: string;
+	    turn_id: string;
+	    citation_index: number;
+	    title?: string;
+	    note?: string;
+	    tags?: string[];
+
+	    static createFrom(source: any = {}) {
+	        return new SaveVideoQABookmarkRequest(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.session_id = source["session_id"];
+	        this.turn_id = source["turn_id"];
+	        this.citation_index = source["citation_index"];
+	        this.title = source["title"];
+	        this.note = source["note"];
+	        this.tags = source["tags"];
+	    }
 	}
 	export class SavedLibraryViewInput {
 	    name: string;
@@ -18448,46 +18838,6 @@ export namespace services {
 		    }
 		    return a;
 		}
-	}
-	export class SceneRuntimeStatus {
-	    state: string;
-	    reason: string;
-	    identity: string;
-	    model_id: string;
-	    runtime_dir: string;
-	    model_host: string;
-	    model_size: string;
-	    mirror_configured: boolean;
-	    preparing: boolean;
-	    stage: string;
-	    message: string;
-	    downloaded_bytes: number;
-	    total_bytes: number;
-	    cancelled: boolean;
-	    error: string;
-	
-	    static createFrom(source: any = {}) {
-	        return new SceneRuntimeStatus(source);
-	    }
-	
-	    constructor(source: any = {}) {
-	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.state = source["state"];
-	        this.reason = source["reason"];
-	        this.identity = source["identity"];
-	        this.model_id = source["model_id"];
-	        this.runtime_dir = source["runtime_dir"];
-	        this.model_host = source["model_host"];
-	        this.model_size = source["model_size"];
-	        this.mirror_configured = source["mirror_configured"];
-	        this.preparing = source["preparing"];
-	        this.stage = source["stage"];
-	        this.message = source["message"];
-	        this.downloaded_bytes = source["downloaded_bytes"];
-	        this.total_bytes = source["total_bytes"];
-	        this.cancelled = source["cancelled"];
-	        this.error = source["error"];
-	    }
 	}
 	export class SceneSearchRequest {
 	    query: string;
@@ -19191,8 +19541,12 @@ export namespace services {
 	export class StartChapterRequest {
 	    request_id: string;
 	    video_id: number;
+	    input_mode?: string;
 	    source_version: string;
 	    subtitle_fingerprint: string;
+	    analysis_id?: number;
+	    analysis_fingerprint?: string;
+	    reuse_analysis_seeds?: boolean;
 	    expected_chapter_revision: number;
 	    provider_revision: string;
 	    scope: ChapterScope;
@@ -19206,8 +19560,12 @@ export namespace services {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.request_id = source["request_id"];
 	        this.video_id = source["video_id"];
+	        this.input_mode = source["input_mode"];
 	        this.source_version = source["source_version"];
 	        this.subtitle_fingerprint = source["subtitle_fingerprint"];
+	        this.analysis_id = source["analysis_id"];
+	        this.analysis_fingerprint = source["analysis_fingerprint"];
+	        this.reuse_analysis_seeds = source["reuse_analysis_seeds"];
 	        this.expected_chapter_revision = source["expected_chapter_revision"];
 	        this.provider_revision = source["provider_revision"];
 	        this.scope = this.convertValues(source["scope"], ChapterScope);
@@ -19231,6 +19589,32 @@ export namespace services {
 		    }
 		    return a;
 		}
+	}
+	export class StartContentAnalysisRequest {
+	    request_id: string;
+	    video_id: number;
+	    source_version: string;
+	    subtitle_fingerprint: string;
+	    quality_tier?: string;
+	    purpose_revision: string;
+	    confirmed_scope: boolean;
+	    force_reanalyze?: boolean;
+
+	    static createFrom(source: any = {}) {
+	        return new StartContentAnalysisRequest(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.request_id = source["request_id"];
+	        this.video_id = source["video_id"];
+	        this.source_version = source["source_version"];
+	        this.subtitle_fingerprint = source["subtitle_fingerprint"];
+	        this.quality_tier = source["quality_tier"];
+	        this.purpose_revision = source["purpose_revision"];
+	        this.confirmed_scope = source["confirmed_scope"];
+	        this.force_reanalyze = source["force_reanalyze"];
+	    }
 	}
 	export class StorageGoalItem {
 	    kind: string;
@@ -20882,6 +21266,49 @@ export namespace services {
 		    return a;
 		}
 	}
+
+	export class TimelineEventView {
+	    event_seq: number;
+	    start_ms: number;
+	    end_ms: number;
+	    representative_ms: number;
+	    title: string;
+	    description: string;
+	    visual_facts: string[];
+	    ocr_texts: string[];
+	    audio_cues: string[];
+	    scene_setting: string;
+	    mood: string;
+	    importance: number;
+	    is_highlight: boolean;
+	    highlight_reason: string;
+	    chapter_boundary_hint: boolean;
+	    zoom_refined: boolean;
+
+	    static createFrom(source: any = {}) {
+	        return new TimelineEventView(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.event_seq = source["event_seq"];
+	        this.start_ms = source["start_ms"];
+	        this.end_ms = source["end_ms"];
+	        this.representative_ms = source["representative_ms"];
+	        this.title = source["title"];
+	        this.description = source["description"];
+	        this.visual_facts = source["visual_facts"];
+	        this.ocr_texts = source["ocr_texts"];
+	        this.audio_cues = source["audio_cues"];
+	        this.scene_setting = source["scene_setting"];
+	        this.mood = source["mood"];
+	        this.importance = source["importance"];
+	        this.is_highlight = source["is_highlight"];
+	        this.highlight_reason = source["highlight_reason"];
+	        this.chapter_boundary_hint = source["chapter_boundary_hint"];
+	        this.zoom_refined = source["zoom_refined"];
+	    }
+	}
 	export class TonightSuggestion {
 	    video: models.Video;
 	    reasons: string[];
@@ -21222,6 +21649,121 @@ export namespace services {
 	    }
 	}
 	
+	export class VideoContentAnalysisView {
+	    id: number;
+	    video_id: number;
+	    revision: number;
+	    freshness: string;
+	    source_version: string;
+	    subtitle_fingerprint: string;
+	    analysis_fingerprint: string;
+	    duration_ms: number;
+	    analysis_mode: string;
+	    quality_tier: string;
+	    pipeline_version: string;
+	    vision_model: string;
+	    text_model: string;
+	    one_line_summary: string;
+	    full_summary: string;
+	    key_takeaways: string[];
+	    events: TimelineEventView[];
+	    highlights: TimelineEventView[];
+	    chapter_seeds: ContentChapterSeed[];
+	    facets: ContentFacetView[];
+	    tag_evidence: ContentTagEvidence[];
+	    is_partial: boolean;
+	    coverage_ratio: number;
+	    missing_ranges: TimeIntervalMS[];
+	    warnings: string[];
+	    analyzed_at: string;
+
+	    static createFrom(source: any = {}) {
+	        return new VideoContentAnalysisView(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.video_id = source["video_id"];
+	        this.revision = source["revision"];
+	        this.freshness = source["freshness"];
+	        this.source_version = source["source_version"];
+	        this.subtitle_fingerprint = source["subtitle_fingerprint"];
+	        this.analysis_fingerprint = source["analysis_fingerprint"];
+	        this.duration_ms = source["duration_ms"];
+	        this.analysis_mode = source["analysis_mode"];
+	        this.quality_tier = source["quality_tier"];
+	        this.pipeline_version = source["pipeline_version"];
+	        this.vision_model = source["vision_model"];
+	        this.text_model = source["text_model"];
+	        this.one_line_summary = source["one_line_summary"];
+	        this.full_summary = source["full_summary"];
+	        this.key_takeaways = source["key_takeaways"];
+	        this.events = this.convertValues(source["events"], TimelineEventView);
+	        this.highlights = this.convertValues(source["highlights"], TimelineEventView);
+	        this.chapter_seeds = this.convertValues(source["chapter_seeds"], ContentChapterSeed);
+	        this.facets = this.convertValues(source["facets"], ContentFacetView);
+	        this.tag_evidence = this.convertValues(source["tag_evidence"], ContentTagEvidence);
+	        this.is_partial = source["is_partial"];
+	        this.coverage_ratio = source["coverage_ratio"];
+	        this.missing_ranges = this.convertValues(source["missing_ranges"], TimeIntervalMS);
+	        this.warnings = source["warnings"];
+	        this.analyzed_at = source["analyzed_at"];
+	    }
+
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class VideoContentAnalysisResult {
+	    status: string;
+	    data?: VideoContentAnalysisView;
+	    error?: ExperienceError;
+
+	    static createFrom(source: any = {}) {
+	        return new VideoContentAnalysisResult(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.status = source["status"];
+	        this.data = this.convertValues(source["data"], VideoContentAnalysisView);
+	        this.error = this.convertValues(source["error"], ExperienceError);
+	    }
+
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+
 	export class VideoDetails {
 	    video: models.Video;
 	    effective_title: string;
@@ -21318,6 +21860,316 @@ export namespace services {
 	        this.running_items = source["running_items"];
 	    }
 	}
+	export class VideoQAZoomSuggestion {
+	    start_ms: number;
+	    end_ms: number;
+	    reason?: string;
+
+	    static createFrom(source: any = {}) {
+	        return new VideoQAZoomSuggestion(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.start_ms = source["start_ms"];
+	        this.end_ms = source["end_ms"];
+	        this.reason = source["reason"];
+	    }
+	}
+	export class VideoQACitation {
+	    ref_type: string;
+	    ref_id: number;
+	    start_ms: number;
+	    end_ms: number;
+	    label: string;
+	    clamped?: boolean;
+	    frame_url: string;
+
+	    static createFrom(source: any = {}) {
+	        return new VideoQACitation(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.ref_type = source["ref_type"];
+	        this.ref_id = source["ref_id"];
+	        this.start_ms = source["start_ms"];
+	        this.end_ms = source["end_ms"];
+	        this.label = source["label"];
+	        this.clamped = source["clamped"];
+	        this.frame_url = source["frame_url"];
+	    }
+	}
+	export class VideoQAAnswer {
+	    request_id: string;
+	    session_id: string;
+	    turn_id: string;
+	    video_id: number;
+	    source_version: string;
+	    answer: string;
+	    grounded: boolean;
+	    citations: VideoQACitation[];
+	    dropped_citations?: number;
+	    needs_visual_zoom: boolean;
+	    suggested_zoom_ranges?: VideoQAZoomSuggestion[];
+	    estimated_zoom_frames?: number;
+	    used_visual_zoom: boolean;
+	    visual_frames_sent?: number;
+	    model: string;
+	    notices?: string[];
+	    created_at: string;
+
+	    static createFrom(source: any = {}) {
+	        return new VideoQAAnswer(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.request_id = source["request_id"];
+	        this.session_id = source["session_id"];
+	        this.turn_id = source["turn_id"];
+	        this.video_id = source["video_id"];
+	        this.source_version = source["source_version"];
+	        this.answer = source["answer"];
+	        this.grounded = source["grounded"];
+	        this.citations = this.convertValues(source["citations"], VideoQACitation);
+	        this.dropped_citations = source["dropped_citations"];
+	        this.needs_visual_zoom = source["needs_visual_zoom"];
+	        this.suggested_zoom_ranges = this.convertValues(source["suggested_zoom_ranges"], VideoQAZoomSuggestion);
+	        this.estimated_zoom_frames = source["estimated_zoom_frames"];
+	        this.used_visual_zoom = source["used_visual_zoom"];
+	        this.visual_frames_sent = source["visual_frames_sent"];
+	        this.model = source["model"];
+	        this.notices = source["notices"];
+	        this.created_at = source["created_at"];
+	    }
+
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class VideoQAAnswerResult {
+	    status: string;
+	    data?: VideoQAAnswer;
+	    error?: ExperienceError;
+
+	    static createFrom(source: any = {}) {
+	        return new VideoQAAnswerResult(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.status = source["status"];
+	        this.data = this.convertValues(source["data"], VideoQAAnswer);
+	        this.error = this.convertValues(source["error"], ExperienceError);
+	    }
+
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class VideoQABookmarkResult {
+	    status: string;
+	    data?: BookmarkDTO;
+	    error?: ExperienceError;
+
+	    static createFrom(source: any = {}) {
+	        return new VideoQABookmarkResult(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.status = source["status"];
+	        this.data = this.convertValues(source["data"], BookmarkDTO);
+	        this.error = this.convertValues(source["error"], ExperienceError);
+	    }
+
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class VideoQACancelState {
+	    request_id: string;
+	    status: string;
+
+	    static createFrom(source: any = {}) {
+	        return new VideoQACancelState(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.request_id = source["request_id"];
+	        this.status = source["status"];
+	    }
+	}
+	export class VideoQACancelResult {
+	    status: string;
+	    data?: VideoQACancelState;
+	    error?: ExperienceError;
+
+	    static createFrom(source: any = {}) {
+	        return new VideoQACancelResult(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.status = source["status"];
+	        this.data = this.convertValues(source["data"], VideoQACancelState);
+	        this.error = this.convertValues(source["error"], ExperienceError);
+	    }
+
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+
+
+	export class VideoQAPreparation {
+	    video_id: number;
+	    title: string;
+	    duration_ms: number;
+	    source_version: string;
+	    can_ask: boolean;
+	    unavailable_reason?: string;
+	    context_mode: string;
+	    has_saved_analysis: boolean;
+	    analysis_stale: boolean;
+	    analysis_id?: number;
+	    analysis_fingerprint?: string;
+	    subtitle_fingerprint?: string;
+	    event_count: number;
+	    subtitle_segment_count: number;
+	    estimated_context_chars: number;
+	    provider: string;
+	    model: string;
+	    provider_revision: string;
+	    vision_zoom_available: boolean;
+	    vision_provider?: string;
+	    vision_model?: string;
+	    vision_revision?: string;
+
+	    static createFrom(source: any = {}) {
+	        return new VideoQAPreparation(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.video_id = source["video_id"];
+	        this.title = source["title"];
+	        this.duration_ms = source["duration_ms"];
+	        this.source_version = source["source_version"];
+	        this.can_ask = source["can_ask"];
+	        this.unavailable_reason = source["unavailable_reason"];
+	        this.context_mode = source["context_mode"];
+	        this.has_saved_analysis = source["has_saved_analysis"];
+	        this.analysis_stale = source["analysis_stale"];
+	        this.analysis_id = source["analysis_id"];
+	        this.analysis_fingerprint = source["analysis_fingerprint"];
+	        this.subtitle_fingerprint = source["subtitle_fingerprint"];
+	        this.event_count = source["event_count"];
+	        this.subtitle_segment_count = source["subtitle_segment_count"];
+	        this.estimated_context_chars = source["estimated_context_chars"];
+	        this.provider = source["provider"];
+	        this.model = source["model"];
+	        this.provider_revision = source["provider_revision"];
+	        this.vision_zoom_available = source["vision_zoom_available"];
+	        this.vision_provider = source["vision_provider"];
+	        this.vision_model = source["vision_model"];
+	        this.vision_revision = source["vision_revision"];
+	    }
+	}
+	export class VideoQAPreparationResult {
+	    status: string;
+	    data?: VideoQAPreparation;
+	    error?: ExperienceError;
+
+	    static createFrom(source: any = {}) {
+	        return new VideoQAPreparationResult(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.status = source["status"];
+	        this.data = this.convertValues(source["data"], VideoQAPreparation);
+	        this.error = this.convertValues(source["error"], ExperienceError);
+	    }
+
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+
+
 	export class VideoRecommendationItem {
 	    video: models.Video;
 	    shared_tags: string[];
@@ -21437,34 +22289,6 @@ export namespace services {
 		}
 	}
 	
-	export class VideoStructureStatus {
-	    running: boolean;
-	    waiting_idle: boolean;
-	    reason: string;
-	    current_video_id: number;
-	    pending: number;
-	    ready: number;
-	    failed: number;
-	    unavailable: number;
-	    error: string;
-	
-	    static createFrom(source: any = {}) {
-	        return new VideoStructureStatus(source);
-	    }
-	
-	    constructor(source: any = {}) {
-	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.running = source["running"];
-	        this.waiting_idle = source["waiting_idle"];
-	        this.reason = source["reason"];
-	        this.current_video_id = source["current_video_id"];
-	        this.pending = source["pending"];
-	        this.ready = source["ready"];
-	        this.failed = source["failed"];
-	        this.unavailable = source["unavailable"];
-	        this.error = source["error"];
-	    }
-	}
 	
 	export class ViewingYearReview {
 	    year: number;

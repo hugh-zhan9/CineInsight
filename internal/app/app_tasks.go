@@ -86,20 +86,6 @@ func (a *App) runGatedAutoTask(taskKey string, start func(context.Context, servi
 	return err
 }
 
-// triggerAITaggingAuto 是 AI 打标的自动唤醒路径：先过空闲门再叫醒 worker。
-// worker 循环同时服务显式的 TriggerAITagging / RetryVideo，因此这里只挡"唤醒"，
-// 不给循环装项间检查点（装了会连显式任务一起挡住，D-030 明令禁止）。
-func (a *App) triggerAITaggingAuto(reason string) {
-	err := a.runGatedAutoTask(string(services.BackgroundTaskAITagging), func(context.Context, services.TaskPauseHook) error {
-		// worker 循环不装项间检查点，这里只管"叫醒"这一下。
-		a.aiTaggingService.Trigger()
-		return nil
-	})
-	if err != nil {
-		log.Printf("AI 打标自动唤醒被中止 reason=%s err=%v", reason, err)
-	}
-}
-
 func (a *App) StartTechnicalBackfill() (services.TechnicalBackfillStatus, error) {
 	ctx := a.ctx
 	if ctx == nil {
@@ -238,43 +224,40 @@ var taskCenterAdapters = map[services.BackgroundTaskKey]taskCenterAdapter{
 	services.BackgroundTaskEnhancement:          (*App).taskCenterEnhancement,
 	services.BackgroundTaskProxy:                (*App).taskCenterProxy,
 	services.BackgroundTaskFace:                 (*App).taskCenterFace,
-	services.BackgroundTaskCropDetection:        (*App).taskCenterCropDetection,
-	services.BackgroundTaskFrameHash:            (*App).taskCenterFrameHash,
 	services.BackgroundTaskPerceptualHash:       (*App).taskCenterPerceptualHash,
 	services.BackgroundTaskTechnical:            (*App).taskCenterTechnical,
 	services.BackgroundTaskLocalMetadata:        (*App).taskCenterLocalMetadata,
-	services.BackgroundTaskLocalMetadataExport:  (*App).taskCenterLocalMetadataExport,
 	services.BackgroundTaskSemantic:             (*App).taskCenterSemantic,
-	services.BackgroundTaskImageSemantic:        (*App).taskCenterImageSemantic,
-	services.BackgroundTaskAITagging:            (*App).taskCenterAITagging,
+	services.BackgroundTaskContentAnalysis:      (*App).taskCenterContentAnalysis,
 	services.BackgroundTaskImageAITagging:       (*App).taskCenterImageAITagging,
-	services.BackgroundTaskAIReview:             (*App).taskCenterAIReview,
-	services.BackgroundTaskImageAIReview:        (*App).taskCenterImageAIReview,
-	services.BackgroundTaskEXIF:                 (*App).taskCenterEXIF,
 	services.BackgroundTaskImagePerceptualHash:  (*App).taskCenterImagePerceptualHash,
 	services.BackgroundTaskCleanup:              (*App).taskCenterCleanup,
-	services.BackgroundTaskImageCleanup:         (*App).taskCenterImageCleanup,
 	services.BackgroundTaskCleanupConsolidation: (*App).taskCenterCleanupConsolidation,
-	services.BackgroundTaskCollectionSuggest:    (*App).taskCenterCollectionSuggest,
 	services.BackgroundTaskBackup:               (*App).taskCenterBackup,
 	services.BackgroundTaskBrowserDownload:      (*App).taskCenterBrowserDownload,
-	services.BackgroundTaskWatchlistEnrich:      (*App).taskCenterWatchlistEnrich,
-	services.BackgroundTaskMovieChart:           (*App).taskCenterMovieChart,
 	services.BackgroundTaskSceneIndex:           (*App).taskCenterSceneIndex,
-	services.BackgroundTaskChapterSummary:       (*App).taskCenterChapters,
-	services.BackgroundTaskVideoStructure:       (*App).taskCenterVideoStructure,
 	services.BackgroundTaskVideoEdit:            (*App).taskCenterVideoEdit,
-	services.BackgroundTaskLostMedia:            (*App).taskCenterLostMedia,
-	services.BackgroundTaskMetadataBatchEdit:    (*App).taskCenterMetadataEdit,
-	services.BackgroundTaskAutomationRules:      (*App).taskCenterAutomationRules,
-	services.BackgroundTaskDataHealth:           (*App).taskCenterDataHealth,
-	services.BackgroundTaskMediaProcessing:      (*App).taskCenterMediaProcessing,
+	services.BackgroundTaskDataCare:             (*App).taskCenterDataCare,
 	services.BackgroundTaskImageJXL:             (*App).taskCenterImageJXL,
 }
 
-func (a *App) taskCenterMediaProcessing(src *taskCenterSources) taskCenterKeyState {
-	service := a.currentMediaProcessing()
-	return taskCenterKeyState{running: service != nil && len(service.ActiveViews(false)) > 0}
+func newerTaskLastRun(a, b *TaskLastRun) *TaskLastRun {
+	if a == nil {
+		return b
+	}
+	if b == nil {
+		return a
+	}
+	if a.FinishedAt == nil {
+		return b
+	}
+	if b.FinishedAt == nil {
+		return a
+	}
+	if b.FinishedAt.After(*a.FinishedAt) {
+		return b
+	}
+	return a
 }
 
 func (a *App) taskCenterImageJXL(_ *taskCenterSources) taskCenterKeyState {
@@ -520,34 +503,6 @@ func faceAnalysisRun(status services.FaceAnalysisStatus) batchRun {
 	}
 }
 
-func (a *App) taskCenterFrameHash(src *taskCenterSources) taskCenterKeyState {
-	if a.frameHash == nil {
-		return taskCenterKeyState{}
-	}
-	run := frameHashRun(a.frameHash.Status())
-	return taskCenterKeyState{
-		running:   run.running,
-		preparing: run.preparing,
-		canStart:  true,
-		canCancel: run.running,
-		progress:  run.progress(),
-		lastRun:   run.lastRun(),
-	}
-}
-
-func frameHashRun(status services.FrameHashStatus) batchRun {
-	running := status.Running || status.Preparing
-	failures := make([]string, 0, len(status.Failures))
-	for _, failure := range status.Failures {
-		failures = append(failures, taskFailure(failure.Name, failure.Error))
-	}
-	return batchRun{
-		running: running, preparing: status.Preparing, finished: !running && (status.Completed || status.Cancelled),
-		cancelled: status.Cancelled, at: status.UpdatedAt, total: status.Total, processed: status.Processed,
-		succeeded: status.Succeeded, skipped: status.Skipped, failed: status.Failed, failures: failures,
-	}
-}
-
 // taskCenterSceneIndex：画面索引的启动要选范围（全部 / 当前筛选），不给零参启动；在跑时可取消。
 func (a *App) taskCenterSceneIndex(src *taskCenterSources) taskCenterKeyState {
 	if a.sceneIndex == nil {
@@ -634,34 +589,27 @@ func technicalBackfillRun(status services.TechnicalBackfillStatus) batchRun {
 	}
 }
 
-// taskCenterLocalMetadata：本地资料补全。NFO 写出 D-P3-05 起单独登记为 local_metadata_export，
-// 两者各报各的运行、进度与上一轮；这里的启动与取消只作用于补全（与命令面板同一口径）。
+// taskCenterLocalMetadata：合并本地资料补全与 NFO 写出（共用 local_metadata 任务键）。
+// 空闲时可启动补全，任一子任务运行中可取消。
 func (a *App) taskCenterLocalMetadata(src *taskCenterSources) taskCenterKeyState {
 	if a.localMetadata == nil {
 		return taskCenterKeyState{}
 	}
-	run := localMetadataBackfillRun(a.localMetadata.BackfillStatus())
+	backfill := localMetadataBackfillRun(a.localMetadata.BackfillStatus())
+	export := localMetadataExportRun(a.localMetadata.ExportStatus())
+	running := backfill.running || export.running
+	var progress *TaskProgress
+	if backfill.running {
+		progress = backfill.progress()
+	} else if export.running {
+		progress = export.progress()
+	}
 	return taskCenterKeyState{
-		running:   run.running,
+		running:   running,
 		canStart:  true,
-		canCancel: run.running,
-		progress:  run.progress(),
-		lastRun:   run.lastRun(),
-	}
-}
-
-// taskCenterLocalMetadataExport：NFO 写出要选筛选范围，只从片库页发起，不给零参启动；在跑时可取消
-// （CancelLocalMetadataExport）。
-func (a *App) taskCenterLocalMetadataExport(src *taskCenterSources) taskCenterKeyState {
-	if a.localMetadata == nil {
-		return taskCenterKeyState{}
-	}
-	run := localMetadataExportRun(a.localMetadata.ExportStatus())
-	return taskCenterKeyState{
-		running:   run.running,
-		canCancel: run.running,
-		progress:  run.progress(),
-		lastRun:   run.lastRun(),
+		canCancel: running,
+		progress:  progress,
+		lastRun:   newerTaskLastRun(backfill.lastRun(), export.lastRun()),
 	}
 }
 
@@ -718,58 +666,95 @@ func semanticIndexRun(status services.SemanticIndexStatus) batchRun {
 	}
 }
 
-func (a *App) taskCenterImageSemantic(src *taskCenterSources) taskCenterKeyState {
-	svc := a.imageSemanticIndexService()
-	if svc == nil {
-		return taskCenterKeyState{}
+// taskCenterContentAnalysis：统一聚合视频内容分析、AI 章节草稿与视频 AI 打标三类内容理解任务
+// （共用 content_analysis 任务键）。付费分析与章节生成严禁无披露零参启动，运行中支持统一取消。
+func (a *App) taskCenterContentAnalysis(src *taskCenterSources) taskCenterKeyState {
+	running := src.running[string(services.BackgroundTaskContentAnalysis)]
+	preparing := false
+	caDone, caTotal := 0, 0
+	var lastRun *TaskLastRun
+
+	for _, job := range src.contentAnalysisJobs {
+		switch job.Status {
+		case models.ContentAnalysisJobQueued, models.ContentAnalysisJobRunning:
+			running = true
+			if job.Status == models.ContentAnalysisJobQueued ||
+				((job.Phase == "planning" || job.Phase == "extracting") && job.TotalWindows <= 0) {
+				preparing = true
+			}
+			caDone += job.CompletedWindows
+			caTotal += job.TotalWindows
+		default:
+			if lastRun != nil {
+				continue
+			}
+			finishedAt := job.CompletedAt
+			if finishedAt == nil {
+				ts := job.UpdatedAt
+				finishedAt = &ts
+			}
+			run := &TaskLastRun{FinishedAt: finishedAt, Failures: []string{}}
+			switch job.Status {
+			case models.ContentAnalysisJobReady:
+				run.Succeeded = 1
+			case models.ContentAnalysisJobCancelled:
+				run.Cancelled = true
+			default:
+				run.Failed = 1
+				reason := job.ErrorMessage
+				if reason == "" {
+					reason = job.ErrorCode
+				}
+				if reason == "" {
+					reason = job.Status
+				}
+				run.Failures = boundTaskFailures([]string{taskFailure(job.TitleSnapshot, reason)})
+			}
+			lastRun = run
+		}
 	}
-	status := svc.Status()
-	run := imageSemanticIndexRun(status)
+
+	chDone, chTotal := 0, 0
+	chQueued := false
+	for _, job := range src.chapterJobs {
+		if job.Status == "queued" || job.Status == "running" {
+			running = true
+			chQueued = chQueued || job.Status == "queued"
+			chDone += job.CompletedChunks
+			chTotal += job.TotalChunks
+		}
+	}
+
+	var progress *TaskProgress
+	if caTotal > 0 {
+		progress = runningProgress(running, caDone, caTotal)
+	} else if chTotal > 0 {
+		progress = runningProgress(running, chDone, chTotal)
+		if chQueued && !preparing {
+			preparing = true
+		}
+	}
+
+	if lastRun == nil && a.aiTaggingService != nil && src.dbUnavailable == "" {
+		summary, err := a.aiTaggingService.StatusSummary()
+		if err != nil {
+			log.Printf("API GetTaskCenterSnapshot ai tagging summary err=%v", err)
+			src.warn("视频 AI 打标状态读取失败")
+		} else if failed, fErr := a.aiTagFailedVideoCount(); fErr != nil {
+			log.Printf("API GetTaskCenterSnapshot ai tagging failed count err=%v", fErr)
+			src.warn("视频 AI 打标状态读取失败")
+		} else if int(summary.Completed)+failed > 0 {
+			lastRun = &TaskLastRun{Succeeded: int(summary.Completed), Failed: failed, Failures: []string{}}
+		}
+	}
+
 	return taskCenterKeyState{
-		running:   run.running,
-		canStart:  status.Available,
-		canCancel: run.running,
-		progress:  run.progress(),
-		lastRun:   run.lastRun(),
+		running:   running,
+		preparing: preparing,
+		progress:  progress,
+		lastRun:   lastRun,
+		canCancel: a.contentAnalysis != nil && running,
 	}
-}
-
-func imageSemanticIndexRun(status services.ImageSemanticIndexStatus) batchRun {
-	failures := make([]string, 0, len(status.Failures))
-	for _, failure := range status.Failures {
-		failures = append(failures, taskFailure(failure.Name, failure.Error))
-	}
-	return batchRun{
-		running: status.Running, finished: !status.Running && (status.Completed || status.Cancelled),
-		cancelled: status.Cancelled, at: status.UpdatedAt, total: status.Total, processed: status.Processed,
-		succeeded: status.Succeeded, skipped: status.Skipped, failed: status.Failed, failures: failures,
-	}
-}
-
-// taskCenterAITagging：视频 AI 打标没有内存里的「本轮」状态，运行与否只看登记表；上一轮给的是
-// 按状态累计的完成数（StatusSummary）与失败数（「AI 打标失败」视图，与待处理汇总同一口径），数据库不可读时不给。
-func (a *App) taskCenterAITagging(src *taskCenterSources) taskCenterKeyState {
-	state := taskCenterKeyState{canStart: a.aiTaggingService != nil}
-	if a.aiTaggingService == nil || src.dbUnavailable != "" {
-		return state
-	}
-	summary, err := a.aiTaggingService.StatusSummary()
-	if err != nil {
-		log.Printf("API GetTaskCenterSnapshot ai tagging summary err=%v", err)
-		src.warn("视频 AI 打标状态读取失败")
-		return state
-	}
-	// 失败数按片库管理「AI 打标失败」视图计（与待处理页同口径），前端据此给「在片库管理中查看」。
-	failed, err := a.aiTagFailedVideoCount()
-	if err != nil {
-		log.Printf("API GetTaskCenterSnapshot ai tagging failed count err=%v", err)
-		src.warn("视频 AI 打标状态读取失败")
-		return state
-	}
-	if int(summary.Completed)+failed > 0 {
-		state.lastRun = &TaskLastRun{Succeeded: int(summary.Completed), Failed: failed, Failures: []string{}}
-	}
-	return state
 }
 
 func (a *App) taskCenterImageAITagging(src *taskCenterSources) taskCenterKeyState {
@@ -788,32 +773,6 @@ func (a *App) taskCenterImageAITagging(src *taskCenterSources) taskCenterKeyStat
 }
 
 func imageAITaggingRun(status services.ImageAITaggingStatus) batchRun {
-	failures := make([]string, 0, len(status.Failures))
-	for _, failure := range status.Failures {
-		failures = append(failures, taskFailure(failure.Name, failure.Error))
-	}
-	return batchRun{
-		running: status.Running, finished: !status.Running && (status.Completed || status.Cancelled),
-		cancelled: status.Cancelled, at: status.UpdatedAt, total: status.Total, processed: status.Processed,
-		succeeded: status.Succeeded, skipped: status.Skipped, failed: status.Failed, failures: failures,
-	}
-}
-
-func (a *App) taskCenterEXIF(src *taskCenterSources) taskCenterKeyState {
-	if a.imageEXIFBackfill == nil {
-		return taskCenterKeyState{}
-	}
-	run := imageEXIFRun(a.imageEXIFBackfill.GetImageEXIFBackfillStatus())
-	return taskCenterKeyState{
-		running:   run.running,
-		canStart:  true,
-		canCancel: run.running,
-		progress:  run.progress(),
-		lastRun:   run.lastRun(),
-	}
-}
-
-func imageEXIFRun(status services.ImageEXIFBackfillStatus) batchRun {
 	failures := make([]string, 0, len(status.Failures))
 	for _, failure := range status.Failures {
 		failures = append(failures, taskFailure(failure.Name, failure.Error))
@@ -851,24 +810,44 @@ func imagePerceptualHashRun(status services.ImagePerceptualHashBackfillStatus) b
 	}
 }
 
-// taskCenterCleanup：CleanupService.Status 回读时要按审阅决定过滤缓存结果（读库），数据库
-// 不可读时它的 Error 会是底层的英文错误，因此这时只报运行与进度、不报上一轮。
+// taskCenterCleanup：合并视频清理分析与图片清理分析（共用 cleanup 任务键）。
+// CleanupService.Status 回读时要按审阅决定过滤缓存结果（读库），数据库不可读时跳过其上一轮结果。
 func (a *App) taskCenterCleanup(src *taskCenterSources) taskCenterKeyState {
-	if a.cleanupService == nil {
+	if a.cleanupService == nil && a.imageCleanupService == nil {
 		return taskCenterKeyState{}
 	}
-	status := a.cleanupService.Status()
-	state := taskCenterKeyState{
-		running:   status.Running,
+	var (
+		running  bool
+		progress *TaskProgress
+		lastRun  *TaskLastRun
+	)
+	if a.cleanupService != nil {
+		status := a.cleanupService.Status()
+		if status.Running {
+			running = true
+			progress = runningProgress(true, status.Progress.Current, status.Progress.Total)
+		} else if src.dbUnavailable == "" {
+			lastRun = newerTaskLastRun(lastRun, cleanupLastRun(status.Completed, status.Cancelled, status.Error, status.UpdatedAt))
+		}
+	}
+	if a.imageCleanupService != nil {
+		status := a.imageCleanupService.GetImageCleanupStatus()
+		if status.Running {
+			running = true
+			if progress == nil {
+				progress = runningProgress(true, status.Progress.Current, status.Progress.Total)
+			}
+		} else {
+			lastRun = newerTaskLastRun(lastRun, cleanupLastRun(status.Completed, status.Cancelled, status.Error, status.UpdatedAt))
+		}
+	}
+	return taskCenterKeyState{
+		running:   running,
 		canStart:  true,
-		canCancel: status.Running,
-		progress:  runningProgress(status.Running, status.Progress.Current, status.Progress.Total),
+		canCancel: running,
+		progress:  progress,
+		lastRun:   lastRun,
 	}
-	if status.Running || src.dbUnavailable != "" {
-		return state
-	}
-	state.lastRun = cleanupLastRun(status.Completed, status.Cancelled, status.Error, status.UpdatedAt)
-	return state
 }
 
 // cleanupLastRun 是视频 / 图片清理分析的上一轮：完成、取消、出错三选一，都没有就是没跑过。
@@ -880,55 +859,6 @@ func cleanupLastRun(completed, cancelled bool, failure string, at *time.Time) *T
 		return cancelledOutcomeRun(at)
 	case failure != "":
 		return singleOutcomeRun(at, failure)
-	}
-	return nil
-}
-
-func (a *App) taskCenterImageCleanup(src *taskCenterSources) taskCenterKeyState {
-	if a.imageCleanupService == nil {
-		return taskCenterKeyState{}
-	}
-	status := a.imageCleanupService.GetImageCleanupStatus()
-	state := taskCenterKeyState{
-		running:   status.Running,
-		canStart:  true,
-		canCancel: status.Running,
-		progress:  runningProgress(status.Running, status.Progress.Current, status.Progress.Total),
-	}
-	if status.Running {
-		return state
-	}
-	state.lastRun = cleanupLastRun(status.Completed, status.Cancelled, status.Error, status.UpdatedAt)
-	return state
-}
-
-func (a *App) taskCenterCollectionSuggest(src *taskCenterSources) taskCenterKeyState {
-	if a.collectionSuggestions == nil {
-		return taskCenterKeyState{}
-	}
-	status := a.collectionSuggestions.Status()
-	state := taskCenterKeyState{
-		running:   status.Running,
-		canStart:  true,
-		canCancel: status.Running,
-		progress:  runningProgress(status.Running, status.Scanned, status.Total),
-	}
-	if status.Running {
-		return state
-	}
-	state.lastRun = collectionSuggestLastRun(status)
-	return state
-}
-
-// collectionSuggestLastRun：出错优先于完成（服务出错时也可能置了 Completed），再看取消。
-func collectionSuggestLastRun(status services.CollectionSuggestionStatus) *TaskLastRun {
-	switch {
-	case status.LastError != "":
-		return singleOutcomeRun(status.UpdatedAt, status.LastError)
-	case status.Completed:
-		return singleOutcomeRun(status.UpdatedAt, "")
-	case status.Cancelled:
-		return cancelledOutcomeRun(status.UpdatedAt)
 	}
 	return nil
 }
@@ -975,21 +905,6 @@ func (a *App) taskCenterBrowserDownload(src *taskCenterSources) taskCenterKeySta
 	return state
 }
 
-// taskCenterWatchlistEnrich：片单补全只有逐条目的状态（在片单页），没有本轮进度，也没有零参的
-// 启动 / 取消绑定；任务中心只报它在不在跑。
-func (a *App) taskCenterWatchlistEnrich(src *taskCenterSources) taskCenterKeyState {
-	return taskCenterKeyState{}
-}
-
-func (a *App) taskCenterMovieChart(src *taskCenterSources) taskCenterKeyState {
-	svc := a.movieChartService()
-	if svc == nil {
-		return taskCenterKeyState{}
-	}
-	_, running := svc.RefreshStatus()
-	return taskCenterKeyState{running: running, canCancel: running}
-}
-
 // Consolidation has no zero-argument start: a reviewed preview is always required.
 func (a *App) taskCenterCleanupConsolidation(src *taskCenterSources) taskCenterKeyState {
 	local := src.running[string(services.BackgroundTaskCleanupConsolidation)]
@@ -1014,37 +929,6 @@ func (a *App) taskCenterCleanupConsolidation(src *taskCenterSources) taskCenterK
 		}
 	}
 	return state
-}
-
-func (a *App) taskCenterAIReview(_ *taskCenterSources) taskCenterKeyState {
-	return a.taskCenterReviewApproval("video")
-}
-func (a *App) taskCenterImageAIReview(_ *taskCenterSources) taskCenterKeyState {
-	return a.taskCenterReviewApproval("image")
-}
-func (a *App) taskCenterReviewApproval(kind string) taskCenterKeyState {
-	workflow, err := a.aiReviewWorkflow(kind)
-	if err != nil {
-		return taskCenterKeyState{}
-	}
-	state, err := workflow.State("", 0, 0)
-	if err != nil {
-		return taskCenterKeyState{}
-	}
-	running := state.State == "running"
-	return taskCenterKeyState{running: running, canCancel: running, progress: runningProgress(running, state.Processed, state.Total), lastRun: reviewApprovalLastRun(state)}
-}
-
-// reviewApprovalLastRun 是批量批准的上一批；中止（failed）带一条说明，取消（cancelled）单独标出。
-func reviewApprovalLastRun(state services.ReviewApprovalState) *TaskLastRun {
-	if state.FinishedAt == nil {
-		return nil
-	}
-	run := &TaskLastRun{FinishedAt: state.FinishedAt, Succeeded: state.Succeeded, Skipped: state.Skipped, Failed: state.Failed, Remaining: state.Remaining, Failures: []string{}, Cancelled: state.State == "cancelled"}
-	if state.State == "failed" {
-		run.Failures = []string{"批量批准中止；请返回审阅面板查看结果，未处理项需要重新预览。"}
-	}
-	return run
 }
 
 // taskCenterVideoEdit：视频工作台按项目汇总（运行中项目的已完成/总项数为进度，最近结束的项目为上一轮）。
@@ -1080,18 +964,4 @@ func (a *App) taskCenterVideoEdit(src *taskCenterSources) taskCenterKeyState {
 		state.lastRun = run
 	}
 	return state
-}
-
-func (a *App) taskCenterChapters(src *taskCenterSources) taskCenterKeyState {
-	running, queued := false, false
-	done, total := 0, 0
-	for _, job := range src.chapterJobs {
-		if job.Status == "queued" || job.Status == "running" {
-			running = true
-			queued = queued || job.Status == "queued"
-			done += job.CompletedChunks
-			total += job.TotalChunks
-		}
-	}
-	return taskCenterKeyState{running: running, preparing: queued, canCancel: a.chapters != nil && running, progress: runningProgress(running, done, total)}
 }

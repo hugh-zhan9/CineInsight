@@ -58,6 +58,44 @@ func (a *App) experienceError(err error) *services.ExperienceError {
 		code, message = "chapter_request_used", "这次请求编号已用于不同范围，请重新发起"
 	case errors.Is(err, services.ErrChapterDraftBusy):
 		code, message = "limit_exceeded", "待处理章节任务或预览过多，请先处理已有项目"
+	case errors.Is(err, services.ErrChapterAnalysisUnavailable):
+		code, message = "chapter_analysis_unavailable", "该视频尚无可用的内容分析结果，请先分析视频内容或切换字幕模式"
+	case errors.Is(err, services.ErrChapterAnalysisStale):
+		code, message = "chapter_analysis_stale", "已保存的内容分析已过期，请重新分析视频内容后再生成章节"
+	case errors.Is(err, services.ErrChapterInputUnavailable):
+		code, message = "chapter_input_unavailable", "该视频既无同名 SRT 字幕也无可用内容分析，请先准备字幕或分析视频内容"
+	case errors.Is(err, services.ErrContentAnalysisNotFound):
+		code, message = "content_analysis_not_found", "该视频尚无已保存的内容分析"
+	case errors.Is(err, services.ErrContentAnalysisDisabled):
+		code, message = "content_analysis_disabled", "视频内容分析尚未开启，请先在 AI 设置中启用"
+	case errors.Is(err, services.ErrContentAnalysisUnavailable):
+		code, message = "content_analysis_unavailable", "请先在 AI 设置中配置可用的视觉模型与文本模型"
+	case errors.Is(err, services.ErrContentAnalysisConfigChanged):
+		code, message = "content_analysis_config_changed", "AI 模型或用途配置已变化，请重新核对发送范围"
+	case errors.Is(err, services.ErrContentAnalysisSourceChanged):
+		code, message = "content_analysis_source_changed", "原片或字幕已变化，请重新准备后再分析"
+	case errors.Is(err, services.ErrContentAnalysisRequestUsed):
+		code, message = "content_analysis_request_used", "这次请求编号已用于其他参数，请重新发起"
+	case errors.Is(err, services.ErrContentAnalysisBusy):
+		code, message = "content_analysis_busy", "排队或运行中的内容分析任务已达上限，请稍后再试"
+	case errors.Is(err, services.ErrContentAnalysisOutputInvalid):
+		code, message = "content_analysis_output_invalid", "模型返回结果未通过格式或时间线校验，请重试或更换模型"
+	case errors.Is(err, services.ErrContentAnalysisTimeout):
+		code, message = "content_analysis_timeout", "内容分析超时，已完成的时间窗检查点已保留，可手动续跑"
+	case errors.Is(err, services.ErrContentAnalysisConflict):
+		code, message = "content_analysis_conflict", "内容分析任务状态已变化，请刷新后重试"
+	case errors.Is(err, services.ErrVideoQADisabled):
+		code, message = "video_qa_disabled", "视频内问答尚未开启，请先在 AI 设置中启用"
+	case errors.Is(err, services.ErrVideoQAUnavailable):
+		code, message = "video_qa_unavailable", "请先配置可用的文本模型并准备本片内容分析或字幕"
+	case errors.Is(err, services.ErrVideoQARequestUsed):
+		code, message = "video_qa_request_used", "这次问答请求编号已用于其他问题，请重新提问"
+	case errors.Is(err, services.ErrVideoQASessionExpired):
+		code, message = "video_qa_session_expired", "本次问答会话已失效，请重新发起提问"
+	case errors.Is(err, services.ErrVideoQAInvalid):
+		code, message = "video_qa_invalid", "请检查提问内容并确认外发范围"
+	case errors.Is(err, services.ErrVideoQAZoomInvalid):
+		code, message = "video_qa_zoom_invalid", "局部看图复查区间无效或超过上限，请重新确认"
 	case errors.Is(err, services.ErrSearchCursorInvalid):
 		code, message = "search_cursor_invalid", "分页条件已变化或游标过期，请刷新这一组结果"
 	case errors.Is(err, services.ErrSceneQueryInvalid), errors.Is(err, services.ErrSceneImageInvalid):

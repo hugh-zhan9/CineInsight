@@ -28,4 +28,21 @@ export function chapterEditorInputs(rows) {
   });
 }
 
-export const CHAPTER_ERROR_LABELS = {summary_timeout:'生成超时，本次失败；可重新核对范围后手动生成。',summary_failed:'生成失败，原人工章节保留；请检查服务后手动重新生成。',ai_output_invalid:'模型输出未通过证据校验，原人工章节保留。',input_changed:'原片、字幕或人工章节已变化，旧草稿仅供阅读。',cancelled:'生成已取消，原人工章节保留。',interrupted:'任务已中断，不会自动再次调用模型。'};
+export const CHAPTER_INPUT_MODE_LABELS = {
+  auto: '智能推荐',
+  subtitle: '仅字幕',
+  hybrid: '音画混合',
+  visual: '纯画面'
+};
+
+export const CHAPTER_ERROR_LABELS = {
+  summary_timeout: '生成超时，本次失败；可重新核对范围后手动生成。',
+  summary_failed: '生成失败，原人工章节保留；请检查服务后手动重新生成。',
+  ai_output_invalid: '模型输出未通过证据校验，原人工章节保留。',
+  input_changed: '原片、字幕或人工章节已变化，旧草稿仅供阅读。',
+  cancelled: '生成已取消，原人工章节保留。',
+  interrupted: '任务已中断，不会自动再次调用模型。',
+  chapter_analysis_unavailable: '本片尚未生成内容分析结果，请先分析视频内容。',
+  chapter_analysis_stale: '原片已变化，已有内容分析已过期，请重新分析后再生成章节。',
+  chapter_input_unavailable: '当前视频没有同名 SRT 字幕，也尚未做内容分析。'
+};

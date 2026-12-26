@@ -255,13 +255,6 @@ func (s *MediaProcessingService) checkSource(ctx context.Context, entry *process
 func (s *MediaProcessingService) run(entry *processingEntry, request MediaProcessingRequest) {
 	defer s.wg.Done()
 	defer entry.wg.Done()
-	s.mu.Lock()
-	registry := s.registry
-	s.mu.Unlock()
-	if registry != nil {
-		registry.Begin(BackgroundTaskMediaProcessing)
-		defer registry.End(BackgroundTaskMediaProcessing)
-	}
 	ctx, cancel := context.WithTimeout(entry.ctx, 10*time.Minute)
 	defer cancel()
 	err := s.slot.Acquire(ctx)

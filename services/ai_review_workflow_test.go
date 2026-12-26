@@ -15,7 +15,7 @@ func workflowFixture(size int, approve func(context.Context, frozenReviewCandida
 			members[i].ID = uint(i + 1)
 		}
 		return reviewApprovalBuild{preview: ReviewApprovalPreview{Scope: req.Scope, Matched: size, MediaCount: size, LinkCount: size}, members: members}, nil
-	}, approve, func() *BackgroundTaskRegistry { return nil }, BackgroundTaskAIReview)
+	}, approve, func() *BackgroundTaskRegistry { return nil }, "")
 }
 func waitReviewWorkflow(t *testing.T, w *ReviewApprovalWorkflow) {
 	t.Helper()

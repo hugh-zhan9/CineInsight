@@ -73,23 +73,16 @@ func TestProductCompletenessSharedContracts(t *testing.T) {
 			t.Fatalf("常量取值应为 %q，实际 %q", want, got)
 		}
 	}
-	// 登记表：image_cleanup 排在 cleanup 之后。
-	keys := BackgroundTaskKeys()
-	position := map[string]int{}
-	for index, key := range keys {
-		position[key] = index
-	}
-	cleanup, hasCleanup := position["cleanup"]
-	imageCleanup, hasImageCleanup := position["image_cleanup"]
-	if !hasCleanup || !hasImageCleanup || imageCleanup != cleanup+1 {
-		t.Fatalf("image_cleanup 应紧跟在 cleanup 之后: cleanup=%d image_cleanup=%d keys=%v", cleanup, imageCleanup, keys)
+	// 登记表：图片清理分析并入 cleanup，不再单独占 key。
+	if IsBackgroundTaskKey("image_cleanup") {
+		t.Fatal("image_cleanup 应已合并到 cleanup")
 	}
 	registry := NewBackgroundTaskRegistry()
-	registry.Begin(BackgroundTaskImageCleanup)
-	if got := registry.Snapshot(); len(got) != 1 || got[0] != "image_cleanup" {
-		t.Fatalf("image_cleanup 应能登记: %v", got)
+	registry.Begin(BackgroundTaskCleanup)
+	if got := registry.Snapshot(); len(got) != 1 || got[0] != "cleanup" {
+		t.Fatalf("cleanup 应能登记: %v", got)
 	}
-	registry.End(BackgroundTaskImageCleanup)
+	registry.End(BackgroundTaskCleanup)
 }
 
 // ---------------------------------------------------------------- UpdateSettings

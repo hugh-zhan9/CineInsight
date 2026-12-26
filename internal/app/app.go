@@ -41,7 +41,6 @@ type App struct {
 	nativeMutationMu               sync.Mutex
 	nativeMutationRelease          func()
 	nativePlayback                 *services.NativePlaybackService
-	videoStructure                 *services.VideoStructureService
 	processingMu                   sync.Mutex
 	processingPaused               bool
 	mediaProcessing                *services.MediaProcessingService
@@ -57,6 +56,7 @@ type App struct {
 	functionalContext              context.Context
 	functionalCancel               context.CancelFunc
 	functionalActive               sync.WaitGroup
+	functionalEmit                 func(string, any)
 	taskFailures                   *services.TaskFailureService
 	taskFailureInitError           string
 	playbackControlledRelease      func()
@@ -72,9 +72,12 @@ type App struct {
 	playbackQueueEmit              func(uint64)
 	ctx                            context.Context
 	textAI                         *services.TextAIService
+	contentAnalysis                *services.ContentAnalysisService
+	videoQA                        *services.VideoQAService
 	chapters                       *services.ChapterService
 	mapTiles                       *services.MapTileService
 	chapterInitError               string
+	contentAnalysisInitError       string
 	libraryQueries                 *services.LibraryQueryService
 	videoService                   *services.VideoService
 	thumbnailService               *services.ThumbnailService
@@ -110,9 +113,6 @@ type App struct {
 	// 容量 1，三条流水线在处理每一项之前各自取一次。新增重 ffmpeg 任务请复用它，
 	// 不要各建一个——各建一个等于没有限制。
 	mediaWorkSlot       *services.MediaWorkSlot
-	cropDetection       *services.CropDetectionService
-	cropAuto            cropDetectionLoop
-	frameHash           *services.FrameHashService
 	playbackProxies     *services.PlaybackProxyService
 	enhancement         *services.EnhancementService
 	enhancementModels   *services.EnhancementModelInstaller
@@ -126,7 +126,6 @@ type App struct {
 	lastPresenceCheck   time.Time
 	windowForeground    bool
 	imageService        *services.ImageService
-	imageEXIFBackfill   *services.ImageEXIFBackfillService
 	imagePHashBackfill  *services.ImagePerceptualHashBackfillService
 	imageThumbnail      *services.ImageThumbnailService
 	imageLibraryService *services.ImageLibraryService
@@ -163,9 +162,6 @@ type App struct {
 	semanticMu             sync.RWMutex
 	imageAITagMu           sync.RWMutex
 	imageAITagging         *services.ImageAITaggingService
-	imageAITagAutoMu       sync.Mutex // 串行化自动触发，防止启动与扫描后触发并发
-	imageSemanticMu        sync.RWMutex
-	imageSemanticIndex     *services.ImageSemanticIndexService
 	consolidationLifecycle cleanupConsolidationLifecycle
 
 	restoreMu       sync.Mutex
@@ -177,10 +173,9 @@ type App struct {
 	movieChartMu sync.RWMutex
 	movieChart   *services.MovieChartService
 
-	// 场景检索（D-MW-SCENES）：本地运行时、画面索引任务与检索查询；后两者共用一个常驻 worker。
-	sceneRuntime *services.SceneRuntime
-	sceneIndex   *services.SceneIndexService
-	sceneSearch  *services.SceneSearchService
+	// 场景检索（原生 Apple Vision 以图搜片 + 字幕对白检索）。
+	sceneIndex  *services.SceneIndexService
+	sceneSearch *services.SceneSearchService
 
 	// 数据维护四项（docs/loopx/design/2026-10-12-data-care），接线见 app_data_care.go。
 	dataCare dataCareServices
@@ -244,7 +239,6 @@ func NewApp() *App {
 		technicalBackfill:     services.NewTechnicalBackfillService(mediaProbeService),
 		perceptualHash:        services.NewPerceptualHashService(),
 		mediaWorkSlot:         mediaWorkSlot,
-		frameHash:             services.NewFrameHashService(mediaWorkSlot),
 		playbackProxies:       playbackProxies,
 		enhancement:           services.NewEnhancementService(videoService, mediaProbeService, aiTaggingService.SameSourceService(), dataDir),
 		enhancementModels:     services.NewEnhancementModelInstaller(services.EnhancementModelDirFor(dataDir)),
@@ -254,7 +248,6 @@ func NewApp() *App {
 		imageWatcher:          imageWatcher,
 		imageService:          imageService,
 		wallpaperService:      services.NewWallpaperService(dataDir),
-		imageEXIFBackfill:     services.NewImageEXIFBackfillService(),
 		imagePHashBackfill:    services.NewImagePerceptualHashBackfillService(imageThumbnail),
 		imageThumbnail:        imageThumbnail,
 		imageLibraryService:   services.NewImageLibraryService(),
@@ -271,10 +264,6 @@ func NewApp() *App {
 	app.faceAnalysis = services.NewFaceAnalysisService(dataDir, app.faceRuntime, imageThumbnail)
 	app.faceAnalysis.SetMediaWorkSlot(mediaWorkSlot)
 	app.faceReview = services.NewFaceReviewService(dataDir, app.faceAnalysis)
-	// 场景检索：画面索引每项前取同一个重媒体槽（D-007）。
-	app.sceneRuntime = services.NewSceneRuntime(dataDir, services.SceneModelMirrorURL)
-	app.videoStructure = services.NewVideoStructureService(mediaProbeService, mediaWorkSlot)
-	app.wireVideoStructure()
 	app.nativePlayback = services.NewNativePlaybackService(app.readNativePlaybackSubtitle)
 	app.videoService.SetNativePlaybackCapabilityProvider(app.nativePlayback.Capability)
 	app.nativePlayback.SetQueueAuthorizer(func(ctx context.Context, r services.NativePlaybackOpenRequest) error {
@@ -284,7 +273,8 @@ func NewApp() *App {
 		}
 		return queue.AuthorizeNativeSource(ctx, r)
 	})
-	app.sceneIndex = services.NewSceneIndexService(app.sceneRuntime, mediaWorkSlot)
+	// 场景检索：原生 Apple Vision 画面索引每项前取同一个重媒体槽（D-007）。
+	app.sceneIndex = services.NewSceneIndexService(dataDir, mediaWorkSlot)
 	app.sceneSearch = services.NewSceneSearchService(app.sceneIndex)
 	// 以图搜片用某部片的画面找相似时，取帧走缩略图服务的单帧渲染（与命中缩略图同一实现与缓存）。
 	app.sceneSearch.SetFrameRenderer(func(ctx context.Context, videoID uint, ms int64, width int) ([]byte, error) {
@@ -292,10 +282,18 @@ func NewApp() *App {
 		return data, err
 	})
 	app.textAI = services.NewTextAIService()
+	app.contentAnalysis = services.NewContentAnalysisService(app.textAI, mediaWorkSlot)
+	app.contentAnalysis.SetBackgroundTaskRegistry(app.backgroundTasks, services.BackgroundTaskContentAnalysis)
+	app.videoQA = services.NewVideoQAService(app.textAI, app.contentAnalysis, app.contentAnalysis, &services.BookmarkService{})
 	app.mediaExploration = services.NewMediaExplorationService()
 	app.mapTiles = services.NewMapTileService(dataDir, app.settingsService)
 	app.chapters = services.NewChapterService(app.textAI)
+	app.chapters.SetContentAnalysisReader(app.contentAnalysis)
 	app.chapters.SetBackgroundTaskRegistry(app.backgroundTasks)
+	app.aiTaggingService.SetCapabilityRouter(app.textAI)
+	app.aiTaggingService.SetContentAnalysisReader(app.contentAnalysis)
+	app.aiTaggingService.SetVisualZoomProvider(app.contentAnalysis)
+	app.aiTaggingService.SetMediaWorkSlot(mediaWorkSlot)
 	app.libraryQueries = services.NewLibraryQueryService(videoService, app.textAI)
 	app.wireBrowserBridge()
 	app.wireBT(dataDir)
@@ -308,8 +306,6 @@ func NewApp() *App {
 	if dataDirErr != nil {
 		app.setStartupError(dataDirErr)
 	}
-	app.cropDetection = services.NewCropDetectionService(app.videoEdit, mediaWorkSlot)
-	app.cropDetection.SetBackgroundTaskRegistry(app.backgroundTasks)
 
 	return app
 }
@@ -355,9 +351,8 @@ func (a *App) wireBackgroundTaskRegistry() {
 	a.technicalBackfill.SetBackgroundTaskRegistry(a.backgroundTasks)
 	a.perceptualHash.SetBackgroundTaskRegistry(a.backgroundTasks)
 	a.cleanupService.SetBackgroundTaskRegistry(a.backgroundTasks)
-	// 图片清理分析登记为 image_cleanup（D-PC51），任务中心与退出判定都读登记表。
+	// 图片清理分析并入 cleanup 任务键，统一在任务中心展示。
 	a.imageCleanupService.SetBackgroundTaskRegistry(a.backgroundTasks)
-	a.imageEXIFBackfill.SetBackgroundTaskRegistry(a.backgroundTasks)
 	a.imagePHashBackfill.SetBackgroundTaskRegistry(a.backgroundTasks)
 	a.localMetadata.SetBackgroundTaskRegistry(a.backgroundTasks)
 	a.aiTaggingService.SetBackgroundTaskRegistry(a.backgroundTasks)
@@ -366,14 +361,9 @@ func (a *App) wireBackgroundTaskRegistry() {
 	a.videoEdit.SetBackgroundTaskRegistry(a.backgroundTasks)
 	a.imageJXL.SetBackgroundTaskRegistry(a.backgroundTasks)
 	a.backupService.SetBackgroundTaskRegistry(a.backgroundTasks)
-	a.collectionSuggestions.SetBackgroundTaskRegistry(a.backgroundTasks)
-	a.frameHash.SetBackgroundTaskRegistry(a.backgroundTasks)
 	a.playbackProxies.SetBackgroundTaskRegistry(a.backgroundTasks)
 	a.faceAnalysis.SetBackgroundTaskRegistry(a.backgroundTasks)
 	a.sceneIndex.SetBackgroundTaskRegistry(a.backgroundTasks)
-	// 想看片单的在线补全（D-WM13）。它有意不接空闲门：补全由用户添加条目或点
-	// 重试触发，属用户显式动作，与浏览器下载队列同口径。
-	a.watchlistService.SetBackgroundTaskRegistry(a.backgroundTasks)
 }
 
 // wireDesktopNotifier 把本切片接入的长任务终态接到桌面通知（D-013）。
@@ -501,7 +491,6 @@ func (a *App) startup(ctx context.Context) {
 		log.Printf("Playback queue startup failed: %v", services.WithoutAbsolutePaths(err))
 	}
 	a.resetSemanticIndexService()
-	a.resetImageSemanticIndexService()
 	a.resetImageAITaggingService()
 	// 年度电影榜单：读接口不出网，但它得握着数据库连接才能读缓存，所以与上面
 	// 几个一样等数据库就绪后再构造。
@@ -544,10 +533,6 @@ func (a *App) startup(ctx context.Context) {
 		log.Printf("App startup short-video tag sync tag=%d added=%d removed=%d", result.TagID, result.Added, result.Removed)
 	}
 	a.startDiagnosticOwner(ctx)
-	a.startVideoStructure(ctx)
-	if settings, err := a.settingsService.GetSettings(); err == nil {
-		a.configureCropDetection(settings.AutoCropDetection)
-	}
 	// 想看片单的在线补全：先把进程重启后残留的 running 刷回 pending，再起 worker。
 	a.watchlistService.StartEnrichment(ctx)
 	// UI 二期：后台对账片名排序键（§2.3），再给全部未关联的想看条目跑一轮片库自动关联（D-P2-03）；
@@ -555,8 +540,6 @@ func (a *App) startup(ctx context.Context) {
 	services.StartVideoTitleSortKeyReconcile(ctx)
 	services.SetLibraryMatchInputListener(a.watchlistService.TriggerLibraryMatchSoon)
 	a.watchlistService.TriggerLibraryMatch("startup")
-	// 启动时后台增量生成图片描述（仅处理尚无描述的图，配置缺失则静默跳过）。
-	go a.triggerImageAITaggingAuto("startup")
 	// 手机端服务的启停一律经生命周期锁，与设置页开关、数据库维护互斥；开关关着时不监听（D-PC45）。
 	if err := a.withShortFeedLifecycle(func() error { return a.restartShortFeedServerLocked(ctx) }); err != nil {
 		log.Printf("App startup short feed server not started err=%v", err)
@@ -610,9 +593,6 @@ func (a *App) wireStartupHooks(emit func(event string, data any)) {
 		emit(event, data)
 		a.notifyTaskCenterChanged()
 	}
-	if a.videoStructure != nil {
-		a.videoStructure.SetEventEmitter(func(status services.VideoStructureStatus) { emitTaskState("video-structure-state", status) })
-	}
 	a.consolidationLifecycle.mu.Lock()
 	a.consolidationLifecycle.emit = emitTaskState
 	a.consolidationLifecycle.mu.Unlock()
@@ -636,9 +616,6 @@ func (a *App) wireStartupHooks(emit func(event string, data any)) {
 	a.imageCleanupService.SetEventEmitter(func(progress services.ImageCleanupProgress) {
 		emitTaskState("image-cleanup-progress", progress)
 	})
-	a.imageEXIFBackfill.SetEventEmitter(func(status services.ImageEXIFBackfillStatus) {
-		emitTaskState("image-exif-backfill-progress", status)
-	})
 	a.imagePHashBackfill.SetEventEmitter(func(status services.ImagePerceptualHashBackfillStatus) {
 		// 补出新指纹意味着近似重复的输入变了，缓存的清理结果要标为可能过期。
 		if status.Completed && status.Succeeded > 0 {
@@ -652,34 +629,13 @@ func (a *App) wireStartupHooks(emit func(event string, data any)) {
 		}
 		emitTaskState("perceptual-hash-state", status)
 	})
-	a.frameHash.SetEventEmitter(func(status services.FrameHashStatus) {
-		// 新算出来的序列会改变"截取片段"这一类候选，缓存的清理结果因此可能过期。
-		// 与感知哈希同口径：只标记过期，不静默重跑。
-		if status.Completed && status.Succeeded > 0 {
-			a.cleanupService.InvalidateAnalysis()
-		}
-		emitTaskState("frame-hash-backfill-state", status)
-	})
-	if a.cropDetection != nil {
-		a.cropDetection.SetEventEmitter(func(status services.CropDetectionStatus) { emitTaskState("crop-detection-state", status) })
-	}
 	a.libraryWatcher.SetEventEmitters(func(status services.LibraryWatcherStatus) {
 		emit("library-watcher-status", status)
 	}, func(event services.LibraryReconcileEvent) {
-		a.wakeCropDetection()
-		if a.videoStructure != nil {
-			if event.Result != nil && (event.Result.Stale > 0 || event.Result.Relocated > 0) {
-				a.videoStructure.Wake()
-			} else {
-				a.videoStructure.RequestDiscovery()
-			}
-		}
 		if event.Result != nil && (event.Result.Added > 0 || event.Result.Relocated > 0 || event.Result.Stale > 0 || event.Result.MetadataRefreshed > 0) {
 			a.cleanupService.InvalidateAnalysis()
 		}
 		if event.Result != nil && event.Result.Added > 0 {
-			// 自动唤醒经空闲门（D-030）；用户显式的 TriggerAITagging 不走这里。
-			go a.triggerAITaggingAuto("library-watch")
 			a.triggerWatchlistLibraryMatch("library-watch", event.Result.Added)
 		}
 		emit("library-watcher-reconciled", event)
@@ -717,9 +673,6 @@ func (a *App) wireStartupHooks(emit func(event string, data any)) {
 	})
 	a.faceAnalysis.SetEventEmitter(func(status services.FaceAnalysisStatus) {
 		emitTaskState("face-analysis-state", status)
-	})
-	a.sceneRuntime.SetEventEmitter(func(status services.SceneRuntimeStatus) {
-		emit("scene-runtime-state", status)
 	})
 	a.sceneIndex.SetEventEmitter(func(status services.SceneIndexStatus) {
 		emitTaskState("scene-index-state", status)
@@ -839,14 +792,6 @@ func (a *App) shutdown(ctx context.Context) {
 			log.Printf("Image watcher shutdown failed: %v", err)
 		}
 	}
-	if a.videoStructure != nil {
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		if err := a.stopVideoStructure(ctx); err != nil {
-			log.Printf("自动分段停止未完成，等待资源释放: %v", err)
-			_ = a.stopVideoStructure(context.Background())
-		}
-		cancel()
-	}
 	if a.technicalBackfill != nil {
 		a.technicalBackfill.StopAndWait()
 	}
@@ -863,10 +808,6 @@ func (a *App) shutdown(ctx context.Context) {
 	if a.perceptualHash != nil {
 		a.perceptualHash.StopAndWait()
 	}
-	a.stopCropDetection()
-	if a.frameHash != nil {
-		a.frameHash.StopAndWait()
-	}
 	if a.playbackProxies != nil {
 		a.playbackProxies.StopAndWait()
 	}
@@ -876,15 +817,9 @@ func (a *App) shutdown(ctx context.Context) {
 	if a.faceRuntime != nil {
 		a.faceRuntime.StopAndWait()
 	}
-	// 场景检索：取消建索引并关闭常驻 sidecar。不在退出拦截清单里（派生数据，已完成项已落库）。
+	// 场景检索：取消原生 Apple Vision 建索引。不在退出拦截清单里（派生数据，已完成项已落库）。
 	if a.sceneIndex != nil {
 		a.sceneIndex.StopAndWait()
-	}
-	if a.sceneRuntime != nil {
-		a.sceneRuntime.StopAndWait()
-	}
-	if a.imageEXIFBackfill != nil {
-		a.imageEXIFBackfill.StopAndWait()
 	}
 	if a.imagePHashBackfill != nil {
 		a.imagePHashBackfill.StopAndWait()
@@ -893,9 +828,6 @@ func (a *App) shutdown(ctx context.Context) {
 		svc.StopAndWait()
 	}
 	if svc := a.imageAITaggingService(); svc != nil {
-		svc.StopAndWait()
-	}
-	if svc := a.imageSemanticIndexService(); svc != nil {
 		svc.StopAndWait()
 	}
 	if a.collectionSuggestions != nil {
@@ -974,9 +906,6 @@ func (a *App) startShortFeedServer(ctx context.Context) {
 				return queue.Edit(ctx, services.QueueEdit{ExpectedRevision: state.State.Revision, Action: "append_videos", VideoIDs: []uint{id}})
 			})
 		})
-	}
-	if a.videoStructure != nil {
-		a.shortFeedServer.SetMediaActivityObserver(a.videoStructure.MediaTransfer)
 	}
 	a.shortFeedServer.Start(ctx)
 	status := a.shortFeedServer.Status()
@@ -1193,7 +1122,7 @@ func summarizeSettings(settings *models.Settings) string {
 	if settings == nil {
 		return "<nil>"
 	}
-	return fmt.Sprintf("{id:%d theme:%q log_enabled:%v auto_scan:%v watch_enabled:%v play_weight:%.2f short_feed_max_minutes:%d bilingual:%v lang:%q}",
+	return fmt.Sprintf("{id:%d theme:%q log_enabled:%v auto_scan:%v watch_enabled:%v play_weight:%.2f short_feed_max_minutes:%d bilingual:%v lang:%q content_analysis:%v visual_chapter:%v video_qa:%v quality_tier:%q suggest_new_tags:%v vision_model:%q text_model:%q}",
 		settings.ID,
 		settings.Theme,
 		settings.LogEnabled,
@@ -1203,5 +1132,12 @@ func summarizeSettings(settings *models.Settings) string {
 		settings.ShortFeedMaxDurationMinutes,
 		settings.BilingualEnabled,
 		settings.BilingualLang,
+		settings.ContentAnalysisEnabled,
+		settings.VisualChapterEnabled,
+		settings.VideoQAEnabled,
+		services.NormalizeContentAnalysisQualityTier(settings.ContentAnalysisQualityTier),
+		settings.AITaggingSuggestNewTags,
+		settings.AIVisionModel,
+		settings.AITextModel,
 	)
 }

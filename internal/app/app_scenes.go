@@ -17,26 +17,7 @@ const sceneSearchTimeout = 2 * time.Minute
 
 var errSceneServicesUnavailable = errors.New("scene_services_unavailable")
 
-// GetSceneRuntimeStatus 返回本地运行时状态与缺什么的原因。
-func (a *App) GetSceneRuntimeStatus() services.SceneRuntimeStatus {
-	return a.sceneRuntime.Status()
-}
-
-// PrepareSceneRuntime 显式准备运行时：托管 Python、venv、依赖与模型（会联网）。
-func (a *App) PrepareSceneRuntime() (services.SceneRuntimeStatus, error) {
-	status, err := a.sceneRuntime.Prepare(a.backgroundContext())
-	log.Printf("API PrepareSceneRuntime state=%s preparing=%v err=%v", status.State, status.Preparing, err)
-	return status, err
-}
-
-// CancelSceneRuntimePrepare 取消正在进行的准备。
-func (a *App) CancelSceneRuntimePrepare() error {
-	err := a.sceneRuntime.CancelPrepare()
-	log.Printf("API CancelSceneRuntimePrepare err=%v", err)
-	return err
-}
-
-// StartSceneIndex 为选定范围建立画面索引（单 worker、FIFO、可取消）。
+// StartSceneIndex 为选定范围建立原生 Apple Vision 画面索引（单 worker、FIFO、可取消）。
 func (a *App) StartSceneIndex(request services.SceneIndexRequest) (services.SceneIndexStatus, error) {
 	if a.sceneIndex == nil {
 		return services.SceneIndexStatus{}, errSceneServicesUnavailable
@@ -129,36 +110,6 @@ func (a *App) GetSceneCoverage(filter services.LibraryFilter) (services.SceneCov
 	ctx, cancel := context.WithTimeout(a.backgroundContext(), 30*time.Second)
 	defer cancel()
 	return a.sceneSearch.GetCoverage(ctx, &filter)
-}
-
-// healthSceneRuntime 只读运行时的缓存状态：不启动 Python、不读文件、不读设置。
-func (a *App) healthSceneRuntime() HealthItem {
-	item := healthItem("scene", "场景检索模型", "unknown", "not_initialized", "action:settings:scenes")
-	if a.sceneRuntime == nil {
-		return item
-	}
-	status, checkedAt, checked := a.sceneRuntime.CachedStatus()
-	if !checked {
-		return healthItem("scene", "场景检索模型", "unknown", "not_checked", "action:settings:scenes")
-	}
-	code := "missing_runtime"
-	switch status.State {
-	case services.SceneRuntimeStateAvailable:
-		code = "ready"
-	case services.SceneRuntimeStateMissingModel:
-		code = "missing_model"
-	case services.SceneRuntimeStateIncompatible:
-		code = "unsupported_platform"
-	case services.SceneRuntimeStateDownloadFailed:
-		code = "check_failed"
-	}
-	item = healthAvailable("scene", "场景检索模型", status.State == services.SceneRuntimeStateAvailable, code, "action:settings:scenes")
-	if status.Preparing {
-		item = healthItem("scene", "场景检索模型", "warning", "preparing", "action:settings:scenes")
-	}
-	item.Detail += "（缓存检查于 " + checkedAt.Local().Format("2006-01-02 15:04:05") + "）"
-	item.ObservedAt = &checkedAt
-	return item
 }
 
 // healthSceneIndex 描述当前模型的画面索引覆盖（库内已发布数据，不证明外部接口可达）。

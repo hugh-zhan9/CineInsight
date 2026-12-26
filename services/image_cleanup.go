@@ -211,11 +211,11 @@ func (s *ImageCleanupService) StartImageCleanupAnalysis() (*ImageCleanupStatus, 
 	registry := s.registry
 	status := s.statusSnapshotLocked()
 	s.mu.Unlock()
-	registry.Begin(BackgroundTaskImageCleanup)
+	registry.Begin(BackgroundTaskCleanup)
 
 	go func() {
 		// End 放在最外层 defer：done 事件发出之后才离开登记表，与视频侧同一口径。
-		defer registry.End(BackgroundTaskImageCleanup)
+		defer registry.End(BackgroundTaskCleanup)
 		defer cancel()
 		analysis, _, err := s.analyzeImageCleanupCandidates(runCtx)
 		cancelled := err != nil && runCtx.Err() != nil

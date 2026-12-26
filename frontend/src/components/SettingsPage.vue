@@ -57,11 +57,11 @@
         <div v-if="visited.tasks" v-show="activeCategory === 'tasks'" class="settings-grid-shell" data-test="settings-category-tasks">
           <AutomationSection :form="settingsForm" @error="reportSettingsError" />
           <IdleSchedulingSection :form="settingsForm" />
-          <AutomaticStructureSection :form="settingsForm" />
         </div>
 
         <div v-if="visited.ai" v-show="activeCategory === 'ai'" class="settings-grid-shell" data-test="settings-category-ai">
-          <AITagSection :form="settingsForm" :ensure-saved="ensureSavedFor" />
+          <AITagSection :form="settingsForm" :ensure-saved="ensureSavedFor" @open-analysis-section="scrollToSection('ai-analysis')" />
+          <AIContentAnalysisSection :form="settingsForm" />
           <FaceSection :form="settingsForm" :ensure-saved="ensureSavedFor" />
           <SceneSection :form="settingsForm" :ensure-saved="ensureSavedFor" />
           <SubtitleSection :form="settingsForm" />
@@ -143,6 +143,14 @@ function normalizeSceneIntervalSeconds(value) {
   return Math.min(30, Math.max(2, seconds));
 }
 
+const VALID_QUALITY_TIERS = new Set(['economy', 'balanced', 'detailed']);
+
+// 内容分析质量档位：空值或非法取值统一回落为 balanced，与后端 NormalizeContentAnalysisQualityTier 一致。
+export function normalizeQualityTier(value) {
+  const normalized = String(value || '').trim().toLowerCase();
+  return VALID_QUALITY_TIERS.has(normalized) ? normalized : 'balanced';
+}
+
 export function normalizeSettingsForm(settings) {
   const form = { ...(settings || {}) };
   form.log_enabled = form.log_enabled !== false;
@@ -157,6 +165,19 @@ export function normalizeSettingsForm(settings) {
   form.ai_tagging_startup_batch_size = form.ai_tagging_startup_batch_size || 10;
   form.ai_tagging_max_extra_frames = form.ai_tagging_max_extra_frames || 20;
   form.semantic_embedding_model = form.semantic_embedding_model || '';
+  form.ai_vision_base_url = form.ai_vision_base_url || '';
+  form.ai_vision_api_key = form.ai_vision_api_key || '';
+  form.ai_vision_model = form.ai_vision_model || '';
+  form.ai_text_base_url = form.ai_text_base_url || '';
+  form.ai_text_api_key = form.ai_text_api_key || '';
+  form.ai_text_model = form.ai_text_model || '';
+  form.ai_embedding_base_url = form.ai_embedding_base_url || '';
+  form.ai_embedding_api_key = form.ai_embedding_api_key || '';
+  form.content_analysis_enabled = Boolean(form.content_analysis_enabled);
+  form.visual_chapter_enabled = Boolean(form.visual_chapter_enabled);
+  form.video_qa_enabled = Boolean(form.video_qa_enabled);
+  form.ai_tagging_suggest_new_tags = Boolean(form.ai_tagging_suggest_new_tags);
+  form.content_analysis_quality_tier = normalizeQualityTier(form.content_analysis_quality_tier);
   form.short_feed_max_duration_minutes = form.short_feed_max_duration_minutes || 5;
   // 「反馈回流」开关已从界面删除（P-021 结论：它只控制已删掉的收藏 / 点赞投影）。
   // 通用保存仍会无条件写这一列，所以原值照样带回去，不借保存把它悄悄改掉。
@@ -169,7 +190,14 @@ export function normalizeSettingsForm(settings) {
   form.backup_interval_hours = Number.isFinite(form.backup_interval_hours) ? form.backup_interval_hours : 24;
   form.random_half_life_days = Number.isFinite(form.random_half_life_days) ? form.random_half_life_days : 90;
   // 空闲调度：老库/异常值也要落到合法区间，界面上显示的就是会生效的值。
-  if (form.auto_structure_enabled == null) form.auto_structure_enabled = true;
+  // 已退役的自动开关（auto_structure_enabled / auto_image_exif_backfill / auto_collection_suggestions /
+  // auto_crop_detection / auto_frame_hash_sequence）照 short_feed_feedback_sync_enabled 先例原值透传，
+  // 既不借保存静默改写旧列，也不会在打开设置页时误报脏状态。
+  if (form.auto_structure_enabled == null) form.auto_structure_enabled = false;
+  form.auto_image_exif_backfill = Boolean(form.auto_image_exif_backfill);
+  form.auto_collection_suggestions = Boolean(form.auto_collection_suggestions);
+  form.auto_crop_detection = Boolean(form.auto_crop_detection);
+  form.auto_frame_hash_sequence = Boolean(form.auto_frame_hash_sequence);
   if (form.idle_scheduling_enabled == null) form.idle_scheduling_enabled = true;
   form.idle_threshold_minutes = normalizeIdleThresholdMinutes(form.idle_threshold_minutes);
   form.idle_require_ac_power = Boolean(form.idle_require_ac_power);
@@ -211,14 +239,14 @@ export function buildSettingsPayload(form) {
     playback_resume_mode: form.playback_resume_mode || 'resume',
     desktop_player: form.desktop_player || 'system',
     auto_technical_backfill: form.auto_technical_backfill,
-    auto_structure_enabled: form.auto_structure_enabled !== false,
+    auto_structure_enabled: Boolean(form.auto_structure_enabled),
     auto_perceptual_hash: form.auto_perceptual_hash,
     auto_cleanup_analysis: form.auto_cleanup_analysis,
-    auto_image_exif_backfill: form.auto_image_exif_backfill,
+    auto_image_exif_backfill: Boolean(form.auto_image_exif_backfill),
     auto_image_perceptual_hash: form.auto_image_perceptual_hash || false,
-    auto_collection_suggestions: form.auto_collection_suggestions || false,
-    auto_crop_detection: form.auto_crop_detection || false,
-    auto_frame_hash_sequence: form.auto_frame_hash_sequence || false,
+    auto_collection_suggestions: Boolean(form.auto_collection_suggestions),
+    auto_crop_detection: Boolean(form.auto_crop_detection),
+    auto_frame_hash_sequence: Boolean(form.auto_frame_hash_sequence),
     idle_scheduling_enabled: form.idle_scheduling_enabled !== false,
     idle_threshold_minutes: normalizeIdleThresholdMinutes(form.idle_threshold_minutes),
     idle_require_ac_power: form.idle_require_ac_power || false,
@@ -257,6 +285,19 @@ export function buildSettingsPayload(form) {
     ai_tagging_api_key: form.ai_tagging_api_key || '',
     ai_tagging_model: form.ai_tagging_model || '',
     semantic_embedding_model: form.semantic_embedding_model || '',
+    ai_vision_base_url: form.ai_vision_base_url || '',
+    ai_vision_api_key: form.ai_vision_api_key || '',
+    ai_vision_model: form.ai_vision_model || '',
+    ai_text_base_url: form.ai_text_base_url || '',
+    ai_text_api_key: form.ai_text_api_key || '',
+    ai_text_model: form.ai_text_model || '',
+    ai_embedding_base_url: form.ai_embedding_base_url || '',
+    ai_embedding_api_key: form.ai_embedding_api_key || '',
+    content_analysis_enabled: Boolean(form.content_analysis_enabled),
+    visual_chapter_enabled: Boolean(form.visual_chapter_enabled),
+    video_qa_enabled: Boolean(form.video_qa_enabled),
+    ai_tagging_suggest_new_tags: Boolean(form.ai_tagging_suggest_new_tags),
+    content_analysis_quality_tier: normalizeQualityTier(form.content_analysis_quality_tier),
     ai_tagging_frame_count: 0,
     ai_tagging_images_per_request: form.ai_tagging_images_per_request || 10,
     ai_tagging_subtitle_char_limit: form.ai_tagging_subtitle_char_limit || 4000,
@@ -288,6 +329,7 @@ export function changedSettingsFields(form, snapshot) {
 }
 
 import PageHeader from './ui/PageHeader.vue';
+import AIContentAnalysisSection from './settings/AIContentAnalysisSection.vue';
 import AITagSection from './settings/AITagSection.vue';
 import AutomationSection from './settings/AutomationSection.vue';
 import BasicSection from './settings/BasicSection.vue';
@@ -296,7 +338,6 @@ import EnhanceSection from './settings/EnhanceSection.vue';
 import FaceSection from './settings/FaceSection.vue';
 import PhotoMapSection from './settings/PhotoMapSection.vue';
 import SceneSection from './settings/SceneSection.vue';
-import AutomaticStructureSection from './settings/AutomaticStructureSection.vue';
 import IdleSchedulingSection from './settings/IdleSchedulingSection.vue';
 import IINASyncSection from './settings/IINASyncSection.vue';
 import BTConnectionSection from './settings/BTConnectionSection.vue';
@@ -311,7 +352,7 @@ import SubtitleSection from './settings/SubtitleSection.vue';
 
 export default {
   name: 'SettingsPage',
-  components: { AutomaticStructureSection, PhotoMapSection, BTConnectionSection, PageHeader, AITagSection, AutomationSection, BasicSection, BrowserBridgeSection, DatabaseSection, EnhanceSection, FaceSection, IdleSchedulingSection, SceneSection, IINASyncSection, JellyfinSection, MobileSection, OnlineSourceSection, ProxySection, RandomAndFormatsSection, ScanDirectoriesSection, SubtitleSection },
+  components: { PhotoMapSection, BTConnectionSection, PageHeader, AIContentAnalysisSection, AITagSection, AutomationSection, BasicSection, BrowserBridgeSection, DatabaseSection, EnhanceSection, FaceSection, IdleSchedulingSection, SceneSection, IINASyncSection, JellyfinSection, MobileSection, OnlineSourceSection, ProxySection, RandomAndFormatsSection, ScanDirectoriesSection, SubtitleSection },
   props: {
     settings: { type: Object, required: true },
     directories: { type: Array, default: () => [] },

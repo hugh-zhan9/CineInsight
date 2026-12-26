@@ -54,25 +54,31 @@ func sanitizeAIAttribution(value string) string {
 	return builder.String()
 }
 
-func (s *AITaggingService) createRun(videoID uint, config AITaggingConfig) (models.AITaggingRun, error) {
+func (s *AITaggingService) createRun(videoID uint, config AITaggingConfig, promptSchemaVersion ...string) (models.AITaggingRun, error) {
 	now := s.now()
+	schemaVersion := aiTaggingPromptSchemaVersion
+	if len(promptSchemaVersion) > 0 && strings.TrimSpace(promptSchemaVersion[0]) != "" {
+		schemaVersion = promptSchemaVersion[0]
+	}
 	run := models.AITaggingRun{
 		VideoID: videoID, Status: models.AITaggingStateStatusProcessing,
-		ModelIdentifier: sanitizeAIAttribution(config.Model), PromptSchemaVersion: sanitizeAIAttribution(aiTaggingPromptSchemaVersion),
+		ModelIdentifier: sanitizeAIAttribution(config.Model), PromptSchemaVersion: sanitizeAIAttribution(schemaVersion),
 		StartedAt: now,
 	}
 	return run, database.DB.Create(&run).Error
 }
 
-func (s *AITaggingService) finishRun(run models.AITaggingRun, status, failureCode string, client AITaggingAIClient) error {
+func (s *AITaggingService) finishRun(run models.AITaggingRun, status, failureCode string, clients ...AITaggingAIClient) error {
 	completedAt := s.now()
 	duration := completedAt.Sub(run.StartedAt).Milliseconds()
 	if duration < 0 {
 		duration = 0
 	}
 	requestCount := 0
-	if reporter, ok := client.(AITaggingUsageReporter); ok {
-		requestCount = reporter.AITaggingUsage().RequestCount
+	for _, client := range clients {
+		if reporter, ok := client.(AITaggingUsageReporter); ok {
+			requestCount += reporter.AITaggingUsage().RequestCount
+		}
 	}
 	var toolCallCount int64
 	if err := database.DB.Model(&models.AITagAgentStep{}).
@@ -81,11 +87,15 @@ func (s *AITaggingService) finishRun(run models.AITaggingRun, status, failureCod
 		Count(&toolCallCount).Error; err != nil {
 		return err
 	}
+	updates := map[string]any{
+		"status": status, "failure_code": sanitizeAIAttribution(failureCode), "duration_ms": duration,
+		"request_count": requestCount, "tool_call_count": int(toolCallCount), "completed_at": &completedAt,
+	}
+	if model := sanitizeAIAttribution(run.ModelIdentifier); model != "" {
+		updates["model_identifier"] = model
+	}
 	return database.DB.Model(&models.AITaggingRun{}).Where("id = ? AND status = ?", run.ID, models.AITaggingStateStatusProcessing).
-		Updates(map[string]any{
-			"status": status, "failure_code": sanitizeAIAttribution(failureCode), "duration_ms": duration,
-			"request_count": requestCount, "tool_call_count": int(toolCallCount), "completed_at": &completedAt,
-		}).Error
+		Updates(updates).Error
 }
 
 func (s *AITaggingService) recoverInterruptedRuns() error {

@@ -34,12 +34,6 @@ func (a *App) stopDataHealth() {
 	}
 }
 
-// taskCenterDataHealth 是任务中心适配（BackgroundTaskDataHealth）；运行与否以登记表为准，运行中可取消。
-func (a *App) taskCenterDataHealth(src *taskCenterSources) taskCenterKeyState {
-	running := src.running[string(services.BackgroundTaskDataHealth)]
-	return taskCenterKeyState{running: running, canCancel: running}
-}
-
 func (a *App) dataHealthContext() context.Context {
 	if a.ctx != nil {
 		return a.ctx

@@ -149,7 +149,6 @@ beforeEach(() => {
   api.DeleteImagesWithResult.mockImplementation(ids => Promise.resolve(okDelete(ids, 'batch-i')));
   api.ListCleanupDismissals.mockResolvedValue({ items: [], next_cursor: 0, has_more: false });
   api.GetPerceptualHashBackfillStatus.mockResolvedValue({ running: false });
-  api.GetFrameHashBackfillStatus.mockResolvedValue({ running: false });
 });
 
 describe('页面结构（D-P3-02）', () => {
@@ -493,23 +492,16 @@ describe('请求与命令落在对应标签（D-P3-02）', () => {
     expect(findCommand('photos.openCleanup')).toBeNull();
   });
 
-  it('「补全感知哈希 / 帧哈希」由本页发起，运行态交给视频审阅的按钮', async () => {
+  it('「补全感知哈希」由本页发起，运行态交给视频审阅的按钮', async () => {
     const handlers = {};
     window.runtime = { EventsOn: (name, handler) => { handlers[name] = handler; return vi.fn(); } };
     api.StartPerceptualHashBackfill.mockResolvedValue({ running: true });
-    const wrapper = await mountVideo(videoStatus(videoAnalysis({ stale_hash_count: 3, stale_frame_hash_count: 2 })));
+    const wrapper = await mountVideo(videoStatus(videoAnalysis({ stale_hash_count: 3 })));
     await videoPanelEl(wrapper).get('[data-test="cleanup-stale-hash-hint"] button').trigger('click');
     await flushPromises();
     expect(api.StartPerceptualHashBackfill).toHaveBeenCalledTimes(1);
     expect(panel(wrapper).props('perceptualHashRunning')).toBe(true);
     expect(videoPanelEl(wrapper).get('[data-test="cleanup-stale-hash-hint"] button').text()).toBe('补全中…');
-
-    handlers['frame-hash-backfill-state']({ running: true });
-    await flushPromises();
-    expect(panel(wrapper).props('frameHashRunning')).toBe(true);
-    api.StartFrameHashBackfill.mockRejectedValue(new Error('忙'));
-    await wrapper.vm.startFrameHashBackfill();
-    expect(feedback.notifyError).toHaveBeenCalledWith(expect.stringContaining('启动帧哈希补全失败'));
   });
 
   it('集中整理在后台移动了文件：视频审阅标出结果可能过期', async () => {

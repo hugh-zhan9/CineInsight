@@ -10,7 +10,7 @@ const api = vi.hoisted(() => Object.fromEntries([
   'ListSavedLibraryViews', 'LogFrontend',
   'UpdateSettings', 'TriggerAITagging',
   'GetLibraryWatcherStatus',
-  'StartFrameHashBackfill', 'CancelFrameHashBackfill', 'SyncImageDirectories'
+  'StartPerceptualHashBackfill', 'CancelPerceptualHashBackfill', 'SyncImageDirectories'
 ].map(name => [name, vi.fn()])));
 
 vi.mock('../../wailsjs/go/app/App', () => api);
@@ -682,22 +682,22 @@ describe('任务组随事件刷新', () => {
     delete window.runtime;
   });
 
-  // 帧哈希（P-008）也是零参启动 + 可取消，必须在任务组里可用；
+  // 近重复指纹零参启动 + 可取消，必须在任务组里可用；
   // 少了绑定它就只能在"运行中"时露面，闲置时连启动入口都没有。
-  it('帧哈希可从任务组启动与取消', async () => {
+  it('近重复指纹可从任务组启动与取消', async () => {
     const handlers = {};
     window.runtime = { EventsOn: (event, handler) => { handlers[event] = handler; return () => { delete handlers[event]; }; } };
     const wrapper = host();
 
-    expect(commandByID('task:frame_hash').label).toBe('帧哈希 · 启动');
-    await commandByID('task:frame_hash').run();
-    expect(api.StartFrameHashBackfill).toHaveBeenCalledOnce();
+    expect(commandByID('task:phash').label).toBe('近重复指纹 · 启动');
+    await commandByID('task:phash').run();
+    expect(api.StartPerceptualHashBackfill).toHaveBeenCalledOnce();
 
-    handlers['background-tasks'](['frame_hash']);
+    handlers['background-tasks'](['phash']);
     await flushPromises();
-    expect(commandByID('task:frame_hash').label).toBe('帧哈希 · 运行中 · 取消');
-    await commandByID('task:frame_hash').run();
-    expect(api.CancelFrameHashBackfill).toHaveBeenCalledOnce();
+    expect(commandByID('task:phash').label).toBe('近重复指纹 · 运行中 · 取消');
+    await commandByID('task:phash').run();
+    expect(api.CancelPerceptualHashBackfill).toHaveBeenCalledOnce();
 
     wrapper.unmount();
     wrappers.pop();

@@ -143,9 +143,9 @@ func TestLocalMetadataExportRegistersItsOwnBackgroundTaskKey(t *testing.T) {
 		t.Fatal(err)
 	}
 	<-started
-	if got := registry.Snapshot(); len(got) != 1 || got[0] != string(BackgroundTaskLocalMetadataExport) {
+	if got := registry.Snapshot(); len(got) != 1 || got[0] != string(BackgroundTaskLocalMetadata) {
 		close(release)
-		t.Fatalf("写出进行中登记表应只有 local_metadata_export: %v", got)
+		t.Fatalf("写出进行中登记表应合并登记到 local_metadata: %v", got)
 	}
 	close(release)
 	waitForLocalMetadataExport(t, service)

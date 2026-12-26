@@ -286,10 +286,6 @@ func (s *ImageSemanticIndexService) prepareProfile(model string) (models.Semanti
 
 func (s *ImageSemanticIndexService) run(ctx context.Context, profile models.SemanticIndexProfile, config SemanticIndexConfig, embedder SemanticEmbeddingClient) {
 	defer s.worker.Done()
-	// 与视频侧同理：登记表在 worker 里取，避免变化回调在服务锁内执行。
-	registry := s.taskRegistry()
-	registry.Begin(BackgroundTaskImageSemantic)
-	defer registry.End(BackgroundTaskImageSemantic)
 	// 快照加载全部活跃图片（软删除由默认作用域排除）；启动后新增的图片等下次运行。
 	var images []models.Image
 	if err := s.db.WithContext(ctx).Preload("Tags").Order("id ASC").Find(&images).Error; err != nil {

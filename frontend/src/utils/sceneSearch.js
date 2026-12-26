@@ -15,10 +15,9 @@ export const SCENE_QUERY_MAX_LENGTH = 200;
 export const SCENE_PLAYBACK_LEAD_MS = 2000;
 
 const NOTICE_TEXT = {
-  scene_runtime_unavailable: '本地画面模型尚未就绪，画面部分没有执行。请先「准备模型」。',
-  visual_index_empty: '当前范围还没有画面索引，画面部分没有可检索的内容；请先建立画面索引。',
-  scene_visual_failed: '本地画面模型推理出错，画面部分没有结果；可稍后重试或重新准备模型。',
-  scene_external_not_configured: '外部描述需要先在「AI 标签」设置里填写接口地址与模型，画面部分没有执行。',
+  scene_runtime_unavailable: '当前版本文字检索仅支持字幕对白；画面检索请使用以图搜片。',
+  visual_index_empty: '当前范围还没有苹果画面索引，画面部分没有可检索的内容；请先建立画面索引。',
+  scene_visual_failed: '画面检索出错，画面部分没有结果；可稍后重试。',
   apple_image_unavailable: '苹果系统图像能力不可用，请检查应用组件及 macOS 版本。',
   apple_image_failed: '苹果系统未能提取图像特征，请检查图片后重试。',
   subtitle_index_empty: '当前范围没有可检索的 .srt 字幕索引，对白部分没有可检索的内容。'
@@ -26,19 +25,15 @@ const NOTICE_TEXT = {
 
 const ERROR_TEXT = {
   apple_image_unavailable: '苹果系统图像能力不可用，请检查应用组件及 macOS 版本。',
-  scene_runtime_unavailable: '本地画面模型尚未就绪，请先在本页或设置里「准备模型」。',
-  scene_runtime_unsupported: '本地画面模型仅支持 macOS Apple Silicon。',
-  scene_external_not_enabled: '设置里没有启用外部描述，不会向外部接口发送任何内容。',
-  scene_external_not_configured: '外部描述需要先在「AI 标签」设置里填写接口地址与模型。',
+  scene_runtime_unavailable: '当前版本仅保留字幕对白检索与苹果系统原生以图搜片。',
+  scene_runtime_unsupported: '当前平台不支持苹果系统图像特征提取。',
   scene_query_invalid: '请输入 1–200 个字的检索内容。',
   scene_image_invalid: '图片无法识别：支持 JPEG、PNG、WebP、GIF、BMP，大小不超过 20 MB。',
   scene_mode_invalid: '不支持的检索模式。',
   scene_index_running: '画面索引正在建立，完成或取消后再清理旧索引。',
   scene_index_not_running: '当前没有正在建立的画面索引。',
   scene_index_stopping: '应用正在退出。',
-  scene_index_cancelling: '上一轮画面索引正在取消，等它收尾后再建立。',
-  scene_external_revoked: '外部描述已关闭或接口配置已变更，剩余的外部描述没有发送。',
-  scene_runtime_not_preparing: '当前没有正在进行的模型准备。'
+  scene_index_cancelling: '上一轮画面索引正在取消，等它收尾后再建立。'
 };
 
 // 这些提示表示画面部分根本没有执行：此时不能说"没有找到"（M-5）。

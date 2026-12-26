@@ -36,7 +36,4 @@ func TestUpdateSettingsSavesSceneFields(t *testing.T) {
 	if saved.SceneVisualProvider != "external" || saved.SceneVisualIntervalSeconds != 30 || saved.SceneModelMirrorURL != "https://hf-mirror.com" {
 		t.Fatalf("场景检索设置未按生效值保存: %+v", saved)
 	}
-	if mirror := SceneModelMirrorURL(); mirror != "https://hf-mirror.com" {
-		t.Fatalf("运行时应读到镜像主机: %q", mirror)
-	}
 }

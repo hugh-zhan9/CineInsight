@@ -65,17 +65,3 @@ func (a *App) UndoMetadataBatchEdit(batchID uint) (*services.MetadataBatchUndoRe
 	}
 	return result, err
 }
-
-// taskCenterMetadataEdit 是任务中心适配（BackgroundTaskMetadataBatchEdit）；运行与否以登记表为准。
-// 没有零参的启动与取消：批量编辑总要选范围与操作，取消只在进入恢复维护与退出时发生。
-func (a *App) taskCenterMetadataEdit(src *taskCenterSources) taskCenterKeyState {
-	if a.dataCare.batchEdit == nil {
-		return taskCenterKeyState{}
-	}
-	status := a.dataCare.batchEdit.Status()
-	state := taskCenterKeyState{running: status.Running, progress: runningProgress(status.Running, status.Done, status.Total)}
-	if !status.Running && status.FinishedAt != nil {
-		state.lastRun = singleOutcomeRun(status.FinishedAt, status.LastError)
-	}
-	return state
-}
