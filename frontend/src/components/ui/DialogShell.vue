@@ -103,6 +103,7 @@ export default {
 /* 遮罩是本组件的根（BaseModal 的根节点），带本组件的 scope 属性；全窗口时去掉四周留白。 */
 .ui-dialog-overlay--full { padding: 0; }
 .ui-dialog__head { display: flex; flex: none; align-items: center; gap: var(--space-2); padding: var(--space-4) var(--space-4) var(--space-3) var(--space-5); border-bottom: 1px solid var(--hairline-faint); }
+:global(html[data-window-chrome="mac-inset"] .ui-dialog--full .ui-dialog__head) { padding-left: var(--mac-window-controls-clearance); }
 .ui-dialog__title { flex: 1; min-width: 0; margin: 0; color: var(--text-primary); font-size: var(--fs-section); font-weight: var(--fw-semibold); line-height: 1.4; letter-spacing: -0.01em; overflow-wrap: anywhere; }
 .ui-dialog__busy { color: var(--accent-text); }
 .ui-dialog__close { flex: none; margin: -2px 0; }

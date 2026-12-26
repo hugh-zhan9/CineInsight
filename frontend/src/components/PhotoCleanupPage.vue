@@ -1790,6 +1790,7 @@ export default {
 .cleanup-viewer__nav:hover:not(:disabled) { background: var(--recap-hero-chip-border); color: var(--recap-hero-fg); }
 .cleanup-viewer__close { position: absolute; top: 14px; right: 14px; }
 .cleanup-viewer__compare { position: absolute; top: 14px; left: 14px; }
+:global(html[data-window-chrome="mac-inset"] .cleanup-viewer__compare) { left: var(--mac-window-controls-clearance); }
 .cleanup-viewer__nav { width: 40px; height: 40px; }
 .cleanup-viewer__nav:disabled { opacity: 0.3; cursor: default; }
 .cleanup-viewer__caption { position: absolute; left: 0; right: 0; bottom: 18px; margin: 0; padding: 0 var(--space-5); color: var(--recap-hero-fg); font-size: var(--fs-caption); text-align: center; }

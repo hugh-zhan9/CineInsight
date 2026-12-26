@@ -458,6 +458,7 @@ export default {
   background: var(--panel-bg);
 }
 .version-compare__bar { border-bottom: 1px solid var(--hairline); }
+:global(html[data-window-chrome="mac-inset"] .version-compare__bar) { padding-left: var(--mac-window-controls-clearance); }
 .version-compare__transport { border-top: 1px solid var(--hairline); flex-wrap: nowrap; }
 .version-compare__title { margin: 0; font-size: var(--fs-section); font-weight: var(--fw-semibold); }
 .version-compare__group { display: inline-flex; align-items: center; gap: var(--space-1); }

@@ -509,6 +509,12 @@ describe('全窗口层与抽屉开着时全局提示让开它们的控件', () =
     const cleanup = declarationsOf('components/PhotoCleanupPage.vue', '.cleanup-viewer');
     expect(cleanup).toMatchObject({ 'align-items': 'center', padding: 'var(--space-7) var(--space-5) 72px' });
     expect(declarationsOf('components/PhotoCleanupPage.vue', '.cleanup-viewer__nav')).toMatchObject({ height: '40px' });
+    const cleanupCompareMac = declarationsOf('components/PhotoCleanupPage.vue', ':global(html[data-window-chrome="mac-inset"] .cleanup-viewer__compare)');
+    expect(cleanupCompareMac.left).toBe('var(--mac-window-controls-clearance)');
+    const fullDialogMacHead = declarationsOf('components/ui/DialogShell.vue', ':global(html[data-window-chrome="mac-inset"] .ui-dialog--full .ui-dialog__head)');
+    expect(fullDialogMacHead['padding-left']).toBe('var(--mac-window-controls-clearance)');
+    const versionCompareMacBar = declarationsOf('components/VersionCompareDialog.vue', ':global(html[data-window-chrome="mac-inset"] .version-compare__bar)');
+    expect(versionCompareMacBar['padding-left']).toBe('var(--mac-window-controls-clearance)');
     const nextRight = declarationsOf('components/PhotoLibraryPage.vue', '.photo-viewer__nav--next').right;
     for (const size of SIZES) {
       const photo = toastArea(toastsWhen('.photo-viewer'), size);
