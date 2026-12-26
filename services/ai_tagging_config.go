@@ -71,29 +71,22 @@ func (SettingsAITaggingConfigProvider) Load() (AITaggingConfig, error) {
 	return aiTaggingConfigFromSettings(settings)
 }
 
-// aiTaggingConfigFromSettings preserves the existing settings-over-environment precedence.
+// aiTaggingConfigFromSettings resolves BaseURL/APIKey/Model through the Vision capability
+// router (falling back to legacy AITagging* settings and env vars) while preserving existing
+// numeric tagging parameters.
 func aiTaggingConfigFromSettings(settings *models.Settings) (AITaggingConfig, error) {
-	envConfig := AITaggingConfig{
-		BaseURL:           strings.TrimSpace(os.Getenv(envAITaggingBaseURL)),
-		APIKey:            strings.TrimSpace(os.Getenv(envAITaggingAPIKey)),
-		Model:             strings.TrimSpace(os.Getenv(envAITaggingModel)),
+	resolved := ResolveCapabilityConfig(settings, AICapabilityVision)
+	config := AITaggingConfig{
+		BaseURL:           resolved.BaseURL,
+		APIKey:            resolved.APIKey,
+		Model:             resolved.Model,
 		ImagesPerRequest:  envInt(envAITaggingImagesPerRequest, defaultAITaggingImagesPerRequest),
 		SubtitleCharLimit: envInt(envAITaggingSubtitleCharLimit, defaultAITaggingSubtitleCharLimit),
 		StartupBatchSize:  envInt(envAITaggingStartupBatchSize, defaultAITaggingStartupBatchSize),
 		MaxExtraFrames:    normalizeAITaggingMaxExtraFrames(envInt(envAITaggingMaxExtraFrames, defaultAITaggingMaxExtraFrames)),
 	}
 
-	config := envConfig
 	if settings != nil {
-		if value := strings.TrimSpace(settings.AITaggingBaseURL); value != "" {
-			config.BaseURL = value
-		}
-		if value := strings.TrimSpace(settings.AITaggingAPIKey); value != "" {
-			config.APIKey = value
-		}
-		if value := strings.TrimSpace(settings.AITaggingModel); value != "" {
-			config.Model = value
-		}
 		if settings.AITaggingImagesPerRequest > 0 {
 			config.ImagesPerRequest = settings.AITaggingImagesPerRequest
 		}

@@ -95,6 +95,20 @@ func (s *SettingsService) UpdateSettings(input models.Settings) error {
 		settings.AITaggingAPIKey = input.AITaggingAPIKey
 		settings.AITaggingModel = input.AITaggingModel
 		settings.SemanticEmbeddingModel = strings.TrimSpace(input.SemanticEmbeddingModel)
+		// 能力路由覆盖项与新增 AI 用途开关（13 列全部显式落白名单，不进 tx.Omit）。
+		settings.AIVisionBaseURL = strings.TrimSpace(input.AIVisionBaseURL)
+		settings.AIVisionAPIKey = strings.TrimSpace(input.AIVisionAPIKey)
+		settings.AIVisionModel = strings.TrimSpace(input.AIVisionModel)
+		settings.AITextBaseURL = strings.TrimSpace(input.AITextBaseURL)
+		settings.AITextAPIKey = strings.TrimSpace(input.AITextAPIKey)
+		settings.AITextModel = strings.TrimSpace(input.AITextModel)
+		settings.AIEmbeddingBaseURL = strings.TrimSpace(input.AIEmbeddingBaseURL)
+		settings.AIEmbeddingAPIKey = strings.TrimSpace(input.AIEmbeddingAPIKey)
+		settings.ContentAnalysisEnabled = input.ContentAnalysisEnabled
+		settings.VisualChapterEnabled = input.VisualChapterEnabled
+		settings.VideoQAEnabled = input.VideoQAEnabled
+		settings.AITaggingSuggestNewTags = input.AITaggingSuggestNewTags
+		settings.ContentAnalysisQualityTier = NormalizeContentAnalysisQualityTier(input.ContentAnalysisQualityTier)
 		settings.AITaggingFrameCount = 0
 		settings.AITaggingImagesPerRequest = positiveOrDefault(input.AITaggingImagesPerRequest, defaultAITaggingImagesPerRequest)
 		settings.AITaggingSubtitleCharLimit = positiveOrDefault(input.AITaggingSubtitleCharLimit, defaultAITaggingSubtitleCharLimit)

@@ -159,3 +159,340 @@ func TestTextAINoRedirectsNoRetriesAndBoundedResponse(t *testing.T) {
 		})
 	}
 }
+
+func TestTextAIRoutingStatusAll6PurposesAndZeroNetwork(t *testing.T) {
+	var calls atomic.Int64
+	service, server := textAIFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		textAIReply(w, `{}`)
+	})
+	if err := database.DB.Model(&models.Settings{}).Where("id > 0").Updates(map[string]any{
+		"ai_vision_base_url":       server.URL + "/vision/v1",
+		"ai_vision_model":          "vision-m",
+		"ai_text_base_url":         server.URL + "/text/v1",
+		"ai_text_model":            "text-m",
+		"semantic_embedding_model": "embed-m",
+		"visual_chapter_enabled":   true,
+		"video_qa_enabled":         true,
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	routing, err := service.RoutingStatus(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if calls.Load() != 0 {
+		t.Fatalf("RoutingStatus must make 0 network requests, got %d", calls.Load())
+	}
+	if !routing.Vision.Available || routing.Vision.Model != "vision-m" || routing.Vision.Provider != server.URL || routing.Vision.InheritedFromDefault {
+		t.Fatalf("unexpected vision slot status: %+v", routing.Vision)
+	}
+	if !routing.Text.Available || routing.Text.Model != "text-m" || routing.Text.Provider != server.URL || routing.Text.InheritedFromDefault {
+		t.Fatalf("unexpected text slot status: %+v", routing.Text)
+	}
+	if !routing.Embedding.Available || routing.Embedding.Model != "embed-m" || routing.Embedding.Provider != server.URL {
+		t.Fatalf("unexpected embedding slot status: %+v", routing.Embedding)
+	}
+	if len(routing.Purposes) != 6 {
+		t.Fatalf("expected 6 purposes, got %d: %+v", len(routing.Purposes), routing.Purposes)
+	}
+	for _, p := range allAIPurposes {
+		if routing.Purposes[p].Revision == "" {
+			t.Fatalf("missing revision for purpose %s", p)
+		}
+	}
+	if !routing.Purposes[TextAIQueryPurpose].Enabled || routing.Purposes[TextAIChapterPurpose].Enabled ||
+		routing.Purposes[AIPurposeContentAnalysis].Enabled || !routing.Purposes[AIPurposeVisualChapter].Enabled ||
+		!routing.Purposes[AIPurposeVideoQA].Enabled || !routing.Purposes[AIPurposeVideoQAZoom].Enabled {
+		t.Fatalf("unexpected purpose enabled flags: %+v", routing.Purposes)
+	}
+
+	// Legacy Status() stays unchanged and reads effectiveText.
+	legacy, err := service.Status(context.Background())
+	if err != nil || !legacy.Available || legacy.Model != "text-m" || legacy.Provider != server.URL ||
+		legacy.ProviderRevision != routing.Purposes[TextAIQueryPurpose].Revision ||
+		legacy.SummaryRevision != routing.Purposes[TextAIChapterPurpose].Revision {
+		t.Fatalf("legacy Status mismatch: %+v err=%v", legacy, err)
+	}
+
+	// ResolveCapability returns effective endpoints for all 3 slots.
+	for slot, wantModel := range map[AICapabilitySlot]string{
+		AICapabilityVision: "vision-m", AICapabilityText: "text-m", AICapabilityEmbedding: "embed-m",
+	} {
+		cfg, err := service.ResolveCapability(context.Background(), slot)
+		if err != nil || cfg.Model != wantModel {
+			t.Fatalf("ResolveCapability(%s)=%+v err=%v", slot, cfg, err)
+		}
+	}
+}
+
+func TestTextAIPurposeGrantIsolationAndABA(t *testing.T) {
+	setupVideoServiceTestDB(t)
+	visionStarted := make(chan struct{})
+	visionCancelled := make(chan struct{})
+	visionRelease := make(chan struct{})
+	t.Cleanup(func() { close(visionRelease) })
+
+	visionSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		close(visionStarted)
+		select {
+		case <-r.Context().Done():
+			close(visionCancelled)
+		case <-visionRelease:
+			textAIReply(w, `{"ok":true}`)
+		}
+	}))
+	defer visionSrv.Close()
+
+	textSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		textAIReply(w, `{"answer":"ok"}`)
+	}))
+	defer textSrv.Close()
+
+	if err := database.DB.Model(&models.Settings{}).Where("id > 0").Updates(map[string]any{
+		"ai_vision_base_url":       visionSrv.URL + "/v1",
+		"ai_vision_model":          "v1",
+		"ai_text_base_url":         textSrv.URL + "/v1",
+		"ai_text_model":            "t1",
+		"query_parse_enabled":      true,
+		"chapter_summary_enabled":  true,
+		"content_analysis_enabled": true,
+		"visual_chapter_enabled":   true,
+		"video_qa_enabled":         true,
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	service := NewTextAIService()
+	t.Cleanup(service.Invalidate)
+
+	before, err := service.RoutingStatus(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Start an in-flight video_qa_zoom request on effectiveVision.
+	zoomErrCh := make(chan error, 1)
+	go func() {
+		_, callErr := service.CompleteVision(
+			context.Background(),
+			AIPurposeVideoQAZoom,
+			before.Purposes[AIPurposeVideoQAZoom].Revision,
+			"zoom-inst",
+			[]map[string]any{{"type": "text", "text": "check frame"}},
+			VisionCompletionOpts{},
+		)
+		zoomErrCh <- callErr
+	}()
+	select {
+	case <-visionStarted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("vision zoom request did not start")
+	}
+
+	// Mutating ONLY ai_vision_model must cancel & rotate vision-dependent grants
+	// while keeping all 4 text-only grants (query_parse, chapter_summary, visual_chapter, video_qa) untouched!
+	if err := database.DB.Model(&models.Settings{}).Where("id > 0").Update("ai_vision_model", "v2").Error; err != nil {
+		t.Fatal(err)
+	}
+	afterVision, err := service.RoutingStatus(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-zoomErrCh:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("expected context.Canceled on vision grant rotation, got %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("in-flight video_qa_zoom was not cancelled")
+	}
+	select {
+	case <-visionCancelled:
+	case <-time.After(5 * time.Second):
+		t.Fatal("vision server request was not cancelled")
+	}
+	for _, textOnly := range []string{TextAIQueryPurpose, TextAIChapterPurpose, AIPurposeVisualChapter, AIPurposeVideoQA} {
+		if afterVision.Purposes[textOnly].Revision != before.Purposes[textOnly].Revision {
+			t.Fatalf("vision change unexpectedly rotated text-only purpose %s", textOnly)
+		}
+	}
+	for _, visionDep := range []string{AIPurposeContentAnalysis, AIPurposeVideoQAZoom} {
+		if afterVision.Purposes[visionDep].Revision == before.Purposes[visionDep].Revision {
+			t.Fatalf("vision change failed to rotate vision-dependent purpose %s", visionDep)
+		}
+	}
+
+	// Mutating ONLY ai_text_model must rotate text-dependent grants while preserving video_qa_zoom!
+	if err := database.DB.Model(&models.Settings{}).Where("id > 0").Update("ai_text_model", "t2").Error; err != nil {
+		t.Fatal(err)
+	}
+	afterText, err := service.RoutingStatus(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if afterText.Purposes[AIPurposeVideoQAZoom].Revision != afterVision.Purposes[AIPurposeVideoQAZoom].Revision {
+		t.Fatal("text change unexpectedly rotated vision-only purpose video_qa_zoom")
+	}
+	for _, textDep := range []string{TextAIQueryPurpose, TextAIChapterPurpose, AIPurposeContentAnalysis, AIPurposeVisualChapter, AIPurposeVideoQA} {
+		if afterText.Purposes[textDep].Revision == afterVision.Purposes[textDep].Revision {
+			t.Fatalf("text change failed to rotate purpose %s", textDep)
+		}
+	}
+
+	// Toggle visual_chapter_enabled false -> true (ABA): old revision rejected, chapter_summary untouched.
+	oldVisualRev := afterText.Purposes[AIPurposeVisualChapter].Revision
+	oldChapterRev := afterText.Purposes[TextAIChapterPurpose].Revision
+	if err := database.DB.Model(&models.Settings{}).Where("id > 0").Update("visual_chapter_enabled", false).Error; err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.RoutingStatus(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if err := database.DB.Model(&models.Settings{}).Where("id > 0").Update("visual_chapter_enabled", true).Error; err != nil {
+		t.Fatal(err)
+	}
+	afterABA, err := service.RoutingStatus(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if afterABA.Purposes[AIPurposeVisualChapter].Revision == oldVisualRev {
+		t.Fatal("ABA toggle reused old visual_chapter revision")
+	}
+	if afterABA.Purposes[TextAIChapterPurpose].Revision != oldChapterRev {
+		t.Fatal("toggling visual_chapter unexpectedly rotated chapter_summary")
+	}
+	if err := service.Validate(context.Background(), AIPurposeVisualChapter, oldVisualRev); !errors.Is(err, ErrTextAIConfigChanged) {
+		t.Fatalf("old ABA revision should fail with ErrTextAIConfigChanged, got %v", err)
+	}
+
+	// visual_chapter works using effectiveText ONLY even when effectiveVision is unconfigured!
+	if err := database.DB.Model(&models.Settings{}).Where("id > 0").Updates(map[string]any{
+		"ai_tagging_base_url": "",
+		"ai_tagging_model":    "",
+		"ai_vision_base_url":  "",
+		"ai_vision_model":     "",
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+	textOnlyStatus, err := service.RoutingStatus(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if textOnlyStatus.Vision.Available || !textOnlyStatus.Text.Available {
+		t.Fatalf("expected text available & vision unavailable: %+v", textOnlyStatus)
+	}
+	if _, err := service.CompleteText(context.Background(), AIPurposeVisualChapter, textOnlyStatus.Purposes[AIPurposeVisualChapter].Revision, "inst", "timeline", TextCompletionOpts{}); err != nil {
+		t.Fatalf("visual_chapter should succeed with text-only config: %v", err)
+	}
+	if err := service.Validate(context.Background(), AIPurposeContentAnalysis, textOnlyStatus.Purposes[AIPurposeContentAnalysis].Revision); !errors.Is(err, ErrTextAIUnavailable) {
+		t.Fatalf("content_analysis must require vision+text: %v", err)
+	}
+	if err := service.Validate(context.Background(), AIPurposeVideoQAZoom, textOnlyStatus.Purposes[AIPurposeVideoQAZoom].Revision); !errors.Is(err, ErrTextAIUnavailable) {
+		t.Fatalf("video_qa_zoom must require vision: %v", err)
+	}
+}
+
+func TestTextAICompleteVisionJSONFallbackAndBillingSafeRetries(t *testing.T) {
+	var visionCalls atomic.Int64
+	var qaCalls atomic.Int64
+	var ca500Calls atomic.Int64
+	var ca429Calls atomic.Int64
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		var body map[string]any
+		_ = json.Unmarshal(raw, &body)
+		switch r.URL.Path {
+		case "/vision/v1/chat/completions":
+			n := visionCalls.Add(1)
+			if n == 1 {
+				if _, hasRF := body["response_format"]; !hasRF {
+					t.Error("first vision call should send response_format")
+				}
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = io.WriteString(w, `{"error":{"message":"unsupported parameter: response_format"}}`)
+				return
+			}
+			if _, hasRF := body["response_format"]; hasRF {
+				t.Errorf("call %d should omit response_format after fallback", n)
+			}
+			textAIReply(w, `{"events":[]}`)
+		case "/qa429/v1/chat/completions":
+			qaCalls.Add(1)
+			w.Header().Set("Retry-After", "1")
+			w.WriteHeader(http.StatusTooManyRequests)
+		case "/ca500/v1/chat/completions":
+			ca500Calls.Add(1)
+			w.WriteHeader(http.StatusInternalServerError)
+		case "/ca429/v1/chat/completions":
+			if ca429Calls.Add(1) == 1 {
+				w.Header().Set("Retry-After", "1")
+				w.WriteHeader(http.StatusTooManyRequests)
+				return
+			}
+			textAIReply(w, `{"ok":true}`)
+		}
+	}))
+	defer server.Close()
+
+	setupVideoServiceTestDB(t)
+	if err := database.DB.Model(&models.Settings{}).Where("id > 0").Updates(map[string]any{
+		"ai_vision_base_url":       server.URL + "/vision/v1",
+		"ai_vision_model":          "v-fallback",
+		"ai_text_base_url":         server.URL + "/qa429/v1",
+		"ai_text_model":            "t-model",
+		"content_analysis_enabled": true,
+		"video_qa_enabled":         true,
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+	service := NewTextAIService()
+	t.Cleanup(service.Invalidate)
+
+	routing, err := service.RoutingStatus(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Vision response_format 400 fallback + process-local cache on second call.
+	parts := []map[string]any{{"type": "text", "text": "analyze"}, {"type": "image_url", "image_url": map[string]any{"url": syntheticProbeVisionDataURL(), "detail": "high"}}}
+	out, err := service.CompleteVision(context.Background(), AIPurposeContentAnalysis, routing.Purposes[AIPurposeContentAnalysis].Revision, "sys", parts, VisionCompletionOpts{})
+	if err != nil || out != `{"events":[]}` || visionCalls.Load() != 2 {
+		t.Fatalf("expected 1 fallback retry on response_format 400: out=%q err=%v calls=%d", out, err, visionCalls.Load())
+	}
+	// Second call should directly omit response_format (only 1 request).
+	if _, err := service.CompleteVision(context.Background(), AIPurposeContentAnalysis, routing.Purposes[AIPurposeContentAnalysis].Revision, "sys", parts, VisionCompletionOpts{}); err != nil || visionCalls.Load() != 3 {
+		t.Fatalf("expected cached noJSONMode to avoid extra 400: err=%v calls=%d", err, visionCalls.Load())
+	}
+	// Reject non-vision purpose on CompleteVision.
+	if _, err := service.CompleteVision(context.Background(), AIPurposeVideoQA, routing.Purposes[AIPurposeVideoQA].Revision, "sys", parts, VisionCompletionOpts{}); !errors.Is(err, ErrLibraryQueryInvalid) {
+		t.Fatalf("CompleteVision must reject text-only purpose: %v", err)
+	}
+
+	// 2. Interactive video_qa MUST NEVER auto-retry even on 429 with Allow429Retry=true.
+	if _, err := service.CompleteText(context.Background(), AIPurposeVideoQA, routing.Purposes[AIPurposeVideoQA].Revision, "sys", "what happened?", TextCompletionOpts{Allow429Retry: true}); !errors.Is(err, ErrTextAIFailed) || qaCalls.Load() != 1 {
+		t.Fatalf("interactive video_qa must not retry 429: err=%v calls=%d", err, qaCalls.Load())
+	}
+
+	// 3. Batch content_analysis MUST NEVER retry HTTP 500.
+	if err := database.DB.Model(&models.Settings{}).Where("id > 0").Update("ai_text_base_url", server.URL+"/ca500/v1").Error; err != nil {
+		t.Fatal(err)
+	}
+	routing, _ = service.RoutingStatus(context.Background())
+	if _, err := service.CompleteText(context.Background(), AIPurposeContentAnalysis, routing.Purposes[AIPurposeContentAnalysis].Revision, "sys", "reduce", TextCompletionOpts{Allow429Retry: true}); !errors.Is(err, ErrTextAIFailed) || ca500Calls.Load() != 1 {
+		t.Fatalf("content_analysis must never retry HTTP 500: err=%v calls=%d", err, ca500Calls.Load())
+	}
+
+	// 4. Batch content_analysis with Allow429Retry=true retries 429 cleanly.
+	if err := database.DB.Model(&models.Settings{}).Where("id > 0").Update("ai_text_base_url", server.URL+"/ca429/v1").Error; err != nil {
+		t.Fatal(err)
+	}
+	routing, _ = service.RoutingStatus(context.Background())
+	out, err = service.CompleteText(context.Background(), AIPurposeContentAnalysis, routing.Purposes[AIPurposeContentAnalysis].Revision, "sys", "reduce", TextCompletionOpts{Allow429Retry: true})
+	if err != nil || out != `{"ok":true}` || ca429Calls.Load() != 2 {
+		t.Fatalf("content_analysis should retry 429 once and succeed: out=%q err=%v calls=%d", out, err, ca429Calls.Load())
+	}
+}

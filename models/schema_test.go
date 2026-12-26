@@ -160,3 +160,89 @@ func TestMovieChartDetailClaimSizeFitsHexIdentifier(t *testing.T) {
 		t.Fatalf("detail_claim 的长度上限必须是 32，实际 %d", field.Size)
 	}
 }
+
+// 内容分析 5 张新表及 Settings / ChapterDraftJob / AITagCandidate 增量列同样受 [DB-02] 约束：
+// 布尔列只允许 default:false 或不写 default；数值列只允许 default:0 或不写 default。
+func TestContentAnalysisModelsHaveNoNonZeroDefaults(t *testing.T) {
+	namer := schema.NamingStrategy{}
+	cache := &sync.Map{}
+	contentModels := []interface{}{
+		&VideoContentAnalysisJob{},
+		&VideoContentAnalysisWindow{},
+		&VideoContentAnalysis{},
+		&VideoTimelineEvent{},
+		&VideoContentFacet{},
+	}
+	for _, model := range contentModels {
+		sch, err := schema.Parse(model, cache, namer)
+		if err != nil {
+			t.Fatalf("解析模型 %T 失败: %v", model, err)
+		}
+		for _, field := range sch.Fields {
+			if field.AutoIncrement || !field.HasDefaultValue {
+				continue
+			}
+			value := strings.Trim(strings.TrimSpace(field.DefaultValue), "'")
+			switch field.GORMDataType {
+			case schema.Bool:
+				if value != "false" {
+					t.Fatalf("%s.%s 是布尔列，默认值只能是 false，实际 %q", sch.Table, field.DBName, field.DefaultValue)
+				}
+			case schema.Int, schema.Uint, schema.Float:
+				if value != "0" {
+					t.Fatalf("%s.%s 是数值列，默认值只能是 0，实际 %q", sch.Table, field.DBName, field.DefaultValue)
+				}
+			}
+		}
+	}
+
+	// VideoContentFacet 定位为只读 AI 内容线索，禁止添加 status 列。
+	facetSch, err := schema.Parse(&VideoContentFacet{}, cache, namer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if facetSch.LookUpField("status") != nil {
+		t.Fatal("video_content_facets 不得包含 status 列")
+	}
+
+	// 校验 Settings 13 个新增列、ChapterDraftJob 3 个新增列、AITagCandidate 3 个新增列均零值安全。
+	checkZeroDefault := func(model interface{}, cols []string) {
+		sch, err := schema.Parse(model, cache, namer)
+		if err != nil {
+			t.Fatalf("解析模型 %T 失败: %v", model, err)
+		}
+		for _, col := range cols {
+			field := sch.LookUpField(col)
+			if field == nil {
+				t.Fatalf("%s 缺少列 %s", sch.Table, col)
+			}
+			if !field.HasDefaultValue {
+				continue
+			}
+			value := strings.Trim(strings.TrimSpace(field.DefaultValue), "'")
+			switch field.GORMDataType {
+			case schema.Bool:
+				if value != "false" {
+					t.Fatalf("%s.%s 布尔默认值必须为 false，实际 %q", sch.Table, col, field.DefaultValue)
+				}
+			case schema.Int, schema.Uint, schema.Float:
+				if value != "0" {
+					t.Fatalf("%s.%s 数值默认值必须为 0，实际 %q", sch.Table, col, field.DefaultValue)
+				}
+			case schema.String:
+				if value != "" && value != "[]" {
+					t.Fatalf("%s.%s 字符串默认值应为空串或空数组，实际 %q", sch.Table, col, field.DefaultValue)
+				}
+			}
+		}
+	}
+	checkZeroDefault(&Settings{}, []string{
+		"ai_vision_base_url", "ai_vision_api_key", "ai_vision_model",
+		"ai_text_base_url", "ai_text_api_key", "ai_text_model",
+		"ai_embedding_base_url", "ai_embedding_api_key",
+		"content_analysis_enabled", "visual_chapter_enabled", "video_qa_enabled", "ai_tagging_suggest_new_tags",
+		"content_analysis_quality_tier",
+	})
+	checkZeroDefault(&ChapterDraftJob{}, []string{"input_mode", "analysis_id", "analysis_fingerprint"})
+	checkZeroDefault(&AITagCandidate{}, []string{"candidate_kind", "suggested_namespace", "evidence_timestamps_json"})
+}

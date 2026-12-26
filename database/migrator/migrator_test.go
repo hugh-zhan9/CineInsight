@@ -114,6 +114,13 @@ func seedEveryTable(t *testing.T, db *gorm.DB) {
 		if chapter, ok := row.Interface().(*models.VideoChapter); ok {
 			chapter.EndMS = chapter.StartMS + 1
 		}
+		if w, ok := row.Interface().(*models.VideoContentAnalysisWindow); ok {
+			w.EndMS = w.StartMS + 1
+		}
+		if e, ok := row.Interface().(*models.VideoTimelineEvent); ok {
+			e.EndMS = e.StartMS + 1
+			e.RepresentativeMS = e.StartMS
+		}
 		if err := db.Create(row.Interface()).Error; err != nil {
 			t.Fatalf("为表 %s 造最小合法行失败（需要为它加一条专门的造数分支）: %v", sch.Table, err)
 		}

@@ -12,6 +12,9 @@ const (
 	AITagCandidateStatusRejected   = "rejected"
 	AITagCandidateStatusSuperseded = "superseded"
 
+	AITagCandidateKindExisting        = "existing_tag"
+	AITagCandidateKindStructuredFacet = "structured_facet"
+
 	AITaggingStateStatusPending    = "pending"
 	AITaggingStateStatusProcessing = "processing"
 	AITaggingStateStatusCompleted  = "completed"
@@ -47,7 +50,10 @@ type AITagCandidate struct {
 	Confidence     string        `gorm:"index;not null" json:"confidence"`
 	Reasoning      string        `gorm:"type:text" json:"reasoning"`
 	SourceSummary  string        `gorm:"type:text" json:"source_summary"`
-	Status         string        `gorm:"index:idx_ai_tag_candidates_status_id,priority:1;index:idx_ai_tag_candidates_video_status,priority:2;index:idx_ai_tag_candidates_matched_status,priority:2;index:idx_ai_tag_candidates_status_approved,priority:1;index:idx_ai_tag_candidates_status_rejected,priority:1;not null;default:'pending'" json:"status"`
+	Status                 string        `gorm:"index:idx_ai_tag_candidates_status_id,priority:1;index:idx_ai_tag_candidates_video_status,priority:2;index:idx_ai_tag_candidates_matched_status,priority:2;index:idx_ai_tag_candidates_kind_status,priority:2;index:idx_ai_tag_candidates_status_approved,priority:1;index:idx_ai_tag_candidates_status_rejected,priority:1;not null;default:'pending'" json:"status"`
+	CandidateKind          string        `gorm:"size:24;not null;default:'';index:idx_ai_tag_candidates_kind_status,priority:1" json:"candidate_kind"`
+	SuggestedNamespace     string        `gorm:"size:64;not null;default:''" json:"suggested_namespace"`
+	EvidenceTimestampsJSON string        `gorm:"type:text;not null;default:'[]'" json:"evidence_timestamps_json"`
 	CreatedAt      time.Time     `json:"created_at" ts_type:"string"`
 	UpdatedAt      time.Time     `json:"updated_at" ts_type:"string"`
 	ApprovedAt     *time.Time    `gorm:"index:idx_ai_tag_candidates_status_approved,priority:2" json:"approved_at,omitempty" ts_type:"string"`

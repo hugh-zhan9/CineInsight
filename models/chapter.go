@@ -39,6 +39,9 @@ type ChapterDraftJob struct {
 	SourceSize              int64     `gorm:"not null;default:0" json:"-"`
 	SourceModTimeNS         int64     `gorm:"not null;default:0" json:"-"`
 	SubtitleFingerprint     string    `gorm:"not null;default:''" json:"-"`
+	InputMode               string    `gorm:"size:16;not null;default:''" json:"input_mode"`
+	AnalysisID              *uint     `gorm:"index" json:"analysis_id,omitempty"`
+	AnalysisFingerprint     string    `gorm:"size:64;not null;default:''" json:"-"`
 	ExpectedChapterRevision uint64    `gorm:"not null;default:0" json:"-"`
 	ProviderRevision        string    `gorm:"not null;default:''" json:"-"`
 	Model                   string    `gorm:"type:text;not null;default:''" json:"model"`
