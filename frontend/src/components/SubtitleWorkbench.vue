@@ -1038,6 +1038,14 @@ export default {
   box-shadow: var(--shadow-modal);
 }
 
+:global(html[data-window-chrome="mac-inset"] .subtitle-workbench-overlay) {
+  padding-top: var(--mac-window-controls-top-clearance);
+}
+
+:global(html[data-window-chrome="mac-inset"] .subtitle-workbench) {
+  height: min(960px, calc(100vh - var(--mac-window-controls-top-clearance) - 16px));
+}
+
 .subtitle-workbench__title { min-width: 0; }
 .subtitle-workbench__title h2 { overflow: hidden; font-size: var(--fs-section); font-weight: var(--fw-semibold); text-overflow: ellipsis; white-space: nowrap; }
 .subtitle-workbench__header-actions { flex: none; }

@@ -131,6 +131,7 @@
   --space-7: 48px;
   /* Wails mac.TitleBarHiddenInset() native traffic lights plus breathing room. */
   --mac-window-controls-clearance: 82px;
+  --mac-window-controls-top-clearance: 44px;
   /* 圆角：8 控件、11 卡片、14 面板与对话框、999 胶囊。--radius-md 是 --radius 的旧名，保留一个版本周期。 */
   --radius-sm: 8px;
   --radius: 11px;

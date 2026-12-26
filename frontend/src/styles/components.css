@@ -223,6 +223,10 @@
   background: var(--overlay-bg);
 }
 
+html[data-window-chrome="mac-inset"] .modal-overlay:not(.ui-dialog-overlay--full) {
+  padding-top: var(--mac-window-controls-top-clearance);
+}
+
 .modal {
   width: 100%;
   max-width: 500px;

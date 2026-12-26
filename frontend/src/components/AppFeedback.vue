@@ -193,22 +193,23 @@ body:has(.version-compare:where(:not([style*="display: none"] *))) .app-toasts {
    留在右下角时，高的对话框连一条提示都会盖住主操作；挪到右上角压 ×、左下角压「取消」。
    层级不变，「撤销」照样点得到；放不下时提示条在上半截里滚动（top 16 + 这里的高度 = 中线以上 8px）。 */
 body:has(.modal-overlay:where(:not([style*="display: none"] *))) .app-toasts {
-  top: var(--space-4);
+  top: var(--mac-window-controls-top-clearance);
   right: auto;
   bottom: auto;
   left: var(--space-4);
-  max-height: calc(50vh - 24px);
+  max-height: calc(50vh - 52px);
 }
 
 /* 图片管理查看器、清理查看器：× 在右上角，右边是信息栏（图片管理）或「下一张」，「上一张」贴左边、在竖直正中
-   （上沿在中线以上 20 / 32），清理查看器底部一行是文件名与路径。提示贴左上角，下沿在中线以上 48。 */
+   （上沿在中线以上 20 / 32），清理查看器左上还有「与保留项并排对比」按钮（底边 42）及 macOS 窗口按钮（底边 ~30），
+   底部一行是文件名与路径。提示从 56 起避开窗口按钮与左上按钮，下沿仍在中线以上 48。 */
 body:has(.photo-viewer:where(:not([style*="display: none"] *))) .app-toasts,
 body:has(.cleanup-viewer:where(:not([style*="display: none"] *))) .app-toasts {
-  top: var(--space-4);
+  top: calc(var(--space-7) + var(--space-2));
   right: auto;
   bottom: auto;
   left: var(--space-4);
-  max-height: calc(50vh - 64px);
+  max-height: calc(50vh - 104px);
 }
 
 /* 观看侧看图（DialogShell 全窗口，本身也有 .modal-overlay）：标题栏横贯顶部（文件名与 ×，一行高 53），舞台在左、
@@ -229,12 +230,12 @@ body:has(.photo-lightbox:where(:not([style*="display: none"] *))) .app-toasts {
    读取中、还没有字幕、编码待转换、读取失败这几种状态页只有顶上一块（选项与按钮居中排在上面），右下角是空的，
    所以条件是编辑布局而不是工作台本身，状态页上提示照常在右下角。 */
 body:has(.subtitle-workbench__layout:where(:not([style*="display: none"] *))) .app-toasts {
-  top: var(--space-2);
+  top: var(--mac-window-controls-top-clearance);
   right: auto;
   bottom: auto;
   left: var(--space-5);
   max-width: 360px;
-  max-height: 164px;
+  max-height: 128px;
 }
 
 .app-toast {

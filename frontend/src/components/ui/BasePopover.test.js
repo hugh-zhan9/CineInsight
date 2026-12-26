@@ -69,4 +69,17 @@ describe('BasePopover 与对话框', () => {
     expect(wrapper.vm.top).toBe(62);
   });
 
+  it('clears macOS inset traffic lights when positioned near top-left', () => {
+    document.documentElement.dataset.windowChrome = 'mac-inset';
+    try {
+      const wrapper = mount(BasePopover, { attachTo: document.body, props: { position: { x: 10, y: 12 }, teleport: false } });
+      wrappers.push(wrapper);
+      Object.defineProperty(wrapper.vm.$refs.panel, 'offsetHeight', { configurable: true, value: 100 });
+      wrapper.vm.reposition();
+      expect(wrapper.vm.top).toBe(44);
+    } finally {
+      delete document.documentElement.dataset.windowChrome;
+    }
+  });
+
 });

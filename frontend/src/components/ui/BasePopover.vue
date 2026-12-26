@@ -128,9 +128,12 @@ export default {
       }
 
       const maxLeft = Math.max(VIEWPORT_MARGIN, viewportWidth - width - VIEWPORT_MARGIN);
-      const maxTop = Math.max(VIEWPORT_MARGIN, viewportHeight - height - VIEWPORT_MARGIN);
-      this.left = Math.min(Math.max(left, VIEWPORT_MARGIN), maxLeft);
-      this.top = Math.min(Math.max(top, VIEWPORT_MARGIN), maxTop);
+      const clampedLeft = Math.min(Math.max(left, VIEWPORT_MARGIN), maxLeft);
+      const macInset = document.documentElement?.dataset?.windowChrome === 'mac-inset';
+      const minTop = macInset && clampedLeft < 82 ? 44 : VIEWPORT_MARGIN;
+      const maxTop = Math.max(minTop, viewportHeight - height - VIEWPORT_MARGIN);
+      this.left = clampedLeft;
+      this.top = Math.min(Math.max(top, minTop), maxTop);
       this.ready = true;
     }
   }

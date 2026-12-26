@@ -100,6 +100,7 @@ export default {
 :deep(.ui-dialog--lg) { max-width: 760px; }
 :deep(.ui-dialog--xl) { max-width: 940px; }
 :deep(.ui-dialog--full) { width: 100%; max-width: none; height: 100%; max-height: none; border: 0; border-radius: 0; }
+:global(html[data-window-chrome="mac-inset"] .ui-dialog:not(.ui-dialog--full)) { max-height: calc(100vh - var(--mac-window-controls-top-clearance) - 18px); }
 /* 遮罩是本组件的根（BaseModal 的根节点），带本组件的 scope 属性；全窗口时去掉四周留白。 */
 .ui-dialog-overlay--full { padding: 0; }
 .ui-dialog__head { display: flex; flex: none; align-items: center; gap: var(--space-2); padding: var(--space-4) var(--space-4) var(--space-3) var(--space-5); border-bottom: 1px solid var(--hairline-faint); }

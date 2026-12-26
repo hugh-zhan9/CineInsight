@@ -218,13 +218,13 @@ describe('对话框开着时全局提示让开对话框的动作', () => {
     expect(rule['--toast-bottom']).toBe('max(var(--space-4), calc(var(--toast-clearance, 0px) + var(--space-2)))');
   });
 
-  it('有对话框开着时提示贴左上角，整条最多到窗口中线以上', () => {
+  it('有对话框开着时提示贴左上角，避开 macOS 窗口按钮且整条最多到窗口中线以上', () => {
     const rule = declarations('components/AppFeedback.vue', `${MODAL_OPEN} .app-toasts`);
-    expect(rule).toMatchObject({ top: 'var(--space-4)', left: 'var(--space-4)', right: 'auto', bottom: 'auto' });
-    // 下沿 = top + max-height = 16 + (50vh - n)，n 不小于 top 才不越过中线。
+    expect(rule).toMatchObject({ top: 'var(--mac-window-controls-top-clearance)', left: 'var(--space-4)', right: 'auto', bottom: 'auto' });
+    // 下沿 = top + max-height = 44 + (50vh - n)，n 不小于 top 才不越过中线。
     const [, viewport, offset] = rule['max-height'].match(/^calc\((\d+)vh - (\d+)px\)$/) || [];
     expect(Number(viewport)).toBe(50);
-    expect(Number(offset)).toBeGreaterThanOrEqual(tokenPx('--space-4'));
+    expect(Number(offset)).toBeGreaterThanOrEqual(tokenPx('--mac-window-controls-top-clearance'));
     // 宽度不超过窗口一半减去左边距：× 在居中对话框的右半边，提示够不着。
     expect(declarations('components/AppFeedback.vue', '.app-toasts')['max-width']).toBe('min(420px, calc(100vw - 32px))');
     expect(420 + tokenPx('--space-4')).toBeLessThan(1024 / 2);
@@ -354,8 +354,8 @@ describe('全窗口层与抽屉开着时全局提示让开它们的控件', () =
     for (const root of INSIDE_DIALOG_AREA) {
       expect(declarationsOf(FEEDBACK, toastsWhen(root)), root).toMatchObject({ right: 'auto', bottom: 'auto' });
     }
-    // 对话框那条原样（F2）：左上角、窗口上半截。
-    expect(declarationsOf(FEEDBACK, DIALOG)).toEqual({ top: 'var(--space-4)', right: 'auto', bottom: 'auto', left: 'var(--space-4)', 'max-height': 'calc(50vh - 24px)' });
+    // 对话框那条（F2）：左上角但避开 macOS 窗口按钮（--mac-window-controls-top-clearance = 44），仍留在窗口上半截。
+    expect(declarationsOf(FEEDBACK, DIALOG)).toEqual({ top: 'var(--mac-window-controls-top-clearance)', right: 'auto', bottom: 'auto', left: 'var(--space-4)', 'max-height': 'calc(50vh - 52px)' });
   });
 
   it('先后：让给对话框的写在对话框那条之前，在对话框范围以内的写在之后；各条一样重（只差一个类），谁生效只看先后', () => {
@@ -375,16 +375,24 @@ describe('全窗口层与抽屉开着时全局提示让开它们的控件', () =
     }
   });
 
-  it('写在对话框那条之后的几条都在它的范围以内（左半边、中线以上）：上面再开对话框也让得开对话框的动作', () => {
+  it('写在对话框那条之后的几条都在它的范围以内（左半边、中线以上）：上面再开对话框也让得开对话框的动作，且所有左上提示都避开 macOS 窗口按钮', () => {
+    const macTop = px('var(--mac-window-controls-top-clearance)', SIZES[0]);
+    expect(macTop).toBeGreaterThanOrEqual(44);
     for (const size of SIZES) {
       const dialog = toastArea(DIALOG, size);
+      expect(dialog.top, `dialog ${size.w}`).toBeGreaterThanOrEqual(macTop);
       for (const root of INSIDE_DIALOG_AREA) {
         const area = toastArea(toastsWhen(root), size);
+        expect(area.top, `${root} ${size.w}`).toBeGreaterThanOrEqual(macTop);
         expect(area.left, `${root} ${size.w}`).toBeGreaterThanOrEqual(dialog.left);
         expect(area.right, `${root} ${size.w}`).toBeLessThanOrEqual(size.w / 2);
         expect(area.bottom, `${root} ${size.w}`).toBeLessThanOrEqual(dialog.bottom);
       }
+      // 清理查看器左上按钮底边 = 14 + 28 = 42，提示从 56 起不压住它。
+      expect(toastArea(toastsWhen('.cleanup-viewer'), size).top, `cleanup-viewer ${size.w}`).toBeGreaterThanOrEqual(56);
     }
+    expect(declarationsOf('styles/components.css', 'html[data-window-chrome="mac-inset"] .modal-overlay:not(.ui-dialog-overlay--full)')['padding-top']).toBe('var(--mac-window-controls-top-clearance)');
+    expect(declarationsOf('components/SubtitleWorkbench.vue', ':global(html[data-window-chrome="mac-inset"] .subtitle-workbench-overlay)')['padding-top']).toBe('var(--mac-window-controls-top-clearance)');
   });
 
   it('抽屉：提示在左下角，够不着靠右停靠的详情抽屉（520）与任务中心（460）', () => {
