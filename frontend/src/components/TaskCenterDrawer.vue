@@ -85,12 +85,12 @@
                   <ProgressBar class="task-item__bar" :value="progressPercent(item) / 100" />
                   <span class="task-item__progress-text">{{ item.progress.done }}/{{ item.progress.total }}</span>
                 </div>
-                <TaskFailureDetails v-if="['ai_tagging', 'technical', 'proxy'].includes(item.key)" :task-key="item.key" />
+                <TaskFailureDetails v-if="['content_analysis', 'technical', 'proxy'].includes(item.key)" :task-key="item.key === 'content_analysis' ? 'ai_tagging' : item.key" />
                 <p v-if="runCountsText(item)" class="task-item__last" :data-test="`task-item-run-counts-${item.key}`">{{ runCountsText(item) }}</p>
                 <p v-if="lastRunText(item)" class="task-item__last" :data-test="`task-item-last-${item.key}`">{{ lastRunText(item) }}</p>
                 <p v-for="(note, index) in itemNotes(item)" :key="`${item.key}-note-${index}`" class="task-item__note" :data-test="`task-item-note-${item.key}`">{{ note }}</p>
                 <details v-if="failures(item).length" class="task-item__failures" :data-test="`task-item-failures-${item.key}`">
-                  <summary>失败明细 {{ failures(item).length }} 条<template v-if="failuresTruncated(item)">（共 {{ item.last_run.failed }} 条失败，<template v-if="['ai_tagging', 'technical', 'proxy'].includes(item.key)">摘要显示前 {{ failures(item).length }} 条，请展开完整失败记录</template><template v-else>只保留了前 {{ failures(item).length }} 条明细</template>）</template></summary>
+                  <summary>失败明细 {{ failures(item).length }} 条<template v-if="failuresTruncated(item)">（共 {{ item.last_run.failed }} 条失败，<template v-if="['content_analysis', 'technical', 'proxy'].includes(item.key)">摘要显示前 {{ failures(item).length }} 条，请展开完整失败记录</template><template v-else>只保留了前 {{ failures(item).length }} 条明细</template>）</template></summary>
                   <ul>
                     <li v-for="(failure, index) in failures(item)" :key="`${item.key}-failure-${index}`" :title="failure">{{ failure }}</li>
                   </ul>
@@ -110,7 +110,7 @@
 
         <section class="task-center__section" data-test="task-center-recent">
           <h3>最近任务</h3>
-          <p v-if="!recentGroups.length" class="task-center__empty">还没有字幕、超分、下载、播放代理、集中整理或视频工作台任务。</p>
+          <p v-if="!recentGroups.length" class="task-center__empty">还没有字幕、内容分析、超分、下载、播放代理、集中整理或视频工作台任务。</p>
           <div v-for="group in recentGroups" :key="group.kind" class="task-recent-group" :data-test="`task-recent-${group.kind}`">
             <h4>{{ group.label }}</h4>
             <ul class="task-center__items">
@@ -150,6 +150,7 @@
 
 <script>
 import {CHAPTER_JOB_LABELS} from '../utils/chapters.js';
+import { CONTENT_ANALYSIS_STATUS_LABELS, videoAnalysisAPI } from '../utils/videoAnalysisAPI.js';
 import TaskFailureDetails from './TaskFailureDetails.vue';
 import {
   CancelBrowserDownloadTask, CancelEditProject, CancelEnhancementTask, CancelSubtitleTask, CreatePlaybackProxy, AddDownloadDirectoryToScan,
@@ -189,7 +190,7 @@ const ITEM_ACTION_LABELS = { start: '启动', cancel: '取消', run_now: '立即
 // 有失败时能在片库管理里看到全部失败对象的任务：视频 AI 打标 → 「AI 打标失败」视图（失败数与它同口径）；
 // 技术信息 → 缺失筛选「技术信息」（探测失败的视频都在里面，另含还没探测的）。明细只保留前 50 条，这里看全部。
 const FAILURE_LINKS = {
-  ai_tagging: { command: 'nav:smart:ai_tag_failed', label: '在片库管理中查看' },
+  content_analysis: { command: 'nav:smart:ai_tag_failed', label: '在片库管理中查看' },
   technical: { missing: 'technical', label: '在片库管理中查看缺技术信息的视频' }
 };
 
@@ -214,12 +215,14 @@ const RECENT_KINDS = [
   { kind: 'bt_download', label: 'BT 下载' },
   { kind: 'proxy', label: '播放代理' },
   { kind: 'cleanup_consolidation', label: '集中整理' },
-  {kind:'chapter_summary',label:'章节摘要'},
+  { kind: 'content_analysis', label: '视频内容分析' },
+  {kind:'chapter_summary',label:'AI 章节生成'},
   { kind: 'video_edit', label: '视频工作台' }
 ];
 
 // 各类任务自己的状态码 → 中文。超分的这份在 P-033 的 utils/enhancement.js 落地后应改为引用那里。
 const RECENT_STATUS_LABELS = {
+ content_analysis: CONTENT_ANALYSIS_STATUS_LABELS,
  chapter_summary:CHAPTER_JOB_LABELS,
   bt_download: { queued: '待执行', running: '处理中 / 下载中', stopped: '已停止', importing: '待入库', done: '已完成（可继续做种）', failed: '需处理', needs_confirmation: '待确认', cancelled: '已取消', abandoned: '已放弃管理', released: '已解除管理' },
   cleanup_consolidation: CONSOLIDATION_STATUS,
@@ -238,6 +241,7 @@ const RECENT_STATUS_LABELS = {
 };
 
 const RECENT_ACTION_LABELS = {
+ content_analysis: { cancel: '取消', open_analysis: '查看分析' },
  chapter_summary:{open_chapters:'查看章节'},
   bt_download: { open_bt_downloads: '查看下载' },
   cleanup_consolidation: { open_consolidation: '查看整理结果' },
@@ -289,7 +293,7 @@ export default {
   props: {
     open: { type: Boolean, default: false }
   },
-  emits: ['open-chapters','open-bt-downloads', 'close', 'badge-change', 'open-video', 'open-consolidation', 'open-video-edit', 'open-library-missing'],
+  emits: ['open-content-analysis', 'open-chapters','open-bt-downloads', 'close', 'badge-change', 'open-video', 'open-consolidation', 'open-video-edit', 'open-library-missing'],
   data() {
     return {
       snapshot: { items: [], recent: [], warnings: [] },
@@ -624,6 +628,15 @@ export default {
         if (result && result.code && result.code !== 'ok') notifyError(result.message || '操作没有完成');
         else if (action === 'add_directory_to_scan' || action === 'reimport') notify('已提交入库，完成后片库会自动刷新');
         return result;
+      }
+      if (job.kind === 'content_analysis') {
+        const jobID = numericID(job.id);
+        if (action === 'cancel') return videoAnalysisAPI.cancelAnalysis(jobID, 0);
+        if (action === 'open_analysis') {
+          this.$emit('open-content-analysis', { videoID: numericID(job.video_id), jobID });
+          this.$emit('close');
+        }
+        return undefined;
       }
       if(job.kind==='chapter_summary'&&action==='open_chapters'){this.$emit('open-chapters',{videoID:numericID(job.video_id),jobID:numericID(job.id)});this.$emit('close');return;}
       if (job.kind === 'video_edit') {

@@ -94,6 +94,14 @@ export function ApproveImageAITagCandidate(arg1) {
   return window['go']['app']['App']['ApproveImageAITagCandidate'](arg1);
 }
 
+export function ApproveStructuredFacetCandidate(arg1) {
+  return window['go']['app']['App']['ApproveStructuredFacetCandidate'](arg1);
+}
+
+export function AskVideo(arg1) {
+  return window['go']['app']['App']['AskVideo'](arg1);
+}
+
 export function BatchAddTagToImages(arg1, arg2) {
   return window['go']['app']['App']['BatchAddTagToImages'](arg1, arg2);
 }
@@ -126,6 +134,10 @@ export function CancelAllChapterDrafts() {
   return window['go']['app']['App']['CancelAllChapterDrafts']();
 }
 
+export function CancelAllContentAnalyses() {
+  return window['go']['app']['App']['CancelAllContentAnalyses']();
+}
+
 export function CancelAutomationRuleRun() {
   return window['go']['app']['App']['CancelAutomationRuleRun']();
 }
@@ -152,6 +164,10 @@ export function CancelCleanupConsolidation() {
 
 export function CancelCollectionSuggestionAnalysis() {
   return window['go']['app']['App']['CancelCollectionSuggestionAnalysis']();
+}
+
+export function CancelContentAnalysis(arg1, arg2) {
+  return window['go']['app']['App']['CancelContentAnalysis'](arg1, arg2);
 }
 
 export function CancelDataHealthCheck() {
@@ -260,6 +276,10 @@ export function CancelTaskFailureRetry(arg1) {
 
 export function CancelTechnicalBackfill() {
   return window['go']['app']['App']['CancelTechnicalBackfill']();
+}
+
+export function CancelVideoQA(arg1) {
+  return window['go']['app']['App']['CancelVideoQA'](arg1);
 }
 
 export function CheckMoveTarget(arg1) {
@@ -494,6 +514,10 @@ export function DeleteVideoBookmark(arg1, arg2) {
   return window['go']['app']['App']['DeleteVideoBookmark'](arg1, arg2);
 }
 
+export function DeleteVideoContentAnalysis(arg1) {
+  return window['go']['app']['App']['DeleteVideoContentAnalysis'](arg1);
+}
+
 export function DeleteVideosWithResult(arg1, arg2, arg3) {
   return window['go']['app']['App']['DeleteVideosWithResult'](arg1, arg2, arg3);
 }
@@ -648,6 +672,10 @@ export function GetAIReviewApproval(arg1, arg2, arg3, arg4) {
 
 export function GetAIReviewCandidates(arg1, arg2) {
   return window['go']['app']['App']['GetAIReviewCandidates'](arg1, arg2);
+}
+
+export function GetAIRoutingStatus() {
+  return window['go']['app']['App']['GetAIRoutingStatus']();
 }
 
 export function GetAITaggingStatusSummary() {
@@ -1066,6 +1094,10 @@ export function GetVideoChapterSets(arg1) {
   return window['go']['app']['App']['GetVideoChapterSets'](arg1);
 }
 
+export function GetVideoContentAnalysis(arg1) {
+  return window['go']['app']['App']['GetVideoContentAnalysis'](arg1);
+}
+
 export function GetVideoDetails(arg1) {
   return window['go']['app']['App']['GetVideoDetails'](arg1);
 }
@@ -1160,6 +1192,10 @@ export function ListCollectionSuggestions() {
 
 export function ListCollections(arg1, arg2, arg3, arg4) {
   return window['go']['app']['App']['ListCollections'](arg1, arg2, arg3, arg4);
+}
+
+export function ListContentAnalysisJobs(arg1) {
+  return window['go']['app']['App']['ListContentAnalysisJobs'](arg1);
 }
 
 export function ListContinueWatchingWithFilter(arg1, arg2, arg3, arg4) {
@@ -1466,6 +1502,10 @@ export function PrepareChapterDraft(arg1) {
   return window['go']['app']['App']['PrepareChapterDraft'](arg1);
 }
 
+export function PrepareContentAnalysis(arg1) {
+  return window['go']['app']['App']['PrepareContentAnalysis'](arg1);
+}
+
 export function PrepareEpisodeResourceSearch(arg1) {
   return window['go']['app']['App']['PrepareEpisodeResourceSearch'](arg1);
 }
@@ -1476,6 +1516,10 @@ export function PrepareFaceRuntime() {
 
 export function PrepareSubtitleEngine(arg1) {
   return window['go']['app']['App']['PrepareSubtitleEngine'](arg1);
+}
+
+export function PrepareVideoQA(arg1) {
+  return window['go']['app']['App']['PrepareVideoQA'](arg1);
 }
 
 export function PreviewAIReviewApproval(arg1, arg2) {
@@ -1758,6 +1802,10 @@ export function ResolveChapter(arg1) {
   return window['go']['app']['App']['ResolveChapter'](arg1);
 }
 
+export function ResolveContentAnalysisPoint(arg1) {
+  return window['go']['app']['App']['ResolveContentAnalysisPoint'](arg1);
+}
+
 export function ResolveSubtitleJob(arg1, arg2) {
   return window['go']['app']['App']['ResolveSubtitleJob'](arg1, arg2);
 }
@@ -1792,6 +1840,10 @@ export function RestoreTrashBatch(arg1, arg2) {
 
 export function RestoreTrashEntries(arg1, arg2) {
   return window['go']['app']['App']['RestoreTrashEntries'](arg1, arg2);
+}
+
+export function ResumeContentAnalysis(arg1) {
+  return window['go']['app']['App']['ResumeContentAnalysis'](arg1);
 }
 
 export function RetranslateSubtitleEntries(arg1) {
@@ -1892,6 +1944,10 @@ export function SaveVideoBookmark(arg1) {
 
 export function SaveVideoChapters(arg1) {
   return window['go']['app']['App']['SaveVideoChapters'](arg1);
+}
+
+export function SaveVideoQAToBookmark(arg1) {
+  return window['go']['app']['App']['SaveVideoQAToBookmark'](arg1);
 }
 
 export function SaveViewingDiary(arg1) {
@@ -2078,6 +2134,10 @@ export function StartCollectionSuggestionAnalysis() {
   return window['go']['app']['App']['StartCollectionSuggestionAnalysis']();
 }
 
+export function StartContentAnalysis(arg1) {
+  return window['go']['app']['App']['StartContentAnalysis'](arg1);
+}
+
 export function StartDatabaseSwitch(arg1) {
   return window['go']['app']['App']['StartDatabaseSwitch'](arg1);
 }
@@ -2180,6 +2240,10 @@ export function SyncScanDirectories(arg1) {
 
 export function SyncSubtitleIndexNow() {
   return window['go']['app']['App']['SyncSubtitleIndexNow']();
+}
+
+export function TestAICapabilityConnection(arg1) {
+  return window['go']['app']['App']['TestAICapabilityConnection'](arg1);
 }
 
 export function TestAITaggingConnection(arg1) {

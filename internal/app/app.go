@@ -56,6 +56,7 @@ type App struct {
 	functionalContext              context.Context
 	functionalCancel               context.CancelFunc
 	functionalActive               sync.WaitGroup
+	functionalEmit                 func(string, any)
 	taskFailures                   *services.TaskFailureService
 	taskFailureInitError           string
 	playbackControlledRelease      func()
@@ -71,9 +72,12 @@ type App struct {
 	playbackQueueEmit              func(uint64)
 	ctx                            context.Context
 	textAI                         *services.TextAIService
+	contentAnalysis                *services.ContentAnalysisService
+	videoQA                        *services.VideoQAService
 	chapters                       *services.ChapterService
 	mapTiles                       *services.MapTileService
 	chapterInitError               string
+	contentAnalysisInitError       string
 	libraryQueries                 *services.LibraryQueryService
 	videoService                   *services.VideoService
 	thumbnailService               *services.ThumbnailService
@@ -278,10 +282,18 @@ func NewApp() *App {
 		return data, err
 	})
 	app.textAI = services.NewTextAIService()
+	app.contentAnalysis = services.NewContentAnalysisService(app.textAI, mediaWorkSlot)
+	app.contentAnalysis.SetBackgroundTaskRegistry(app.backgroundTasks, services.BackgroundTaskContentAnalysis)
+	app.videoQA = services.NewVideoQAService(app.textAI, app.contentAnalysis, app.contentAnalysis, &services.BookmarkService{})
 	app.mediaExploration = services.NewMediaExplorationService()
 	app.mapTiles = services.NewMapTileService(dataDir, app.settingsService)
 	app.chapters = services.NewChapterService(app.textAI)
+	app.chapters.SetContentAnalysisReader(app.contentAnalysis)
 	app.chapters.SetBackgroundTaskRegistry(app.backgroundTasks)
+	app.aiTaggingService.SetCapabilityRouter(app.textAI)
+	app.aiTaggingService.SetContentAnalysisReader(app.contentAnalysis)
+	app.aiTaggingService.SetVisualZoomProvider(app.contentAnalysis)
+	app.aiTaggingService.SetMediaWorkSlot(mediaWorkSlot)
 	app.libraryQueries = services.NewLibraryQueryService(videoService, app.textAI)
 	app.wireBrowserBridge()
 	app.wireBT(dataDir)
@@ -1110,7 +1122,7 @@ func summarizeSettings(settings *models.Settings) string {
 	if settings == nil {
 		return "<nil>"
 	}
-	return fmt.Sprintf("{id:%d theme:%q log_enabled:%v auto_scan:%v watch_enabled:%v play_weight:%.2f short_feed_max_minutes:%d bilingual:%v lang:%q}",
+	return fmt.Sprintf("{id:%d theme:%q log_enabled:%v auto_scan:%v watch_enabled:%v play_weight:%.2f short_feed_max_minutes:%d bilingual:%v lang:%q content_analysis:%v visual_chapter:%v video_qa:%v quality_tier:%q suggest_new_tags:%v vision_model:%q text_model:%q}",
 		settings.ID,
 		settings.Theme,
 		settings.LogEnabled,
@@ -1120,5 +1132,12 @@ func summarizeSettings(settings *models.Settings) string {
 		settings.ShortFeedMaxDurationMinutes,
 		settings.BilingualEnabled,
 		settings.BilingualLang,
+		settings.ContentAnalysisEnabled,
+		settings.VisualChapterEnabled,
+		settings.VideoQAEnabled,
+		services.NormalizeContentAnalysisQualityTier(settings.ContentAnalysisQualityTier),
+		settings.AITaggingSuggestNewTags,
+		settings.AIVisionModel,
+		settings.AITextModel,
 	)
 }

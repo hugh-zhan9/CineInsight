@@ -60,7 +60,8 @@
         </div>
 
         <div v-if="visited.ai" v-show="activeCategory === 'ai'" class="settings-grid-shell" data-test="settings-category-ai">
-          <AITagSection :form="settingsForm" :ensure-saved="ensureSavedFor" />
+          <AITagSection :form="settingsForm" :ensure-saved="ensureSavedFor" @open-analysis-section="scrollToSection('ai-analysis')" />
+          <AIContentAnalysisSection :form="settingsForm" />
           <FaceSection :form="settingsForm" :ensure-saved="ensureSavedFor" />
           <SceneSection :form="settingsForm" :ensure-saved="ensureSavedFor" />
           <SubtitleSection :form="settingsForm" />
@@ -142,6 +143,14 @@ function normalizeSceneIntervalSeconds(value) {
   return Math.min(30, Math.max(2, seconds));
 }
 
+const VALID_QUALITY_TIERS = new Set(['economy', 'balanced', 'detailed']);
+
+// 内容分析质量档位：空值或非法取值统一回落为 balanced，与后端 NormalizeContentAnalysisQualityTier 一致。
+export function normalizeQualityTier(value) {
+  const normalized = String(value || '').trim().toLowerCase();
+  return VALID_QUALITY_TIERS.has(normalized) ? normalized : 'balanced';
+}
+
 export function normalizeSettingsForm(settings) {
   const form = { ...(settings || {}) };
   form.log_enabled = form.log_enabled !== false;
@@ -156,6 +165,19 @@ export function normalizeSettingsForm(settings) {
   form.ai_tagging_startup_batch_size = form.ai_tagging_startup_batch_size || 10;
   form.ai_tagging_max_extra_frames = form.ai_tagging_max_extra_frames || 20;
   form.semantic_embedding_model = form.semantic_embedding_model || '';
+  form.ai_vision_base_url = form.ai_vision_base_url || '';
+  form.ai_vision_api_key = form.ai_vision_api_key || '';
+  form.ai_vision_model = form.ai_vision_model || '';
+  form.ai_text_base_url = form.ai_text_base_url || '';
+  form.ai_text_api_key = form.ai_text_api_key || '';
+  form.ai_text_model = form.ai_text_model || '';
+  form.ai_embedding_base_url = form.ai_embedding_base_url || '';
+  form.ai_embedding_api_key = form.ai_embedding_api_key || '';
+  form.content_analysis_enabled = Boolean(form.content_analysis_enabled);
+  form.visual_chapter_enabled = Boolean(form.visual_chapter_enabled);
+  form.video_qa_enabled = Boolean(form.video_qa_enabled);
+  form.ai_tagging_suggest_new_tags = Boolean(form.ai_tagging_suggest_new_tags);
+  form.content_analysis_quality_tier = normalizeQualityTier(form.content_analysis_quality_tier);
   form.short_feed_max_duration_minutes = form.short_feed_max_duration_minutes || 5;
   // 「反馈回流」开关已从界面删除（P-021 结论：它只控制已删掉的收藏 / 点赞投影）。
   // 通用保存仍会无条件写这一列，所以原值照样带回去，不借保存把它悄悄改掉。
@@ -263,6 +285,19 @@ export function buildSettingsPayload(form) {
     ai_tagging_api_key: form.ai_tagging_api_key || '',
     ai_tagging_model: form.ai_tagging_model || '',
     semantic_embedding_model: form.semantic_embedding_model || '',
+    ai_vision_base_url: form.ai_vision_base_url || '',
+    ai_vision_api_key: form.ai_vision_api_key || '',
+    ai_vision_model: form.ai_vision_model || '',
+    ai_text_base_url: form.ai_text_base_url || '',
+    ai_text_api_key: form.ai_text_api_key || '',
+    ai_text_model: form.ai_text_model || '',
+    ai_embedding_base_url: form.ai_embedding_base_url || '',
+    ai_embedding_api_key: form.ai_embedding_api_key || '',
+    content_analysis_enabled: Boolean(form.content_analysis_enabled),
+    visual_chapter_enabled: Boolean(form.visual_chapter_enabled),
+    video_qa_enabled: Boolean(form.video_qa_enabled),
+    ai_tagging_suggest_new_tags: Boolean(form.ai_tagging_suggest_new_tags),
+    content_analysis_quality_tier: normalizeQualityTier(form.content_analysis_quality_tier),
     ai_tagging_frame_count: 0,
     ai_tagging_images_per_request: form.ai_tagging_images_per_request || 10,
     ai_tagging_subtitle_char_limit: form.ai_tagging_subtitle_char_limit || 4000,
@@ -294,6 +329,7 @@ export function changedSettingsFields(form, snapshot) {
 }
 
 import PageHeader from './ui/PageHeader.vue';
+import AIContentAnalysisSection from './settings/AIContentAnalysisSection.vue';
 import AITagSection from './settings/AITagSection.vue';
 import AutomationSection from './settings/AutomationSection.vue';
 import BasicSection from './settings/BasicSection.vue';
@@ -316,7 +352,7 @@ import SubtitleSection from './settings/SubtitleSection.vue';
 
 export default {
   name: 'SettingsPage',
-  components: { PhotoMapSection, BTConnectionSection, PageHeader, AITagSection, AutomationSection, BasicSection, BrowserBridgeSection, DatabaseSection, EnhanceSection, FaceSection, IdleSchedulingSection, SceneSection, IINASyncSection, JellyfinSection, MobileSection, OnlineSourceSection, ProxySection, RandomAndFormatsSection, ScanDirectoriesSection, SubtitleSection },
+  components: { PhotoMapSection, BTConnectionSection, PageHeader, AIContentAnalysisSection, AITagSection, AutomationSection, BasicSection, BrowserBridgeSection, DatabaseSection, EnhanceSection, FaceSection, IdleSchedulingSection, SceneSection, IINASyncSection, JellyfinSection, MobileSection, OnlineSourceSection, ProxySection, RandomAndFormatsSection, ScanDirectoriesSection, SubtitleSection },
   props: {
     settings: { type: Object, required: true },
     directories: { type: Array, default: () => [] },

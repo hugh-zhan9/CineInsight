@@ -24,6 +24,7 @@ export const SETTINGS_SECTIONS = [
   { key: 'automation', category: 'tasks', label: '自动处理与清理', saveMode: 'save' },
   { key: 'idle-scheduling', category: 'tasks', label: '后台任务调度', saveMode: 'save' },
   { key: 'ai-tags', category: 'ai', label: 'AI 标签', saveMode: 'save' },
+  { key: 'ai-analysis', category: 'ai', label: '视频内容分析与问答', saveMode: 'save' },
   { key: 'face', category: 'ai', label: '人脸识别', saveMode: 'save' },
   { key: 'scenes', category: 'ai', label: '场景检索', saveMode: 'save' },
   { key: 'subtitle-translate', category: 'ai', label: '字幕翻译', saveMode: 'save' },

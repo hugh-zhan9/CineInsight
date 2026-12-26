@@ -12,7 +12,7 @@ export const BACKGROUND_TASK_LABELS = {
   technical: '技术信息',
   local_metadata: '本地资料',
   semantic: '语义索引',
-  ai_tagging: 'AI 打标',
+  content_analysis: '视频内容分析',
   image_ai_tagging: '图片 AI 打标',
   image_phash: '图片指纹',
   cleanup: '清理分析',
@@ -20,7 +20,6 @@ export const BACKGROUND_TASK_LABELS = {
   backup: '数据库备份',
   browser_download: '插件下载',
   scene_index: '场景画面索引',
-  chapter_summary: '字幕章节摘要',
   video_edit: '视频工作台',
   data_care: '数据维护',
   image_jxl: 'JPG 无损转 JXL'

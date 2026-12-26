@@ -56,12 +56,12 @@ func taskCenterItemByKey(t *testing.T, snapshot TaskCenterSnapshot, key string) 
 	return TaskCenterItem{}
 }
 
-// APP-03：适配表必须恰好覆盖登记表的 20 个 key。登记表新增一个 key 而适配表没跟上、
+// APP-03：适配表必须恰好覆盖登记表的 19 个 key。登记表新增一个 key 而适配表没跟上、
 // 或适配表里留着登记表已删掉的 key，这个用例都会失败；快照的 Items 也按登记表顺序全部列出。
 func TestAPP03TaskCenterAdaptersCoverEveryRegistryKey(t *testing.T) {
 	keys := services.BackgroundTaskKeys()
-	if len(keys) != 20 {
-		t.Fatalf("登记表应有 20 个 key，实际 %d: %v", len(keys), keys)
+	if len(keys) != 19 {
+		t.Fatalf("登记表应有 19 个 key，实际 %d: %v", len(keys), keys)
 	}
 	registered := map[string]bool{}
 	for _, key := range keys {
@@ -173,13 +173,13 @@ func TestAPP03TaskCenterSnapshotReportsRunningWaitingIdleAndIdle(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		_ = app.idleGate.Run(ctx, string(services.BackgroundTaskAITagging), func(context.Context) error { return nil })
+		_ = app.idleGate.Run(ctx, string(services.BackgroundTaskTechnical), func(context.Context) error { return nil })
 	}()
 	t.Cleanup(func() {
 		cancel()
 		<-done
 	})
-	waitForIdleGateWaiting(t, app, string(services.BackgroundTaskAITagging))
+	waitForIdleGateWaiting(t, app, string(services.BackgroundTaskTechnical))
 
 	app.backgroundTasks.Begin(services.BackgroundTaskBrowserDownload)
 	t.Cleanup(func() { app.backgroundTasks.End(services.BackgroundTaskBrowserDownload) })
@@ -192,10 +192,10 @@ func TestAPP03TaskCenterSnapshotReportsRunningWaitingIdleAndIdle(t *testing.T) {
 		t.Fatalf("数据库正常时不应有警告: %v", snapshot.Warnings)
 	}
 
-	waiting := taskCenterItemByKey(t, snapshot, string(services.BackgroundTaskAITagging))
+	waiting := taskCenterItemByKey(t, snapshot, string(services.BackgroundTaskTechnical))
 	if waiting.State != TaskCenterStateWaitingIdle || waiting.GateReason != services.IdleWaitReasonUserActive ||
 		!reflect.DeepEqual(waiting.Actions, []string{TaskCenterActionRunNow}) {
-		t.Fatalf("被空闲门挡住的 AI 打标应为 waiting_idle + run_now: %+v", waiting)
+		t.Fatalf("被空闲门挡住的技术信息补全应为 waiting_idle + run_now: %+v", waiting)
 	}
 	running := taskCenterItemByKey(t, snapshot, string(services.BackgroundTaskBrowserDownload))
 	if running.State != TaskCenterStateRunning || len(running.Actions) != 0 || running.GateReason != "" {

@@ -11,9 +11,9 @@ import {
   CancelPerceptualHashBackfill, CancelPlaybackProxyTask, CancelSceneIndex, CancelSemanticIndex, CancelSubtitle, CancelTechnicalBackfill,
   CreateDatabaseBackup, RunGatedTaskNow, StartCleanupAnalysisFromSettings,
   StartImageAITagging, StartImagePerceptualHashBackfill,
-  StartLocalMetadataBackfill, StartPerceptualHashBackfill, StartTechnicalBackfill, TriggerAITagging
+  StartLocalMetadataBackfill, StartPerceptualHashBackfill, StartTechnicalBackfill
 } from '../../wailsjs/go/app/App';
-import {chapterAPI} from './chapters.js';
+import { videoAnalysisAPI } from './videoAnalysisAPI.js';
 import { backgroundTaskLabel, BACKGROUND_TASK_LABELS, idleWaitReasonLabel, isIdleGateNotWaitingError } from './idleScheduling.js';
 
 // 合并任务键（local_metadata / cleanup / data_care）下可能有子任务独立运行：
@@ -51,7 +51,8 @@ const TASK_BINDINGS = {
   // 播放代理的启动一律要选对象（单个视频 / 选中 / 当前筛选），按 D-029 的口径
   // 不进面板；跑起来之后要能取消，与字幕、语义索引、人脸同处理。
   proxy: { cancel: () => CancelPlaybackProxyTask() },
-  ai_tagging: { start: () => TriggerAITagging() },
+  // 视频内容分析收口了全片内容分析、AI 章节生成与视频打标；禁止零参静默发起外部计费，仅提供取消。
+  content_analysis: { cancel: () => videoAnalysisAPI.cancelAll() },
   image_ai_tagging: { start: () => StartImageAITagging(), cancel: () => CancelImageAITagging() },
   image_phash: { start: () => StartImagePerceptualHashBackfill(), cancel: () => CancelImagePerceptualHashBackfill() },
   cleanup: {
@@ -61,7 +62,6 @@ const TASK_BINDINGS = {
   cleanup_consolidation: { cancel: () => CancelCleanupConsolidation() },
   backup: { start: () => CreateDatabaseBackup() },
   // 场景画面索引的启动要选范围（全部 / 当前筛选），只在场景检索页发起；在跑时可取消。
-  chapter_summary: { cancel: () => chapterAPI.cancelAll() },
   scene_index: { cancel: () => CancelSceneIndex() },
   // 数据维护整合（失联、批量编辑、自动规则、数据体检）：在跑时统一取消可取消子项。
   data_care: {

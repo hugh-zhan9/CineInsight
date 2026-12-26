@@ -17,7 +17,9 @@ const (
 	BackgroundTaskTechnical            BackgroundTaskKey = "technical"
 	BackgroundTaskLocalMetadata        BackgroundTaskKey = "local_metadata"
 	BackgroundTaskSemantic             BackgroundTaskKey = "semantic"
-	BackgroundTaskAITagging            BackgroundTaskKey = "ai_tagging"
+	// BackgroundTaskContentAnalysis 统一承载视频内容分析、章节草稿与视频 AI 打标三类内容理解任务，
+	// 归并在任务中心单一入口展示，不进空闲门，退出时经纯内存 ActiveQuitSnapshot 守卫。
+	BackgroundTaskContentAnalysis      BackgroundTaskKey = "content_analysis"
 	BackgroundTaskImageAITagging       BackgroundTaskKey = "image_ai_tagging"
 	BackgroundTaskImagePerceptualHash  BackgroundTaskKey = "image_phash"
 	BackgroundTaskCleanup              BackgroundTaskKey = "cleanup"
@@ -28,8 +30,7 @@ const (
 	BackgroundTaskBrowserDownload BackgroundTaskKey = "browser_download"
 	// BackgroundTaskSceneIndex 是场景检索的画面索引（原生 Apple Vision 以图搜片）。只有显式启动，
 	// 不进空闲门；它也不阻止退出（派生数据，已完成项已落库）。
-	BackgroundTaskSceneIndex     BackgroundTaskKey = "scene_index"
-	BackgroundTaskChapterSummary BackgroundTaskKey = "chapter_summary"
+	BackgroundTaskSceneIndex BackgroundTaskKey = "scene_index"
 	// BackgroundTaskVideoEdit 是视频工作台的导出队列（视频编辑合同）。用户显式排队，不进空闲门；
 	// 有排队或运行项时退出走既有退出确认。
 	BackgroundTaskVideoEdit BackgroundTaskKey = "video_edit"
@@ -40,7 +41,7 @@ const (
 )
 
 // backgroundTaskKeyOrder 既是合法 key 的全集，也是 Snapshot 的稳定顺序。
-// 顺序对应任务中心的固定排布（共 20 项）。
+// 顺序对应任务中心的固定排布（共 19 项）。
 var backgroundTaskKeyOrder = []BackgroundTaskKey{
 	BackgroundTaskSubtitle,
 	BackgroundTaskEnhancement,
@@ -50,7 +51,7 @@ var backgroundTaskKeyOrder = []BackgroundTaskKey{
 	BackgroundTaskTechnical,
 	BackgroundTaskLocalMetadata,
 	BackgroundTaskSemantic,
-	BackgroundTaskAITagging,
+	BackgroundTaskContentAnalysis,
 	BackgroundTaskImageAITagging,
 	BackgroundTaskImagePerceptualHash,
 	BackgroundTaskCleanup,
@@ -58,7 +59,6 @@ var backgroundTaskKeyOrder = []BackgroundTaskKey{
 	BackgroundTaskBackup,
 	BackgroundTaskBrowserDownload,
 	BackgroundTaskSceneIndex,
-	BackgroundTaskChapterSummary,
 	BackgroundTaskVideoEdit,
 	BackgroundTaskDataCare,
 	BackgroundTaskImageJXL,

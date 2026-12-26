@@ -1,4 +1,5 @@
 vi.mock('../utils/btAPI.js', () => ({ btAPI: { GetBTConnection: async () => ({ enabled: false, credential_status: 'unconfigured' }), ListBTIndexers: async () => [], ListBTTasks: async () => ({ tasks: [], next_cursor: '' }) }, btConnectionError: () => '连接失败' }));
+vi.mock('../utils/videoAnalysisAPI.js', () => ({ videoAnalysisAPI: { testCapabilityConnection: vi.fn() } }));
 import { flushPromises, mount } from '@vue/test-utils';
 
 // 应用内确认框取代了失效的 window.confirm：默认答"确定"，需要"取消"的用例单独覆盖。
@@ -38,7 +39,7 @@ const api = vi.hoisted(() => Object.fromEntries([
 
 vi.mock('../../wailsjs/go/app/App', () => api);
 
-import SettingsPage, { buildSettingsPayload, normalizeSettingsForm } from './SettingsPage.vue';
+import SettingsPage, { buildSettingsPayload, normalizeQualityTier, normalizeSettingsForm } from './SettingsPage.vue';
 import { SETTINGS_CATEGORIES, SETTINGS_SECTIONS } from '../utils/settingsSections.js';
 import { commandList } from '../utils/commandRegistry.js';
 
@@ -1123,6 +1124,130 @@ describe('设置页的保存口径（D-PC57 / D-PC58 / D-PC59）', () => {
     await wrapper.get('[data-test="db-switch-config-only"]').trigger('click');
     await flushPromises();
     expect(wrapper.emitted('relaunch-required')[0][0]).toEqual({ message: '已改为使用 sqlite，重启应用后生效。' });
+    wrapper.unmount();
+  });
+});
+
+describe('AI 能力路由与视频内容分析设置（Milestone 3）', () => {
+  const NEW_13_DEFAULTS = {
+    ai_vision_base_url: '',
+    ai_vision_api_key: '',
+    ai_vision_model: '',
+    ai_text_base_url: '',
+    ai_text_api_key: '',
+    ai_text_model: '',
+    ai_embedding_base_url: '',
+    ai_embedding_api_key: '',
+    content_analysis_enabled: false,
+    visual_chapter_enabled: false,
+    video_qa_enabled: false,
+    ai_tagging_suggest_new_tags: false,
+    content_analysis_quality_tier: 'balanced'
+  };
+
+  it('冷打开设置页零脏字段，且 13 个新列在 normalizeSettingsForm 与 buildSettingsPayload 中完整对称', async () => {
+    const wrapper = await mountPage(undefined, {}, { lazy: true });
+    expect(wrapper.vm.dirtyFields).toEqual([]);
+    expect(wrapper.emitted('update:dirty').at(-1)).toEqual([false]);
+
+    expect(normalizeQualityTier('')).toBe('balanced');
+    expect(normalizeQualityTier('invalid')).toBe('balanced');
+    expect(normalizeQualityTier('ECONOMY')).toBe('economy');
+    expect(normalizeQualityTier('detailed')).toBe('detailed');
+
+    const normalized = normalizeSettingsForm({});
+    expect(normalized).toEqual(expect.objectContaining(NEW_13_DEFAULTS));
+    const payload = buildSettingsPayload(normalized);
+    for (const [key, expected] of Object.entries(NEW_13_DEFAULTS)) {
+      expect(Object.prototype.hasOwnProperty.call(payload, key), key).toBe(true);
+      expect(payload[key], key).toBe(expected);
+    }
+
+    await wrapper.vm.selectCategory('ai');
+    await flushPromises();
+    await wrapper.get('[data-test="ai-vision-base-url"]').setValue('https://vision.example.com/v1');
+    await wrapper.get('[data-test="ai-vision-api-key"]').setValue('vk');
+    await wrapper.get('[data-test="ai-vision-model"]').setValue('gpt-4o');
+    await wrapper.get('[data-test="ai-text-base-url"]').setValue('https://text.example.com/v1');
+    await wrapper.get('[data-test="ai-text-api-key"]').setValue('tk');
+    await wrapper.get('[data-test="ai-text-model"]').setValue('gpt-4o-mini');
+    await wrapper.get('[data-test="ai-embedding-base-url"]').setValue('https://emb.example.com/v1');
+    await wrapper.get('[data-test="ai-embedding-api-key"]').setValue('ek');
+    await wrapper.get('[data-test="content-analysis-enabled"]').setValue(true);
+    await wrapper.get('[data-test="visual-chapter-enabled"]').setValue(true);
+    await wrapper.get('[data-test="video-qa-enabled"]').setValue(true);
+    await wrapper.get('[data-test="ai-tagging-suggest-new-tags"]').setValue(true);
+    await wrapper.get('[data-test="content-analysis-quality-tier"]').setValue('detailed');
+
+    await wrapper.vm.saveSettings();
+    await flushPromises();
+
+    expect(api.UpdateSettings).toHaveBeenCalledWith(expect.objectContaining({
+      ai_vision_base_url: 'https://vision.example.com/v1',
+      ai_vision_api_key: 'vk',
+      ai_vision_model: 'gpt-4o',
+      ai_text_base_url: 'https://text.example.com/v1',
+      ai_text_api_key: 'tk',
+      ai_text_model: 'gpt-4o-mini',
+      ai_embedding_base_url: 'https://emb.example.com/v1',
+      ai_embedding_api_key: 'ek',
+      content_analysis_enabled: true,
+      visual_chapter_enabled: true,
+      video_qa_enabled: true,
+      ai_tagging_suggest_new_tags: true,
+      content_analysis_quality_tier: 'detailed'
+    }));
+    wrapper.unmount();
+  });
+
+  it('修改非 ai_tagging_ 前缀的路由与内容分析项不触发 TriggerAITagging；修改 ai_tagging_suggest_new_tags 会触发', async () => {
+    const wrapper = await mountPage(undefined, {}, { lazy: true });
+    api.TriggerAITagging.mockResolvedValue(true);
+
+    Object.assign(wrapper.vm.settingsForm, {
+      ai_vision_base_url: 'https://vision.example.com/v1',
+      ai_vision_api_key: 'vk',
+      ai_vision_model: 'vision-m',
+      ai_text_base_url: 'https://text.example.com/v1',
+      ai_text_api_key: 'tk',
+      ai_text_model: 'text-m',
+      ai_embedding_base_url: 'https://emb.example.com/v1',
+      ai_embedding_api_key: 'ek',
+      content_analysis_enabled: true,
+      visual_chapter_enabled: true,
+      video_qa_enabled: true,
+      content_analysis_quality_tier: 'economy'
+    });
+    await wrapper.vm.saveSettings();
+    await flushPromises();
+    expect(api.TriggerAITagging).not.toHaveBeenCalled();
+
+    wrapper.vm.settingsForm.ai_tagging_suggest_new_tags = true;
+    await wrapper.vm.saveSettings();
+    await flushPromises();
+    expect(api.TriggerAITagging).toHaveBeenCalledTimes(1);
+    wrapper.unmount();
+  });
+
+  it('ai-analysis 分区紧随 ai-tags 之后、face 之前挂载在 ai 类别中，且保持 7 个左侧类别和 save 模式', async () => {
+    const wrapper = await mountPage();
+    expect(SETTINGS_CATEGORIES).toHaveLength(7);
+    expect(wrapper.findAll('.settings-nav__item')).toHaveLength(7);
+
+    const keys = SETTINGS_SECTIONS.map(section => section.key);
+    const aiTagsIndex = keys.indexOf('ai-tags');
+    const aiAnalysisIndex = keys.indexOf('ai-analysis');
+    const faceIndex = keys.indexOf('face');
+    expect(aiAnalysisIndex).toBe(aiTagsIndex + 1);
+    expect(faceIndex).toBe(aiAnalysisIndex + 1);
+
+    const section = SETTINGS_SECTIONS[aiAnalysisIndex];
+    expect(section).toEqual({ key: 'ai-analysis', category: 'ai', label: '视频内容分析与问答', saveMode: 'save' });
+
+    const el = wrapper.get('#settings-ai-analysis').element;
+    expect(el.closest('[data-test="settings-category-ai"]')).not.toBeNull();
+    expect(el.dataset.saveMode).toBe('save');
+    expect(el.dataset.saveModeLabel).toBe('需保存');
     wrapper.unmount();
   });
 });

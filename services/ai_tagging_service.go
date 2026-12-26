@@ -271,7 +271,7 @@ func (s *AITaggingService) runWorkerOnceGated(ctx context.Context) {
 		}()
 		// waitCtx 只管"等门"；放行后的执行用 worker 自己的 ctx，
 		// 显式唤醒取消等待时不会误伤已经放行、正在处理的一轮。
-		err := gate.Run(waitCtx, string(BackgroundTaskAITagging), func(context.Context) error {
+		err := gate.Run(waitCtx, string(BackgroundTaskContentAnalysis), func(context.Context) error {
 			s.runWorkerOnce(ctx)
 			return nil
 		})
@@ -324,8 +324,8 @@ func (s *AITaggingService) runWorkerOnce(ctx context.Context) {
 	s.workerMu.Lock()
 	registry := s.registry
 	s.workerMu.Unlock()
-	registry.Begin(BackgroundTaskAITagging)
-	defer registry.End(BackgroundTaskAITagging)
+	registry.Begin(BackgroundTaskContentAnalysis)
+	defer registry.End(BackgroundTaskContentAnalysis)
 	for _, video := range videos {
 		if ctx.Err() != nil {
 			return

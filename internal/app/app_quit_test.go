@@ -178,7 +178,7 @@ func TestMEDIA10BeforeCloseIgnoresNonBlockingBackgroundTasks(t *testing.T) {
 	events := stubRuntimeEvents(t)
 	registry := services.NewBackgroundTaskRegistry()
 	app := &App{ctx: context.Background(), backgroundTasks: registry, subtitleService: services.NewSubtitleService(t.TempDir())}
-	for _, key := range []services.BackgroundTaskKey{services.BackgroundTaskPerceptualHash, services.BackgroundTaskAITagging, services.BackgroundTaskBackup} {
+	for _, key := range []services.BackgroundTaskKey{services.BackgroundTaskPerceptualHash, services.BackgroundTaskLocalMetadata, services.BackgroundTaskBackup} {
 		registry.Begin(key)
 	}
 	if app.beforeClose(context.Background()) {

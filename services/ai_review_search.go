@@ -27,7 +27,10 @@ type ReviewSearchRequest struct {
 	Limit              int    `json:"limit"`
 }
 
-const reviewSearchBatchSize = 256
+const (
+	reviewSearchBatchSize       = 256
+	reviewUnclassifiedNamespace = "未分类"
+)
 
 type reviewSearchSource struct {
 	candidates string
@@ -198,7 +201,12 @@ func queryReviewCandidateIDs(ctx context.Context, db *gorm.DB, source reviewSear
 				query = query.Where("c.candidate_kind = ?", models.AITagCandidateKindStructuredFacet)
 			}
 			if request.SuggestedNamespace != "" {
-				query = query.Where("COALESCE(NULLIF(TRIM(COALESCE(c.suggested_namespace, '')), ''), TRIM(COALESCE(mt.namespace, ''))) = ?", request.SuggestedNamespace)
+				effectiveNS := "COALESCE(NULLIF(TRIM(COALESCE(c.suggested_namespace, '')), ''), TRIM(COALESCE(mt.namespace, '')))"
+				if request.SuggestedNamespace == reviewUnclassifiedNamespace {
+					query = query.Where(effectiveNS+" IN ?", []string{"", reviewUnclassifiedNamespace})
+				} else {
+					query = query.Where(effectiveNS+" = ?", request.SuggestedNamespace)
+				}
 			}
 		}
 		if request.Confidence != "" {

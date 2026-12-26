@@ -84,9 +84,17 @@ export default {
       try {
         preview = await PreviewAIReviewApproval(this.kind, { scope, ids, filter: query });
         if (this.disposed || !this.visible || generation !== this.generation) { await this.releasePreview(preview?.token); return; }
-        if (!preview?.eligible || !preview.token) { this.notice = `本次匹配 ${preview?.matched || 0} 条，没有可批准的待审候选。`; return; }
+        if (!preview?.eligible || !preview.token) {
+          this.notice = this.kind === 'video' && preview?.excluded
+            ? `本次匹配 ${preview?.matched || 0} 条，没有可批准的待审候选（已排除 ${preview.excluded} 条不可批准项，新标签建议请逐条「采纳并建标签…」）。`
+            : `本次匹配 ${preview?.matched || 0} 条，没有可批准的待审候选。`;
+          return;
+        }
         const range = scope === 'loaded' ? `已加载${title ? `「${title}」` : ''}的结果` : '全部筛选结果（包括未加载的候选）';
-        const confirmed = await confirmAction({ title: '确认批量批准', message: `范围：${range}。本次匹配 ${preview.matched} 条，其中可批准 ${preview.eligible} 条，涉及 ${preview.media_count} 个文件、${preview.link_count} 个标签关联；排除 ${preview.excluded} 条不可批准项。只处理这次统计到的集合，新增或变化的候选不会作为本批新成员。`, confirmText: `批准 ${preview.eligible} 条` });
+        const excludedHint = this.kind === 'video' && preview.excluded
+          ? `排除 ${preview.excluded} 条不可批准项（含尚未建库的新标签建议、低置信度或已删除视频）`
+          : `排除 ${preview.excluded} 条不可批准项`;
+        const confirmed = await confirmAction({ title: '确认批量批准', message: `范围：${range}。本次匹配 ${preview.matched} 条，其中可批准 ${preview.eligible} 条，涉及 ${preview.media_count} 个文件、${preview.link_count} 个标签关联；${excludedHint}。只处理这次统计到的集合，新增或变化的候选不会作为本批新成员。`, confirmText: `批准 ${preview.eligible} 条` });
         if (!confirmed || this.disposed || !this.visible || generation !== this.generation) { await this.releasePreview(preview.token); return; }
         const state = await StartAIReviewApproval(this.kind, preview.token);
         if (this.disposed || generation !== this.generation) return;

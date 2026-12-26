@@ -60,6 +60,37 @@ type ContentAnalysisJobPage struct {
 	NextCursor uint                             `json:"next_cursor"`
 }
 
+// ExperienceResult 信封类型（供 Wails App 绑定层返回，与 experience_contract.go 口径一致）。
+type AIRoutingStatusResult struct {
+	Status string           `json:"status"`
+	Data   *AIRoutingStatus `json:"data"`
+	Error  *ExperienceError `json:"error"`
+}
+
+type VideoContentAnalysisResult struct {
+	Status string                    `json:"status"`
+	Data   *VideoContentAnalysisView `json:"data"`
+	Error  *ExperienceError          `json:"error"`
+}
+
+type ContentAnalysisJobPageResult struct {
+	Status string                  `json:"status"`
+	Data   *ContentAnalysisJobPage `json:"data"`
+	Error  *ExperienceError        `json:"error"`
+}
+
+type ContentAnalysisPreparationResult struct {
+	Status string                      `json:"status"`
+	Data   *ContentAnalysisPreparation `json:"data"`
+	Error  *ExperienceError            `json:"error"`
+}
+
+type ContentAnalysisJobStartResult struct {
+	Status string                   `json:"status"`
+	Data   *ContentAnalysisJobStart `json:"data"`
+	Error  *ExperienceError         `json:"error"`
+}
+
 // ContentAnalysisStateEvent 是 Wails 事件 content-analysis-state 的纯脱敏载荷（不含路径/密钥/正文）。
 type ContentAnalysisStateEvent struct {
 	JobID            uint      `json:"job_id"`

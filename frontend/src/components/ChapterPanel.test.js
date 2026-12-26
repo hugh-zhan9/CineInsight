@@ -27,3 +27,15 @@ it('coalesces a job update arriving while an older list response is in flight',a
  const wrapper=mount(Panel,{props:{videoId:1,api:service}});await flushPromises();await wrapper.vm.loadJobs(false);finish({items:[{id:7,status:'queued',scope_start_ms:0,scope_end_ms:1000}],next_cursor:0});await flushPromises();
  expect(service.jobs).toHaveBeenCalledTimes(2);expect(wrapper.vm.jobs[0].status).toBe('draft_ready');
 });
+it('supports visual mode zero-outbound analysis seed reuse and compact drawer layout',async()=>{
+ const visualPrep={...prep,input_mode:'visual',analysis_id:12,analysis_fingerprint:'afp-12',reused_from_analysis:true,event_count:8,estimated_requests:0};
+ const service=api();service.prepare.mockResolvedValue(visualPrep);
+ const wrapper=mount(Panel,{props:{videoId:1,compact:true,api:service},global:{stubs:{ChapterDraftDialog:true,teleport:true}}});await flushPromises();
+ expect(wrapper.get('[data-test="chapter-panel"]').classes()).toContain('chapter-panel--compact');
+ await wrapper.vm.prepareVisualFromAnalysis();await flushPromises();
+ expect(service.prepare).toHaveBeenCalledWith({video_id:1,scope:{whole:true,start_ms:0,end_ms:0},input_mode:'visual',prefer_analysis_seeds:true});
+ expect(wrapper.get('[data-test="ai-disclosure-dialog"]').text()).toContain('0 次外部请求');
+ await wrapper.get('[data-test="ai-disclosure-confirm-check"]').setValue(true);
+ await wrapper.get('[data-test="ai-disclosure-submit"]').trigger('click');await flushPromises();
+ expect(service.start).toHaveBeenCalledWith(expect.objectContaining({input_mode:'visual',analysis_id:12,analysis_fingerprint:'afp-12',reuse_analysis_seeds:true}));
+});

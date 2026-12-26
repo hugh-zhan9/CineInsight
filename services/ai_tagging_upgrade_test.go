@@ -538,4 +538,23 @@ func TestAITaggingFourCodebaseTrapRegressions(t *testing.T) {
 	if reason := aiSvc.supersededCandidateReason(supersededOpenCand.ID); reason != aiTagSupersededByReanalysis {
 		t.Fatalf("Trap #4 failed: got %q, want %q", reason, aiTagSupersededByReanalysis)
 	}
+
+	// Unclassified namespace filter ("未分类") must match candidates whose effective namespace is empty.
+	unclassifiedTag := configuredAITag("无分类标签", "#6366f1")
+	unclassifiedTag.Namespace = ""
+	if err := database.DB.Create(&unclassifiedTag).Error; err != nil {
+		t.Fatal(err)
+	}
+	unclassifiedCand := models.AITagCandidate{
+		VideoID: video.ID, SuggestedName: unclassifiedTag.Name, NormalizedName: normalizeAITagName(unclassifiedTag.Name),
+		MatchedTagID: &unclassifiedTag.ID, CandidateKind: models.AITagCandidateKindExisting, SuggestedNamespace: "",
+		Confidence: models.AITagConfidenceHigh, Status: models.AITagCandidateStatusPending, Reasoning: "无分类测试",
+	}
+	if err := database.DB.Create(&unclassifiedCand).Error; err != nil {
+		t.Fatal(err)
+	}
+	onlyUnclassified, err := aiSvc.SearchCandidatePage(ctx, ReviewSearchRequest{SuggestedNamespace: reviewUnclassifiedNamespace})
+	if err != nil || len(onlyUnclassified.Items) != 1 || onlyUnclassified.Items[0].ID != unclassifiedCand.ID {
+		t.Fatalf("unclassified namespace filter mismatch: got %+v err=%v", onlyUnclassified, err)
+	}
 }

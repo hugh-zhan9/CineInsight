@@ -87,3 +87,40 @@ describe('AI review progress lifecycle', () => {
     expect(api.GetAIReviewApproval).toHaveBeenCalledTimes(3);
   });
 });
+
+describe('AI review structured facet filter forwarding and exclusion messaging', () => {
+  it('forwards suggested_namespace and candidate_kind in filter and clarifies excluded new-tag suggestions', async () => {
+    const query = {
+      media_id: 0,
+      keyword: '',
+      confidence: 'high',
+      tag_id: 0,
+      suggested_namespace: '场景',
+      candidate_kind: 'structured_facet',
+      status: 'pending',
+    };
+    const wrapper = mount(AIReviewBatchControls, { props: { kind: 'video', query } });
+    await flushPromises();
+    await wrapper.vm.previewFiltered();
+    await flushPromises();
+    expect(api.PreviewAIReviewApproval).toHaveBeenCalledWith('video', {
+      scope: 'filtered',
+      ids: [],
+      filter: query,
+    });
+    expect(feedback.confirmAction).toHaveBeenCalledWith(expect.objectContaining({
+      message: expect.stringContaining('排除 3 条不可批准项（含尚未建库的新标签建议'),
+    }));
+  });
+
+  it('explains excluded unmatched new-tag suggestions when eligible count is zero', async () => {
+    api.PreviewAIReviewApproval.mockResolvedValueOnce({ token: '', matched: 4, eligible: 0, excluded: 4, media_count: 2, link_count: 0 });
+    const wrapper = mount(AIReviewBatchControls, { props: { kind: 'video', query: { candidate_kind: 'structured_facet' } } });
+    await flushPromises();
+    await wrapper.vm.previewFiltered();
+    await flushPromises();
+    expect(feedback.confirmAction).not.toHaveBeenCalled();
+    expect(wrapper.get('[data-test="review-batch-notice"]').text()).toContain('已排除 4 条');
+    expect(wrapper.get('[data-test="review-batch-notice"]').text()).toContain('采纳并建标签…');
+  });
+});

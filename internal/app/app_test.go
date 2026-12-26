@@ -952,10 +952,10 @@ func TestScanSyncGatesAutomaticAITaggingWake(t *testing.T) {
 		t.Fatalf("应新增 1 个视频，实际 %+v", result)
 	}
 
-	// M1 下线扫描后静默自动 AI 打标：新增视频后空闲门等待清单中不应出现 ai_tagging。
+	// M1 下线扫描后静默自动 AI 打标：新增视频后空闲门等待清单中不应出现 content_analysis。
 	time.Sleep(50 * time.Millisecond)
 	for _, item := range app.idleGate.GetIdleSchedulerStatus().Waiting {
-		if item.TaskKey == string(services.BackgroundTaskAITagging) {
+		if item.TaskKey == string(services.BackgroundTaskContentAnalysis) {
 			t.Fatalf("扫描新增视频不应自动唤醒 AI 打标: %+v", item)
 		}
 	}

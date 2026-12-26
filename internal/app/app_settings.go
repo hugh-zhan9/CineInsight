@@ -167,23 +167,73 @@ func (a *App) UpdateSettings(input models.Settings) error {
 
 	err := a.settingsService.UpdateSettings(input)
 	if err == nil {
-		sharedTextChanged := bridgeErr != nil || bridgeBefore == nil || bridgeBefore.AITaggingBaseURL != input.AITaggingBaseURL || bridgeBefore.AITaggingModel != input.AITaggingModel || bridgeBefore.AITaggingAPIKey != input.AITaggingAPIKey
-		queryChanged := sharedTextChanged || bridgeBefore.QueryParseEnabled != input.QueryParseEnabled
-		summaryChanged := sharedTextChanged || bridgeBefore.ChapterSummaryEnabled != input.ChapterSummaryEnabled
-		if a.textAI != nil {
-			if sharedTextChanged {
-				a.textAI.Invalidate()
-			} else {
-				if queryChanged {
-					a.textAI.InvalidatePurpose(services.TextAIQueryPurpose)
-				}
-				if summaryChanged {
-					a.textAI.InvalidatePurpose(services.TextAIChapterPurpose)
-				}
+		// 按三槽位生效指纹与 6 用途开关做最小粒度失效与定向取消，避免改视觉模型误伤纯文本任务。
+		beforeVision := services.ResolveCapabilityConfig(bridgeBefore, services.AICapabilityVision)
+		afterVision := services.ResolveCapabilityConfig(&input, services.AICapabilityVision)
+		beforeText := services.ResolveCapabilityConfig(bridgeBefore, services.AICapabilityText)
+		afterText := services.ResolveCapabilityConfig(&input, services.AICapabilityText)
+
+		unknownBefore := bridgeErr != nil || bridgeBefore == nil
+		visionChanged := unknownBefore || beforeVision.Fingerprint != afterVision.Fingerprint
+		textChanged := unknownBefore || beforeText.Fingerprint != afterText.Fingerprint
+		tierChanged := unknownBefore || services.NormalizeContentAnalysisQualityTier(bridgeBefore.ContentAnalysisQualityTier) != services.NormalizeContentAnalysisQualityTier(input.ContentAnalysisQualityTier)
+
+		queryChanged := textChanged || bridgeBefore.QueryParseEnabled != input.QueryParseEnabled
+		chapterSummaryChanged := textChanged || bridgeBefore.ChapterSummaryEnabled != input.ChapterSummaryEnabled
+		contentAnalysisChanged := visionChanged || textChanged || tierChanged || bridgeBefore.ContentAnalysisEnabled != input.ContentAnalysisEnabled
+		visualChapterChanged := textChanged || bridgeBefore.VisualChapterEnabled != input.VisualChapterEnabled
+		videoQAChanged := textChanged || bridgeBefore.VideoQAEnabled != input.VideoQAEnabled
+		videoQAZoomChanged := visionChanged || bridgeBefore.VideoQAEnabled != input.VideoQAEnabled
+
+		invalidatedPurposes := make([]string, 0, 6)
+		invalidatePurpose := func(purpose string) {
+			invalidatedPurposes = append(invalidatedPurposes, purpose)
+			if a.textAI != nil {
+				a.textAI.InvalidatePurpose(purpose)
 			}
 		}
-		if summaryChanged && a.chapters != nil {
-			a.chapters.CancelActiveDrafts()
+		if queryChanged {
+			invalidatePurpose(services.TextAIQueryPurpose)
+		}
+		if chapterSummaryChanged {
+			invalidatePurpose(services.TextAIChapterPurpose)
+		}
+		if contentAnalysisChanged {
+			invalidatePurpose(services.AIPurposeContentAnalysis)
+		}
+		if visualChapterChanged {
+			invalidatePurpose(services.AIPurposeVisualChapter)
+		}
+		if videoQAChanged {
+			invalidatePurpose(services.AIPurposeVideoQA)
+		}
+		if videoQAZoomChanged {
+			invalidatePurpose(services.AIPurposeVideoQAZoom)
+		}
+
+		if contentAnalysisChanged && a.contentAnalysis != nil {
+			_, _ = a.contentAnalysis.CancelAllContentAnalyses(a.backgroundContext())
+		}
+		if a.chapters != nil {
+			if chapterSummaryChanged && visualChapterChanged {
+				a.chapters.CancelActiveDrafts()
+			} else if chapterSummaryChanged {
+				a.chapters.CancelActiveDraftsByMode(services.ChapterInputModeSubtitle)
+			} else if visualChapterChanged {
+				a.chapters.CancelActiveDraftsByMode(services.ChapterInputModeVisual, services.ChapterInputModeHybrid)
+			}
+		}
+		if a.videoQA != nil {
+			if videoQAChanged {
+				a.videoQA.InvalidateSessions()
+			} else if videoQAZoomChanged {
+				a.videoQA.CancelActiveZoomRequests()
+			}
+		}
+		if len(invalidatedPurposes) > 0 {
+			a.emitFunctionalPolishEvent("ai-purpose-grants-changed", map[string]any{
+				"invalidated_purposes": invalidatedPurposes,
+			})
 		}
 
 		// 空闲调度改了要立刻生效：门自己 30 秒才刷一次快照，用户关掉开关后

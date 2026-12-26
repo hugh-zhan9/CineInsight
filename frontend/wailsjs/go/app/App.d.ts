@@ -57,6 +57,10 @@ export function ApproveAITagCandidate(arg1:number):Promise<services.AITaggingRev
 
 export function ApproveImageAITagCandidate(arg1:number):Promise<services.ImageAITaggingReviewItem>;
 
+export function ApproveStructuredFacetCandidate(arg1:services.ApproveStructuredFacetRequest):Promise<services.AITaggingReviewItem>;
+
+export function AskVideo(arg1:services.AskVideoRequest):Promise<services.VideoQAAnswerResult>;
+
 export function BatchAddTagToImages(arg1:Array<number>,arg2:number):Promise<services.BatchImageOperationResult>;
 
 export function BatchAddTagToVideos(arg1:Array<number>,arg2:number):Promise<services.BatchVideoOperationResult>;
@@ -73,6 +77,8 @@ export function CancelAIReviewApproval(arg1:string,arg2:string):Promise<void>;
 
 export function CancelAllChapterDrafts():Promise<services.ExperienceMutationResult>;
 
+export function CancelAllContentAnalyses():Promise<services.ExperienceMutationResult>;
+
 export function CancelAutomationRuleRun():Promise<services.AutomationRuleRunStatus>;
 
 export function CancelBatchDelete(arg1:string):Promise<boolean>;
@@ -86,6 +92,8 @@ export function CancelCleanupAnalysis():Promise<void>;
 export function CancelCleanupConsolidation():Promise<void>;
 
 export function CancelCollectionSuggestionAnalysis():Promise<void>;
+
+export function CancelContentAnalysis(arg1:number,arg2:number):Promise<services.ExperienceMutationResult>;
 
 export function CancelDataHealthCheck():Promise<void>;
 
@@ -140,6 +148,8 @@ export function CancelSubtitleTranslation(arg1:number):Promise<void>;
 export function CancelTaskFailureRetry(arg1:string):Promise<void>;
 
 export function CancelTechnicalBackfill():Promise<void>;
+
+export function CancelVideoQA(arg1:string):Promise<services.VideoQACancelResult>;
 
 export function CheckMoveTarget(arg1:string):Promise<services.MoveTargetCheck>;
 
@@ -257,6 +267,8 @@ export function DeleteTagCategory(arg1:string):Promise<void>;
 
 export function DeleteVideoBookmark(arg1:number,arg2:number):Promise<void>;
 
+export function DeleteVideoContentAnalysis(arg1:number):Promise<services.ExperienceMutationResult>;
+
 export function DeleteVideosWithResult(arg1:Array<number>,arg2:boolean,arg3:string):Promise<services.BatchResult>;
 
 export function DeleteViewingDiary(arg1:number,arg2:number):Promise<void>;
@@ -334,6 +346,8 @@ export function GetAIQualityReport(arg1:services.AIQualityFilter):Promise<servic
 export function GetAIReviewApproval(arg1:string,arg2:string,arg3:number,arg4:number):Promise<services.ReviewApprovalState>;
 
 export function GetAIReviewCandidates(arg1:string,arg2:Array<number>):Promise<services.ReviewCandidateRefresh>;
+
+export function GetAIRoutingStatus():Promise<services.AIRoutingStatusResult>;
 
 export function GetAITaggingStatusSummary():Promise<services.AITaggingStatusSummary>;
 
@@ -543,6 +557,8 @@ export function GetVideoAutomaticTagOverrides(arg1:number):Promise<Array<models.
 
 export function GetVideoChapterSets(arg1:number):Promise<services.ChapterSetsResult>;
 
+export function GetVideoContentAnalysis(arg1:number):Promise<services.VideoContentAnalysisResult>;
+
 export function GetVideoDetails(arg1:number):Promise<services.VideoDetails>;
 
 export function GetVideoEditStatus():Promise<services.VideoEditStatus>;
@@ -590,6 +606,8 @@ export function ListCollectionProgressPage(arg1:services.CollectionProgressReque
 export function ListCollectionSuggestions():Promise<Array<services.CollectionSuggestionView>>;
 
 export function ListCollections(arg1:string,arg2:string,arg3:number,arg4:number):Promise<Array<services.CollectionListItem>>;
+
+export function ListContentAnalysisJobs(arg1:services.ContentAnalysisJobQuery):Promise<services.ContentAnalysisJobPageResult>;
 
 export function ListContinueWatchingWithFilter(arg1:services.LibraryFilter,arg2:string,arg3:number,arg4:number):Promise<services.LibraryVideoPage>;
 
@@ -743,11 +761,15 @@ export function PrepareAppleSubtitleLanguage(arg1:string,arg2:string,arg3:boolea
 
 export function PrepareChapterDraft(arg1:services.PrepareChapterRequest):Promise<services.ChapterPreparationResult>;
 
+export function PrepareContentAnalysis(arg1:services.PrepareContentAnalysisRequest):Promise<services.ContentAnalysisPreparationResult>;
+
 export function PrepareEpisodeResourceSearch(arg1:bt.EpisodeResourceSearchRequest):Promise<bt.EpisodeSearchResult>;
 
 export function PrepareFaceRuntime():Promise<services.FaceRuntimeStatus>;
 
 export function PrepareSubtitleEngine(arg1:services.SubtitleEngine):Promise<void>;
+
+export function PrepareVideoQA(arg1:services.PrepareVideoQARequest):Promise<services.VideoQAPreparationResult>;
 
 export function PreviewAIReviewApproval(arg1:string,arg2:services.ReviewApprovalRequest):Promise<services.ReviewApprovalPreview>;
 
@@ -889,6 +911,8 @@ export function ResetIOSPairing():Promise<lan.IOSPairingInfo>;
 
 export function ResolveChapter(arg1:services.ResolveChapterRequest):Promise<services.ChapterResolutionResult>;
 
+export function ResolveContentAnalysisPoint(arg1:services.ResolveAnalysisPointRequest):Promise<services.ChapterResolutionResult>;
+
 export function ResolveSubtitleJob(arg1:number,arg2:string):Promise<services.SubtitleJobResolveResult>;
 
 export function ResolveVideoBookmark(arg1:number):Promise<services.BookmarkResolution>;
@@ -906,6 +930,8 @@ export function RestoreSubtitleBackup(arg1:number,arg2:string):Promise<services.
 export function RestoreTrashBatch(arg1:string,arg2:string):Promise<services.BatchResult>;
 
 export function RestoreTrashEntries(arg1:string,arg2:Array<number>):Promise<services.BatchResult>;
+
+export function ResumeContentAnalysis(arg1:services.ResumeContentAnalysisRequest):Promise<services.ContentAnalysisJobStartResult>;
 
 export function RetranslateSubtitleEntries(arg1:services.SubtitleRetranslateRequest):Promise<services.SubtitleRetranslateResult>;
 
@@ -956,6 +982,8 @@ export function SaveSubtitleEditDocument(arg1:services.SubtitleSaveRequest):Prom
 export function SaveVideoBookmark(arg1:services.BookmarkInput):Promise<services.BookmarkDTO>;
 
 export function SaveVideoChapters(arg1:services.SaveChaptersRequest):Promise<services.ChapterSetResult>;
+
+export function SaveVideoQAToBookmark(arg1:services.SaveVideoQABookmarkRequest):Promise<services.VideoQABookmarkResult>;
 
 export function SaveViewingDiary(arg1:services.DiaryInput):Promise<services.DiaryEntryDTO>;
 
@@ -1049,6 +1077,8 @@ export function StartCleanupConsolidation(arg1:string,arg2:boolean):Promise<serv
 
 export function StartCollectionSuggestionAnalysis():Promise<services.CollectionSuggestionStatus>;
 
+export function StartContentAnalysis(arg1:services.StartContentAnalysisRequest):Promise<services.ContentAnalysisJobStartResult>;
+
 export function StartDatabaseSwitch(arg1:string):Promise<void>;
 
 export function StartEnhancementModelDownload():Promise<services.EnhancementModelStatus>;
@@ -1100,6 +1130,8 @@ export function SyncImageDirectories():Promise<services.ImageScanResult>;
 export function SyncScanDirectories(arg1:string):Promise<services.ScanSyncResult>;
 
 export function SyncSubtitleIndexNow():Promise<services.SubtitleIndexSyncStatus>;
+
+export function TestAICapabilityConnection(arg1:services.AIConnectionProbeInput):Promise<services.AIConnectionProbeResult>;
 
 export function TestAITaggingConnection(arg1:services.AITaggingConnectionTestInput):Promise<services.AITaggingConnectionTestResult>;
 

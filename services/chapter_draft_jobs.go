@@ -254,8 +254,8 @@ func (s *ChapterService) StartChapterDraft(ctx context.Context, request StartCha
 	registry := s.owner.registry
 	// Registration and notification run outside the owner lock; callbacks may read status.
 	go func() {
-		registry.Begin(BackgroundTaskChapterSummary)
-		defer registry.End(BackgroundTaskChapterSummary)
+		registry.Begin(BackgroundTaskContentAnalysis)
+		defer registry.End(BackgroundTaskContentAnalysis)
 		defer s.owner.workers.Done()
 		defer cancel()
 		defer func() { s.owner.mu.Lock(); delete(s.owner.active, job.ID); s.owner.mu.Unlock(); s.changed() }()

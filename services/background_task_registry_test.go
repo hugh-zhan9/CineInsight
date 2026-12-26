@@ -97,25 +97,28 @@ func TestBackgroundTaskRegistryUnbalancedEndPanics(t *testing.T) {
 	NewBackgroundTaskRegistry().End(BackgroundTaskSubtitle)
 }
 
-// key 集合是固定的（共 20 项）：写错一个字符必须立刻炸，而不是悄悄丢进快照缝里。
+// key 集合是固定的（共 19 项）：写错一个字符必须立刻炸，而不是悄悄丢进快照缝里。
 func TestBackgroundTaskRegistryRejectsUnknownKey(t *testing.T) {
 	if IsBackgroundTaskKey("not_a_task") {
 		t.Fatal("未知 key 不该被认作合法")
 	}
 	wantKeys := []string{
 		"subtitle", "enhancement", "proxy", "face", "phash", "technical",
-		"local_metadata", "semantic", "ai_tagging", "image_ai_tagging",
+		"local_metadata", "semantic", "content_analysis", "image_ai_tagging",
 		"image_phash", "cleanup", "cleanup_consolidation", "backup",
-		"browser_download", "scene_index", "chapter_summary", "video_edit",
+		"browser_download", "scene_index", "video_edit",
 		"data_care", "image_jxl",
 	}
 	if got := BackgroundTaskKeys(); !reflect.DeepEqual(got, wantKeys) {
-		t.Fatalf("固定 key 集合应为 20 项精确顺序:\n got=%v\nwant=%v", got, wantKeys)
+		t.Fatalf("固定 key 集合应为 19 项精确顺序:\n got=%v\nwant=%v", got, wantKeys)
 	}
 	if !IsBackgroundTaskKey(string(BackgroundTaskDataCare)) || BackgroundTaskDataCare != "data_care" {
 		t.Fatal("数据维护合并 key data_care 没有进合法集合")
 	}
-	for _, retired := range []string{"crop_detection", "frame_hash", "local_metadata_export", "image_semantic", "ai_review", "image_ai_review", "exif", "image_cleanup", "collection_suggest", "watchlist_enrich", "movie_chart", "video_structure", "lost_media", "metadata_batch_edit", "automation_rules", "data_health", "media_processing"} {
+	if !IsBackgroundTaskKey(string(BackgroundTaskContentAnalysis)) || BackgroundTaskContentAnalysis != "content_analysis" {
+		t.Fatal("内容分析合并 key content_analysis 没有进合法集合")
+	}
+	for _, retired := range []string{"ai_tagging", "chapter_summary", "crop_detection", "frame_hash", "local_metadata_export", "image_semantic", "ai_review", "image_ai_review", "exif", "image_cleanup", "collection_suggest", "watchlist_enrich", "movie_chart", "video_structure", "lost_media", "metadata_batch_edit", "automation_rules", "data_health", "media_processing"} {
 		if IsBackgroundTaskKey(retired) {
 			t.Fatalf("已下线或合并的 key %q 不应再留在登记表合法集合中", retired)
 		}

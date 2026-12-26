@@ -32,6 +32,8 @@ import { notifyError } from '../utils/feedback.js';
 // 这里保留它们的中文化名，避免退出确认回落成「其他后台任务」。
 const QUIT_ONLY_TASK_LABELS = {
   media_processing: '图片编辑与试处理',
+  ai_tagging: 'AI 打标',
+  chapter_summary: 'AI 章节生成',
   ai_review: '视频标签批量审阅',
   image_ai_review: '图片标签批量审阅',
   lost_media: '失联数据',
@@ -71,6 +73,7 @@ export default {
       if (keys.has('browser_download')) hints.push('浏览器下载会显示为「已中断」，需要回到浏览器重新推送。');
       if (keys.has('video_edit')) hints.push('视频工作台的导出会标为「已中断」，未发布的半成品会清掉；下次可在工作台「继续」未完成项。');
       if (keys.has('media_processing')) hints.push('尚未导出的图片修改和临时试处理结果不会保留；已经另存的副本和原文件不受影响。');
+      if (keys.has('content_analysis')) hints.push('正在进行的视频内容分析会标为「已中断」并保留已完成时间窗检查点；重新打开应用后不会自动继续外部请求，可手动选择续跑。');
       if (keys.has('image_jxl')) hints.push('JPG 无损转 JXL 会在当前图片处理完后停止；已完成替换的图片保持最新，尚未处理的原图不受影响。');
       return hints;
     }

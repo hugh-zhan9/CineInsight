@@ -228,7 +228,7 @@ var taskCenterAdapters = map[services.BackgroundTaskKey]taskCenterAdapter{
 	services.BackgroundTaskTechnical:            (*App).taskCenterTechnical,
 	services.BackgroundTaskLocalMetadata:        (*App).taskCenterLocalMetadata,
 	services.BackgroundTaskSemantic:             (*App).taskCenterSemantic,
-	services.BackgroundTaskAITagging:            (*App).taskCenterAITagging,
+	services.BackgroundTaskContentAnalysis:      (*App).taskCenterContentAnalysis,
 	services.BackgroundTaskImageAITagging:       (*App).taskCenterImageAITagging,
 	services.BackgroundTaskImagePerceptualHash:  (*App).taskCenterImagePerceptualHash,
 	services.BackgroundTaskCleanup:              (*App).taskCenterCleanup,
@@ -236,7 +236,6 @@ var taskCenterAdapters = map[services.BackgroundTaskKey]taskCenterAdapter{
 	services.BackgroundTaskBackup:               (*App).taskCenterBackup,
 	services.BackgroundTaskBrowserDownload:      (*App).taskCenterBrowserDownload,
 	services.BackgroundTaskSceneIndex:           (*App).taskCenterSceneIndex,
-	services.BackgroundTaskChapterSummary:       (*App).taskCenterChapters,
 	services.BackgroundTaskVideoEdit:            (*App).taskCenterVideoEdit,
 	services.BackgroundTaskDataCare:             (*App).taskCenterDataCare,
 	services.BackgroundTaskImageJXL:             (*App).taskCenterImageJXL,
@@ -667,30 +666,95 @@ func semanticIndexRun(status services.SemanticIndexStatus) batchRun {
 	}
 }
 
-// taskCenterAITagging：视频 AI 打标没有内存里的「本轮」状态，运行与否只看登记表；上一轮给的是
-// 按状态累计的完成数（StatusSummary）与失败数（「AI 打标失败」视图，与待处理汇总同一口径），数据库不可读时不给。
-func (a *App) taskCenterAITagging(src *taskCenterSources) taskCenterKeyState {
-	state := taskCenterKeyState{canStart: a.aiTaggingService != nil}
-	if a.aiTaggingService == nil || src.dbUnavailable != "" {
-		return state
+// taskCenterContentAnalysis：统一聚合视频内容分析、AI 章节草稿与视频 AI 打标三类内容理解任务
+// （共用 content_analysis 任务键）。付费分析与章节生成严禁无披露零参启动，运行中支持统一取消。
+func (a *App) taskCenterContentAnalysis(src *taskCenterSources) taskCenterKeyState {
+	running := src.running[string(services.BackgroundTaskContentAnalysis)]
+	preparing := false
+	caDone, caTotal := 0, 0
+	var lastRun *TaskLastRun
+
+	for _, job := range src.contentAnalysisJobs {
+		switch job.Status {
+		case models.ContentAnalysisJobQueued, models.ContentAnalysisJobRunning:
+			running = true
+			if job.Status == models.ContentAnalysisJobQueued ||
+				((job.Phase == "planning" || job.Phase == "extracting") && job.TotalWindows <= 0) {
+				preparing = true
+			}
+			caDone += job.CompletedWindows
+			caTotal += job.TotalWindows
+		default:
+			if lastRun != nil {
+				continue
+			}
+			finishedAt := job.CompletedAt
+			if finishedAt == nil {
+				ts := job.UpdatedAt
+				finishedAt = &ts
+			}
+			run := &TaskLastRun{FinishedAt: finishedAt, Failures: []string{}}
+			switch job.Status {
+			case models.ContentAnalysisJobReady:
+				run.Succeeded = 1
+			case models.ContentAnalysisJobCancelled:
+				run.Cancelled = true
+			default:
+				run.Failed = 1
+				reason := job.ErrorMessage
+				if reason == "" {
+					reason = job.ErrorCode
+				}
+				if reason == "" {
+					reason = job.Status
+				}
+				run.Failures = boundTaskFailures([]string{taskFailure(job.TitleSnapshot, reason)})
+			}
+			lastRun = run
+		}
 	}
-	summary, err := a.aiTaggingService.StatusSummary()
-	if err != nil {
-		log.Printf("API GetTaskCenterSnapshot ai tagging summary err=%v", err)
-		src.warn("视频 AI 打标状态读取失败")
-		return state
+
+	chDone, chTotal := 0, 0
+	chQueued := false
+	for _, job := range src.chapterJobs {
+		if job.Status == "queued" || job.Status == "running" {
+			running = true
+			chQueued = chQueued || job.Status == "queued"
+			chDone += job.CompletedChunks
+			chTotal += job.TotalChunks
+		}
 	}
-	// 失败数按片库管理「AI 打标失败」视图计（与待处理页同口径），前端据此给「在片库管理中查看」。
-	failed, err := a.aiTagFailedVideoCount()
-	if err != nil {
-		log.Printf("API GetTaskCenterSnapshot ai tagging failed count err=%v", err)
-		src.warn("视频 AI 打标状态读取失败")
-		return state
+
+	var progress *TaskProgress
+	if caTotal > 0 {
+		progress = runningProgress(running, caDone, caTotal)
+	} else if chTotal > 0 {
+		progress = runningProgress(running, chDone, chTotal)
+		if chQueued && !preparing {
+			preparing = true
+		}
 	}
-	if int(summary.Completed)+failed > 0 {
-		state.lastRun = &TaskLastRun{Succeeded: int(summary.Completed), Failed: failed, Failures: []string{}}
+
+	if lastRun == nil && a.aiTaggingService != nil && src.dbUnavailable == "" {
+		summary, err := a.aiTaggingService.StatusSummary()
+		if err != nil {
+			log.Printf("API GetTaskCenterSnapshot ai tagging summary err=%v", err)
+			src.warn("视频 AI 打标状态读取失败")
+		} else if failed, fErr := a.aiTagFailedVideoCount(); fErr != nil {
+			log.Printf("API GetTaskCenterSnapshot ai tagging failed count err=%v", fErr)
+			src.warn("视频 AI 打标状态读取失败")
+		} else if int(summary.Completed)+failed > 0 {
+			lastRun = &TaskLastRun{Succeeded: int(summary.Completed), Failed: failed, Failures: []string{}}
+		}
 	}
-	return state
+
+	return taskCenterKeyState{
+		running:   running,
+		preparing: preparing,
+		progress:  progress,
+		lastRun:   lastRun,
+		canCancel: a.contentAnalysis != nil && running,
+	}
 }
 
 func (a *App) taskCenterImageAITagging(src *taskCenterSources) taskCenterKeyState {
@@ -900,18 +964,4 @@ func (a *App) taskCenterVideoEdit(src *taskCenterSources) taskCenterKeyState {
 		state.lastRun = run
 	}
 	return state
-}
-
-func (a *App) taskCenterChapters(src *taskCenterSources) taskCenterKeyState {
-	running, queued := false, false
-	done, total := 0, 0
-	for _, job := range src.chapterJobs {
-		if job.Status == "queued" || job.Status == "running" {
-			running = true
-			queued = queued || job.Status == "queued"
-			done += job.CompletedChunks
-			total += job.TotalChunks
-		}
-	}
-	return taskCenterKeyState{running: running, preparing: queued, canCancel: a.chapters != nil && running, progress: runningProgress(running, done, total)}
 }

@@ -138,7 +138,7 @@ describe('任务中心快照展示（APP-03）', () => {
       overrides: {
         technical: { last_run: { finished_at: '2026-09-29T08:05:00Z', succeeded: 3, failed: 143, failures } },
         backup: { last_run: { finished_at: '2026-09-29T08:05:00Z', succeeded: 0, failed: 1, failures: ['数据库备份：磁盘已满'] } },
-        ai_tagging: { last_run: { succeeded: 10, failed: 4, failures: [] } }
+        content_analysis: { last_run: { succeeded: 10, failed: 4, failures: [] } }
       }
     }));
     const run = vi.fn();
@@ -154,7 +154,7 @@ describe('任务中心快照展示（APP-03）', () => {
       await wrapper.get('[data-test="task-item-failure-link-technical"]').trigger('click');
       expect(wrapper.emitted('open-library-missing')).toEqual([[{ kind: 'video', field: 'technical' }]]);
 
-      await wrapper.get('[data-test="task-item-failure-link-ai_tagging"]').trigger('click');
+      await wrapper.get('[data-test="task-item-failure-link-content_analysis"]').trigger('click');
       await flushPromises();
       expect(run).toHaveBeenCalledOnce();
       expect(wrapper.emitted('close')).toHaveLength(2);
@@ -236,9 +236,30 @@ describe('状态条收进任务中心（D-P3-05）', () => {
     expect(wrapper.get('[data-test="task-item-last-image_phash"]').text()).toContain('成功 5 · 失败 2（本轮结束，有失败项）');
   });
 
-  it('没有结束时间的累计数（视频 AI 打标）不写完成与否', async () => {
-    const wrapper = await mountWith({ ai_tagging: { last_run: { succeeded: 120, failed: 3, failures: [] } } });
-    expect(wrapper.get('[data-test="task-item-last-ai_tagging"]').text()).toBe('上一轮：成功 120 · 失败 3');
+  it('没有结束时间的累计数（视频内容分析 / AI 打标）不写完成与否，且 Recent 支持查看分析与取消但不提供静默重试', async () => {
+    api.CancelContentAnalysis.mockResolvedValue({ status: 'ok', data: { changed: true }, error: null });
+    api.GetTaskCenterSnapshot.mockResolvedValue(snapshot({
+      overrides: { content_analysis: { last_run: { succeeded: 120, failed: 3, failures: [] } } },
+      recent: [
+        { kind: 'content_analysis', id: '91', video_id: 42, title: '海边Vlog', status: 'running', message: '视觉分片理解 · 2/6', actions: ['cancel', 'open_analysis', 'retry'] },
+        { kind: 'content_analysis', id: '92', video_id: 43, title: '纪录片', status: 'interrupted', message: '已保留检查点', actions: ['open_analysis', 'retry'] }
+      ]
+    }));
+    const wrapper = mountDrawer();
+    await flushPromises();
+    expect(wrapper.get('[data-test="task-item-last-content_analysis"]').text()).toBe('上一轮：成功 120 · 失败 3');
+    expect(wrapper.get('[data-test="task-recent-content_analysis"]').text()).toContain('分析中');
+    expect(wrapper.get('[data-test="task-recent-content_analysis"]').text()).toContain('已中断');
+    expect(wrapper.find('[data-test="task-recent-action-content_analysis-91-retry"]').exists()).toBe(false);
+    expect(wrapper.find('[data-test="task-recent-action-content_analysis-92-retry"]').exists()).toBe(false);
+
+    await wrapper.get('[data-test="task-recent-action-content_analysis-91-cancel"]').trigger('click');
+    await flushPromises();
+    expect(api.CancelContentAnalysis).toHaveBeenCalledWith(91, 0);
+
+    await wrapper.get('[data-test="task-recent-action-content_analysis-92-open_analysis"]').trigger('click');
+    expect(wrapper.emitted('open-content-analysis')).toEqual([[{ videoID: 43, jobID: 92 }]]);
+    expect(wrapper.emitted('close')).toHaveLength(1);
   });
 
   it('近重复指纹：复用与移出范围照状态条的说法列出，并带指纹用途与失败含义两句说明', async () => {

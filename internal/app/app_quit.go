@@ -236,6 +236,18 @@ func (a *App) quitBlockingTasks() []QuitBlockingTask {
 	if svc := a.imageAITaggingService(); svc != nil && svc.ReviewApproval().IsRunning() {
 		tasks = append(tasks, QuitBlockingTask{Key: "image_ai_review", Running: 1, Names: []string{}})
 	}
+	if a.contentAnalysis != nil {
+		// 仅读进程内内存态快照，绝不查库（[TASK-04]）。
+		snap := a.contentAnalysis.ActiveQuitSnapshot()
+		if snap.Running+snap.Queued > 0 {
+			tasks = append(tasks, QuitBlockingTask{
+				Key:     string(services.BackgroundTaskContentAnalysis),
+				Running: snap.Running,
+				Queued:  snap.Queued,
+				Names:   snap.Names,
+			})
+		}
+	}
 	return tasks
 }
 

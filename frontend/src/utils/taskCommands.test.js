@@ -46,9 +46,9 @@ beforeEach(() => {
 });
 
 describe('任务中心动作与绑定对齐（APP-03）', () => {
-  it('APP-03 后端适配表覆盖 20 个 key；给出 start / cancel 的 key，前端都有对应的零参绑定', () => {
+  it('APP-03 后端适配表覆盖 19 个 key；给出 start / cancel 的 key，前端都有对应的零参绑定', () => {
     const capabilities = backendAdapterCapabilities();
-    expect(capabilities).toHaveLength(20);
+    expect(capabilities).toHaveLength(19);
     const missing = [];
     for (const { key, canStart, canCancel } of capabilities) {
       expect(key, '适配表里的常量应当能在登记表里找到取值').toBeTruthy();
@@ -84,6 +84,11 @@ describe('任务中心动作与绑定对齐（APP-03）', () => {
     expect(api.CancelLostMediaTask).toHaveBeenCalledTimes(1);
     expect(api.CancelAutomationRuleRun).toHaveBeenCalledTimes(1);
     expect(api.CancelDataHealthCheck).toHaveBeenCalledTimes(1);
+
+    expect(taskActionRunner('content_analysis', 'start')).toBeNull();
+    api.CancelAllContentAnalyses.mockResolvedValueOnce({ status: 'ok', data: { changed: true }, error: null });
+    await taskActionRunner('content_analysis', 'cancel')();
+    expect(api.CancelAllContentAnalyses).toHaveBeenCalledTimes(1);
   });
 
   it('命令面板空闲态不再重复列出 task:backup（全局已有 action:backup-now），但运行中照常显示且任务中心可启动', () => {

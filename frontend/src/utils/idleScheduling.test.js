@@ -21,9 +21,9 @@ function backendTaskKeyOrder() {
 }
 
 describe('后台任务标签与后端登记表对齐（APP-03）', () => {
-  it('APP-03 登记表的 20 个 key 在前端都有中文标签，顺序与任务中心面板一致', () => {
+  it('APP-03 登记表的 19 个 key 在前端都有中文标签，顺序与任务中心面板一致', () => {
     const keys = backendTaskKeyOrder();
-    expect(keys).toHaveLength(20);
+    expect(keys).toHaveLength(19);
     expect(Object.keys(BACKGROUND_TASK_LABELS)).toEqual(keys);
     for (const key of keys) {
       const label = BACKGROUND_TASK_LABELS[key];
@@ -32,7 +32,8 @@ describe('后台任务标签与后端登记表对齐（APP-03）', () => {
     }
   });
 
-  it('数据维护整合为单一 data_care 标签，本地资料与清理分析各自合并收口', () => {
+  it('数据维护整合为单一 data_care 标签，视频内容分析收口 ai_tagging 与 chapter_summary', () => {
+    expect(backgroundTaskLabel('content_analysis')).toBe('视频内容分析');
     expect(backgroundTaskLabel('data_care')).toBe('数据维护');
     expect(backgroundTaskLabel('local_metadata')).toBe('本地资料');
     expect(backgroundTaskLabel('cleanup')).toBe('清理分析');

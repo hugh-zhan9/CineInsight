@@ -159,14 +159,14 @@ func TestIdleGateBypassIsClearedWhenTaskNeverStarts(t *testing.T) {
 	gate := busyGate()
 	released := make(chan struct{})
 	go func() {
-		_ = gate.Run(context.Background(), string(BackgroundTaskAITagging), func(context.Context) error {
+		_ = gate.Run(context.Background(), string(BackgroundTaskContentAnalysis), func(context.Context) error {
 			// 典型场景：AI 打标唤醒时没有待打标的视频，登记表里从没出现过这个 key。
 			close(released)
 			return nil
 		})
 	}()
-	waitForGateWaiting(t, gate, "ai_tagging")
-	if err := gate.RunGatedTaskNow("ai_tagging"); err != nil {
+	waitForGateWaiting(t, gate, "content_analysis")
+	if err := gate.RunGatedTaskNow("content_analysis"); err != nil {
 		t.Fatalf("设置 bypass 失败: %v", err)
 	}
 	select {
@@ -174,7 +174,7 @@ func TestIdleGateBypassIsClearedWhenTaskNeverStarts(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("bypass 之后应立即放行")
 	}
-	waitForBypassCleared(t, gate, "ai_tagging", nil)
+	waitForBypassCleared(t, gate, "content_analysis", nil)
 }
 
 // 兜底：任何路径漏清的 bypass 都不能永久留着。
