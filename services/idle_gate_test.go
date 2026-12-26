@@ -373,9 +373,9 @@ func TestIdleGateProbeFailureCountsAsBusy(t *testing.T) {
 		IdleSchedulerSettings{Enabled: true, ThresholdMinutes: 5},
 		func(context.Context) (IdleSample, error) { return IdleSample{}, errors.New("ioreg 挂了") },
 	)
-	stop := runGateInBackground(t, gate, "exif")
+	stop := runGateInBackground(t, gate, "image_phash")
 	defer stop()
-	assertGateWaitReason(t, gate, "exif", IdleWaitReasonProbeFailed)
+	assertGateWaitReason(t, gate, "image_phash", IdleWaitReasonProbeFailed)
 	if status := gate.GetIdleSchedulerStatus(); status.ProbeError == "" {
 		t.Fatal("状态里应带上探测错误")
 	}

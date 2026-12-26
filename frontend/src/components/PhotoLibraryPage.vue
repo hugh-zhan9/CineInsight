@@ -6,15 +6,8 @@
     <div v-if="focusedImage" class="photo-library__focus" data-test="photo-library-focus"><span :title="focusedImage.path">当前图片 · {{ focusedImage.name }}</span><button type="button" class="btn btn--ghost btn--sm" data-test="photo-library-exit-focus" @click="exitImageFocus">退出定位</button></div>
     <section class="photo-toolbar glass-surface">
       <div class="photo-toolbar__controls">
-        <!-- 搜索模式与展示模式（D-UD-06 SegmentedControl），每个选项带 photo-mode-* / photo-display-* 钩子。
+        <!-- 展示模式（D-UD-06 SegmentedControl），每个选项带 photo-display-* 钩子。
              文件夹里再点一次「按文件夹」回到文件夹列表：分段控件点当前项不发事件，靠冒上来的 click 接住。 -->
-        <SegmentedControl
-          class="photo-search-mode"
-          label="搜索模式"
-          :options="searchModeOptions"
-          :model-value="searchMode"
-          @update:model-value="setSearchMode"
-        />
         <SegmentedControl
           class="photo-view-mode"
           label="图片展示模式"
@@ -27,13 +20,13 @@
           v-model="filters.keyword"
           class="search-input photo-toolbar__keyword"
           type="text"
-          :placeholder="searchMode === 'semantic' ? '输入想找的内容，按文件名与标签匹配' : '按文件名搜索'"
+          placeholder="按文件名搜索"
           data-test="photo-keyword"
         />
         <select
           v-model="filters.sortMode"
           class="select-input photo-toolbar__sort"
-          :disabled="searchMode === 'semantic' || timelineMode"
+          :disabled="timelineMode"
           :title="sortDisabledReason"
           data-test="photo-sort"
         >
@@ -44,12 +37,11 @@
         </select>
         <label
           class="photo-toolbar__timeline"
-          :title="searchMode === 'semantic' ? '语义模式按相关度排序，不做时间线分组' : '按拍摄时间倒序，并插入年月分组头'"
+          title="按拍摄时间倒序，并插入年月分组头"
         >
           <input
             v-model="timelineMode"
             type="checkbox"
-            :disabled="searchMode === 'semantic'"
             data-test="photo-timeline-toggle"
           />
           <span>时间线</span>
@@ -100,8 +92,7 @@
         <select
           v-model="filters.aiTagState"
           class="select-input photo-toolbar__ai"
-          :disabled="searchMode === 'semantic'"
-          :title="searchMode === 'semantic' ? '语义模式不叠加此筛选' : '按 AI 打标状态筛选'"
+          title="按 AI 打标状态筛选"
           data-test="photo-ai-state"
         >
           <option value="">AI 标签：全部</option>
@@ -114,8 +105,7 @@
           v-model="filters.missing"
           class="select-input photo-toolbar__ai"
           aria-label="缺少某项"
-          :disabled="searchMode === 'semantic'"
-          :title="searchMode === 'semantic' ? '语义模式不叠加此筛选' : '只看缺少某项的图片'"
+          title="只看缺少某项的图片"
           data-test="photo-missing-filter"
         >
           <option value="">缺少…</option>
@@ -131,14 +121,13 @@
           <span>–</span>
           <input v-model="filters.maxRating" type="number" min="0" max="10" step="0.5" class="number-input" placeholder="最高" data-test="photo-max-rating" />
         </div>
-        <div class="photo-toolbar__taken" :title="searchMode === 'semantic' ? '语义模式暂不支持拍摄日期筛选' : ''">
+        <div class="photo-toolbar__taken">
           <span>拍摄日期</span>
           <input
             v-model="filters.takenAfter"
             type="date"
             class="text-input photo-toolbar__date"
             aria-label="拍摄日期起"
-            :disabled="searchMode === 'semantic'"
             data-test="photo-taken-after"
           />
           <span>–</span>
@@ -147,11 +136,10 @@
             type="date"
             class="text-input photo-toolbar__date"
             aria-label="拍摄日期止"
-            :disabled="searchMode === 'semantic'"
             data-test="photo-taken-before"
           />
         </div>
-        <div class="photo-toolbar__people" :title="searchMode === 'semantic' ? '语义模式不叠加此筛选' : ''">
+        <div class="photo-toolbar__people">
           <span>人物</span>
           <div v-if="personFilterSelections.length" class="photo-person-chips" data-test="photo-person-filter-chips">
             <span v-for="selection in personFilterSelections" :key="selection.id" class="tag-badge">
@@ -176,7 +164,6 @@
               aria-controls="photo-person-filter-options"
               :aria-expanded="personFilterMenuOpen"
               :aria-activedescendant="personFilterMenuOpen && filteredPersonFilterCandidates[personFilterActiveIndex] ? `photo-person-filter-option-${filteredPersonFilterCandidates[personFilterActiveIndex].person.id}` : undefined"
-              :disabled="searchMode === 'semantic'"
               data-test="photo-person-filter-search"
               @focus="openPersonFilterMenu"
               @input="handlePersonFilterInput"
@@ -211,9 +198,6 @@
         @close="closePhotoMenu"
       />
 
-      <p v-if="semanticNotice" class="photo-toolbar__semantic-notice" role="status" data-test="photo-semantic-unavailable">
-        <AppIcon name="info" :size="16" />{{ semanticNotice }}
-      </p>
       <div v-if="imageTags.length" class="photo-toolbar__tags" role="group" aria-label="按标签筛选">
         <FilterChip
           v-for="tag in imageTags"
@@ -370,7 +354,7 @@
             <div v-if="!wallMode" class="photo-card__meta">
               <span :title="image.name">{{ image.name }}</span>
               <small>
-                {{ formatBytes(image.size) }}<template v-if="image.personal_rating != null"> · {{ image.personal_rating }} 分</template><template v-if="scoreLabel(image)"> · 相关度 {{ scoreLabel(image) }}</template>
+                {{ formatBytes(image.size) }}<template v-if="image.personal_rating != null"> · {{ image.personal_rating }} 分</template>
               </small>
               <p v-if="cardTagText(image)" class="photo-card__tags" :title="cardTagText(image)" data-test="photo-card-tags">{{ cardTagText(image) }}</p>
             </div>
@@ -388,35 +372,7 @@
     <!-- 空态（D-UD-06）：每种都给下一步。 -->
     <div v-if="showEmptyState" class="photo-empty" data-test="photo-empty">
       <EmptyState
-        v-if="searchMode === 'semantic' && !filters.keyword.trim()"
-        icon="search"
-        data-test="photo-semantic-prompt"
-        title="输入内容开始语义搜索"
-        message="语义搜索按图片的文件名与标签匹配，例如“海边”。只在图片库内进行，不会返回视频。"
-      />
-      <EmptyState
-        v-else-if="searchMode === 'semantic' && semanticCoverage && Number(semanticCoverage.indexed) === 0"
-        icon="search"
-        data-test="photo-semantic-no-index"
-        title="没有语义命中"
-        message="图片语义索引还没有建立。请先在设置页运行“图片语义索引”任务。"
-      >
-        <template #actions>
-          <button type="button" class="btn btn--secondary btn--sm" @click="$emit('open-settings')">去设置</button>
-        </template>
-      </EmptyState>
-      <EmptyState
-        v-else-if="searchMode === 'semantic'"
-        icon="search"
-        title="没有语义命中"
-        message="换个说法再试，或给更多图片打上标签后重跑图片语义索引。"
-      >
-        <template #actions>
-          <button type="button" class="btn btn--secondary btn--sm" @click="setSearchMode('name')">改用文件名搜索</button>
-        </template>
-      </EmptyState>
-      <EmptyState
-        v-else-if="folderModeRoot ? imageDirectories.length === 0 : (!folderModeActive && imageDirectories.length === 0)"
+        v-if="folderModeRoot ? imageDirectories.length === 0 : (!folderModeActive && imageDirectories.length === 0)"
         icon="folder"
         title="还没有配置图片扫描目录"
         message="先在设置页添加图片目录，再回来扫描入库。"
@@ -816,12 +772,12 @@
 
 <script>
 import {
-  AddPersonImages, AddTagToImage, BatchAddTagToImages, GetAllImageDirectories, GetImageDetail, GetImageSemanticIndexStatus, GetImageTags,
+  AddPersonImages, AddTagToImage, BatchAddTagToImages, GetAllImageDirectories, GetImageDetail, GetImageTags,
   ListPeople, RemovePersonImage, OpenImageDirectory, RevealImage,
   ApproveImageAITagCandidate, GetImageAITaggingSummary, ListImageAITagCandidates, RejectImageAITagCandidate, RetryImageAITagging,
   DeleteImagesInDirectoryWithResult,
   ListImageFolderGroups, ListImageTimelineBuckets, RemoveTagFromImage, SearchImagePage,
-  SearchImagesSemantic, SetImageFavorite, SetImageRating, SyncImageDirectories, RecordImageView
+  SetImageFavorite, SetImageRating, SyncImageDirectories, RecordImageView
 } from '../../wailsjs/go/app/App';
 import AppBadge from './ui/AppBadge.vue';
 import AppBanner from './ui/AppBanner.vue';
@@ -924,13 +880,7 @@ export default {
       loading: false,
       loadedOnce: false,
       error: '',
-      searchMode: 'name',
       displayMode: normalizePhotoDisplayMode(window.localStorage?.getItem?.('cineinsight-photo-display-mode')),
-      semanticStatus: null,
-      semanticNoticeOverride: '',
-      semanticOffset: 0,
-      semanticCoverage: null,
-      semanticScores: {},
       imageDirectories: [],
       imageTags: [],
       folderGroups: [],
@@ -1054,20 +1004,18 @@ export default {
         { id: 'trash', label: '回收站' }
       ];
     },
-    // 列表是不是「当前筛选」的结果：语义搜索不是；文件夹总览列的是图集不是图片。这两种情况批量编辑不给筛选范围。
-    metadataBatchFilterUsable() { return this.searchMode !== 'semantic' && !this.folderModeRoot; },
+    // 文件夹总览列的是图集不是图片，批量编辑不给筛选范围。
+    metadataBatchFilterUsable() { return !this.folderModeRoot; },
     hasMore() { return !this.folderModeRoot && !this.exhausted && this.loadedOnce; },
     folderModeRoot() { return this.displayMode === 'folders' && !this.activeFolder; },
     folderModeActive() { return this.displayMode === 'folders' && Boolean(this.activeFolder); },
     // 缩略图墙只是图片流换了格子；文件夹内的图片仍用带信息条的卡片。
     wallMode() { return this.displayMode === 'wall'; },
     cellGeometry() { return this.wallMode ? WALL_CELL : STREAM_CELL; },
-    // 时间线分组只在文件名模式下生效：语义结果按相关度排序，插年月分组头没有意义。
-    timelineActive() { return this.timelineMode && this.searchMode !== 'semantic'; },
+    timelineActive() { return this.timelineMode; },
     // 时间线开启时强制按拍摄时间排序，但不改写用户在下拉里的选择，关掉即恢复。
     effectiveSortMode() { return this.timelineActive ? 'taken' : this.filters.sortMode; },
     sortDisabledReason() {
-      if (this.searchMode === 'semantic') return '语义模式按相关度排序';
       if (this.timelineMode) return '时间线分组固定按拍摄时间倒序';
       return '';
     },
@@ -1096,7 +1044,7 @@ export default {
     gridActive() { return this.pageActive; },
     canRefreshExternalImages() {
       return !this.batchBusy && !this.selectedImageIDs.length && !this.batchDeletePending && !this.deleteTarget && !this.folderDeleting
-        && !this.toolsImage && !this.jxlBatchDialog && !this.comparisonImages && this.searchMode !== 'semantic';
+        && !this.toolsImage && !this.jxlBatchDialog && !this.comparisonImages;
     },
     layout() {
       return buildPhotoLayout({
@@ -1130,13 +1078,6 @@ export default {
       // 尚未测量出宽度时不下发高度变量，让卡片退回 aspect-ratio: 1，避免首帧塌成 0 高。
       if (this.mediaHeight > 0) style['--photo-cell-media'] = `${this.mediaHeight}px`;
       return style;
-    },
-    semanticAvailable() { return Boolean(this.semanticStatus?.available); },
-    semanticNotice() {
-      if (this.semanticNoticeOverride) return this.semanticNoticeOverride;
-      if (!this.semanticStatus || this.semanticAvailable) return '';
-      const reason = String(this.semanticStatus.unavailable || '').trim();
-      return `语义搜索不可用：${reason || '图片语义索引能力未就绪'}`;
     },
     viewerImage() { return this.viewerIndex >= 0 ? this.images[this.viewerIndex] || null : null; },
     cleanupRunning() { return !!photoCleanupStore.status?.running; },
@@ -1194,28 +1135,14 @@ export default {
     selectAllDisplayedLabel() {
       return selectAllMatchingLabel(this.images.length);
     },
-    searchModeOptions() {
-      return [
-        { value: 'name', label: '文件名', dataTest: 'photo-mode-name' },
-        {
-          value: 'semantic',
-          label: '语义',
-          disabled: !this.semanticAvailable,
-          title: this.semanticAvailable ? '语义搜索：按文件名与标签匹配' : this.semanticNotice,
-          dataTest: 'photo-mode-semantic'
-        }
-      ];
-    },
     displayModeOptions() {
-      const semantic = this.searchMode === 'semantic';
       return [
         { value: 'stream', label: '图片流', dataTest: 'photo-display-stream' },
         { value: 'wall', label: '缩略图墙', title: '同一份图片流，只显示缩略图的紧凑平铺；点图查看、勾选照旧', dataTest: 'photo-display-wall' },
         {
           value: 'folders',
           label: '按文件夹',
-          disabled: semantic,
-          title: semantic ? '语义搜索结果按相关度展示，暂不按文件夹汇总' : '每个直属文件夹作为一个独立图集，不递归包含子文件夹',
+          title: '每个直属文件夹作为一个独立图集，不递归包含子文件夹',
           dataTest: 'photo-display-folders'
         }
       ];
@@ -1310,7 +1237,6 @@ export default {
     window.addEventListener('keydown', this.handleKeydown);
     this.loadImageDirectories();
     this.loadImageTags();
-    this.loadSemanticStatus();
     this.refreshAITagSummary();
     this.reload();
     // 清理审阅状态由本页持续轮询：面板关闭后分析仍在后台跑，徽标可见进度。
@@ -1670,38 +1596,13 @@ export default {
       this.loadMoreQueued = true;
       this.loadMore();
     },
-    scoreLabel(image) {
-      if (this.searchMode !== 'semantic') return '';
-      const score = this.semanticScores[image?.id];
-      return score == null ? '' : Number(score).toFixed(2);
-    },
     formatDateTime(value) {
       if (!value) return '';
       const date = new Date(value);
       return Number.isNaN(date.getTime()) ? String(value) : date.toLocaleString();
     },
-    async loadSemanticStatus() {
-      try {
-        this.semanticStatus = await GetImageSemanticIndexStatus() || null;
-      } catch (err) {
-        this.semanticStatus = { available: false, unavailable: String(err?.message || err) };
-      }
-    },
-    setSearchMode(mode) {
-      this.focusedImage = null;
-      if (mode === this.searchMode) return;
-      if (mode === 'semantic' && !this.semanticAvailable) return;
-      this.searchMode = mode;
-      this.semanticNoticeOverride = '';
-      if (mode === 'semantic' && this.displayMode === 'folders') {
-        this.setDisplayMode('stream');
-        return;
-      }
-      this.reload();
-    },
     setDisplayMode(mode) {
       if (!PHOTO_DISPLAY_MODES.includes(mode)) return;
-      if (mode === 'folders' && this.searchMode === 'semantic') return;
       if (mode === 'folders' && this.focusedImage) { this.focusedImage = null; this.filters.keyword = ''; }
       if (mode === this.displayMode && !this.activeFolder) return;
       // 图片流与缩略图墙是同一份结果的两种格子：不重新查询、不回顶，只换几何，视口顶部那张照片留在原处。
@@ -1751,25 +1652,12 @@ export default {
         missing: this.filters.missing
       };
     },
-    buildSemanticFilter() {
-      const parseRating = value => (value === '' || value == null ? null : Number(value));
-      return {
-        tag_ids: [...this.filters.tagIDs],
-        favorite_only: this.filters.favoriteOnly,
-        min_rating: parseRating(this.filters.minRating),
-        max_rating: parseRating(this.filters.maxRating),
-        min_size: 0,
-        max_size: 0
-      };
-    },
     // checkLibraryFreshness 只比对列表首页：拉一页当前筛选下的结果，和已加载的前一页比 id。
     // 不动任何列表状态，只决定要不要亮提示条——自动重新加载会把滚动位置冲掉。
     async checkLibraryFreshness() {
       if (this.libraryChanged || this.loading || !this.loadedOnce) return;
       if (!this.pageActive) return;
       if (this.folderModeRoot) return;
-      // 语义搜索是一次性查询结果，没有"库里多了几张"这个概念，跳过。
-      if (this.searchMode === 'semantic') return;
       const token = this._queryToken;
       try {
         const page = await SearchImagePage({ filter: this.buildFilter(), limit: PAGE_SIZE });
@@ -1806,11 +1694,7 @@ export default {
       this.libraryChanged = false;
       this.images = [];
       this.clearSelection();
-      // 文件名游标分页与语义 offset 分页是两套状态，切换时一并清空避免串档。
       this.nextCursor = null;
-      this.semanticOffset = 0;
-      this.semanticScores = {};
-      this.semanticCoverage = null;
       this.exhausted = false;
       this.failedThumbs = {};
       this.loadMoreQueued = false;
@@ -1899,10 +1783,6 @@ export default {
       if (!token) { token = Symbol('photo-query'); this._queryToken = token; }
       if (this.folderModeRoot) return;
       if ((!force && this.loading) || (this.exhausted && !force)) return;
-      if (this.searchMode === 'semantic') {
-        await this.loadMoreSemantic(token);
-        return;
-      }
       this.loading = true;
       this.error = '';
       const request = { filter: this.buildFilter(), limit: PAGE_SIZE };
@@ -1920,61 +1800,6 @@ export default {
       } finally {
         if (this._queryToken === token) { this.loading = false; this.loadMoreQueued = false; }
       }
-    },
-    async loadMoreSemantic(token) {
-      const query = this.filters.keyword.trim();
-      if (!query) {
-        this.images = [];
-        this.semanticScores = {};
-        this.semanticCoverage = null;
-        this.semanticOffset = 0;
-        this.exhausted = true;
-        this.loadedOnce = true;
-        this.loading = false;
-        this.loadMoreQueued = false;
-        return;
-      }
-      this.loading = true;
-      this.error = '';
-      const request = {
-        query,
-        filter: this.buildSemanticFilter(),
-        offset: this.semanticOffset,
-        limit: PAGE_SIZE
-      };
-      try {
-        const page = await SearchImagesSemantic(request);
-        if (this._queryToken !== token) return;
-        const hits = page?.hits || [];
-        const scores = { ...this.semanticScores };
-        hits.forEach(hit => {
-          if (!hit?.image) return;
-          this.images.push(hit.image);
-          scores[hit.image.id] = hit.score;
-        });
-        this.semanticScores = scores;
-        this.semanticOffset += hits.length;
-        this.semanticCoverage = page?.coverage || null;
-        this.exhausted = !page?.has_more;
-        this.loadedOnce = true;
-      } catch (err) {
-        if (this._queryToken !== token) return;
-        this.exhausted = true;
-        this.loadedOnce = true;
-        this.loading = false;
-        await this.handleSemanticFailure(err);
-        return;
-      } finally {
-        if (this._queryToken === token) { this.loading = false; this.loadMoreQueued = false; }
-      }
-    },
-    // handleSemanticFailure 明确暴露失败原因；若能力本身不可用则退回文件名模式并禁用语义入口。
-    async handleSemanticFailure(err) {
-      this.semanticNoticeOverride = `语义搜索失败：${String(err?.message || err)}`;
-      await this.loadSemanticStatus();
-      if (this.semanticAvailable) return;
-      this.searchMode = 'name';
-      await this.reload();
     },
     async loadImageDirectories() {
       try {

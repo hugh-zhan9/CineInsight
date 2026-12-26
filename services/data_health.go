@@ -156,12 +156,12 @@ func (s *DataHealthService) begin(parent context.Context, phase string) (context
 	s.wg.Add(1)
 	s.mu.Unlock()
 	// 登记表的回调在服务锁之外跑（与备份服务同一口径）。
-	s.registry.Begin(BackgroundTaskDataHealth)
+	s.registry.Begin(BackgroundTaskDataCare)
 	return ctx, nil
 }
 
 func (s *DataHealthService) end() {
-	s.registry.End(BackgroundTaskDataHealth)
+	s.registry.End(BackgroundTaskDataCare)
 	s.mu.Lock()
 	if s.cancel != nil {
 		s.cancel()
@@ -173,6 +173,16 @@ func (s *DataHealthService) end() {
 	s.mu.Unlock()
 	s.wg.Done()
 	s.publish(progress)
+}
+
+// Running 返回数据体检或修复当前是否在运行（只读内存，不触碰数据库）。
+func (s *DataHealthService) Running() bool {
+	if s == nil {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.running
 }
 
 func (s *DataHealthService) setProgress(check string, done, total int) {

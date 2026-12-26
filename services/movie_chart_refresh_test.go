@@ -466,9 +466,6 @@ func TestMovieChartRefreshWalksAllSortsAndBackfillsDetails(t *testing.T) {
 	if state.LastAttemptAt == nil || state.LastFailure != "" {
 		t.Fatalf("成功一轮的年状态不符: %+v", state)
 	}
-	if !harness.taskSeen(BackgroundTaskMovieChart) {
-		t.Fatal("后台任务登记表没有出现 movie_chart")
-	}
 	if got := harness.registry.Snapshot(); len(got) != 0 {
 		t.Fatalf("刷新结束后不该有残留任务: %v", got)
 	}
@@ -1874,9 +1871,6 @@ func TestMovieChartEnsureYearRefreshedStartsPosterOnlyPass(t *testing.T) {
 	listCalls, detailCalls := source.calls()
 	if len(listCalls) != 0 || len(detailCalls) != 0 {
 		t.Fatalf("只补海报的一轮不得出网抓列表或详情: list=%v detail=%v", listCalls, detailCalls)
-	}
-	if !harness.taskSeen(BackgroundTaskMovieChart) {
-		t.Fatal("只补海报的一轮也要进后台任务登记表，否则用户看不到、也取消不了")
 	}
 	// 补完之后没有缺图了，再打开页面不该再起一轮。
 	started, err = harness.service.EnsureYearRefreshed(2019)

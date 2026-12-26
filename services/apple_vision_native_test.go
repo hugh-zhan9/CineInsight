@@ -65,7 +65,7 @@ func TestAppleVisionNativeIntegration(t *testing.T) {
 	if err := database.DB.Create(&video).Error; err != nil {
 		t.Fatal(err)
 	}
-	index := NewSceneIndexService(NewSceneRuntime(t.TempDir(), nil), nil)
+	index := NewSceneIndexService(t.TempDir(), nil)
 	defer index.StopAndWait()
 	if _, err := index.Start(ctx, SceneIndexRequest{VideoIDs: []uint{video.ID}, Provider: SceneProviderApple}); err != nil {
 		t.Fatal(err)

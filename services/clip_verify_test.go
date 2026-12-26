@@ -105,36 +105,6 @@ func TestClipVerificationPositions(t *testing.T) {
 	}
 }
 
-func TestCleanupClipRequiresStructureVerification(t *testing.T) {
-	setupCleanupServiceTestDB(t)
-	root := t.TempDir()
-	mockFFProbe(t, root)
-	full := clipFixtureVideo(t, root, "full.mp4", "full content")
-	clip := clipFixtureVideo(t, root, "clip.mp4", "clip")
-	hashes := randomFrameHashes(801, 40)
-	seedFrameHashSequence(t, full, hashes)
-	seedFrameHashSequence(t, clip, hashes[8:24])
-	// 刻意制造哈希完全相同、实际结构不同的候选；不能展示 100% 命中误导用户。
-	svc := &CleanupService{clipFrame: func(_ context.Context, path string, _ float64) ([]byte, error) {
-		if path == clip.Path {
-			return clipDifferentStructure(clipTestRGB(120, 80, 40)), nil
-		}
-		return clipTestRGB(120, 80, 40), nil
-	}}
-	result, err := svc.AnalyzeCleanupCandidates(CleanupCriteria{})
-	if err != nil || len(result.ClipGroups) != 0 {
-		t.Fatalf("unrelated structure: %+v, %v", result, err)
-	}
-	// Use a cold cache to exercise the decoder error for the same source pair.
-	svc = &CleanupService{clipFrame: func(context.Context, string, float64) ([]byte, error) {
-		return nil, errors.New("decoder error with /private/media/path")
-	}}
-	result, err = svc.AnalyzeCleanupCandidates(CleanupCriteria{})
-	if err != nil || len(result.ClipGroups) != 0 || result.SkippedClipVerification != 1 {
-		t.Fatalf("verification error must skip without unchecked candidates: %+v %v", result, err)
-	}
-}
-
 func TestVerifyClipPairSamplingAndFailures(t *testing.T) {
 	root := t.TempDir()
 	makeSequence := func(name string, hashes []uint64) clipSequence {

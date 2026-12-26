@@ -105,12 +105,12 @@ import { notifyError } from '../../utils/feedback.js';
 import { backgroundTaskLabel, idleWaitReasonLabel, isIdleGateNotWaitingError } from '../../utils/idleScheduling.js';
 
 // 实际经空闲门的自动任务（APP-04 / D-PC19）。清单照 app_library.go 的扫描后自动化
-// （技术信息、近重复指纹、清理分析、建议作品集、帧哈希、人脸、播放代理）、app_image.go 的
-// 图片自动化（EXIF、图片指纹、图片 AI 打标）与 AI 打标 worker 的启动批次和定时轮次抄下来；
+// （技术信息、近重复指纹、清理分析、人脸、播放代理）、app_image.go 的图片自动化
+// （图片指纹、图片 AI 打标）与 AI 打标 worker 抄下来；
 // 后端改了受控范围，这里要跟着改——说明文字由它生成，不再手写一句。
 export const IDLE_GATED_TASK_KEYS = [
-  'technical', 'phash', 'cleanup', 'collection_suggest', 'frame_hash', 'crop_detection', 'face', 'proxy',
-  'ai_tagging', 'exif', 'image_phash', 'image_ai_tagging'
+  'technical', 'phash', 'cleanup', 'face', 'proxy',
+  'ai_tagging', 'image_phash', 'image_ai_tagging'
 ];
 
 // 后台任务调度分区：开关、阈值、电源与时间窗，外加一块当前空闲状态与等待清单。

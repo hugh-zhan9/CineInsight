@@ -25,8 +25,6 @@ const api = vi.hoisted(() => Object.fromEntries([
   'CreateDatabaseBackup', 'RestoreDatabaseBackup', 'GetSemanticIndexStatus', 'StartSemanticIndex', 'CancelSemanticIndex',
   'GetAllImageDirectories', 'AddImageDirectory', 'UpdateImageDirectory', 'DeleteImageDirectory',
   'GetImageAITaggingStatus', 'StartImageAITagging', 'CancelImageAITagging',
-  'GetImageSemanticIndexStatus', 'StartImageSemanticIndex', 'CancelImageSemanticIndex',
-  'GetImageEXIFBackfillStatus', 'StartImageEXIFBackfill', 'CancelImageEXIFBackfill',
   'ListGlossaryEntries', 'UpsertGlossaryEntry', 'DeleteGlossaryEntry',
   'GetBrowserBridgeStatus', 'RegenerateBrowserBridgeToken', 'SelectBrowserDownloadDirectory',
   'CancelBrowserDownloadTask',
@@ -109,18 +107,8 @@ async function mountPage(status = {
   api.GetImageAITaggingStatus.mockResolvedValue(
     imageTasks.description || { running: false, completed: false, total: 0, processed: 0, failures: [] }
   );
-  api.GetImageSemanticIndexStatus.mockResolvedValue(
-    imageTasks.semantic || { available: true, running: false, completed: false, processed: 0, total: 0, failures: [] }
-  );
   api.StartImageAITagging.mockResolvedValue({ running: true, total: 5, processed: 0, failures: [] });
   api.CancelImageAITagging.mockResolvedValue();
-  api.StartImageSemanticIndex.mockResolvedValue({ available: true, running: true, total: 5, processed: 0, failures: [] });
-  api.CancelImageSemanticIndex.mockResolvedValue();
-  api.GetImageEXIFBackfillStatus.mockResolvedValue(
-    imageTasks.exif || { running: false, completed: false, total: 0, processed: 0, failures: [] }
-  );
-  api.StartImageEXIFBackfill.mockResolvedValue({ running: true, total: 4, processed: 0, failures: [] });
-  api.CancelImageEXIFBackfill.mockResolvedValue();
   const wrapper = mount(SettingsPage, {
     props: {
       settings: baseSettings(),
@@ -363,13 +351,14 @@ describe('SettingsPage image library', () => {
 describe('SettingsPage image AI task panels', () => {
   const watcher = () => ({ running: true, roots: [] });
 
-  it('renders both image task panels next to the video semantic index panel', async () => {
+  it('renders the image AI tagging panel next to the video semantic index panel without retired photo tasks', async () => {
     const wrapper = await mountPage();
 
     expect(api.GetImageAITaggingStatus).toHaveBeenCalledTimes(1);
-    expect(api.GetImageSemanticIndexStatus).toHaveBeenCalledTimes(1);
     expect(wrapper.get('[data-test="image-ai-tagging-status"]').text()).toContain('图片打标任务未运行');
-    expect(wrapper.get('[data-test="image-semantic-index-status"]').text()).toContain('图片语义索引可用，尚未构建');
+    expect(wrapper.find('[data-test="image-semantic-index-status"]').exists()).toBe(false);
+    expect(wrapper.find('[data-test="image-exif-backfill-status"]').exists()).toBe(false);
+    expect(wrapper.find('[data-test="image-phash-backfill-status"]').exists()).toBe(false);
     expect(wrapper.find('.semantic-index-controls').exists()).toBe(true);
   });
 
@@ -425,53 +414,13 @@ describe('SettingsPage image AI task panels', () => {
     expect(wrapper.get('[data-test="image-ai-tagging-failures"]').text()).toContain('decode_unsupported');
   });
 
-  it('starts and cancels the image semantic index task', async () => {
-    const wrapper = await mountPage();
-
-    await wrapper.get('[data-test="image-semantic-index-start"]').trigger('click');
-    await flushPromises();
-
-    expect(api.StartImageSemanticIndex).toHaveBeenCalledTimes(1);
-    expect(api.StartImageSemanticIndex).toHaveBeenCalledWith();
-    expect(wrapper.get('[data-test="image-semantic-index-status"]').text()).toContain('图片语义索引构建中');
-
-    api.GetImageSemanticIndexStatus.mockResolvedValue({ available: true, running: false, cancelled: true, total: 5, processed: 1, failures: [] });
-    await wrapper.get('[data-test="image-semantic-index-cancel"]').trigger('click');
-    await flushPromises();
-
-    expect(api.CancelImageSemanticIndex).toHaveBeenCalledTimes(1);
-    expect(wrapper.get('[data-test="image-semantic-index-status"]').text()).toContain('构建已取消');
-    wrapper.unmount();
-  });
-
-  it('disables the semantic index start button and shows why it is unavailable', async () => {
-    const wrapper = await mountPage(watcher(), {
-      semantic: { available: false, running: false, unavailable: 'pgvector 扩展不可用', failures: [] }
-    });
-
-    expect(wrapper.get('[data-test="image-semantic-index-status"]').text()).toContain('图片语义索引不可用');
-    expect(wrapper.get('[data-test="image-semantic-index-status"]').text()).toContain('pgvector 扩展不可用');
-    expect(wrapper.get('[data-test="image-semantic-index-start"]').attributes('disabled')).toBeDefined();
-  });
-
-  it('warns that a shared model change made the image index stale', async () => {
-    const wrapper = await mountPage(watcher(), {
-      semantic: { available: true, running: false, needs_rebuild: true, model: 'text-embedding-3-small', dimension: 1536, failures: [] }
-    });
-
-    expect(wrapper.get('[data-test="image-semantic-rebuild-hint"]').text()).toContain('需要重新运行本任务');
-    expect(wrapper.get('[data-test="image-semantic-index-status"]').text()).toContain('text-embedding-3-small');
-  });
-
-  it('subscribes to all image task events and unbinds them on unmount', async () => {
+  it('subscribes to image AI tagging events and unbinds them on unmount', async () => {
     const handlers = {};
-    const off = { tagging: vi.fn(), semantic: vi.fn(), exif: vi.fn() };
+    const off = { tagging: vi.fn() };
     window.runtime = {
       EventsOn: vi.fn((event, handler) => {
         handlers[event] = handler;
         if (event === 'image-ai-tagging-progress') return off.tagging;
-        if (event === 'image-semantic-index-state') return off.semantic;
-        if (event === 'image-exif-backfill-progress') return off.exif;
         return () => {};
       })
     };
@@ -479,68 +428,14 @@ describe('SettingsPage image AI task panels', () => {
     const wrapper = await mountPage();
 
     expect(typeof handlers['image-ai-tagging-progress']).toBe('function');
-    expect(typeof handlers['image-semantic-index-state']).toBe('function');
-    expect(typeof handlers['image-exif-backfill-progress']).toBe('function');
 
     handlers['image-ai-tagging-progress']({ running: true, total: 8, processed: 3, succeeded: 3, failures: [] });
-    handlers['image-semantic-index-state']({ available: true, running: true, total: 8, processed: 4, failures: [] });
-    handlers['image-exif-backfill-progress']({ running: true, total: 8, processed: 5, succeeded: 5, failures: [] });
     await wrapper.vm.$nextTick();
 
     expect(wrapper.get('[data-test="image-ai-tagging-status"]').text()).toContain('进度 3/8');
-    expect(wrapper.get('[data-test="image-semantic-index-status"]').text()).toContain('进度 4/8');
-    expect(wrapper.get('[data-test="image-exif-backfill-status"]').text()).toContain('进度 5/8');
 
     wrapper.unmount();
     expect(off.tagging).toHaveBeenCalledTimes(1);
-    expect(off.semantic).toHaveBeenCalledTimes(1);
-    expect(off.exif).toHaveBeenCalledTimes(1);
-  });
-
-  it('starts and cancels the image EXIF backfill task', async () => {
-    const wrapper = await mountPage();
-
-    expect(api.GetImageEXIFBackfillStatus).toHaveBeenCalledTimes(1);
-    expect(wrapper.get('[data-test="image-exif-backfill-status"]').text()).toContain('EXIF 补全任务未运行');
-    expect(wrapper.find('[data-test="image-exif-backfill-cancel"]').exists()).toBe(false);
-
-    await wrapper.get('[data-test="image-exif-backfill-start"]').trigger('click');
-    await flushPromises();
-
-    expect(api.StartImageEXIFBackfill).toHaveBeenCalledTimes(1);
-    const running = wrapper.get('[data-test="image-exif-backfill-status"]').text();
-    expect(running).toContain('EXIF 补全中');
-    expect(running).toContain('进度 0/4');
-    expect(wrapper.get('[data-test="image-exif-backfill-start"]').attributes('disabled')).toBeDefined();
-
-    api.GetImageEXIFBackfillStatus.mockResolvedValue({ running: false, cancelled: true, total: 4, processed: 2, failures: [] });
-    await wrapper.get('[data-test="image-exif-backfill-cancel"]').trigger('click');
-    await flushPromises();
-
-    expect(api.CancelImageEXIFBackfill).toHaveBeenCalledTimes(1);
-    expect(wrapper.get('[data-test="image-exif-backfill-status"]').text()).toContain('EXIF 补全任务已取消');
-    wrapper.unmount();
-  });
-
-  it('renders EXIF backfill counters and failures from the status snapshot', async () => {
-    const wrapper = await mountPage(watcher(), {
-      exif: {
-        running: false,
-        completed: true,
-        total: 3,
-        processed: 3,
-        succeeded: 1,
-        skipped: 1,
-        failed: 1,
-        failures: [{ image_id: 12, name: 'gone.jpg', error: '文件不存在' }]
-      }
-    });
-
-    const status = wrapper.get('[data-test="image-exif-backfill-status"]').text();
-    expect(status).toContain('EXIF 补全任务已完成');
-    expect(status).toContain('有 EXIF 1');
-    expect(status).toContain('无 EXIF 1');
-    expect(wrapper.get('[data-test="image-exif-backfill-failures"]').text()).toContain('gone.jpg');
   });
 });
 
@@ -858,12 +753,12 @@ describe('视频超分：模型按需下载', () => {
 });
 
 describe('扫描后的自动任务', () => {
-  it('四个开关都会随设置一起提交', async () => {
+  it('保留的扫描后自动开关都会随设置一起提交', async () => {
     const wrapper = await mountPage();
     await wrapper.get('[data-test="auto-technical-backfill-toggle"]').setValue(true);
     await wrapper.get('[data-test="auto-perceptual-hash-toggle"]').setValue(true);
     await wrapper.get('[data-test="auto-cleanup-analysis-toggle"]').setValue(true);
-    await wrapper.get('[data-test="auto-image-exif-toggle"]').setValue(true);
+    await wrapper.get('[data-test="auto-image-perceptual-hash-toggle"]').setValue(true);
 
     await wrapper.vm.saveSettings();
     await flushPromises();
@@ -872,54 +767,27 @@ describe('扫描后的自动任务', () => {
       auto_technical_backfill: true,
       auto_perceptual_hash: true,
       auto_cleanup_analysis: true,
-      auto_image_exif_backfill: true
+      auto_image_perceptual_hash: true
     }));
   });
 
-  it('默认是关的，不会装完就替用户占着机器', async () => {
+  it('默认是关的，不会装完就替用户占着机器，已退役字段原值透传不误报脏状态', async () => {
     const wrapper = await mountPage();
 
-    for (const key of ['auto-technical-backfill-toggle', 'auto-perceptual-hash-toggle', 'auto-cleanup-analysis-toggle', 'auto-image-exif-toggle']) {
+    for (const key of ['auto-technical-backfill-toggle', 'auto-perceptual-hash-toggle', 'auto-cleanup-analysis-toggle', 'auto-image-perceptual-hash-toggle']) {
       expect(wrapper.get(`[data-test="${key}"]`).element.checked).toBe(false);
     }
-  });
-
-  // 建议作品集的自动开关（P-007）：默认关，且必须出现在保存载荷里——
-  // 少一个键后端就会用 Go 零值覆盖用户的选择。
-  it('建议作品集自动开关默认关且随设置一起提交', async () => {
-    const wrapper = await mountPage();
-    expect(wrapper.get('[data-test="auto-collection-suggestions-toggle"]').element.checked).toBe(false);
+    expect(wrapper.find('[data-test="auto-crop-detection-toggle"]').exists()).toBe(false);
+    expect(wrapper.find('[data-test="auto-frame-hash-sequence-toggle"]').exists()).toBe(false);
+    expect(wrapper.find('[data-test="auto-image-exif-toggle"]').exists()).toBe(false);
+    expect(wrapper.find('[data-test="auto-collection-suggestions-toggle"]').exists()).toBe(false);
 
     await wrapper.vm.saveSettings();
     await flushPromises();
-    let payload = api.UpdateSettings.mock.calls.at(-1)[0];
-    expect(Object.prototype.hasOwnProperty.call(payload, 'auto_collection_suggestions')).toBe(true);
-    expect(payload.auto_collection_suggestions).toBe(false);
-
-    await wrapper.get('[data-test="auto-collection-suggestions-toggle"]').setValue(true);
-    await wrapper.vm.saveSettings();
-    await flushPromises();
-    payload = api.UpdateSettings.mock.calls.at(-1)[0];
-    expect(payload.auto_collection_suggestions).toBe(true);
-  });
-
-  // 帧哈希的自动开关（P-008）：同样默认关，且必须出现在保存载荷里——
-  // 少一个键后端就会用 Go 零值覆盖用户的选择。
-  it('帧哈希自动开关默认关且随设置一起提交', async () => {
-    const wrapper = await mountPage();
-    expect(wrapper.get('[data-test="auto-frame-hash-sequence-toggle"]').element.checked).toBe(false);
-
-    await wrapper.vm.saveSettings();
-    await flushPromises();
-    let payload = api.UpdateSettings.mock.calls.at(-1)[0];
-    expect(Object.prototype.hasOwnProperty.call(payload, 'auto_frame_hash_sequence')).toBe(true);
-    expect(payload.auto_frame_hash_sequence).toBe(false);
-
-    await wrapper.get('[data-test="auto-frame-hash-sequence-toggle"]').setValue(true);
-    await wrapper.vm.saveSettings();
-    await flushPromises();
-    payload = api.UpdateSettings.mock.calls.at(-1)[0];
-    expect(payload.auto_frame_hash_sequence).toBe(true);
+    const payload = api.UpdateSettings.mock.calls.at(-1)[0];
+    for (const retiredKey of ['auto_collection_suggestions', 'auto_frame_hash_sequence', 'auto_crop_detection', 'auto_image_exif_backfill', 'auto_structure_enabled']) {
+      expect(Object.prototype.hasOwnProperty.call(payload, retiredKey), retiredKey).toBe(true);
+    }
   });
 });
 

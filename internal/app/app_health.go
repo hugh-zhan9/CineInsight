@@ -235,7 +235,7 @@ func (a *App) healthRuntimes() []HealthItem {
 		face.Detail += "（缓存检查于 " + checkedAt.Local().Format("2006-01-02 15:04:05") + "）"
 		face.ObservedAt = &checkedAt
 	}
-	items = append(items, face, a.healthSceneRuntime())
+	items = append(items, face)
 	enhance := healthItem("enhancement", "视频超分", "unknown", "not_initialized", "action:settings:enhance")
 	if a.enhancement != nil {
 		status := a.enhancement.Capability()
@@ -296,12 +296,7 @@ func (a *App) healthIndexes(ctx context.Context) []HealthItem {
 		video = healthIndexItem(video, status, err, "部", "活跃视频")
 	}
 	items = append(items, video)
-	photo := healthItem("image_semantic", "图片语义索引", "unavailable", "unavailable", "action:settings:ai-tags")
-	if svc := a.imageSemanticIndexService(); svc != nil {
-		status, err := svc.HealthSnapshot(ctx)
-		photo = healthIndexItem(photo, status, err, "张", "活跃图片")
-	}
-	return append(items, photo, a.healthSceneIndex(ctx))
+	return append(items, a.healthSceneIndex(ctx))
 }
 
 func healthIndexItem(item HealthItem, status services.SemanticHealthSnapshot, err error, unit, totalLabel string) HealthItem {

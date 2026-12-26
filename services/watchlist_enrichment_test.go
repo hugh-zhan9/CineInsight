@@ -243,16 +243,9 @@ func TestWatchlistEnrichClaimsPendingThenWritesBack(t *testing.T) {
 		t.Errorf("进度事件载荷错误: %+v", last)
 	}
 
-	// 后台任务登记：这一轮里 watchlist_enrich 出现过，跑完又消失。
-	snapshots := harness.taskSnapshots()
-	if len(snapshots) != 2 {
-		t.Fatalf("应有一对 Begin/End 快照，实际 %v", snapshots)
-	}
-	if len(snapshots[0]) != 1 || snapshots[0][0] != string(BackgroundTaskWatchlistEnrich) {
-		t.Errorf("Begin 快照应含 watchlist_enrich，实际 %v", snapshots[0])
-	}
-	if len(snapshots[1]) != 0 {
-		t.Errorf("End 之后不应再有运行中的任务，实际 %v", snapshots[1])
+	// M1 起片单补全不再占任务中心登记表 key。
+	if snapshots := harness.taskSnapshots(); len(snapshots) != 0 {
+		t.Errorf("片单补全不应再写任务登记表，实际 %v", snapshots)
 	}
 }
 
@@ -1097,19 +1090,9 @@ func TestWatchlistEnrichDoesNotBlockWatchlistCRUD(t *testing.T) {
 // 一句快照去拧设置页的面板顺序。**不要给新 key 再写一条同形的末尾断言**，那只是
 // 把同一个雷往后挪一个切片。面板顺序本身由
 // TestBackgroundTaskRegistrySnapshotOrderIsStable 守着。
-func TestWatchlistEnrichBackgroundTaskKeyIsRegistered(t *testing.T) {
-	if !IsBackgroundTaskKey(string(BackgroundTaskWatchlistEnrich)) {
-		t.Fatalf("watchlist_enrich 必须在固定 key 集合里")
-	}
-	keys := BackgroundTaskKeys()
-	seen := 0
-	for _, key := range keys {
-		if key == string(BackgroundTaskWatchlistEnrich) {
-			seen++
-		}
-	}
-	if seen != 1 {
-		t.Errorf("watchlist_enrich 在顺序表里应恰好出现一次，实际 %d 次", seen)
+func TestWatchlistEnrichBackgroundTaskKeyIsRemovedFromRegistry(t *testing.T) {
+	if IsBackgroundTaskKey("watchlist_enrich") {
+		t.Fatalf("watchlist_enrich 应已移出任务登记表固定 key 集合")
 	}
 }
 

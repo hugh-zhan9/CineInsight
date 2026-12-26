@@ -185,11 +185,11 @@ func (s *AutomationRuleService) RunAutomationRules(ruleIDs []uint) (AutomationRu
 	s.worker.Add(1)
 	status := cloneAutomationRunStatus(s.run)
 	s.mu.Unlock()
-	registry.Begin(BackgroundTaskAutomationRules)
+	registry.Begin(BackgroundTaskDataCare)
 	s.emitRun()
 	go func() {
 		defer s.worker.Done()
-		defer registry.End(BackgroundTaskAutomationRules)
+		defer registry.End(BackgroundTaskDataCare)
 		s.executeRun(ctx, rules)
 	}()
 	return status, nil

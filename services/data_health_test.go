@@ -469,7 +469,7 @@ func TestDataHealthTimeoutCancelAndBusy(t *testing.T) {
 	sawRunning := false
 	service.SetProgressEmitter(func(progress DataHealthProgress) {
 		if progress.Phase == "check" && busyErr == nil {
-			sawRunning = containsString(registry.Snapshot(), string(BackgroundTaskDataHealth))
+			sawRunning = containsString(registry.Snapshot(), string(BackgroundTaskDataCare))
 			_, busyErr = service.Repair(context.Background(), DataHealthCheckDanglingRefs)
 			service.Cancel()
 		}

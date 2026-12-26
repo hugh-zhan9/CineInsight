@@ -87,8 +87,6 @@ export function CancelCleanupConsolidation():Promise<void>;
 
 export function CancelCollectionSuggestionAnalysis():Promise<void>;
 
-export function CancelCropDetection():Promise<void>;
-
 export function CancelDataHealthCheck():Promise<void>;
 
 export function CancelEditAnalysis(arg1:number):Promise<void>;
@@ -101,19 +99,13 @@ export function CancelEnhancementTask(arg1:number):Promise<void>;
 
 export function CancelFaceAnalysis():Promise<void>;
 
-export function CancelFrameHashBackfill():Promise<void>;
-
 export function CancelImageAITagging():Promise<void>;
 
 export function CancelImageCleanupAnalysis():Promise<void>;
 
-export function CancelImageEXIFBackfill():Promise<void>;
-
 export function CancelImageJXLBatch():Promise<void>;
 
 export function CancelImagePerceptualHashBackfill():Promise<void>;
-
-export function CancelImageSemanticIndex():Promise<void>;
 
 export function CancelLibraryQuery(arg1:string):Promise<services.LibraryQueryCancelResult>;
 
@@ -132,8 +124,6 @@ export function CancelPlaybackProxyTask():Promise<void>;
 export function CancelPreviewProxy(arg1:number,arg2:string):Promise<boolean>;
 
 export function CancelSceneIndex():Promise<void>;
-
-export function CancelSceneRuntimePrepare():Promise<void>;
 
 export function CancelSemanticIndex():Promise<void>;
 
@@ -293,8 +283,6 @@ export function DiscoverShortVideoMergeDirs(arg1:services.ShortVideoMergeDiscove
 
 export function DismissCleanupVideo(arg1:number,arg2:string):Promise<void>;
 
-export function DismissClipCandidate(arg1:number,arg2:number):Promise<void>;
-
 export function DismissCollectionSuggestion(arg1:number):Promise<void>;
 
 export function DismissDownloadDuplicate(arg1:string,arg2:number):Promise<browserbridge.BrowserDownloadActionResult>;
@@ -389,8 +377,6 @@ export function GetCollectionSuggestionStatus():Promise<services.CollectionSugge
 
 export function GetControlledPlaybackState():Promise<services.ControlledPlaybackState>;
 
-export function GetCropDetectionStatus():Promise<services.FrameHashStatus>;
-
 export function GetDatabaseBackendStatus():Promise<services.DatabaseBackendStatus>;
 
 export function GetDatabaseSwitchStatus():Promise<services.DatabaseSwitchStatus>;
@@ -413,8 +399,6 @@ export function GetFaceDataUsage():Promise<services.FaceDataUsage>;
 
 export function GetFaceRuntimeStatus():Promise<services.FaceRuntimeStatus>;
 
-export function GetFrameHashBackfillStatus():Promise<services.FrameHashStatus>;
-
 export function GetIINASyncStatus():Promise<services.IINASyncStatus>;
 
 export function GetIOSPairingInfo():Promise<lan.IOSPairingInfo>;
@@ -429,15 +413,11 @@ export function GetImageCleanupStatus():Promise<services.ImageCleanupStatus>;
 
 export function GetImageDetail(arg1:number):Promise<services.ImageDetail>;
 
-export function GetImageEXIFBackfillStatus():Promise<services.ImageEXIFBackfillStatus>;
-
 export function GetImageInsights():Promise<services.ImageStats>;
 
 export function GetImageJXLStatus():Promise<services.ImageJXLStatus>;
 
 export function GetImagePerceptualHashBackfillStatus():Promise<services.ImagePerceptualHashBackfillStatus>;
-
-export function GetImageSemanticIndexStatus():Promise<services.ImageSemanticIndexStatus>;
 
 export function GetImageTags():Promise<Array<models.Tag>>;
 
@@ -509,8 +489,6 @@ export function GetSceneCoverage(arg1:services.LibraryFilter):Promise<services.S
 
 export function GetSceneIndexStatus():Promise<services.SceneIndexStatus>;
 
-export function GetSceneRuntimeStatus():Promise<services.SceneRuntimeStatus>;
-
 export function GetSemanticIndexStatus():Promise<services.SemanticIndexStatus>;
 
 export function GetSettings():Promise<models.Settings>;
@@ -570,10 +548,6 @@ export function GetVideoDetails(arg1:number):Promise<services.VideoDetails>;
 export function GetVideoEditStatus():Promise<services.VideoEditStatus>;
 
 export function GetVideoRecommendations(arg1:number):Promise<services.VideoRecommendations>;
-
-export function GetVideoStructure(arg1:number):Promise<services.VideoStructureView>;
-
-export function GetVideoStructureStatus():Promise<services.VideoStructureStatus>;
 
 export function GetVideosByIDs(arg1:Array<number>):Promise<Array<models.Video>>;
 
@@ -739,8 +713,6 @@ export function NavigateEditFrame(arg1:services.EditFrameRequest):Promise<servic
 
 export function NextPlaybackQueue(arg1:string,arg2:number):Promise<void>;
 
-export function NotifyPlaybackActivity(arg1:string,arg2:boolean):Promise<void>;
-
 export function OpenDirectory(arg1:number):Promise<void>;
 
 export function OpenImageDirectory(arg1:string):Promise<void>;
@@ -774,8 +746,6 @@ export function PrepareChapterDraft(arg1:services.PrepareChapterRequest):Promise
 export function PrepareEpisodeResourceSearch(arg1:bt.EpisodeResourceSearchRequest):Promise<bt.EpisodeSearchResult>;
 
 export function PrepareFaceRuntime():Promise<services.FaceRuntimeStatus>;
-
-export function PrepareSceneRuntime():Promise<services.SceneRuntimeStatus>;
 
 export function PrepareSubtitleEngine(arg1:services.SubtitleEngine):Promise<void>;
 
@@ -923,8 +893,6 @@ export function ResolveSubtitleJob(arg1:number,arg2:string):Promise<services.Sub
 
 export function ResolveVideoBookmark(arg1:number):Promise<services.BookmarkResolution>;
 
-export function ResolveVideoStructure(arg1:number,arg2:number,arg3:number,arg4:string):Promise<services.ChapterResolution>;
-
 export function ResolveVisibleVideoForPlayback(arg1:number):Promise<services.VisiblePlaybackSource>;
 
 export function RestoreDatabaseBackup(arg1:services.BackupRestoreRequest):Promise<void>;
@@ -952,8 +920,6 @@ export function RetryEnhancementTask(arg1:number):Promise<services.EnhancementTa
 export function RetryImageAITagging(arg1:number):Promise<Array<models.ImageAITagCandidate>>;
 
 export function RetryLibraryWatcherRoot(arg1:number):Promise<services.LibraryWatchRootStatus>;
-
-export function RetryVideoStructure(arg1:number,arg2:number):Promise<void>;
 
 export function RetryWatchlistEnrichment(arg1:number):Promise<void>;
 
@@ -1004,8 +970,6 @@ export function SearchImageAITagCandidatePage(arg1:services.ReviewSearchRequest)
 export function SearchImagePage(arg1:services.ImagePageRequest):Promise<services.ImagePage>;
 
 export function SearchImageResults(arg1:services.SceneImageSearchRequest):Promise<services.RankedSearchResult>;
-
-export function SearchImagesSemantic(arg1:services.ImageSemanticSearchRequest):Promise<services.ImageSemanticSearchPage>;
 
 export function SearchLibraryVideoPage(arg1:services.LibraryVideoPageRequest):Promise<services.LibraryVideoPage>;
 
@@ -1085,27 +1049,19 @@ export function StartCleanupConsolidation(arg1:string,arg2:boolean):Promise<serv
 
 export function StartCollectionSuggestionAnalysis():Promise<services.CollectionSuggestionStatus>;
 
-export function StartCropDetection():Promise<services.FrameHashStatus>;
-
 export function StartDatabaseSwitch(arg1:string):Promise<void>;
 
 export function StartEnhancementModelDownload():Promise<services.EnhancementModelStatus>;
 
 export function StartFaceAnalysis(arg1:string):Promise<services.FaceAnalysisStatus>;
 
-export function StartFrameHashBackfill():Promise<services.FrameHashStatus>;
-
 export function StartImageAITagging():Promise<services.ImageAITaggingStatus>;
 
 export function StartImageCleanupAnalysis():Promise<services.ImageCleanupStatus>;
 
-export function StartImageEXIFBackfill():Promise<services.ImageEXIFBackfillStatus>;
-
 export function StartImageJXLBatch(arg1:services.ImageJXLStartRequest):Promise<services.ImageJXLStatus>;
 
 export function StartImagePerceptualHashBackfill():Promise<services.ImagePerceptualHashBackfillStatus>;
-
-export function StartImageSemanticIndex():Promise<services.ImageSemanticIndexStatus>;
 
 export function StartLocalMetadataBackfill():Promise<services.LocalMetadataBackfillStatus>;
 

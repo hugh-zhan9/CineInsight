@@ -153,7 +153,7 @@ func TestSceneImageSearchNotices(t *testing.T) {
 }
 
 func newTestAppleImageSearch(vectors sceneImageVectorSource, available bool) *SceneSearchService {
-	return &SceneSearchService{imageVectors: vectors, imageAvailable: func() bool { return available }, runtimeAvailable: func() bool { return false }}
+	return &SceneSearchService{imageVectors: vectors, imageAvailable: func() bool { return available }}
 }
 func appleImageTestVectors(_ int) ([]float32, []float32, []float32, []float32) {
 	a := make([]float32, appleImageDims)

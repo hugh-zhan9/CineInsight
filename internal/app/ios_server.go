@@ -374,12 +374,8 @@ func (s *iosHTTPServer) iosCapabilities() map[string]bool {
 		if svc := s.app.semanticIndexService(); svc != nil {
 			semanticAvailable = svc.Status().Available
 		}
-		if s.app.sceneRuntime != nil {
-			if cached, _, ok := s.app.sceneRuntime.CachedStatus(); ok {
-				sceneAvailable = cached.State == services.SceneRuntimeStateAvailable
-			} else {
-				sceneAvailable = s.app.sceneRuntime.Status().State == services.SceneRuntimeStateAvailable
-			}
+		if s.app.sceneSearch != nil {
+			sceneAvailable = s.app.sceneSearch.ImageAvailable()
 		}
 		if s.app.bt != nil {
 			if conn, err := s.app.GetBTConnection(); err == nil {

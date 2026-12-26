@@ -75,7 +75,7 @@ func TestReviewAppMaintenanceGateAndTokenInvalidation(t *testing.T) {
 	}
 }
 
-func TestReviewAppCommittedResultProjectsIntoTaskCenter(t *testing.T) {
+func TestReviewAppCommittedResultDoesNotPolluteRegistry(t *testing.T) {
 	a, id := reviewTestApp(t)
 	preview, err := a.PreviewAIReviewApproval("video", services.ReviewApprovalRequest{Scope: "loaded", IDs: []uint{id}})
 	if err != nil {
@@ -99,24 +99,72 @@ func TestReviewAppCommittedResultProjectsIntoTaskCenter(t *testing.T) {
 	if state.State != "completed" || state.Succeeded != 1 || len(state.Results) != 1 {
 		t.Fatalf("result %+v", state)
 	}
-	item := a.taskCenterReviewApproval("video")
-	if item.running || item.canStart || item.lastRun == nil || item.lastRun.Succeeded != 1 {
-		t.Fatalf("task projection %+v", item)
+	if running := a.backgroundTasks.Snapshot(); len(running) != 0 {
+		t.Fatalf("review approval should not register a background task key: %v", running)
 	}
 }
 
-func TestReviewAppBothKindsBlockQuitWhenRunning(t *testing.T) {
+func TestReviewAppQuitGuardChecksRunningDirectly(t *testing.T) {
 	resetQuitGuardForTest(t)
-	a := &App{backgroundTasks: services.NewBackgroundTaskRegistry()}
-	for _, key := range []services.BackgroundTaskKey{services.BackgroundTaskAIReview, services.BackgroundTaskImageAIReview} {
-		a.backgroundTasks.Begin(key)
-		tasks := a.quitBlockingTasks()
-		if len(tasks) != 1 || tasks[0].Key != string(key) {
-			t.Fatalf("quit blocker %s: %+v", key, tasks)
+	stubRuntimeEvents(t)
+	a, id := reviewTestApp(t)
+	if tasks := a.quitBlockingTasks(); len(tasks) != 0 {
+		t.Fatalf("idle review approval should not block quit: %+v", tasks)
+	}
+	if a.beforeClose(nil) {
+		t.Fatal("idle review approval blocked quit")
+	}
+
+	preview, err := a.PreviewAIReviewApproval("video", services.ReviewApprovalRequest{Scope: "loaded", IDs: []uint{id}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	var blocked bool
+	const hookName = "test:pause_review_approval_for_quit_guard"
+	if err := database.DB.Callback().Update().Before("gorm:update").Register(hookName, func(tx *gorm.DB) {
+		if tx.Statement != nil && tx.Statement.Table == "ai_tag_candidates" && !blocked {
+			blocked = true
+			close(entered)
+			<-release
 		}
-		if !a.beforeClose(nil) {
-			t.Fatalf("running %s did not block quit", key)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = database.DB.Callback().Update().Remove(hookName) })
+
+	if _, err := a.StartAIReviewApproval("video", preview.Token); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-entered:
+	case <-time.After(3 * time.Second):
+		close(release)
+		t.Fatal("review approval did not enter update")
+	}
+	if running := a.backgroundTasks.Snapshot(); len(running) != 0 {
+		close(release)
+		t.Fatalf("running review approval must not register background task key: %v", running)
+	}
+	tasks := a.quitBlockingTasks()
+	if len(tasks) != 1 || tasks[0].Key != "ai_review" || tasks[0].Running != 1 {
+		close(release)
+		t.Fatalf("running review approval must block quit directly: %+v", tasks)
+	}
+	if !a.beforeClose(nil) {
+		close(release)
+		t.Fatal("beforeClose did not block running review approval")
+	}
+	close(release)
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if !a.aiTaggingService.ReviewApproval().IsRunning() {
+			break
 		}
-		a.backgroundTasks.End(key)
+		time.Sleep(time.Millisecond)
+	}
+	if tasks := a.quitBlockingTasks(); len(tasks) != 0 {
+		t.Fatalf("completed review approval should no longer block quit: %+v", tasks)
 	}
 }

@@ -145,8 +145,8 @@ func TestLostMediaOperationsAreExclusiveAndStoppable(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := registry.Snapshot(); len(got) != 1 || got[0] != string(BackgroundTaskLostMedia) {
-		t.Fatalf("运行中应登记 lost_media: %v", got)
+	if got := registry.Snapshot(); len(got) != 1 || got[0] != string(BackgroundTaskDataCare) {
+		t.Fatalf("运行中应登记 data_care: %v", got)
 	}
 	if _, err := service.ApplyLostRelink(lostTestContext(), LostRelinkApplyRequest{Kind: LostMediaKindVideo, Pairs: []LostRelinkPair{{ID: 1, NewPath: "/a"}}}); LostMediaErrorCode(err) != "lost_media_busy" {
 		t.Fatalf("第二个请求应返回 lost_media_busy: %v", err)

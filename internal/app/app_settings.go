@@ -167,12 +167,6 @@ func (a *App) UpdateSettings(input models.Settings) error {
 
 	err := a.settingsService.UpdateSettings(input)
 	if err == nil {
-		if bridgeErr != nil || bridgeBefore == nil || bridgeBefore.AutoCropDetection != input.AutoCropDetection {
-			a.configureCropDetection(input.AutoCropDetection)
-		}
-		if a.videoStructure != nil && (bridgeErr != nil || bridgeBefore == nil || bridgeBefore.AutoStructureEnabled != input.AutoStructureEnabled || bridgeBefore.ScanExcludePaths != input.ScanExcludePaths || bridgeBefore.IdleThresholdMinutes != input.IdleThresholdMinutes || bridgeBefore.IdleRequireACPower != input.IdleRequireACPower || bridgeBefore.IdleWindowStart != input.IdleWindowStart || bridgeBefore.IdleWindowEnd != input.IdleWindowEnd) {
-			a.videoStructure.Wake()
-		}
 		sharedTextChanged := bridgeErr != nil || bridgeBefore == nil || bridgeBefore.AITaggingBaseURL != input.AITaggingBaseURL || bridgeBefore.AITaggingModel != input.AITaggingModel || bridgeBefore.AITaggingAPIKey != input.AITaggingAPIKey
 		queryChanged := sharedTextChanged || bridgeBefore.QueryParseEnabled != input.QueryParseEnabled
 		summaryChanged := sharedTextChanged || bridgeBefore.ChapterSummaryEnabled != input.ChapterSummaryEnabled
@@ -376,9 +370,6 @@ func (a *App) enterDatabaseRestoreMode(closeConnection bool) error {
 			return err
 		}
 	}
-	if err := a.stopVideoStructure(ctx); err != nil {
-		return err
-	}
 	if err := a.quiesceBT(ctx); err != nil {
 		return err
 	}
@@ -432,17 +423,6 @@ func (a *App) enterDatabaseRestoreMode(closeConnection bool) error {
 	if a.perceptualHash != nil {
 		a.perceptualHash.StopAndWait()
 	}
-	// 帧哈希回填同样逐项写 video_frame_hash_sequences，此前漏在清单外（清理检测遗留 Q5）。
-	a.stopCropDetection()
-	if a.frameHash != nil {
-		a.frameHash.StopAndWait()
-	}
-	if a.imageEXIFBackfill != nil {
-		a.imageEXIFBackfill.StopAndWait()
-	}
-	// 与上面几个后台任务同理：恢复备份会 Close 掉旧连接再把 database.DB 换成新库。
-	// 这个任务还跑着的话，它会拿旧行的路径去 stat、拿新库的行去判新鲜度，记出一堆
-	// 与两边都对不上的成功/失败，同时并发读写包级 *gorm.DB。
 	if a.imagePHashBackfill != nil {
 		a.imagePHashBackfill.StopAndWait()
 	}
@@ -450,9 +430,6 @@ func (a *App) enterDatabaseRestoreMode(closeConnection bool) error {
 		svc.StopAndWait()
 	}
 	if svc := a.imageAITaggingService(); svc != nil {
-		svc.StopAndWait()
-	}
-	if svc := a.imageSemanticIndexService(); svc != nil {
 		svc.StopAndWait()
 	}
 	// 年度榜单抓取与上面几个同理，而且更急：它握着的是**构造时注入**的那个
@@ -504,7 +481,6 @@ func (a *App) resumeAfterDatabaseRestoreFailure() {
 		log.Printf("失败诊断恢复未完成，批量重试暂不可用: %v", err)
 	}
 	a.resumeMediaProcessing()
-	a.startVideoStructure(a.backgroundContext())
 	if a.nativePlayback != nil {
 		a.nativePlayback.Resume()
 	}
@@ -512,9 +488,6 @@ func (a *App) resumeAfterDatabaseRestoreFailure() {
 	a.resumeCleanupConsolidation()
 	if a.videoEdit != nil {
 		a.videoEdit.Resume()
-		if settings, e := a.settingsService.GetSettings(); e == nil {
-			a.configureCropDetection(settings.AutoCropDetection)
-		}
 	}
 	a.resumeDataCare()
 	// Rule and publication consumers must accept events before BT can import again.
@@ -530,7 +503,6 @@ func (a *App) resumeAfterDatabaseRestoreFailure() {
 	}
 	a.startDiagnosticOwner(a.ctx)
 	a.resetSemanticIndexService()
-	a.resetImageSemanticIndexService()
 	a.resetImageAITaggingService()
 	// 恢复失败续跑：database.Init 已经把 database.DB 换成了新的连接，而榜单服务
 	// 握的是进入恢复模式之前那一个（已 Close）。不重建的话榜单页从此每次读都报

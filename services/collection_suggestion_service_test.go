@@ -571,30 +571,22 @@ func TestCollectionSuggestionConfirmHonoursRemovedMembers(t *testing.T) {
 	}
 }
 
-// 异步入口：登记表 Begin/End 配对，状态与事件都收在终态上。
-func TestCollectionSuggestionAnalyzeRegistersBackgroundTaskAndCompletes(t *testing.T) {
+// 异步入口：按需分析状态与事件都收在终态上，且不再占用后台任务登记表 key。
+func TestCollectionSuggestionAnalyzeCompletesWithoutRegistryPollution(t *testing.T) {
 	setupVideoServiceTestDB(t)
 	root := createSuggestionScanRoot(t, t.TempDir())
 	createSuggestionVideo(t, root, "Show.S01E01.mkv")
 	createSuggestionVideo(t, root, "Show.S01E02.mkv")
 
-	// 登记表回调与事件发射都可能来自 worker goroutine（End / 终态 update），
-	// 测试自己也从 Analyze 这条路径同步收到几次。共享状态一律加锁：
-	// 不加锁的 append + 读会被 -race 抓住，而这是测试侧的错，不是服务的。
 	registry := NewBackgroundTaskRegistry()
 	var (
 		snapshotMu sync.Mutex
 		snapshots  [][]string
 	)
-	cleared := make(chan struct{})
-	var clearedOnce sync.Once
 	registry.SetOnChange(func(running []string) {
 		snapshotMu.Lock()
 		snapshots = append(snapshots, running)
 		snapshotMu.Unlock()
-		if len(running) == 0 {
-			clearedOnce.Do(func() { close(cleared) })
-		}
 	})
 	svc := newSuggestionService(t)
 	svc.SetBackgroundTaskRegistry(registry)
@@ -619,13 +611,7 @@ func TestCollectionSuggestionAnalyzeRegistersBackgroundTaskAndCompletes(t *testi
 	case <-time.After(30 * time.Second):
 		t.Fatalf("剧集分析未在预期时间内结束: %#v", svc.Status())
 	}
-	// 终态事件先于 registry.End（后者是 run 的 defer），所以还要等登记表清空，
-	// 否则"结束后登记表应清空"这条断言读到的可能是 End 之前的快照。
-	select {
-	case <-cleared:
-	case <-time.After(30 * time.Second):
-		t.Fatalf("登记表未在预期时间内清空: %#v", registry.Snapshot())
-	}
+	svc.StopAndWait()
 	final := svc.Status()
 	if final.Running || !final.Completed || final.Cancelled {
 		t.Fatalf("终态不符: %#v", final)
@@ -636,18 +622,11 @@ func TestCollectionSuggestionAnalyzeRegistersBackgroundTaskAndCompletes(t *testi
 	if final.LastError != "" {
 		t.Fatalf("不该有错误: %q", final.LastError)
 	}
-	// 取快照仍然过锁，读到的是一份副本。
 	snapshotMu.Lock()
 	recorded := append([][]string(nil), snapshots...)
 	snapshotMu.Unlock()
-	if len(recorded) < 2 {
-		t.Fatalf("登记表应记到开始与结束: %#v", recorded)
-	}
-	if len(recorded[0]) != 1 || recorded[0][0] != string(BackgroundTaskCollectionSuggest) {
-		t.Fatalf("首个快照应是本任务: %#v", recorded[0])
-	}
-	if len(recorded[len(recorded)-1]) != 0 {
-		t.Fatalf("结束后登记表应清空: %#v", recorded[len(recorded)-1])
+	if len(recorded) != 0 {
+		t.Fatalf("建议作品集按需分析不应再登记任务中心 key: %#v", recorded)
 	}
 	if err := svc.Cancel(); err == nil {
 		t.Fatalf("没有在跑时取消应报错")

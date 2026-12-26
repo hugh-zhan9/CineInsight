@@ -45,9 +45,6 @@
     </div>
 
     <div class="scenes-actions" data-test="scenes-actions">
-      <span v-if="!imageSearch && !isExternal" class="scenes-runtime" data-test="scenes-runtime-state">{{ runtimeText }}</span>
-      <button v-if="!imageSearch && !isExternal && runtimePreparing" type="button" class="btn btn--secondary" data-test="scenes-cancel-prepare" @click="cancelPrepare">取消准备</button>
-      <button v-else-if="!imageSearch && !isExternal && runtimeCanPrepare" type="button" class="btn btn--primary" data-test="scenes-prepare" @click="prepareRuntime">准备模型</button>
       <button v-if="indexRunning" type="button" class="btn btn--secondary" data-test="scenes-cancel-index" @click="cancelIndex">取消建立索引</button>
       <button
         v-else
@@ -59,7 +56,7 @@
       >{{ scopeFilter ? '为当前范围建立画面索引' : '为全部建立画面索引' }}</button>
       <button type="button" class="btn btn--secondary" data-test="scenes-clear-stale" :disabled="indexRunning" @click="clearStale">清理旧索引</button>
     </div>
-    <p v-if="imageSearch" class="help-text" data-test="scenes-apple-note">以图检索使用苹果系统能力，无需准备中文文字模型；第一次使用需要建立苹果画面索引。</p>
+    <p class="help-text" data-test="scenes-apple-note">以图搜片与相似画面使用苹果系统原生能力，本机离线运行；第一次使用需要建立苹果画面索引。</p>
     <p v-if="indexText" class="scenes-index-status" data-test="scenes-index-status">{{ indexText }}</p>
 
     <p v-if="errorMessage" class="scenes-error" role="alert" data-test="scenes-error">{{ errorMessage }}</p>
@@ -140,12 +137,9 @@
 <script>
 import {
   CancelSceneIndex,
-  CancelSceneRuntimePrepare,
   ClearStaleSceneIndex,
   GetSceneCoverage,
   GetSceneIndexStatus,
-  GetSceneRuntimeStatus,
-  PrepareSceneRuntime,
   SearchScenes,
   SearchScenesByImage,
   StartSceneIndex
@@ -181,15 +175,6 @@ import SkeletonBlock from './ui/SkeletonBlock.vue';
 // 一次取多少条命中；「加载更多」每次多取一批，后端单次最多 200（sceneMaxLimit）。后端如实标 truncated（还有没列出的）。
 export const SCENE_PAGE_LIMIT = 50;
 export const SCENE_MAX_LIMIT = 200;
-const PREPARABLE_STATES = ['missing_python', 'missing_venv', 'missing_model', 'download_failed'];
-const RUNTIME_STATE_TEXT = {
-  available: '本地画面模型已就绪',
-  missing_python: '本地画面模型未就绪',
-  missing_venv: '本地画面模型未就绪',
-  missing_model: '本地画面模型未下载',
-  download_failed: '模型下载失败',
-  incompatible: '当前平台不支持本地画面模型'
-};
 
 // 场景检索页（D-MW-SCENES）：查询、模式切换、覆盖率与索引动作、按视频分组的命中。
 // 每次检索取一个请求代次，晚到的旧结果直接丢弃；点击命中交给宿主打开详情抽屉并内嵌播放。
@@ -215,7 +200,6 @@ export default {
       maxQueryLength: SCENE_QUERY_MAX_LENGTH,
       scopeFilter: null,
       coverage: null,
-      runtimeStatus: null,
       indexStatus: null,
       result: null,
       searching: false,
@@ -256,15 +240,13 @@ export default {
     notices() {
       return this.result?.notices || [];
     },
-    isExternal() {
-      return this.coverage?.visual_provider === 'external';
-    },
     providerText() {
-      return this.imageSearch ? '苹果系统图像特征' : this.isExternal ? '外部描述（AI 标签接口）' : '本地中文文字模型';
+      return '苹果系统图像特征';
     },
     activeCoverage() {
       if (!this.coverage) return null;
-      return this.imageSearch ? { ...this.coverage, visual_indexed: this.coverage.image_indexed || 0 } : this.coverage;
+      const imageIndexed = this.coverage.image_indexed ?? this.coverage.visual_indexed ?? 0;
+      return { ...this.coverage, visual_indexed: imageIndexed };
     },
     coverageText() {
       return this.activeCoverage ? sceneCoverageParts(this.activeCoverage).join(' · ') : '正在读取覆盖率…';
@@ -272,27 +254,11 @@ export default {
     visualPercent() {
       return sceneVisualCoveragePercent(this.activeCoverage);
     },
-    runtimePreparing() {
-      return Boolean(this.runtimeStatus?.preparing);
-    },
-    runtimeCanPrepare() {
-      return PREPARABLE_STATES.includes(this.runtimeStatus?.state);
-    },
-    runtimeText() {
-      const status = this.runtimeStatus;
-      if (!status) return '正在检查本地画面模型…';
-      if (status.preparing) {
-        const total = Number(status.total_bytes || 0);
-        const percent = total > 0 ? Math.min(100, Math.round((Number(status.downloaded_bytes || 0) / total) * 100)) : 0;
-        return `正在准备：${status.message || ''}${total > 0 ? ` ${percent}%` : ''}`;
-      }
-      return RUNTIME_STATE_TEXT[status.state] || '本地画面模型未就绪';
-    },
     indexRunning() {
       return Boolean(this.indexStatus?.running);
     },
     canStartIndex() {
-      return this.imageSearch ? Boolean(this.coverage?.image_available) : this.isExternal || this.runtimeStatus?.state === 'available';
+      return Boolean(this.coverage?.image_available);
     },
     indexText() {
       const status = this.indexStatus;
@@ -349,7 +315,6 @@ export default {
     pageActive(active) {
       if (!active) return;
       this.loadCoverage();
-      this.loadRuntime();
     }
   },
   // 代次计数器放在 beforeCreate：scopeRequest 的 immediate 监听在 created 之前就会触发。
@@ -359,14 +324,10 @@ export default {
   },
   mounted() {
     window.addEventListener('paste', this.onPaste);
-    this.loadRuntime();
     this.loadIndexStatus();
     if (window.runtime?.EventsOn) {
-      const offRuntime = window.runtime.EventsOn('scene-runtime-state', status => {
-        if (status) this.runtimeStatus = status;
-      });
       const offIndex = window.runtime.EventsOn('scene-index-state', status => this.applyIndexStatus(status));
-      this.eventOffs = [offRuntime, offIndex].filter(off => typeof off === 'function');
+      this.eventOffs = [offIndex].filter(off => typeof off === 'function');
     }
   },
   beforeUnmount() {
@@ -527,13 +488,6 @@ export default {
         if (this.coverageGeneration.isCurrent(generation)) this.errorMessage = sceneErrorText(err);
       }
     },
-    async loadRuntime() {
-      try {
-        this.runtimeStatus = await GetSceneRuntimeStatus();
-      } catch (err) {
-        this.runtimeStatus = { state: 'incompatible', reason: String(err) };
-      }
-    },
     async loadIndexStatus() {
       try {
         this.applyIndexStatus(await GetSceneIndexStatus());
@@ -547,24 +501,9 @@ export default {
       this.indexStatus = status;
       if (finished) this.loadCoverage();
     },
-    async prepareRuntime() {
-      try {
-        this.runtimeStatus = await PrepareSceneRuntime();
-      } catch (err) {
-        notifyError(`准备模型失败：${sceneErrorText(err)}`);
-      }
-    },
-    async cancelPrepare() {
-      try {
-        await CancelSceneRuntimePrepare();
-      } catch (err) {
-        notifyError(`取消准备失败：${sceneErrorText(err)}`);
-      }
-      await this.loadRuntime();
-    },
     async startIndex() {
       try {
-        this.applyIndexStatus(await StartSceneIndex({ video_ids: [], filter: this.scopeFilter, provider: this.imageSearch ? 'apple' : '' }));
+        this.applyIndexStatus(await StartSceneIndex({ video_ids: [], filter: this.scopeFilter, provider: 'apple' }));
       } catch (err) {
         notifyError(`建立画面索引失败：${sceneErrorText(err)}`);
       }
@@ -580,7 +519,7 @@ export default {
     async clearStale() {
       const confirmed = await confirmAction({
         title: '清理旧索引',
-        message: '删除不属于当前画面模型（或当前外部描述模型）的全部画面索引。当前模型的索引保留。确认继续吗？',
+        message: '删除不属于当前苹果画面索引版本的旧画面索引。当前版本的索引保留。确认继续吗？',
         confirmText: '清理',
         danger: true
       });

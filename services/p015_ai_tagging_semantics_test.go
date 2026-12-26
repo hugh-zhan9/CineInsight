@@ -422,7 +422,7 @@ func TestImageAITaggingRejectAllOnDeletedImageAndSummaryIMG14(t *testing.T) {
 	}
 }
 
-// APP-04：空闲门挡住时启动批次不执行，显式唤醒直通并摘掉门口的等待。
+// M1：AI 打标启动后不再自动入队空闲门或静默执行；用户显式 Trigger 直通并无视空闲门立即处理视频。
 func TestAITaggingWorkerGatedRoundWaitsExplicitTriggerPassesAPP04(t *testing.T) {
 	setupVideoServiceTestDB(t)
 	tag := p015Tag(t, "动作", "custom")
@@ -444,25 +444,21 @@ func TestAITaggingWorkerGatedRoundWaitsExplicitTriggerPassesAPP04(t *testing.T) 
 			Where("video_id = ? AND status = ?", video.ID, models.AITagCandidateStatusPending).Count(&count)
 		return count
 	}
-	waitFor(t, 2*time.Second, "启动批次应在门口登记等待", func() bool {
-		waiting := gate.GetIdleSchedulerStatus().Waiting
-		return len(waiting) == 1 && waiting[0].TaskKey == string(BackgroundTaskAITagging)
-	})
 	time.Sleep(50 * time.Millisecond)
+	if waiting := gate.GetIdleSchedulerStatus().Waiting; len(waiting) != 0 {
+		t.Fatalf("启动后不应静默进入空闲门等待: %+v", waiting)
+	}
 	if pendingCount() != 0 {
-		t.Fatal("用户活跃时定时/启动轮次不应执行")
+		t.Fatal("未经显式触发不应自动打标")
 	}
 
 	if !svc.Trigger() {
 		t.Fatal("显式唤醒应被接受")
 	}
 	waitFor(t, 3*time.Second, "显式唤醒应直通并处理视频", func() bool { return pendingCount() == 1 })
-	waitFor(t, 2*time.Second, "显式唤醒应摘掉门口的等待", func() bool {
-		return len(gate.GetIdleSchedulerStatus().Waiting) == 0
-	})
 }
 
-// APP-04：机器空闲下来后，被挡住的自动轮次放行并处理视频。
+// M1：即使机器长时间空闲，AI 打标 worker 也不再自动启动或每 5 分钟静默轮询，仅在显式 Trigger 时执行。
 func TestAITaggingWorkerGatedRoundRunsWhenIdleAPP04(t *testing.T) {
 	setupVideoServiceTestDB(t)
 	tag := p015Tag(t, "动作", "custom")
@@ -472,7 +468,7 @@ func TestAITaggingWorkerGatedRoundRunsWhenIdleAPP04(t *testing.T) {
 	}}}
 	svc := newTestAITaggingService(client, nil)
 	var mu sync.Mutex
-	idle := time.Second
+	idle := 30 * time.Minute
 	gate := newTestIdleGate(
 		IdleSchedulerSettings{Enabled: true, ThresholdMinutes: 5},
 		func(context.Context) (IdleSample, error) {
@@ -487,16 +483,23 @@ func TestAITaggingWorkerGatedRoundRunsWhenIdleAPP04(t *testing.T) {
 	svc.Start(ctx)
 	defer svc.StopAndWait()
 
-	waitFor(t, 2*time.Second, "应先在门口等待", func() bool { return len(gate.GetIdleSchedulerStatus().Waiting) == 1 })
-	mu.Lock()
-	idle = 30 * time.Minute
-	mu.Unlock()
-	waitFor(t, 3*time.Second, "空闲后应放行并处理视频", func() bool {
+	pendingCount := func() int64 {
 		var count int64
 		database.DB.Model(&models.AITagCandidate{}).
 			Where("video_id = ? AND status = ?", video.ID, models.AITagCandidateStatusPending).Count(&count)
-		return count == 1
-	})
+		return count
+	}
+	time.Sleep(80 * time.Millisecond)
+	if waiting := gate.GetIdleSchedulerStatus().Waiting; len(waiting) != 0 {
+		t.Fatalf("空闲状态下也不应静默入队: %+v", waiting)
+	}
+	if pendingCount() != 0 || client.calls != 0 {
+		t.Fatalf("空闲状态下未经手动触发不应发起 AI 打标: pending=%d calls=%d", pendingCount(), client.calls)
+	}
+	if !svc.Trigger() {
+		t.Fatal("显式唤醒应被接受")
+	}
+	waitFor(t, 3*time.Second, "手动触发后应处理视频", func() bool { return pendingCount() == 1 })
 }
 
 func waitFor(t *testing.T, timeout time.Duration, message string, condition func() bool) {

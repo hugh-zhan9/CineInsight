@@ -628,13 +628,11 @@ func (s *ImageEXIFBackfillService) startImageEXIFBackfill(parent context.Context
 		Failures: []ImageEXIFBackfillFailure{},
 	}
 	status, emitter := cloneImageEXIFBackfillStatus(s.status), s.emitter
-	registry := s.registry
 	s.worker.Add(1)
 	s.mu.Unlock()
 	releaseTaskPauseHook(releasing)
-	registry.Begin(BackgroundTaskEXIF)
 	emitImageEXIFBackfillStatus(emitter, status)
-	go s.run(ctx, registry)
+	go s.run(ctx)
 	return status, nil
 }
 
@@ -676,9 +674,8 @@ func (s *ImageEXIFBackfillService) StopAndWait() {
 
 // run 是单 worker 主循环：按 id 递增分批取未解析图片，解析后逐张写库。
 // 分批而非一次性快照，是因为每张成功后 exif_parsed_at 即被填上，游标只需向前推进 id。
-func (s *ImageEXIFBackfillService) run(ctx context.Context, registry *BackgroundTaskRegistry) {
+func (s *ImageEXIFBackfillService) run(ctx context.Context) {
 	defer s.worker.Done()
-	defer registry.End(BackgroundTaskEXIF)
 	total, err := s.countPending(ctx)
 	if err != nil {
 		if ctx.Err() == nil {

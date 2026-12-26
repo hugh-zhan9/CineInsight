@@ -204,22 +204,6 @@
         </template>
       </AppBanner>
       <AppBanner v-if="cleanupSkippedText" data-test="cleanup-skipped-hint" :title="cleanupSkippedText" />
-      <AppBanner
-        v-if="cleanupDialog.analysis.skipped_clip_verification"
-        data-test="cleanup-clip-verification-skipped"
-        :title="`有 ${cleanupDialog.analysis.skipped_clip_verification} 组截取片段配对因画面复核超时、读取失败或文件变化而跳过，其余分析已完成。可稍后重新分析以重试。`"
-      />
-      <AppBanner
-        v-if="cleanupDialog.analysis.stale_frame_hash_count"
-        data-test="cleanup-stale-frame-hash-hint"
-        :title="`有 ${cleanupDialog.analysis.stale_frame_hash_count} 个视频还没有帧哈希（或源文件已变更），暂未参与截取片段识别。`"
-      >
-        <template #actions>
-          <button type="button" class="btn btn--secondary btn--sm" data-test="cleanup-start-frame-hash" :disabled="frameHashRunning" @click="$emit('start-frame-hash')">
-            {{ frameHashRunning ? '补全中…' : '补全帧哈希' }}
-          </button>
-        </template>
-      </AppBanner>
       <AppBanner v-if="cleanupFocusNotice" tone="warning" data-test="cleanup-focus-missing" :title="cleanupFocusNotice" />
 
       <!-- 当前类别的标题行：这一类的条数与目录数；全部类别的候选数与可释放空间；「集中整理」。 -->
@@ -281,14 +265,6 @@
             @click="$emit('start-perceptual-hash')"
           >{{ perceptualHashRunning ? '补全中…' : '补全感知哈希' }}</button>
           <button
-            v-else-if="cleanupEmptyState.action === 'frame-hash'"
-            type="button"
-            class="btn btn--secondary btn--sm"
-            data-test="cleanup-empty-start-frame-hash"
-            :disabled="frameHashRunning"
-            @click="$emit('start-frame-hash')"
-          >{{ frameHashRunning ? '补全中…' : '补全帧哈希' }}</button>
-          <button
             v-else
             type="button"
             class="btn btn--secondary btn--sm"
@@ -324,7 +300,7 @@
           </button>
           <nav v-if="cleanupFilteredSections.length > 80" class="cleanup-pager" aria-label="清理目录分页"><button type="button" class="btn btn--secondary btn--sm" :disabled="cleanupDirectoryPage === 0" @click="cleanupDirectoryPage--">上一页</button><span>{{ cleanupDirectoryPage + 1 }} / {{ Math.ceil(cleanupFilteredSections.length / 80) }}</span><button type="button" class="btn btn--secondary btn--sm" :disabled="(cleanupDirectoryPage + 1) * 80 >= cleanupFilteredSections.length" @click="cleanupDirectoryPage++">下一页</button></nav>
           <!-- 统一勾选规则（D-PC49）：与图片清理页同一套，规则本身在 utils/cleanupSelection.js。 -->
-          <p class="cleanup-dirs__note">默认只勾选精确重复里保留项以外的副本；近似重复、同源、截取片段默认不勾选。保留项锁定，要先「设为保留」切换。勾选的视频移到废纸篓，可在回收站撤销。</p>
+          <p class="cleanup-dirs__note">默认只勾选精确重复里保留项以外的副本；近似重复、同源默认不勾选。保留项锁定，要先「设为保留」切换。勾选的视频移到废纸篓，可在回收站撤销。</p>
         </nav>
 
         <div class="cleanup-stream">
@@ -397,64 +373,6 @@
                     <button type="button" class="btn btn--secondary btn--sm" data-test="cleanup-reject-same-source" :disabled="cleanupDialog.processing" @click="rejectCleanupSameSource(entry.group)">不是同源</button>
                   </span>
                 </div>
-              </template>
-
-              <!-- 截取片段：并排看 A（完整片）与 B（截取），A 不给勾选框。
-                   判断依据（对齐偏移与命中率）就摆在中间，不用点开别处去找。 -->
-              <template v-else-if="entry.kind === 'clip'">
-                <div class="cleanup-clip-pair" data-test="cleanup-clip-pair">
-                  <div class="cleanup-clip-side cleanup-clip-side--keeper">
-                    <div class="cleanup-clip-side__head">A · 完整片（建议保留）</div>
-                    <div class="cleanup-select-row cleanup-select-row--original">
-                      <CleanupThumbnail :video="entry.group.full" @preview="previewCleanupVideo" />
-                      <div class="cleanup-item-text">
-                        <span class="cleanup-item-main">{{ cleanupItemSummary(entry.group.full) }}</span>
-                        <span v-if="entry.group.full?.path" class="cleanup-item-path" :title="entry.group.full.path">{{ entry.group.full.path }}</span>
-                        <span v-if="curationFor(entry.group.full).length" class="cleanup-curation" data-test="cleanup-curation">
-                          <span v-for="badge in curationFor(entry.group.full)" :key="badge.key" class="cleanup-curation__item" :title="badge.title">{{ badge.text }}</span>
-                        </span>
-                      </div>
-                    </div>
-                    <div class="cleanup-item-actions">
-                      <button type="button" class="btn btn--secondary btn--sm" @click="previewCleanupVideo(entry.group.full)">预览完整片</button>
-                    </div>
-                  </div>
-                  <div class="cleanup-clip-side" :class="{ 'cleanup-clip-side--selected': isCleanupSelected(entry.group.clip?.id) }">
-                    <div class="cleanup-clip-side__head">B · 截取片段（可清理）</div>
-                    <div class="cleanup-select-row" :class="{ 'cleanup-select-row--selected': isCleanupSelected(entry.group.clip?.id), 'cleanup-select-row--trashed': isCleanupTrashed(entry.group.clip) }">
-                      <input
-                        type="checkbox"
-                        data-test="cleanup-clip-select"
-                        :checked="isCleanupSelected(entry.group.clip?.id)"
-                        :disabled="cleanupDialog.processing || isCleanupTrashed(entry.group.clip) || isCleanupLocked(entry.group.clip?.id)"
-                        @change="toggleCleanupSelection(entry.group.clip?.id)"
-                      />
-                      <CleanupThumbnail :video="entry.group.clip" @preview="previewCleanupVideo" />
-                      <div class="cleanup-item-text">
-                        <span class="cleanup-item-main">{{ cleanupItemSummary(entry.group.clip) }}</span>
-                        <button v-if="entry.group.clip?.path" type="button" class="btn-plain cleanup-item-path cleanup-item-path--copy" :title="entry.group.clip.path" @click="copyPath(entry.group.clip)">{{ entry.group.clip.path }}</button>
-                        <span v-if="cleanupVideoDirectory(entry.group.clip) !== section.directory" class="cleanup-item-otherdir" data-test="cleanup-member-otherdir">位于 {{ cleanupVideoDirectory(entry.group.clip) }}</span>
-                        <span v-if="curationFor(entry.group.clip).length" class="cleanup-curation" data-test="cleanup-curation">
-                          <span v-for="badge in curationFor(entry.group.clip)" :key="badge.key" class="cleanup-curation__item" :title="badge.title">{{ badge.text }}</span>
-                        </span>
-                        <span v-if="memberDiffs(entry, entry.group.clip).length" class="cleanup-curation">
-                          <span v-for="diff in memberDiffs(entry, entry.group.clip)" :key="diff" class="cleanup-member__diff">{{ diff }}</span>
-                        </span>
-                        <span v-if="isCleanupLocked(entry.group.clip?.id)" class="cleanup-item-locked" data-test="cleanup-member-locked">另一组要保留它</span>
-                      </div>
-                    </div>
-                    <div class="cleanup-item-actions">
-                      <button type="button" class="btn btn--secondary btn--sm" @click="previewCleanupVideo(entry.group.clip)">预览片段</button>
-                      <button v-if="!isEntryKeeper(entry, entry.group.clip)" type="button" class="btn btn--secondary btn--sm" data-test="cleanup-compare-keeper" :disabled="cleanupDialog.processing || !comparisonKeeper(entry) || isCleanupTrashed(entry.group.clip)" @click="openVersionCompare(comparisonKeeper(entry), Number(entry.group.clip.id))">对比画质</button>
-                      <button type="button" class="btn btn--secondary btn--sm" data-test="cleanup-reveal" :disabled="isCleanupTrashed(entry.group.clip)" @click="revealMember(entry.group.clip)">在访达中显示</button>
-                      <button type="button" class="btn btn--secondary btn--sm" data-test="cleanup-dismiss-clip" :disabled="cleanupDialog.processing" @click="dismissClipCandidate(entry.group)">忽略</button>
-                    </div>
-                  </div>
-                </div>
-                <p data-test="cleanup-clip-evidence">
-                  <strong>判断：</strong>B 对上的是 A 从 {{ formatClipOffset(entry.group.offset_seconds) }} 开始的这一段，逐帧命中率 {{ formatClipMatchRate(entry.group.match_rate) }}
-                  · 删除 B 可释放 {{ formatFileSize(entry.group.estimated_savings) }}
-                </p>
               </template>
 
               <!-- 精确重复 / 近似重复：保留项锁定（不能勾），「设为保留」换保留项；「按建议勾选本组」只作用于这一组。 -->
@@ -658,7 +576,7 @@
 <script>
 import {
   GetCleanupStatus, StartCleanupAnalysisFromSettings, CancelCleanupAnalysis,
-  DismissNearDuplicateGroup, DismissNearDuplicateMember, DismissClipCandidate, DismissCleanupVideo, RejectSameSourceRelation,
+  DismissNearDuplicateGroup, DismissNearDuplicateMember, DismissCleanupVideo, RejectSameSourceRelation,
   ListCleanupDismissals, UndoCleanupDismissals, MergeMediaMetadata, PreviewExternally, OpenDirectory, GetCleanupConsolidationReview
 } from '../../../wailsjs/go/app/App';
 import AppBanner from '../ui/AppBanner.vue';
@@ -673,7 +591,7 @@ import CleanupConsolidationDialog from './CleanupConsolidationDialog.vue';
 import { consolidationRequest, consolidationGroupIdentity, consolidationReviewSignature, CONSOLIDATION_KINDS } from '../../utils/cleanupConsolidation.js';
 import CleanupThumbnail from '../CleanupThumbnail.vue';
 import { confirmAction, notify, notifyError, notifySuccess, notifyUndoable } from '../../utils/feedback.js';
-import { clipKey, groupPairKeys, memberPairKeys, undoCleanupDismissalRecords, videoKey } from '../../utils/cleanupDismissals.js';
+import { groupPairKeys, memberPairKeys, undoCleanupDismissalRecords, videoKey } from '../../utils/cleanupDismissals.js';
 import {
   applySuggestion, cleanupGroup, clearGroupSelection, curationBadges, defaultSelection, deletionPlan, deletionPlanUnchanged,
   describeMergeFailure, describeSelectionKinds, isGroupFullySuggested, keeperOf, lockedIDs, pruneSelection,
@@ -688,7 +606,6 @@ const DISMISSAL_PAGE_SIZE = 50;
 
 const DISMISSAL_KINDS = [
   { key: 'near_duplicate', label: '近似重复' },
-  { key: 'clip', label: '截取片段' },
   { key: 'short', label: '极短片段' },
   { key: 'low', label: '极低分辨率' }
 ];
@@ -706,7 +623,7 @@ function emptyDeleteConfirm() {
 const CATEGORY_TILES = [
   { key: 'exact', kinds: ['exact'], label: '精确重复', unit: '组', icon: 'copy' },
   { key: 'near', kinds: ['near'], label: '疑似重复', unit: '组', icon: 'transcode' },
-  { key: 'same-source', kinds: ['same-source', 'clip'], label: '同源片段', unit: '组', icon: 'videos' },
+  { key: 'same-source', kinds: ['same-source'], label: '同源片段', unit: '组', icon: 'videos' },
   { key: 'low', kinds: ['low-resolution', 'low-duration'], label: '极短 / 低清', unit: '个', icon: 'clock' }
 ];
 const DISMISSED_CATEGORY = 'dismissed';
@@ -722,14 +639,12 @@ export default {
   props: {
     // 「补全感知哈希」按钮的运行态来自宿主跟踪的后台任务状态。
     perceptualHashRunning: { type: Boolean, default: false },
-    // 「补全帧哈希」按钮的运行态同样来自宿主。
-    frameHashRunning: { type: Boolean, default: false },
     // trashVideos(ids, { names }) → { result: { succeeded, failed, errors[{video_id, error}] }, failedIDs:Set, succeededIDs:[] }
     // 宿主经删除宿主执行删除（进度、取消、不支持废纸篓时的二选一）。names 是 { id: 文件名 }，供二选一弹窗列名字。
     trashVideos: { type: Function, required: true },
     afterTrashVideos: { type: Function, required: true }
   },
-  emits: ['badge-change', 'analyzing-change', 'start-perceptual-hash', 'start-frame-hash', 'same-source-rejected', 'trash-settled', 'consolidation-moved', 'state-change'],
+  emits: ['badge-change', 'analyzing-change', 'start-perceptual-hash', 'same-source-rejected', 'trash-settled', 'consolidation-moved', 'state-change'],
   data() {
     return {
       cleanupDialog: {
@@ -885,7 +800,6 @@ export default {
       const count = value => ({ done: Number(value?.done || 0), total: Number(value?.total || 0) });
       return {
         near: count(coverage.perceptual_hash),
-        clip: count(coverage.frame_hash),
         'same-source': { done: Number(coverage.same_source?.evaluated || 0), total: Number(coverage.same_source?.total || 0) }
       };
     },
@@ -913,11 +827,6 @@ export default {
       for (const group of analysis.near_duplicate_groups || []) {
         push('near', `near-${group.original?.id}`, group, group.original,
           [group.original, ...(group.candidates || [])].filter(Boolean));
-      }
-      for (const group of analysis.clip_groups || []) {
-        // 建议保留完整片，所以整条候选归到完整片所在目录；片段可能在别的目录，行内会标出来。
-        push('clip', `clip-${group.full?.id}-${group.clip?.id}`, group, group.full,
-          [group.full, group.clip].filter(Boolean));
       }
       for (const video of analysis.low_resolution || []) {
         push('low-resolution', `res-${video.id}`, null, video, [video]);
@@ -1122,20 +1031,18 @@ export default {
         return Boolean(coverage && coverage.total > 0 && coverage.done === 0);
       };
       if (this.cleanupDirectorySections.length === 0 && !this.cleanupCategory) {
-        const details = ['near', 'clip', 'same-source']
+        const details = ['near', 'same-source']
           .map(kind => this.coverageNote(kind))
           .filter(Boolean);
-        const action = notComputed('near') ? 'perceptual-hash' : notComputed('clip') ? 'frame-hash' : null;
+        const action = notComputed('near') ? 'perceptual-hash' : null;
         return { title: '当前没有命中轻量清理规则的候选项。', details, action };
       }
       const tile = CATEGORY_TILES.find(item => item.key === this.activeCleanupCategory) || CATEGORY_TILES[0];
       const NOT_COMPUTED_DETAILS = {
         near: '还没有视频算过感知哈希，近似重复检测还没开始。',
-        clip: '还没有视频算过帧哈希，截取片段识别还没开始。',
         'same-source': '同源候选来自 AI 打标的「查找同源」，还没有视频做过同源判断。'
       };
-      const action = tile.kinds.includes('near') && notComputed('near') ? 'perceptual-hash'
-        : tile.kinds.includes('clip') && notComputed('clip') ? 'frame-hash' : null;
+      const action = tile.kinds.includes('near') && notComputed('near') ? 'perceptual-hash' : null;
       const measured = tile.kinds.filter(kind => this.cleanupCoverage?.[kind]?.total > 0);
       if (measured.length > 0 && measured.every(notComputed)) {
         return { title: '尚未计算', details: measured.map(kind => NOT_COMPUTED_DETAILS[kind]), action };
@@ -1166,7 +1073,6 @@ export default {
       return (analysis.duplicate_groups?.length || 0)
         + (analysis.near_duplicate_groups?.length || 0)
         + (analysis.same_source_groups?.length || 0)
-        + (analysis.clip_groups?.length || 0)
         + (analysis.low_resolution?.length || 0)
         + (analysis.low_duration?.length || 0);
     },
@@ -1364,10 +1270,7 @@ export default {
     categoryCoverageLabel(key) {
       if (key === 'near') return this.coverageLabel('near');
       if (key !== 'same-source') return '';
-      return [['same-source', '同源视频'], ['clip', '截取片段']]
-        .map(([kind, name]) => (this.coverageLabel(kind) ? `${name}${this.coverageLabel(kind)}` : ''))
-        .filter(Boolean)
-        .join(' · ');
+      return this.coverageLabel('same-source') ? `同源视频${this.coverageLabel('same-source')}` : '';
     },
     coverageNote(kind) {
       const coverage = this.cleanupCoverage?.[kind];
@@ -1376,11 +1279,6 @@ export default {
         return coverage.done === 0
           ? '近似重复尚未计算：还没有视频算过感知哈希。'
           : `近似重复只覆盖了一部分：感知哈希已算 ${coverage.done} / ${coverage.total}。`;
-      }
-      if (kind === 'clip') {
-        return coverage.done === 0
-          ? '截取片段尚未计算：还没有视频算过帧哈希。'
-          : `截取片段只覆盖了一部分：帧哈希已算 ${coverage.done} / ${coverage.total}。`;
       }
       return coverage.done === 0
         ? '同源视频尚未计算：同源候选来自 AI 打标的「查找同源」，还没有视频做过同源判断。'
@@ -1685,11 +1583,6 @@ export default {
           byID.set(group.alternative.id, group.alternative);
         }
       }
-      for (const group of analysis.clip_groups || []) {
-        if (group.clip?.id) {
-          byID.set(group.clip.id, group.clip);
-        }
-      }
       for (const video of analysis.low_duration || []) {
         byID.set(video.id, video);
       }
@@ -1819,34 +1712,6 @@ export default {
       delete overrides[oldKey];
       if (override !== removedID) overrides[newKey] = override;
       return overrides;
-    },
-    // 截取片段的"忽略"：双方文件都不变时后续分析不再报出（D-028）。
-    async dismissClipCandidate(group) {
-      const fullID = group?.full?.id;
-      const clipID = group?.clip?.id;
-      if (!fullID || !clipID) return;
-      await this.runCleanupGroupRequest({
-        title: '忽略截取片段',
-        message: '忽略这对截取片段候选？\n双方文件都不变时，之后的分析不再报出这一对。可以在「已忽略」里撤销。',
-        confirmText: '忽略'
-      }, async () => {
-        try {
-          await DismissClipCandidate(fullID, clipID);
-          this.cleanupStatusRequestID++;
-          const analysis = this.cleanupDialog.analysis;
-          if (analysis) {
-            analysis.clip_groups = (analysis.clip_groups || [])
-              .filter(item => item.full?.id !== fullID || item.clip?.id !== clipID);
-          }
-          this.cleanupSelection = this.cleanupSelection.filter(id => id !== clipID);
-          notifyUndoable('已记录忽略；双方文件未变时，这对截取候选不会再次出现。',
-            () => this.undoDismissalFromToast('clip', [clipKey(fullID, clipID)]),
-            { label: `清理：忽略截取片段「${group.clip?.name || `视频 ${clipID}`}」` });
-          await this.refreshCleanupStatus();
-        } catch (err) {
-          notifyError('忽略截取片段失败: ' + err);
-        }
-      });
     },
     // 极短片段 / 极低分辨率也可以忽略（D-PC31、APP-11）：文件不变就不再报出，管理菜单的徽标随之消退。
     async dismissCleanupVideo(entry) {

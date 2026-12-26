@@ -175,15 +175,13 @@ func (s *FrameHashService) start(parent context.Context, hook TaskPauseHook) (Fr
 		UpdatedAt: &now,
 		Failures:  []FrameHashFailure{},
 	}
-	status, emitter, registry := cloneFrameHashStatus(s.status), s.emitter, s.registry
+	status, emitter := cloneFrameHashStatus(s.status), s.emitter
 	s.worker.Add(1)
 	s.mu.Unlock()
 	releaseTaskPauseHook(releasing)
-	registry.Begin(BackgroundTaskFrameHash)
 	emitFrameHashStatus(emitter, status)
 	go func() {
 		defer s.worker.Done()
-		defer registry.End(BackgroundTaskFrameHash)
 		s.prepareAndRun(ctx)
 	}()
 	return status, nil

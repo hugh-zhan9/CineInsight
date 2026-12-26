@@ -13,7 +13,7 @@ vi.mock('../../wailsjs/go/app/App', () => api);
 import ScenesPage from './ScenesPage.vue';
 import { feedbackState, resetFeedback, resolveConfirm } from '../utils/feedback.js';
 
-const COVERAGE = { total_videos: 3, subtitle_indexed: 2, subtitle_unindexed: 1, visual_indexed: 1, visual_model_id: 'cn-clip-vit-b16-q8@1', visual_provider: 'local' };
+const COVERAGE = { total_videos: 3, subtitle_indexed: 2, subtitle_unindexed: 1, visual_indexed: 1, image_indexed: 1, image_available: true, visual_provider: 'apple' };
 
 function deferred() {
   let resolve;
@@ -35,7 +35,6 @@ beforeEach(() => {
   handlers = {};
   window.runtime = { EventsOn: (event, handler) => { handlers[event] = handler; return () => { delete handlers[event]; }; } };
   api.GetSceneCoverage.mockResolvedValue(COVERAGE);
-  api.GetSceneRuntimeStatus.mockResolvedValue({ state: 'available', model_id: 'cn-clip-vit-b16-q8@1' });
   api.GetSceneIndexStatus.mockResolvedValue({ running: false, failures: [] });
   api.SearchScenes.mockResolvedValue({ hits: [], notices: [], coverage: COVERAGE });
 });
@@ -121,7 +120,7 @@ describe('场景检索页（D-MW-SCENES）', () => {
   });
 
   it('M-5 画面部分没有执行时不说"没有找到"，按提示说明是哪部分没执行', async () => {
-    for (const notice of ['scene_runtime_unavailable', 'scene_visual_failed', 'scene_external_not_configured']) {
+    for (const notice of ['scene_runtime_unavailable', 'scene_visual_failed', 'apple_image_unavailable']) {
       api.SearchScenes.mockResolvedValue({ hits: [], notices: [notice], coverage: COVERAGE });
       const wrapper = mountPage();
       await flushPromises();
@@ -164,16 +163,12 @@ describe('场景检索页（D-MW-SCENES）', () => {
     expect(wrapper.find('[data-test="scenes-results"]').exists()).toBe(false);
   });
 
-  it('运行时未就绪时给出「准备模型」，建索引入口置灰；索引进度来自事件', async () => {
-    api.GetSceneRuntimeStatus.mockResolvedValue({ state: 'missing_model', reason: '未下载' });
-    api.PrepareSceneRuntime.mockResolvedValue({ state: 'missing_model', preparing: true, message: '正在下载', total_bytes: 100, downloaded_bytes: 25 });
+  it('苹果能力不可用时建索引入口置灰；索引进度来自事件且完成后刷新覆盖率', async () => {
+    api.GetSceneCoverage.mockResolvedValue({ ...COVERAGE, image_available: false });
     const wrapper = mountPage();
     await flushPromises();
+    expect(wrapper.find('[data-test="scenes-prepare"]').exists()).toBe(false);
     expect(wrapper.get('[data-test="scenes-start-index"]').attributes('disabled')).toBeDefined();
-    await wrapper.get('[data-test="scenes-prepare"]').trigger('click');
-    await flushPromises();
-    expect(api.PrepareSceneRuntime).toHaveBeenCalledTimes(1);
-    expect(wrapper.get('[data-test="scenes-runtime-state"]').text()).toContain('25%');
     handlers['scene-index-state']({ running: true, processed: 1, total: 4, current_video_name: 'a.mp4', failures: [] });
     await flushPromises();
     expect(wrapper.get('[data-test="scenes-index-status"]').text()).toContain('1/4');
@@ -191,7 +186,7 @@ describe('场景检索页（D-MW-SCENES）', () => {
     await flushPromises();
     await wrapper.get('[data-test="scenes-start-index"]').trigger('click');
     await flushPromises();
-    expect(api.StartSceneIndex).toHaveBeenCalledWith({ video_ids: [], filter: null, provider: '' });
+    expect(api.StartSceneIndex).toHaveBeenCalledWith({ video_ids: [], filter: null, provider: 'apple' });
     await wrapper.get('[data-test="scenes-cancel-index"]').trigger('click');
     await flushPromises();
     expect(api.CancelSceneIndex).toHaveBeenCalledTimes(1);
@@ -373,7 +368,6 @@ describe('台词卡入口', () => {
 });
 
 it('以图模式独立建立苹果索引，不要求准备中文模型', async () => {
-  api.GetSceneRuntimeStatus.mockResolvedValue({ state: 'missing_model' });
   api.SearchScenesByImage.mockResolvedValue({ hits: [], notices: [], coverage: { ...COVERAGE, image_indexed: 0, image_available: true, visual_provider: 'apple' } });
   const wrapper = mountPage({ scopeRequest: { filter: null, similar: { videoID: 9, atMS: 0 }, token: 1 } });
   await flushPromises();

@@ -28,16 +28,6 @@ func (a *App) stopLostMedia() {
 	}
 }
 
-// taskCenterLostMedia 是任务中心适配（BackgroundTaskLostMedia）；运行与否以登记表为准。
-// 取消在失联页里给（CancelLostMediaTask），任务中心这一层只显示进度。
-func (a *App) taskCenterLostMedia(src *taskCenterSources) taskCenterKeyState {
-	if a.dataCare.lost == nil {
-		return taskCenterKeyState{}
-	}
-	status := a.dataCare.lost.Status()
-	return taskCenterKeyState{running: status.Running, canCancel: status.Running, progress: runningProgress(status.Running, status.Processed, status.Total)}
-}
-
 // GetLostMediaReport 返回失联报告（kind 为 video / image）。
 func (a *App) GetLostMediaReport(kind string) (*services.LostMediaReport, error) {
 	report, err := a.dataCare.lost.GetLostMediaReport(a.backgroundContext(), kind)

@@ -226,7 +226,7 @@ func (s *AITaggingService) ReviewApproval() *ReviewApprovalWorkflow {
 			s.workerMu.Lock()
 			defer s.workerMu.Unlock()
 			return s.registry
-		}, BackgroundTaskAIReview)
+		}, "")
 	}
 	return s.reviewApproval
 }
@@ -249,7 +249,7 @@ func (s *ImageAITaggingService) ReviewApproval() *ReviewApprovalWorkflow {
 			s.mu.Lock()
 			defer s.mu.Unlock()
 			return s.registry
-		}, BackgroundTaskImageAIReview)
+		}, "")
 	}
 	return s.reviewApproval
 }

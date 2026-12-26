@@ -183,16 +183,8 @@ func (a *App) SyncScanDirectories(trigger string) (*services.ScanSyncResult, err
 	if a.cleanupService != nil && (result.Added > 0 || result.Relocated > 0 || result.Deleted > 0 || result.MetadataRefreshed > 0) {
 		a.cleanupService.InvalidateAnalysis()
 	}
-	// 扫到新片后唤醒 AI 打标：这是扫描的自动后果，与下面的扫描后自动任务同一口径，
-	// 因此同样经空闲门（D-030）。日志里记的是"唤醒已提交"——机器不空闲时它会在门后
-	// 等着，真正叫醒 worker 是放行之后的事；用户显式的 TriggerAITagging 不走这里。
-	aiWakeQueued := false
-	if result.Added > 0 && a.aiTaggingService != nil {
-		go a.triggerAITaggingAuto("scan")
-		aiWakeQueued = true
-	}
-	log.Printf("API SyncScanDirectories trigger=%s dirs=%d scanned=%d added=%d relocated=%d deleted=%d refreshed=%d skipped=%d errors=%d ai_wake_queued=%v",
-		trigger, result.Directories, result.Scanned, result.Added, result.Relocated, result.Deleted, result.MetadataRefreshed, result.Skipped, len(result.Errors), aiWakeQueued)
+	log.Printf("API SyncScanDirectories trigger=%s dirs=%d scanned=%d added=%d relocated=%d deleted=%d refreshed=%d skipped=%d errors=%d",
+		trigger, result.Directories, result.Scanned, result.Added, result.Relocated, result.Deleted, result.MetadataRefreshed, result.Skipped, len(result.Errors))
 	a.emitLibraryScanSummary(trigger, result)
 	a.runPostScanAutomation(result)
 	a.triggerWatchlistLibraryMatch("scan", result.Added)
@@ -255,37 +247,6 @@ func (a *App) runPostScanAutomation(result *services.ScanSyncResult) {
 				},
 			); err != nil {
 				log.Printf("扫描后自动清理分析失败 err=%v", err)
-			}
-		}()
-	}
-	if settings.AutoCollectionSuggestions {
-		go func() {
-			// 剧集分析是轻任务（只读库 + 内存解析），不经 MediaWorkSlot；
-			// 它一趟跑完没有逐项循环，因此同样只过门、不装项间检查点（D-030）。
-			if err := a.runGatedAutoTask(
-				string(services.BackgroundTaskCollectionSuggest),
-				func(ctx context.Context, _ services.TaskPauseHook) error {
-					_, err := a.collectionSuggestions.Analyze(ctx)
-					return err
-				},
-			); err != nil {
-				log.Printf("扫描后自动分析剧集候选失败 err=%v", err)
-			}
-		}()
-	}
-	a.wakeCropDetection()
-	if settings.AutoFrameHashSequence {
-		go func() {
-			// 帧哈希回填是逐项循环的重任务：既过门，也带项间检查点，
-			// 与感知哈希同口径（D-030）。
-			if err := a.runGatedAutoTask(
-				string(services.BackgroundTaskFrameHash),
-				func(ctx context.Context, hook services.TaskPauseHook) error {
-					_, err := a.frameHash.StartWithPauseHook(ctx, hook)
-					return err
-				},
-			); err != nil {
-				log.Printf("扫描后自动补全帧哈希失败 err=%v", err)
 			}
 		}()
 	}

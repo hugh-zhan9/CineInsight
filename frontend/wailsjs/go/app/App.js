@@ -154,10 +154,6 @@ export function CancelCollectionSuggestionAnalysis() {
   return window['go']['app']['App']['CancelCollectionSuggestionAnalysis']();
 }
 
-export function CancelCropDetection() {
-  return window['go']['app']['App']['CancelCropDetection']();
-}
-
 export function CancelDataHealthCheck() {
   return window['go']['app']['App']['CancelDataHealthCheck']();
 }
@@ -182,10 +178,6 @@ export function CancelFaceAnalysis() {
   return window['go']['app']['App']['CancelFaceAnalysis']();
 }
 
-export function CancelFrameHashBackfill() {
-  return window['go']['app']['App']['CancelFrameHashBackfill']();
-}
-
 export function CancelImageAITagging() {
   return window['go']['app']['App']['CancelImageAITagging']();
 }
@@ -194,20 +186,12 @@ export function CancelImageCleanupAnalysis() {
   return window['go']['app']['App']['CancelImageCleanupAnalysis']();
 }
 
-export function CancelImageEXIFBackfill() {
-  return window['go']['app']['App']['CancelImageEXIFBackfill']();
-}
-
 export function CancelImageJXLBatch() {
   return window['go']['app']['App']['CancelImageJXLBatch']();
 }
 
 export function CancelImagePerceptualHashBackfill() {
   return window['go']['app']['App']['CancelImagePerceptualHashBackfill']();
-}
-
-export function CancelImageSemanticIndex() {
-  return window['go']['app']['App']['CancelImageSemanticIndex']();
 }
 
 export function CancelLibraryQuery(arg1) {
@@ -244,10 +228,6 @@ export function CancelPreviewProxy(arg1, arg2) {
 
 export function CancelSceneIndex() {
   return window['go']['app']['App']['CancelSceneIndex']();
-}
-
-export function CancelSceneRuntimePrepare() {
-  return window['go']['app']['App']['CancelSceneRuntimePrepare']();
 }
 
 export function CancelSemanticIndex() {
@@ -566,10 +546,6 @@ export function DismissCleanupVideo(arg1, arg2) {
   return window['go']['app']['App']['DismissCleanupVideo'](arg1, arg2);
 }
 
-export function DismissClipCandidate(arg1, arg2) {
-  return window['go']['app']['App']['DismissClipCandidate'](arg1, arg2);
-}
-
 export function DismissCollectionSuggestion(arg1) {
   return window['go']['app']['App']['DismissCollectionSuggestion'](arg1);
 }
@@ -758,10 +734,6 @@ export function GetControlledPlaybackState() {
   return window['go']['app']['App']['GetControlledPlaybackState']();
 }
 
-export function GetCropDetectionStatus() {
-  return window['go']['app']['App']['GetCropDetectionStatus']();
-}
-
 export function GetDatabaseBackendStatus() {
   return window['go']['app']['App']['GetDatabaseBackendStatus']();
 }
@@ -806,10 +778,6 @@ export function GetFaceRuntimeStatus() {
   return window['go']['app']['App']['GetFaceRuntimeStatus']();
 }
 
-export function GetFrameHashBackfillStatus() {
-  return window['go']['app']['App']['GetFrameHashBackfillStatus']();
-}
-
 export function GetIINASyncStatus() {
   return window['go']['app']['App']['GetIINASyncStatus']();
 }
@@ -838,10 +806,6 @@ export function GetImageDetail(arg1) {
   return window['go']['app']['App']['GetImageDetail'](arg1);
 }
 
-export function GetImageEXIFBackfillStatus() {
-  return window['go']['app']['App']['GetImageEXIFBackfillStatus']();
-}
-
 export function GetImageInsights() {
   return window['go']['app']['App']['GetImageInsights']();
 }
@@ -852,10 +816,6 @@ export function GetImageJXLStatus() {
 
 export function GetImagePerceptualHashBackfillStatus() {
   return window['go']['app']['App']['GetImagePerceptualHashBackfillStatus']();
-}
-
-export function GetImageSemanticIndexStatus() {
-  return window['go']['app']['App']['GetImageSemanticIndexStatus']();
 }
 
 export function GetImageTags() {
@@ -998,10 +958,6 @@ export function GetSceneIndexStatus() {
   return window['go']['app']['App']['GetSceneIndexStatus']();
 }
 
-export function GetSceneRuntimeStatus() {
-  return window['go']['app']['App']['GetSceneRuntimeStatus']();
-}
-
 export function GetSemanticIndexStatus() {
   return window['go']['app']['App']['GetSemanticIndexStatus']();
 }
@@ -1120,14 +1076,6 @@ export function GetVideoEditStatus() {
 
 export function GetVideoRecommendations(arg1) {
   return window['go']['app']['App']['GetVideoRecommendations'](arg1);
-}
-
-export function GetVideoStructure(arg1) {
-  return window['go']['app']['App']['GetVideoStructure'](arg1);
-}
-
-export function GetVideoStructureStatus() {
-  return window['go']['app']['App']['GetVideoStructureStatus']();
 }
 
 export function GetVideosByIDs(arg1) {
@@ -1458,10 +1406,6 @@ export function NextPlaybackQueue(arg1, arg2) {
   return window['go']['app']['App']['NextPlaybackQueue'](arg1, arg2);
 }
 
-export function NotifyPlaybackActivity(arg1, arg2) {
-  return window['go']['app']['App']['NotifyPlaybackActivity'](arg1, arg2);
-}
-
 export function OpenDirectory(arg1) {
   return window['go']['app']['App']['OpenDirectory'](arg1);
 }
@@ -1528,10 +1472,6 @@ export function PrepareEpisodeResourceSearch(arg1) {
 
 export function PrepareFaceRuntime() {
   return window['go']['app']['App']['PrepareFaceRuntime']();
-}
-
-export function PrepareSceneRuntime() {
-  return window['go']['app']['App']['PrepareSceneRuntime']();
 }
 
 export function PrepareSubtitleEngine(arg1) {
@@ -1826,10 +1766,6 @@ export function ResolveVideoBookmark(arg1) {
   return window['go']['app']['App']['ResolveVideoBookmark'](arg1);
 }
 
-export function ResolveVideoStructure(arg1, arg2, arg3, arg4) {
-  return window['go']['app']['App']['ResolveVideoStructure'](arg1, arg2, arg3, arg4);
-}
-
 export function ResolveVisibleVideoForPlayback(arg1) {
   return window['go']['app']['App']['ResolveVisibleVideoForPlayback'](arg1);
 }
@@ -1884,10 +1820,6 @@ export function RetryImageAITagging(arg1) {
 
 export function RetryLibraryWatcherRoot(arg1) {
   return window['go']['app']['App']['RetryLibraryWatcherRoot'](arg1);
-}
-
-export function RetryVideoStructure(arg1, arg2) {
-  return window['go']['app']['App']['RetryVideoStructure'](arg1, arg2);
 }
 
 export function RetryWatchlistEnrichment(arg1) {
@@ -1988,10 +1920,6 @@ export function SearchImagePage(arg1) {
 
 export function SearchImageResults(arg1) {
   return window['go']['app']['App']['SearchImageResults'](arg1);
-}
-
-export function SearchImagesSemantic(arg1) {
-  return window['go']['app']['App']['SearchImagesSemantic'](arg1);
 }
 
 export function SearchLibraryVideoPage(arg1) {
@@ -2150,10 +2078,6 @@ export function StartCollectionSuggestionAnalysis() {
   return window['go']['app']['App']['StartCollectionSuggestionAnalysis']();
 }
 
-export function StartCropDetection() {
-  return window['go']['app']['App']['StartCropDetection']();
-}
-
 export function StartDatabaseSwitch(arg1) {
   return window['go']['app']['App']['StartDatabaseSwitch'](arg1);
 }
@@ -2166,10 +2090,6 @@ export function StartFaceAnalysis(arg1) {
   return window['go']['app']['App']['StartFaceAnalysis'](arg1);
 }
 
-export function StartFrameHashBackfill() {
-  return window['go']['app']['App']['StartFrameHashBackfill']();
-}
-
 export function StartImageAITagging() {
   return window['go']['app']['App']['StartImageAITagging']();
 }
@@ -2178,20 +2098,12 @@ export function StartImageCleanupAnalysis() {
   return window['go']['app']['App']['StartImageCleanupAnalysis']();
 }
 
-export function StartImageEXIFBackfill() {
-  return window['go']['app']['App']['StartImageEXIFBackfill']();
-}
-
 export function StartImageJXLBatch(arg1) {
   return window['go']['app']['App']['StartImageJXLBatch'](arg1);
 }
 
 export function StartImagePerceptualHashBackfill() {
   return window['go']['app']['App']['StartImagePerceptualHashBackfill']();
-}
-
-export function StartImageSemanticIndex() {
-  return window['go']['app']['App']['StartImageSemanticIndex']();
 }
 
 export function StartLocalMetadataBackfill() {

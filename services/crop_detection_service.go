@@ -106,13 +106,10 @@ func (s *CropDetectionService) start(parent context.Context, h TaskPauseHook, re
 	s.status = CropDetectionStatus{Running: true, Preparing: true, StartedAt: &now, UpdatedAt: &now, Failures: []FrameHashFailure{}}
 	v := cloneFrameHashStatus(s.status)
 	s.wg.Add(1)
-	r := s.registry
 	s.mu.Unlock()
 	releaseTaskPauseHook(releasing)
-	r.Begin(BackgroundTaskCropDetection)
 	go func() {
 		defer s.wg.Done()
-		defer r.End(BackgroundTaskCropDetection)
 		defer releaseTaskPauseHook(h)
 		s.run(ctx, h, retry)
 	}()

@@ -55,9 +55,6 @@ func (a *App) SyncDirectoryWithProgress(dir, requestID string) *services.ScanSyn
 	if a.cleanupService != nil {
 		a.cleanupService.InvalidateAnalysis()
 	}
-	if result.Added > 0 && a.aiTaggingService != nil {
-		go a.triggerAITaggingAuto("scan")
-	}
 	a.runPostScanAutomation(result)
 	a.triggerWatchlistLibraryMatch("scan", result.Added)
 	if changed := result.Added + result.Deleted + result.Restored + result.Stale + result.Relocated; changed > 0 {

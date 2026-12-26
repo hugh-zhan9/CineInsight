@@ -23,7 +23,6 @@ export const SETTINGS_SECTIONS = [
   { key: 'random', category: 'playback', label: '智能随机播放', saveMode: 'save' },
   { key: 'automation', category: 'tasks', label: '自动处理与清理', saveMode: 'save' },
   { key: 'idle-scheduling', category: 'tasks', label: '后台任务调度', saveMode: 'save' },
-  { key: 'automatic-structure', category: 'tasks', label: '自动分段', saveMode: 'save' },
   { key: 'ai-tags', category: 'ai', label: 'AI 标签', saveMode: 'save' },
   { key: 'face', category: 'ai', label: '人脸识别', saveMode: 'save' },
   { key: 'scenes', category: 'ai', label: '场景检索', saveMode: 'save' },

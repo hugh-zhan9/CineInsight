@@ -149,19 +149,14 @@ func (s *AITaggingService) Trigger() bool {
 
 func (s *AITaggingService) workerLoop(ctx context.Context, wake <-chan struct{}) {
 	defer func() { s.workerRunMu.Lock(); defer s.workerRunMu.Unlock(); s.failureRecorder.finish(true) }()
-	s.runWorkerOnceGated(ctx)
-	ticker := time.NewTicker(aiTaggingWorkerInterval)
-	defer ticker.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-wake:
-			// 显式唤醒直通：先摘掉还在门口排队的自动轮次，再直接执行。
+			// 仅响应用户显式唤醒（Trigger / RetryVideo）；不再在启动或每 5 分钟静默自动打标。
 			s.cancelGatedWait()
 			s.runWorkerOnce(ctx)
-		case <-ticker.C:
-			s.runWorkerOnceGated(ctx)
 		}
 	}
 }

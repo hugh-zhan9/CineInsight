@@ -2,8 +2,6 @@
   <div :id="`settings-${sectionKey}`" class="settings-section">
     <h3>{{ sectionTitle }}</h3>
     <template v-if="part === 'tasks'">
-    <div class="setting-item"><label class="switch"><input data-test="auto-crop-detection-toggle" type="checkbox" v-model="form.auto_crop_detection" /><span class="slider"></span><span>自动识别视频黑边</span></label><p class="help-text">检查全库及新增、变更的视频，识别结果加入视频工作台等待处理。不会自动裁剪或导出。</p><p v-if="cropStatus" class="help-text" data-test="crop-detection-status">{{ cropStatus.running ? '正在检查' : '最近检查' }}：已处理 {{ cropStatus.processed || 0 }}，失败 {{ cropStatus.failed || 0 }}</p></div>
-
     <!-- 扫描完成后接着跑的杂活：默认全关，这些都吃 CPU/IO，什么时候跑由用户决定。 -->
     <div class="setting-item">
       <label class="switch">
@@ -73,35 +71,11 @@
     </div>
     <div class="setting-item">
       <label class="switch">
-        <input data-test="auto-image-exif-toggle" type="checkbox" v-model="form.auto_image_exif_backfill" />
-        <span class="slider"></span>
-        <span>图片扫描后自动补全 EXIF / GPS</span>
-      </label>
-      <p class="help-text">读拍摄时间与定位信息，时间线分组和地点筛选靠它。</p>
-    </div>
-    <div class="setting-item">
-      <label class="switch">
         <input data-test="auto-image-perceptual-hash-toggle" type="checkbox" v-model="form.auto_image_perceptual_hash" />
         <span class="slider"></span>
         <span>图片扫描后自动补全指纹</span>
       </label>
       <p class="help-text">图片的近似重复检测靠这份指纹。不开的话只能靠翻相册时顺带生成，清理审阅里会一直显示「还有 N 张没有指纹」。</p>
-    </div>
-    <div class="setting-item">
-      <label class="switch">
-        <input data-test="auto-collection-suggestions-toggle" type="checkbox" v-model="form.auto_collection_suggestions" />
-        <span class="slider"></span>
-        <span>扫描后自动分析剧集，生成建议作品集</span>
-      </label>
-      <p class="help-text">按文件名认出同一部剧的多集，只生成候选放进「建议作品集」面板；作品集要你确认才会建，标题与文件名一个字都不会改。</p>
-    </div>
-    <div class="setting-item">
-      <label class="switch">
-        <input data-test="auto-frame-hash-sequence-toggle" type="checkbox" v-model="form.auto_frame_hash_sequence" />
-        <span class="slider"></span>
-        <span>扫描后自动补全帧哈希</span>
-      </label>
-      <p class="help-text">截取片段识别的前提：按 2 秒一帧算出整部片的画面指纹序列，清理中心才能认出「这一段是从那部片里剪出来的」。要逐帧抽整部片，是最吃 CPU 的一类任务，建议在不用电脑时开着扫描。</p>
     </div>
     </template>
     <template v-if="part === 'library'">
@@ -201,16 +175,13 @@
 </template>
 
 <script>
-import { GetCropDetectionStatus, StopControlledPlayback } from '../../../wailsjs/go/app/App';
-import { SelectDirectory } from '../../../wailsjs/go/app/App';
+import { SelectDirectory, StopControlledPlayback } from '../../../wailsjs/go/app/App';
 
 // 自动化与扫描分区。两份扫描黑名单以换行分隔存在设置字段里，这里带着它们的
 // 增删逻辑一起搬过来；选目录失败的提示交回页面顶部的保存状态栏。
 export default {
- data: () => ({controlledError: '', cropStatus: null, cropOff: null}),
- mounted() { if (this.part !== 'tasks') return; this.loadCropStatus(); this.cropOff = window.runtime?.EventsOn?.('crop-detection-state', status => {this.cropStatus=status;}); },
- beforeUnmount() { if(typeof this.cropOff==='function')this.cropOff(); },
   name: 'AutomationSection',
+  data: () => ({ controlledError: '' }),
   props: {
     form: { type: Object, required: true },
     part: { type: String, default: 'tasks' }
@@ -227,7 +198,6 @@ export default {
     }
   },
   methods: {
-    async loadCropStatus(){try{this.cropStatus=await GetCropDetectionStatus();}catch{this.cropStatus=null;}},
     async stopControlled() {this.controlledError='';try{await StopControlledPlayback();}catch(error){this.controlledError=String(error)}},
     async addScanExcludeDirectory() {
       try {

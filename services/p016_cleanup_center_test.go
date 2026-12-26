@@ -946,8 +946,8 @@ func TestCleanupIMG11CoverageSeparatesNotComputedFromNoDuplicates(t *testing.T) 
 	analysis := mustAnalyzeCleanup(t)
 	want := CleanupCoverage{
 		// total 不含标了失效的 marked；offline 读不到但有完整的行，无从核对，照算已算过。
+		// M1 下线帧哈希序列分析，保留 FrameHash 零值（不再统计遗留 video_frame_hash_sequences）。
 		PerceptualHash: CleanupCoverageCount{Done: 2, Total: 5},
-		FrameHash:      CleanupCoverageCount{Done: 1, Total: 5},
 		SameSource:     CleanupSameSourceCoverage{Evaluated: 1, Total: 5},
 	}
 	if analysis.Coverage != want {
@@ -1125,8 +1125,8 @@ func TestImageCleanupIMG12CancelAndRegistersImageCleanupTask(t *testing.T) {
 	}
 	mu.Lock()
 	defer mu.Unlock()
-	if len(seen) < 2 || len(seen[0]) != 1 || seen[0][0] != string(BackgroundTaskImageCleanup) {
-		t.Fatalf("图片清理分析应登记为 image_cleanup: %v", seen)
+	if len(seen) < 2 || len(seen[0]) != 1 || seen[0][0] != string(BackgroundTaskCleanup) {
+		t.Fatalf("图片清理分析应合并登记为 cleanup: %v", seen)
 	}
 }
 

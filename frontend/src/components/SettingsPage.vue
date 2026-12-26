@@ -57,7 +57,6 @@
         <div v-if="visited.tasks" v-show="activeCategory === 'tasks'" class="settings-grid-shell" data-test="settings-category-tasks">
           <AutomationSection :form="settingsForm" @error="reportSettingsError" />
           <IdleSchedulingSection :form="settingsForm" />
-          <AutomaticStructureSection :form="settingsForm" />
         </div>
 
         <div v-if="visited.ai" v-show="activeCategory === 'ai'" class="settings-grid-shell" data-test="settings-category-ai">
@@ -169,7 +168,14 @@ export function normalizeSettingsForm(settings) {
   form.backup_interval_hours = Number.isFinite(form.backup_interval_hours) ? form.backup_interval_hours : 24;
   form.random_half_life_days = Number.isFinite(form.random_half_life_days) ? form.random_half_life_days : 90;
   // 空闲调度：老库/异常值也要落到合法区间，界面上显示的就是会生效的值。
-  if (form.auto_structure_enabled == null) form.auto_structure_enabled = true;
+  // 已退役的自动开关（auto_structure_enabled / auto_image_exif_backfill / auto_collection_suggestions /
+  // auto_crop_detection / auto_frame_hash_sequence）照 short_feed_feedback_sync_enabled 先例原值透传，
+  // 既不借保存静默改写旧列，也不会在打开设置页时误报脏状态。
+  if (form.auto_structure_enabled == null) form.auto_structure_enabled = false;
+  form.auto_image_exif_backfill = Boolean(form.auto_image_exif_backfill);
+  form.auto_collection_suggestions = Boolean(form.auto_collection_suggestions);
+  form.auto_crop_detection = Boolean(form.auto_crop_detection);
+  form.auto_frame_hash_sequence = Boolean(form.auto_frame_hash_sequence);
   if (form.idle_scheduling_enabled == null) form.idle_scheduling_enabled = true;
   form.idle_threshold_minutes = normalizeIdleThresholdMinutes(form.idle_threshold_minutes);
   form.idle_require_ac_power = Boolean(form.idle_require_ac_power);
@@ -211,14 +217,14 @@ export function buildSettingsPayload(form) {
     playback_resume_mode: form.playback_resume_mode || 'resume',
     desktop_player: form.desktop_player || 'system',
     auto_technical_backfill: form.auto_technical_backfill,
-    auto_structure_enabled: form.auto_structure_enabled !== false,
+    auto_structure_enabled: Boolean(form.auto_structure_enabled),
     auto_perceptual_hash: form.auto_perceptual_hash,
     auto_cleanup_analysis: form.auto_cleanup_analysis,
-    auto_image_exif_backfill: form.auto_image_exif_backfill,
+    auto_image_exif_backfill: Boolean(form.auto_image_exif_backfill),
     auto_image_perceptual_hash: form.auto_image_perceptual_hash || false,
-    auto_collection_suggestions: form.auto_collection_suggestions || false,
-    auto_crop_detection: form.auto_crop_detection || false,
-    auto_frame_hash_sequence: form.auto_frame_hash_sequence || false,
+    auto_collection_suggestions: Boolean(form.auto_collection_suggestions),
+    auto_crop_detection: Boolean(form.auto_crop_detection),
+    auto_frame_hash_sequence: Boolean(form.auto_frame_hash_sequence),
     idle_scheduling_enabled: form.idle_scheduling_enabled !== false,
     idle_threshold_minutes: normalizeIdleThresholdMinutes(form.idle_threshold_minutes),
     idle_require_ac_power: form.idle_require_ac_power || false,
@@ -296,7 +302,6 @@ import EnhanceSection from './settings/EnhanceSection.vue';
 import FaceSection from './settings/FaceSection.vue';
 import PhotoMapSection from './settings/PhotoMapSection.vue';
 import SceneSection from './settings/SceneSection.vue';
-import AutomaticStructureSection from './settings/AutomaticStructureSection.vue';
 import IdleSchedulingSection from './settings/IdleSchedulingSection.vue';
 import IINASyncSection from './settings/IINASyncSection.vue';
 import BTConnectionSection from './settings/BTConnectionSection.vue';
@@ -311,7 +316,7 @@ import SubtitleSection from './settings/SubtitleSection.vue';
 
 export default {
   name: 'SettingsPage',
-  components: { AutomaticStructureSection, PhotoMapSection, BTConnectionSection, PageHeader, AITagSection, AutomationSection, BasicSection, BrowserBridgeSection, DatabaseSection, EnhanceSection, FaceSection, IdleSchedulingSection, SceneSection, IINASyncSection, JellyfinSection, MobileSection, OnlineSourceSection, ProxySection, RandomAndFormatsSection, ScanDirectoriesSection, SubtitleSection },
+  components: { PhotoMapSection, BTConnectionSection, PageHeader, AITagSection, AutomationSection, BasicSection, BrowserBridgeSection, DatabaseSection, EnhanceSection, FaceSection, IdleSchedulingSection, SceneSection, IINASyncSection, JellyfinSection, MobileSection, OnlineSourceSection, ProxySection, RandomAndFormatsSection, ScanDirectoriesSection, SubtitleSection },
   props: {
     settings: { type: Object, required: true },
     directories: { type: Array, default: () => [] },

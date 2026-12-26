@@ -818,16 +818,44 @@ func TestImageExifFFmpegThumbnailCarriesNoEXIF(t *testing.T) {
 	if err := os.WriteFile(source, exifFixtureJPEG(t), 0644); err != nil {
 		t.Fatalf("写源图失败: %v", err)
 	}
-	output := filepath.Join(dir, "ffmpeg.jpg")
-	if err := runImageThumbnailFFmpeg(context.Background(), binary, source, output, 480); err != nil {
+	ffmpegOutput := filepath.Join(dir, "ffmpeg-cli.jpg")
+	if err := runImageThumbnailFFmpegCLI(context.Background(), binary, source, ffmpegOutput, 480); err != nil {
 		t.Skipf("ffmpeg 转码失败: %v", err)
 	}
-	produced, err := os.ReadFile(output)
+	produced, err := os.ReadFile(ffmpegOutput)
 	if err != nil {
 		t.Fatalf("读取 ffmpeg 产物失败: %v", err)
 	}
 	if exifBytesPresent(produced) || gpsRationalBytesPresent(produced) {
 		t.Fatal("ffmpeg 产物意外携带 EXIF/GPS")
+	}
+
+	// macOS 上 runImageThumbnailFFmpeg 优先走 ImageIO 硬件缩图：CGImageRef 不继承源图 EXIF/GPS，
+	// 仅由系统编码器写入色彩空间/像素尺寸的最小 APP1；外发前经 StripJPEGMetadataForUpload 剥除后无任何 EXIF 段。
+	fastOutput := filepath.Join(dir, "fast.jpg")
+	if err := runImageThumbnailFFmpeg(context.Background(), binary, source, fastOutput, 480); err != nil {
+		t.Fatalf("缩略图生成失败: %v", err)
+	}
+	fastBytes, err := os.ReadFile(fastOutput)
+	if err != nil {
+		t.Fatalf("读取缩略图产物失败: %v", err)
+	}
+	if gpsRationalBytesPresent(fastBytes) || bytes.Contains(fastBytes, []byte(exifFixtureMake)) || bytes.Contains(fastBytes, []byte(exifFixtureModel)) {
+		t.Fatal("缩略图产物意外携带源图相机或 GPS 元数据")
+	}
+	parsed, err := ParseImageEXIF(fastOutput)
+	if err != nil {
+		t.Fatalf("解析缩略图 EXIF 失败: %v", err)
+	}
+	if !parsed.IsEmpty() {
+		t.Fatalf("缩略图产物不应包含可解析的源图 EXIF: %+v", parsed)
+	}
+	stripped, err := StripJPEGMetadataForUpload(fastBytes)
+	if err != nil {
+		t.Fatalf("剥除缩略图元数据失败: %v", err)
+	}
+	if exifBytesPresent(stripped) || gpsRationalBytesPresent(stripped) {
+		t.Fatal("缩略图剥除后仍残留 EXIF/GPS")
 	}
 }
 

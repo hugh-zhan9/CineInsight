@@ -184,13 +184,6 @@ func (s *ChapterService) GetVideoChapterSets(ctx context.Context, id uint) (*Vid
 				return err
 			}
 			result.Embedded = embedded
-			if video.ID != 0 {
-				automatic, err := readVideoStructureView(db, id, info, sourceErr)
-				if err != nil {
-					return err
-				}
-				result.Automatic = automatic
-			}
 			return nil
 		}, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
 	})

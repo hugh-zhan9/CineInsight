@@ -28,6 +28,17 @@ import { runtimeEventsMixin } from './video-list/runtimeEvents.js';
 import { backgroundTaskLabel } from '../utils/idleScheduling.js';
 import { notifyError } from '../utils/feedback.js';
 
+// 部分只会在退出拦截出现的瞬时/交互任务不再常驻任务中心（20 项注册表），
+// 这里保留它们的中文化名，避免退出确认回落成「其他后台任务」。
+const QUIT_ONLY_TASK_LABELS = {
+  media_processing: '图片编辑与试处理',
+  ai_review: '视频标签批量审阅',
+  image_ai_review: '图片标签批量审阅',
+  lost_media: '失联数据',
+  metadata_batch_edit: '批量编辑',
+  automation_rules: '自动规则'
+};
+
 // 退出确认（D-PC21、MEDIA-10）。用户关窗口时后端 beforeClose 发现字幕、超分、播放代理或浏览器下载
 // 还在跑（或排着队），会拦下关闭并发 quit-confirm-required {tasks:[{key, running, queued, names}]}；
 // 这里列出这些任务，确认后调 ConfirmQuit 放行退出。应用自己发起的退出（恢复完成、立即重启）
@@ -74,7 +85,7 @@ export default {
   },
   methods: {
     taskLabel(key) {
-      return backgroundTaskLabel(key);
+      return QUIT_ONLY_TASK_LABELS[key] || backgroundTaskLabel(key);
     },
     countText(task) {
       const parts = [];

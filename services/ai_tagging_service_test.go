@@ -971,10 +971,11 @@ func TestAITaggingTriggerRunsWorkerImmediatelyAfterConfigBecomesAvailable(t *tes
 	svc.Start(ctx)
 	defer svc.Stop()
 
+	// M1 下线启动自动批：未手动触发前不应主动读取配置并发起外部调用。
 	select {
 	case <-provider.firstLoad:
-	case <-time.After(time.Second):
-		t.Fatal("后台任务启动后未读取初始配置")
+		t.Fatal("启动后未经 Trigger 不应静默读取配置并发起打标")
+	case <-time.After(50 * time.Millisecond):
 	}
 	provider.set(AITaggingConfig{
 		BaseURL:           "http://127.0.0.1:9999/v1",

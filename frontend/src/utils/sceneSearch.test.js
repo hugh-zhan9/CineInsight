@@ -50,9 +50,9 @@ describe('场景检索展示口径（D-MW-SCENES）', () => {
   });
 
   it('提示与错误代码有中文说法', () => {
-    expect(sceneNoticeText('scene_runtime_unavailable')).toContain('准备模型');
+    expect(sceneNoticeText('scene_runtime_unavailable')).toContain('以图搜片');
     expect(sceneNoticeText('visual_index_empty')).toContain('画面索引');
-    expect(sceneErrorText(new Error('scene_external_not_enabled'))).toContain('不会向外部接口发送');
+    expect(sceneErrorText(new Error('scene_runtime_unavailable'))).toContain('以图搜片');
     expect(sceneErrorText('数据库正在恢复')).toBe('数据库正在恢复');
     expect(sceneErrorText(new Error('scene_index_cancelling'))).toContain('正在取消');
   });

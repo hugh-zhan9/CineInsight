@@ -104,6 +104,15 @@ func newReviewApprovalWorkflow(build func(context.Context, ReviewApprovalRequest
 	return &ReviewApprovalWorkflow{now: time.Now, build: build, approve: approve, registry: registry, key: key, previews: map[string]reviewApprovalBuild{}}
 }
 
+func (w *ReviewApprovalWorkflow) IsRunning() bool {
+	if w == nil {
+		return false
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.job != nil && w.job.state.State == "running"
+}
+
 func (w *ReviewApprovalWorkflow) SetProgressNotifier(notify func()) {
 	w.mu.Lock()
 	w.onProgress = notify
@@ -218,15 +227,20 @@ func (w *ReviewApprovalWorkflow) Start(ctx context.Context, token string) (Revie
 	state := w.stateLocked(0, 0)
 	w.mu.Unlock()
 	// Registry callbacks may read our state, so they must run without the workflow mutex.
-	registry := w.registry()
-	registry.Begin(w.key)
+	var registry *BackgroundTaskRegistry
+	if w.key != "" && w.registry != nil {
+		registry = w.registry()
+		registry.Begin(w.key)
+	}
 	go w.run(ctx, job, preview.members, registry)
 	return state, nil
 }
 
 func (w *ReviewApprovalWorkflow) run(ctx context.Context, job *reviewApprovalJob, members []frozenReviewCandidate, registry *BackgroundTaskRegistry) {
 	defer w.workers.Done()
-	defer registry.End(w.key)
+	if w.key != "" && registry != nil {
+		defer registry.End(w.key)
+	}
 	defer job.cancel()
 	terminal, code := "completed", ""
 	lastProgressAt := w.now()

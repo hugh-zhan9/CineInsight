@@ -2,10 +2,8 @@ package app
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"log"
-	"strings"
 	"time"
 	"video-master/database"
 	"video-master/models"
@@ -46,90 +44,6 @@ func (a *App) imageAITaggingService() *services.ImageAITaggingService {
 	a.imageAITagMu.RLock()
 	defer a.imageAITagMu.RUnlock()
 	return a.imageAITagging
-}
-
-// triggerImageAITaggingAuto 在后台增量打标：目标集与手动启动一致，重复调用由证据指纹拦。
-// 配置缺失与运行中都静默跳过，等下次触发或手动启动。
-//
-// 这是自动路径，先过空闲门（D-030）：门在前、互斥锁在后，等待空闲期间不占着
-// 那把只服务于自动触发的锁。
-func (a *App) triggerImageAITaggingAuto(reason string) {
-	err := a.runGatedAutoTask(string(services.BackgroundTaskImageAITagging), func(ctx context.Context, hook services.TaskPauseHook) error {
-		a.startImageAITaggingAuto(ctx, reason, hook)
-		return nil
-	})
-	if err != nil {
-		log.Printf("image AI tagging auto-start gate stopped (%s): %v", reason, err)
-	}
-}
-
-func (a *App) startImageAITaggingAuto(ctx context.Context, reason string, hook services.TaskPauseHook) {
-	a.imageAITagAutoMu.Lock()
-	defer a.imageAITagAutoMu.Unlock()
-	svc := a.imageAITaggingService()
-	if svc == nil {
-		return
-	}
-	if ctx == nil || ctx.Err() != nil {
-		ctx = context.Background()
-	}
-	// 装钩子与翻 Running 由服务在自己的锁里一起完成：已经在跑的那一轮可能是用户
-	// 显式启动的，服务会拒绝给它补装检查点（D-030 明令禁止把显式任务关进门里）。
-	if _, err := svc.StartImageAITaggingWithPauseHook(ctx, hook); err != nil {
-		if errors.Is(err, services.ErrImageAITaggingConfigUnavailable) || errors.Is(err, services.ErrImageAITaggingBusy) {
-			log.Printf("image AI tagging auto-start skipped (%s): %v", reason, err)
-			return
-		}
-		log.Printf("image AI tagging auto-start failed (%s): %v", reason, err)
-		return
-	}
-	log.Printf("image AI tagging auto-started (%s)", reason)
-}
-
-// imageSemanticIndexService 以读锁返回当前图片语义索引服务指针。
-func (a *App) imageSemanticIndexService() *services.ImageSemanticIndexService {
-	a.imageSemanticMu.RLock()
-	defer a.imageSemanticMu.RUnlock()
-	return a.imageSemanticIndex
-}
-
-// resetImageSemanticIndexService 在数据库就绪后重建图片语义索引服务，镜像 resetSemanticIndexService。
-func (a *App) resetImageSemanticIndexService() {
-	a.imageSemanticMu.Lock()
-	old := a.imageSemanticIndex
-	a.imageSemanticIndex = nil
-	a.imageSemanticMu.Unlock()
-	if old != nil {
-		old.StopAndWait()
-	}
-	if database.DB == nil {
-		return
-	}
-	capability := database.PrepareImageSemanticVectorStorage(database.DB)
-	provider := services.SemanticIndexConfigProviderFunc(func() (services.SemanticIndexConfig, error) {
-		config, err := (services.SettingsAITaggingConfigProvider{}).Load()
-		if err != nil {
-			return services.SemanticIndexConfig{}, err
-		}
-		semanticConfig := services.SemanticIndexConfigFromAITagging(config)
-		var settings models.Settings
-		if err := database.DB.First(&settings).Error; err == nil && strings.TrimSpace(settings.SemanticEmbeddingModel) != "" {
-			semanticConfig.Model = strings.TrimSpace(settings.SemanticEmbeddingModel)
-		}
-		return semanticConfig, nil
-	})
-	service := services.NewImageSemanticIndexService(database.DB, capability, provider)
-	service.SetBackgroundTaskRegistry(a.backgroundTasks)
-	service.SetDesktopNotifier(a.desktopNotify)
-	service.SetEventEmitter(func(status services.ImageSemanticIndexStatus) {
-		if a.ctx != nil && a.ctx.Err() == nil {
-			runtime.EventsEmit(a.ctx, "image-semantic-index-state", status)
-			a.notifyTaskCenterChanged()
-		}
-	})
-	a.imageSemanticMu.Lock()
-	a.imageSemanticIndex = service
-	a.imageSemanticMu.Unlock()
 }
 
 // ===== Image Directory Methods =====
@@ -229,31 +143,10 @@ func (a *App) SyncImageDirectories() (*services.ImageScanResult, error) {
 	return result, nil
 }
 
-func (a *App) runPostImageScanAutomation(added, relocated int, trigger string) {
-	// 扫到新图后后台增量生成描述；勿阻塞对账返回。
-	if added > 0 {
-		go a.triggerImageAITaggingAuto(trigger)
-	}
-	// EXIF/GPS 补全同样按设置决定要不要自动接着跑。自动路径经空闲门，
-	// 与用户显式点的 StartImageEXIFBackfill 走两条不同的入口（D-030）。
+func (a *App) runPostImageScanAutomation(added, relocated int, _ string) {
+	// 新导入图片在导入流程内已自动解析 EXIF/GPS；这里仅保留按设置的感知哈希补全（不再自动触发图片 AI 打标或历史 EXIF 回填）。
 	if added > 0 || relocated > 0 {
 		settings, settingsErr := a.settingsService.GetSettings()
-		if settingsErr == nil && settings.AutoImageEXIFBackfill {
-			go func() {
-				if err := a.runGatedAutoTask(
-					string(services.BackgroundTaskEXIF),
-					func(ctx context.Context, hook services.TaskPauseHook) error {
-						_, err := a.imageEXIFBackfill.StartImageEXIFBackfillWithPauseHook(ctx, hook)
-						return err
-					},
-				); err != nil {
-					log.Printf("扫描后自动补全图片 EXIF 失败 err=%v", err)
-				}
-			}()
-		}
-		// 指纹补全与 EXIF 同一个触发时机、各自一个开关：两者的目标集判据不同
-		// （EXIF 看 exif_parsed_at，指纹要 os.Stat 比源文件），绑同一个开关只会
-		// 让其中一个白跑。
 		if settingsErr == nil && settings.AutoImagePerceptualHash {
 			go func() {
 				if err := a.runGatedAutoTask(
@@ -433,62 +326,6 @@ func (a *App) RevealImage(imageID uint) error {
 	return err
 }
 
-// ===== Image Semantic Methods =====
-
-// StartImageSemanticIndex 启动图片语义索引构建任务
-func (a *App) StartImageSemanticIndex() (services.ImageSemanticIndexStatus, error) {
-	svc := a.imageSemanticIndexService()
-	if svc == nil {
-		return services.ImageSemanticIndexStatus{}, services.ErrImageSemanticIndexUnavailable
-	}
-	// 全局互斥（D-010）：视频语义索引运行中时拒绝图片任务。
-	if video := a.semanticIndexService(); video != nil && video.Status().Running {
-		return services.ImageSemanticIndexStatus{}, fmt.Errorf("已有语义索引任务运行中（视频），请先取消后再启动图片索引")
-	}
-	ctx := a.ctx
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	status, err := svc.Start(ctx)
-	log.Printf("API StartImageSemanticIndex err=%v", err)
-	return status, err
-}
-
-// GetImageSemanticIndexStatus 返回图片语义索引任务状态
-func (a *App) GetImageSemanticIndexStatus() services.ImageSemanticIndexStatus {
-	svc := a.imageSemanticIndexService()
-	if svc == nil {
-		return services.ImageSemanticIndexStatus{Available: false, Unavailable: "数据库未初始化"}
-	}
-	return svc.Status()
-}
-
-// CancelImageSemanticIndex 取消图片语义索引任务
-func (a *App) CancelImageSemanticIndex() error {
-	svc := a.imageSemanticIndexService()
-	if svc == nil {
-		return services.ErrImageSemanticIndexUnavailable
-	}
-	err := svc.Cancel()
-	log.Printf("API CancelImageSemanticIndex err=%v", err)
-	return err
-}
-
-// SearchImagesSemantic 照片页内语义检索
-func (a *App) SearchImagesSemantic(request services.ImageSemanticSearchRequest) (*services.ImageSemanticSearchPage, error) {
-	svc := a.imageSemanticIndexService()
-	if svc == nil {
-		return nil, services.ErrImageSemanticIndexUnavailable
-	}
-	ctx := a.ctx
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	page, err := svc.SearchImagesSemantic(ctx, request)
-	log.Printf("API SearchImagesSemantic offset=%d limit=%d err=%v", request.Offset, request.Limit, err)
-	return page, err
-}
-
 // ===== Image Cleanup Methods =====
 
 // StartImageCleanupAnalysis 启动图片清理候选分析（异步，进度走 image-cleanup-progress 事件）。
@@ -628,36 +465,7 @@ func (a *App) GetImageAITaggingSummary() (*services.ImageAITaggingSummary, error
 	return svc.GetImageAITaggingSummary()
 }
 
-// ===== Image EXIF Backfill Methods =====
-
-// StartImageEXIFBackfill 启动历史图片的 EXIF 补全任务
-func (a *App) StartImageEXIFBackfill() (services.ImageEXIFBackfillStatus, error) {
-	if a.imageEXIFBackfill == nil {
-		return services.ImageEXIFBackfillStatus{}, fmt.Errorf("数据库未初始化")
-	}
-	// StartImageEXIFBackfill 会在服务锁内摘掉当前这一轮的项间检查点（D-030）。
-	status, err := a.imageEXIFBackfill.StartImageEXIFBackfill(a.ctx)
-	log.Printf("API StartImageEXIFBackfill err=%v", err)
-	return status, err
-}
-
-// GetImageEXIFBackfillStatus 返回 EXIF 补全任务状态
-func (a *App) GetImageEXIFBackfillStatus() services.ImageEXIFBackfillStatus {
-	if a.imageEXIFBackfill == nil {
-		return services.ImageEXIFBackfillStatus{}
-	}
-	return a.imageEXIFBackfill.GetImageEXIFBackfillStatus()
-}
-
-// CancelImageEXIFBackfill 取消 EXIF 补全任务
-func (a *App) CancelImageEXIFBackfill() error {
-	if a.imageEXIFBackfill == nil {
-		return fmt.Errorf("数据库未初始化")
-	}
-	err := a.imageEXIFBackfill.CancelImageEXIFBackfill()
-	log.Printf("API CancelImageEXIFBackfill err=%v", err)
-	return err
-}
+// ===== Image Perceptual Hash Methods =====
 
 // StartImagePerceptualHashBackfill 批量补全图片感知哈希（近似重复检测的前提）。
 func (a *App) StartImagePerceptualHashBackfill() (services.ImagePerceptualHashBackfillStatus, error) {

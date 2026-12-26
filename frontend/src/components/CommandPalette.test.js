@@ -3,12 +3,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const api = vi.hoisted(() => Object.fromEntries([
   'SearchLibraryVideoPage', 'ListPeople', 'ListCollections', 'SearchScenes', 'SearchScenesByImage', 'RunGatedTaskNow',
-  'CancelFaceAnalysis', 'CancelImageAITagging', 'CancelImageEXIFBackfill', 'CancelImageSemanticIndex', 'CancelLocalMetadataBackfill',
+  'CancelFaceAnalysis', 'CancelImageAITagging', 'CancelImagePerceptualHashBackfill', 'CancelLocalMetadataBackfill',
   'CancelPerceptualHashBackfill', 'CancelPlaybackProxyTask', 'CancelSemanticIndex', 'CancelSubtitle', 'CancelTechnicalBackfill',
-  'CreateDatabaseBackup', 'StartImageAITagging', 'StartImageEXIFBackfill', 'StartImageSemanticIndex',
+  'CreateDatabaseBackup', 'StartImageAITagging', 'StartImagePerceptualHashBackfill',
   'StartLocalMetadataBackfill', 'StartPerceptualHashBackfill', 'StartTechnicalBackfill', 'TriggerAITagging',
-  'LogFrontend',
-  'StartFrameHashBackfill', 'CancelFrameHashBackfill'
+  'LogFrontend'
 ].map(name => [name, vi.fn()])));
 
 vi.mock('../../wailsjs/go/app/App', () => api);
@@ -328,17 +327,17 @@ describe('命令面板任务组', () => {
   });
 
   it('等待空闲的任务显示等待原因，执行即立即运行', async () => {
-    registerTasks({ running: [], waiting: [{ task_key: 'exif', reason: 'user_active', since: '' }] });
+    registerTasks({ running: [], waiting: [{ task_key: 'image_phash', reason: 'user_active', since: '' }] });
     const wrapper = mountPalette();
 
-    const item = wrapper.get('[data-test="command-palette-item-task:exif"]');
+    const item = wrapper.get('[data-test="command-palette-item-task:image_phash"]');
     expect(item.text()).toContain('等待空闲');
     expect(item.text()).toContain('你正在用电脑');
     expect(item.text()).toContain('立即运行');
 
     await item.trigger('click');
-    expect(api.RunGatedTaskNow).toHaveBeenCalledWith('exif');
-    expect(api.StartImageEXIFBackfill).not.toHaveBeenCalled();
+    expect(api.RunGatedTaskNow).toHaveBeenCalledWith('image_phash');
+    expect(api.StartImagePerceptualHashBackfill).not.toHaveBeenCalled();
   });
 
   it('既没在跑也没在等的任务显示显式启动', async () => {
@@ -376,26 +375,25 @@ describe('命令面板任务组', () => {
     expect(api.CancelPlaybackProxyTask).toHaveBeenCalledTimes(1);
   });
 
-  it('帧哈希回填运行中可在面板里取消、闲置时可启动', async () => {
-    registerTasks({ running: ['frame_hash'], waiting: [] });
+  it('近重复指纹运行中可在面板里取消、闲置时可启动', async () => {
+    registerTasks({ running: ['phash'], waiting: [] });
     let wrapper = mountPalette();
 
-    let item = wrapper.get('[data-test="command-palette-item-task:frame_hash"]');
-    expect(item.text()).toBe('帧哈希 · 运行中 · 取消');
+    let item = wrapper.get('[data-test="command-palette-item-task:phash"]');
+    expect(item.text()).toBe('近重复指纹 · 运行中 · 取消');
     expect(item.attributes('disabled')).toBeUndefined();
     await item.trigger('click');
     await flushPromises();
-    expect(api.CancelFrameHashBackfill).toHaveBeenCalledTimes(1);
+    expect(api.CancelPerceptualHashBackfill).toHaveBeenCalledTimes(1);
 
-    // 闲置时它是零参启动，与近重复指纹、技术信息同处理，不像播放代理那样要选对象。
     registerTasks({ running: [], waiting: [] });
     wrapper = mountPalette();
 
-    item = wrapper.get('[data-test="command-palette-item-task:frame_hash"]');
-    expect(item.text()).toBe('帧哈希 · 启动');
+    item = wrapper.get('[data-test="command-palette-item-task:phash"]');
+    expect(item.text()).toBe('近重复指纹 · 启动');
     await item.trigger('click');
     await flushPromises();
-    expect(api.StartFrameHashBackfill).toHaveBeenCalledTimes(1);
+    expect(api.StartPerceptualHashBackfill).toHaveBeenCalledTimes(1);
   });
 
   it('运行中但没有取消绑定的任务只显示状态、不可执行', async () => {
@@ -572,7 +570,7 @@ describe('统一搜索：分组、防抖与各组独立', () => {
     await typeQuery(wrapper, '海边');
     const banner = wrapper.get('[data-test="command-palette-visual-error"]').text();
     expect(banner).toContain('画面搜索失败');
-    expect(banner).toContain('仅支持 macOS Apple Silicon');
+    expect(banner).toContain('苹果系统图像特征提取');
     expect(banner).not.toContain('scene_runtime_unsupported');
   });
 });

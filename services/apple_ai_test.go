@@ -254,29 +254,6 @@ func TestSharedPreparationCommandCancelsProcessGroup(t *testing.T) {
 		t.Fatal("process group did not stop")
 	}
 }
-func TestSharedVenvCheckMissingPipAndCancellation(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("shell fixture")
-	}
-	path := filepath.Join(t.TempDir(), "python")
-	if err := os.WriteFile(path, []byte("#!/bin/sh\nexit 1\n"), 0700); err != nil {
-		t.Fatal(err)
-	}
-	if ok, err := venvUsable(context.Background(), path, func(string) bool { return true }); ok || err != nil {
-		t.Fatal(ok, err)
-	}
-	if err := os.WriteFile(path, []byte("#!/bin/sh\nexec sleep 30\n"), 0700); err != nil {
-		t.Fatal(err)
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
-	defer cancel()
-	if ok, err := venvUsable(ctx, path, func(string) bool { return true }); ok || !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatal(ok, err)
-	}
-	if _, err := os.Stat(path); err != nil {
-		t.Fatal("cancel removed interpreter")
-	}
-}
 
 func TestApplePreparationShutdownCancelsJoinsAndRejectsNewWork(t *testing.T) {
 	s := NewSubtitleService(t.TempDir())

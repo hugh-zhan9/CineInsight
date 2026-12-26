@@ -51,53 +51,61 @@
           <li v-for="(warning, index) in warnings" :key="`warning-${index}`">{{ warning }}</li>
         </ul>
 
+        <p v-if="!hasActiveOrRecentRunItems" class="task-center__empty" data-test="task-center-all-idle">当前没有运行中或等待空闲的后台任务。</p>
         <section v-for="section in itemSections" :key="section.key" class="task-center__section" :data-test="`task-center-section-${section.key}`">
-          <h3>{{ section.label }}<span class="task-center__count">{{ section.items.length }}</span></h3>
-          <ul class="task-center__items">
-            <li
-              v-for="item in section.items"
-              :key="item.key"
-              :class="['task-item', `task-item--${item.state}`, { 'task-item--failed': lastRunFailed(item) }]"
-              :data-test="`task-item-${item.key}`"
-            >
-              <div class="task-item__main">
-                <span class="task-item__name">{{ taskLabel(item.key) }}</span>
-                <span class="task-item__state" :data-test="`task-item-state-${item.key}`">{{ stateText(item) }}</span>
-                <span class="task-item__spacer"></span>
-                <button
-                  v-for="action in itemActions(item)"
-                  :key="action.action"
-                  type="button"
-                  class="btn btn--secondary btn--sm task-item__action"
-                  :disabled="isBusy(`item:${item.key}`)"
-                  :data-test="`task-action-${item.key}-${action.action}`"
-                  @click="runItemAction(item, action)"
-                >{{ action.label }}</button>
-              </div>
-              <div v-if="item.progress && item.progress.total > 0" class="task-item__progress" :data-test="`task-item-progress-${item.key}`">
-                <ProgressBar class="task-item__bar" :value="progressPercent(item) / 100" />
-                <span class="task-item__progress-text">{{ item.progress.done }}/{{ item.progress.total }}</span>
-              </div>
-              <TaskFailureDetails v-if="['ai_tagging', 'technical', 'proxy'].includes(item.key)" :task-key="item.key" />
-              <p v-if="runCountsText(item)" class="task-item__last" :data-test="`task-item-run-counts-${item.key}`">{{ runCountsText(item) }}</p>
-              <p v-if="lastRunText(item)" class="task-item__last" :data-test="`task-item-last-${item.key}`">{{ lastRunText(item) }}</p>
-              <p v-for="(note, index) in itemNotes(item)" :key="`${item.key}-note-${index}`" class="task-item__note" :data-test="`task-item-note-${item.key}`">{{ note }}</p>
-              <details v-if="failures(item).length" class="task-item__failures" :data-test="`task-item-failures-${item.key}`">
-                <summary>失败明细 {{ failures(item).length }} 条<template v-if="failuresTruncated(item)">（共 {{ item.last_run.failed }} 条失败，<template v-if="['ai_tagging', 'technical', 'proxy'].includes(item.key)">摘要显示前 {{ failures(item).length }} 条，请展开完整失败记录</template><template v-else>只保留了前 {{ failures(item).length }} 条明细</template>）</template></summary>
-                <ul>
-                  <li v-for="(failure, index) in failures(item)" :key="`${item.key}-failure-${index}`" :title="failure">{{ failure }}</li>
-                </ul>
-              </details>
-              <p v-if="failureLink(item)" class="task-item__note">
-                <button
-                  type="button"
-                  class="btn-link"
-                  :data-test="`task-item-failure-link-${item.key}`"
-                  @click="openFailureLink(item)"
-                >{{ failureLink(item).label }}</button>
-              </p>
-            </li>
-          </ul>
+          <component
+            :is="section.collapsible ? 'details' : 'div'"
+            :class="section.collapsible ? 'task-center__idle-fold' : undefined"
+            :data-test="section.collapsible ? 'task-center-idle-fold' : undefined"
+          >
+            <summary v-if="section.collapsible" class="task-center__idle-summary" data-test="task-center-idle-summary">{{ section.label }}<span class="task-center__count">{{ section.items.length }}</span></summary>
+            <h3 v-else>{{ section.label }}<span class="task-center__count">{{ section.items.length }}</span></h3>
+            <ul class="task-center__items">
+              <li
+                v-for="item in section.items"
+                :key="item.key"
+                :class="['task-item', `task-item--${item.state}`, { 'task-item--failed': lastRunFailed(item) }]"
+                :data-test="`task-item-${item.key}`"
+              >
+                <div class="task-item__main">
+                  <span class="task-item__name">{{ taskLabel(item.key) }}</span>
+                  <span class="task-item__state" :data-test="`task-item-state-${item.key}`">{{ stateText(item) }}</span>
+                  <span class="task-item__spacer"></span>
+                  <button
+                    v-for="action in itemActions(item)"
+                    :key="action.action"
+                    type="button"
+                    class="btn btn--secondary btn--sm task-item__action"
+                    :disabled="isBusy(`item:${item.key}`)"
+                    :data-test="`task-action-${item.key}-${action.action}`"
+                    @click="runItemAction(item, action)"
+                  >{{ action.label }}</button>
+                </div>
+                <div v-if="item.progress && item.progress.total > 0" class="task-item__progress" :data-test="`task-item-progress-${item.key}`">
+                  <ProgressBar class="task-item__bar" :value="progressPercent(item) / 100" />
+                  <span class="task-item__progress-text">{{ item.progress.done }}/{{ item.progress.total }}</span>
+                </div>
+                <TaskFailureDetails v-if="['ai_tagging', 'technical', 'proxy'].includes(item.key)" :task-key="item.key" />
+                <p v-if="runCountsText(item)" class="task-item__last" :data-test="`task-item-run-counts-${item.key}`">{{ runCountsText(item) }}</p>
+                <p v-if="lastRunText(item)" class="task-item__last" :data-test="`task-item-last-${item.key}`">{{ lastRunText(item) }}</p>
+                <p v-for="(note, index) in itemNotes(item)" :key="`${item.key}-note-${index}`" class="task-item__note" :data-test="`task-item-note-${item.key}`">{{ note }}</p>
+                <details v-if="failures(item).length" class="task-item__failures" :data-test="`task-item-failures-${item.key}`">
+                  <summary>失败明细 {{ failures(item).length }} 条<template v-if="failuresTruncated(item)">（共 {{ item.last_run.failed }} 条失败，<template v-if="['ai_tagging', 'technical', 'proxy'].includes(item.key)">摘要显示前 {{ failures(item).length }} 条，请展开完整失败记录</template><template v-else>只保留了前 {{ failures(item).length }} 条明细</template>）</template></summary>
+                  <ul>
+                    <li v-for="(failure, index) in failures(item)" :key="`${item.key}-failure-${index}`" :title="failure">{{ failure }}</li>
+                  </ul>
+                </details>
+                <p v-if="failureLink(item)" class="task-item__note">
+                  <button
+                    type="button"
+                    class="btn-link"
+                    :data-test="`task-item-failure-link-${item.key}`"
+                    @click="openFailureLink(item)"
+                  >{{ failureLink(item).label }}</button>
+                </p>
+              </li>
+            </ul>
+          </component>
         </section>
 
         <section class="task-center__section" data-test="task-center-recent">
@@ -172,7 +180,8 @@ const CLOCK_TICK_MS = 30000;
 const ITEM_SECTIONS = [
   { key: 'running', label: '运行中' },
   { key: 'waiting_idle', label: '等待空闲' },
-  { key: 'idle', label: '空闲' }
+  { key: 'recent_runs', label: '最近结果' },
+  { key: 'idle', label: '空闲任务', collapsible: true }
 ];
 
 const ITEM_ACTION_LABELS = { start: '启动', cancel: '取消', run_now: '立即运行' };
@@ -187,7 +196,7 @@ const FAILURE_LINKS = {
 // 片库页后台任务状态条原有的几种说法（D-P3-05 收进任务中心，文案照搬）。
 const PREPARING_TEXT = '正在统计待处理项…';
 // 「总数为 0」的一轮：补全类沿用状态条的「无需补全」，其余任务（索引、打标、代理、写出）说「无需处理」。
-const BACKFILL_TASK_KEYS = new Set(['technical', 'frame_hash', 'phash', 'local_metadata', 'exif', 'image_phash']);
+const BACKFILL_TASK_KEYS = new Set(['technical', 'phash', 'local_metadata', 'image_phash']);
 const NOTHING_TO_DO_TEXT = { backfill: '无需补全（已是最新状态）', other: '无需处理（已是最新状态）' };
 // 近重复指纹条上的两句说明：指纹的用途（在跑、在等空闲或有过一轮时说），以及「失败」是什么意思（上一轮有失败时说）。
 const TASK_NOTES = {
@@ -310,9 +319,20 @@ export default {
       return asArray(this.snapshot.warnings);
     },
     itemSections() {
+      const bySection = {
+        running: this.items.filter(item => item.state === 'running'),
+        waiting_idle: this.items.filter(item => item.state === 'waiting_idle'),
+        recent_runs: this.items.filter(item => item.state === 'idle' && Boolean(item.last_run)),
+        idle: this.items
+          .filter(item => item.state === 'idle' && !item.last_run)
+          .sort((a, b) => Number(this.itemActions(b).length > 0) - Number(this.itemActions(a).length > 0))
+      };
       return ITEM_SECTIONS
-        .map(section => ({ ...section, items: this.items.filter(item => item.state === section.key) }))
+        .map(section => ({ ...section, items: bySection[section.key] || [] }))
         .filter(section => section.items.length > 0);
+    },
+    hasActiveOrRecentRunItems() {
+      return this.items.some(item => item.state !== 'idle' || Boolean(item.last_run));
     },
     recentGroups() {
       const recent = asArray(this.snapshot.recent);
@@ -690,6 +710,15 @@ export default {
   letter-spacing: 0.04em;
 }
 .task-center__count { margin-left: 6px; color: var(--text-muted); font-family: var(--font-mono); }
+.task-center__idle-fold { display: grid; gap: var(--space-2); }
+.task-center__idle-summary {
+  cursor: pointer;
+  color: var(--text-secondary);
+  font-size: var(--fs-caption);
+  font-weight: var(--fw-semibold);
+  letter-spacing: 0.04em;
+  user-select: none;
+}
 .task-center__empty { color: var(--text-muted); font-size: var(--fs-secondary); }
 .task-center__items { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--space-2); }
 .task-recent-group h4 { margin: var(--space-3) 0 var(--space-2); color: var(--text-muted); font-size: var(--fs-caption); font-weight: var(--fw-semibold); }

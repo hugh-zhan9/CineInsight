@@ -690,6 +690,10 @@ func runImageThumbnailFFmpeg(ctx context.Context, binary, sourcePath, destinatio
 	if err := nativeFastImageThumbnail(ctx, sourcePath, destinationPath, maxEdge); err == nil {
 		return nil
 	}
+	return runImageThumbnailFFmpegCLI(ctx, binary, sourcePath, destinationPath, maxEdge)
+}
+
+func runImageThumbnailFFmpegCLI(ctx context.Context, binary, sourcePath, destinationPath string, maxEdge int) error {
 	ctx, cancel := context.WithTimeout(ctx, imageDecodeTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, binary,

@@ -173,9 +173,9 @@ func (s *MetadataBatchEditService) begin(parent context.Context, total int) (con
 	s.cancel, s.done = cancel, done
 	s.status = MetadataBatchEditStatus{Running: true, Total: total}
 	s.mu.Unlock()
-	s.registry.Begin(BackgroundTaskMetadataBatchEdit)
+	s.registry.Begin(BackgroundTaskDataCare)
 	end := func(err error) {
-		s.registry.End(BackgroundTaskMetadataBatchEdit)
+		s.registry.End(BackgroundTaskDataCare)
 		now := time.Now()
 		s.mu.Lock()
 		s.status.Running = false

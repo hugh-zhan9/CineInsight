@@ -21,7 +21,7 @@
   </DialogShell>
 </template>
 <script>
-import { CountLibraryVideos, GetPendingWorkSummary, GetSceneRuntimeStatus, GetSubtitleEngineStatuses, GetSystemHealthSection } from '../../wailsjs/go/app/App';
+import { CountLibraryVideos, GetPendingWorkSummary, GetSubtitleEngineStatuses, GetSystemHealthSection } from '../../wailsjs/go/app/App';
 import DialogShell from './ui/DialogShell.vue';
 import { findCommand, isCommandEnabled } from '../utils/commandRegistry.js';
 import { SETUP_GOALS, SETUP_STATE_LABELS, capabilityGoalSteps } from '../utils/capabilitySetup.js';
@@ -31,7 +31,7 @@ export default {
   computed: { steps() { return capabilityGoalSteps(this.goal, this.snapshots, this.facts); } },
   mounted() {
     this.refresh();
-    this._off = ['background-tasks', 'scene-runtime-state', 'subtitle-engine-status', 'library-scan-summary'].map(event => window.runtime?.EventsOn?.(event, () => this.refresh()));
+    this._off = ['background-tasks', 'subtitle-engine-status', 'library-scan-summary'].map(event => window.runtime?.EventsOn?.(event, () => this.refresh()));
   },
   beforeUnmount() { this._disposed = true; ++this.request; for (const off of this._off || []) off?.(); },
   methods: {
@@ -49,7 +49,6 @@ export default {
       this.loading = true; this.busy = true; this.error = '';
       try {
         if (this.goal === 'subtitles') await GetSubtitleEngineStatuses();
-        else if (this.goal === 'scenes') await GetSceneRuntimeStatus();
       } catch { this.error = '检查未完成，可打开对应设置查看原因'; }
       finally { this.busy = false; if (!this._disposed) await this.refresh(); }
     },

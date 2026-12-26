@@ -14,9 +14,6 @@ func (a *App) nativePlaybackDOMReady(ctx context.Context) {
 	ready, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	a.nativePlayback.SetEmitter(func(state services.NativePlaybackState) {
-		if a.videoStructure != nil {
-			a.videoStructure.SetPlaybackActivity("native-"+state.SessionID, state.State == "opening" || state.State == "playing" || state.State == "seeking")
-		}
 		emitRuntimeEvent(ctx, "native-playback-state", state)
 	})
 	if err := a.nativePlayback.RegisterWindow(ready); err != nil {
@@ -71,11 +68,6 @@ func (a *App) OpenNativePlayback(r services.NativePlaybackOpenRequest) (services
 		return services.NativePlaybackState{}, err
 	}
 	defer cancel()
-	if a.videoStructure != nil {
-		key := "native-opening-" + r.OwnerID
-		a.videoStructure.SetPlaybackActivity(key, true)
-		defer a.videoStructure.SetPlaybackActivity(key, false)
-	}
 	return a.nativePlayback.Open(ctx, r)
 }
 func (a *App) CommandNativePlayback(r services.NativePlaybackCommand) (services.NativePlaybackCommandResult, error) {

@@ -3,6 +3,7 @@ package services
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"gorm.io/gorm"
@@ -31,7 +32,7 @@ func TestDialogueGroupsPageBeforeHitsAndBindCursor(t *testing.T) {
 		t.Fatal(err)
 	}
 	writeSceneSRT(t, b, nil)
-	s := newTestSceneSearch(nil, false)
+	s := newTestSceneSearch(false)
 	ctx := context.Background()
 	first, err := s.SearchDialogueVideoGroups(ctx, DialogueSearchRequest{Query: "普通台词", Limit: 1})
 	if err != nil || len(first.Items) != 1 || first.Items[0].VideoID != a.ID || first.Items[0].HitCount != 2200 || len(first.Items[0].Hits) != 3 || first.NextCursor == "" {
@@ -71,7 +72,7 @@ func TestDialogueLiteralQueryRangesAndUnavailableSource(t *testing.T) {
 	setupSceneDB(t, SceneProviderLocal)
 	video := seedSceneVideo(t, "literal.mp4", []byte("source"), 7200)
 	writeSceneSRT(t, video, map[int]string{0: `100%_答案\在这里`, 1: "100xx答案在这里"})
-	service := newTestSceneSearch(nil, false)
+	service := newTestSceneSearch(false)
 	page, err := service.SearchDialogueVideoGroups(context.Background(), DialogueSearchRequest{Query: `100%_答案\在`})
 	if err != nil || len(page.Items) != 1 || page.Items[0].HitCount != 1 {
 		t.Fatalf("literal %+v %v", page, err)
@@ -163,16 +164,16 @@ type changingSceneVectors struct {
 	before func()
 }
 
-func (s *changingSceneVectors) EmbedTexts(ctx context.Context, texts []string) ([][]float32, error) {
+func (s *changingSceneVectors) EmbedImages(ctx context.Context, paths []string) ([][]float32, error) {
 	s.before()
-	return s.fakeSceneVectors.EmbedTexts(ctx, texts)
+	return s.fakeSceneVectors.EmbedImages(ctx, paths)
 }
 func TestRankedSearchCapturesIndexSourceBeforeInference(t *testing.T) {
 	setupSceneDB(t, SceneProviderLocal)
-	query, near, _, _ := sceneTestVectors(93)
+	query, near, _, _ := appleImageTestVectors(93)
 	video := seedSceneVideo(t, "scene.mp4", []byte("original"), 60)
-	seedSceneIndex(t, video, SceneLocalModelID, 5000, []sceneSegmentFixture{{StartMS: 1000, EndMS: 5000, Vector: near}})
-	vectors := &changingSceneVectors{fakeSceneVectors: &fakeSceneVectors{texts: map[string][]float32{"search": query}}, before: func() {
+	seedSceneIndex(t, video, SceneAppleModelID, 5000, []sceneSegmentFixture{{StartMS: 1000, EndMS: 5000, Vector: near}})
+	vectors := &changingSceneVectors{fakeSceneVectors: &fakeSceneVectors{image: func(string) []float32 { return query }}, before: func() {
 		if err := os.WriteFile(video.Path, []byte("replaced"), 0600); err != nil {
 			t.Fatal(err)
 		}
@@ -180,11 +181,12 @@ func TestRankedSearchCapturesIndexSourceBeforeInference(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := database.DB.Model(&models.SceneIndexState{}).Where("video_id = ?", video.ID).Update("source_mtime_ns", info.ModTime().UnixNano()).Error; err != nil {
+		if err := database.DB.Model(&models.SceneImageIndexState{}).Where("video_id = ?", video.ID).Update("source_mtime_ns", info.ModTime().UnixNano()).Error; err != nil {
 			t.Fatal(err)
 		}
 	}}
-	result, err := newTestSceneSearch(vectors, true).SearchVisualResults(context.Background(), SceneSearchRequest{Query: "search"})
+	encoded := base64.StdEncoding.EncodeToString(scenePNG(t))
+	result, err := newTestAppleImageSearch(vectors, true).SearchImageResults(context.Background(), SceneImageSearchRequest{ImageBase64: encoded})
 	if err != nil || len(result.Items) != 1 || result.Extent != "ranked_top_k" {
 		t.Fatalf("result %+v %v", result, err)
 	}
@@ -196,7 +198,7 @@ func TestDialogueCursorRejectsExpiredOrNewDatabase(t *testing.T) {
 	setupSceneDB(t, SceneProviderLocal)
 	video := seedSceneVideo(t, "cursors.mp4", []byte("source"), 7200)
 	writeSceneSRT(t, video, nil)
-	service := newTestSceneSearch(nil, false)
+	service := newTestSceneSearch(false)
 	request, _ := normalizeDialogueRequest(DialogueSearchRequest{Query: "普通台词", VideoID: video.ID}, false)
 	value := dialogueCursor{Binding: dialogueBinding(request, false), VideoID: video.ID, SegmentID: 1, Expires: 1}
 	request.Cursor = service.signDialogueCursor(value)
@@ -219,7 +221,6 @@ func TestSearchResultQueryTextIsNotLogged(t *testing.T) {
 	setupSceneDB(t, SceneProviderExternal)
 	video := seedSceneVideo(t, "private.mp4", []byte("source"), 7200)
 	writeSceneSRT(t, video, map[int]string{0: "独有检索正文"})
-	seedSceneIndex(t, video, sceneExternalModelID("privacy-model"), 5000, []sceneSegmentFixture{{StartMS: 0, EndMS: 5000, Caption: "独有检索正文"}})
 	requests := configureSceneExternalEndpoint(t, "privacy-model")
 	if err := database.DB.Model(&video).Update("display_title", "独有筛选正文").Error; err != nil {
 		t.Fatal(err)
@@ -236,7 +237,7 @@ func TestSearchResultQueryTextIsNotLogged(t *testing.T) {
 	previous := database.DB
 	database.DB = database.DB.Session(&gorm.Session{Logger: logger.New(log.New(&output, "", 0), logger.Config{LogLevel: logger.Info})})
 	defer func() { database.DB = previous }()
-	service := newTestSceneSearch(nil, false)
+	service := newTestSceneSearch(false)
 	if _, err := service.SearchDialogueVideoGroups(context.Background(), DialogueSearchRequest{Query: "独有检索正文"}); err != nil {
 		t.Fatal(err)
 	}
@@ -275,7 +276,7 @@ func TestDialogueRefreshDoesNotReturnUnvalidatedReplacementCandidates(t *testing
 			}
 		}
 	}
-	result, err := newTestSceneSearch(nil, false).SearchDialogueVideoGroups(context.Background(), DialogueSearchRequest{Query: "普通台词", Limit: 1})
+	result, err := newTestSceneSearch(false).SearchDialogueVideoGroups(context.Background(), DialogueSearchRequest{Query: "普通台词", Limit: 1})
 	if err != nil || len(result.Items) != 1 || result.Items[0].Title != "stale-3.mp4" {
 		t.Fatalf("stale replacement candidate %+v %v", result, err)
 	}

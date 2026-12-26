@@ -40,10 +40,6 @@ var movieChartListDoUpdateColumns = []string{
 //
 // 返回错误只用于日志与测试断言，界面看到的是年状态表里的三形态（概要设计 §4.2）。
 func (s *MovieChartService) refreshYear(ctx context.Context, year int) error {
-	tasks := s.backgroundTasks()
-	tasks.Begin(BackgroundTaskMovieChart)
-	defer tasks.End(BackgroundTaskMovieChart)
-
 	source, err := s.newSource()
 	if err != nil {
 		// 出网件装配失败（多半是代理地址填错）不让这一轮悄悄什么都不做：照常把
@@ -83,9 +79,6 @@ func (s *MovieChartService) refreshYear(ctx context.Context, year int) error {
 // 由 EnsureYearRefreshed 在「整轮刷新不到期、但这一年还有条目缺图」时起，
 // 走 startRound，因此与整轮刷新共用并发拒绝、取消与后台任务登记。
 func (s *MovieChartService) refreshYearPosters(ctx context.Context, year int) error {
-	tasks := s.backgroundTasks()
-	tasks.Begin(BackgroundTaskMovieChart)
-	defer tasks.End(BackgroundTaskMovieChart)
 	s.runPosterPhase(ctx, year, &movieChartRequestPacer{})
 	return nil
 }

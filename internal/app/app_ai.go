@@ -26,10 +26,6 @@ func (a *App) StartSemanticIndex(request services.SemanticIndexBuildRequest) (se
 	if svc == nil {
 		return services.SemanticIndexStatus{}, services.ErrSemanticIndexUnavailable
 	}
-	// 全局互斥（D-010）：图片语义索引运行中时拒绝视频任务。
-	if image := a.imageSemanticIndexService(); image != nil && image.Status().Running {
-		return services.SemanticIndexStatus{}, fmt.Errorf("已有语义索引任务运行中（图片），请先取消后再启动视频索引")
-	}
 	ctx := a.ctx
 	if ctx == nil {
 		ctx = context.Background()

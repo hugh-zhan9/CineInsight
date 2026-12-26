@@ -135,13 +135,6 @@ func (s *iosHTTPServer) handleTasksAction(w http.ResponseWriter, r *http.Request
 			return
 		}
 		writeIOSJSON(w, http.StatusOK, res)
-	case "image_semantic_index":
-		res, err := s.app.StartImageSemanticIndex()
-		if err != nil {
-			writeIOSError(w, http.StatusBadRequest, "task_action_failed", err.Error())
-			return
-		}
-		writeIOSJSON(w, http.StatusOK, res)
 	case "scene_index":
 		res, err := s.app.StartSceneIndex(services.SceneIndexRequest{})
 		if err != nil {
@@ -251,12 +244,15 @@ func (s *iosHTTPServer) handleCancelTaskAction(w http.ResponseWriter, taskKey st
 		err = s.app.CancelPerceptualHashBackfill()
 	case string(services.BackgroundTaskLocalMetadata):
 		err = s.app.CancelLocalMetadataBackfill()
-	case string(services.BackgroundTaskLocalMetadataExport):
+		if err != nil {
+			if exportErr := s.app.CancelLocalMetadataExport(); exportErr == nil {
+				err = nil
+			}
+		}
+	case "local_metadata_export":
 		err = s.app.CancelLocalMetadataExport()
 	case string(services.BackgroundTaskSemantic), "semantic_index":
 		err = s.app.CancelSemanticIndex()
-	case string(services.BackgroundTaskImageSemantic), "image_semantic_index":
-		err = s.app.CancelImageSemanticIndex()
 	case string(services.BackgroundTaskImageAITagging):
 		err = s.app.CancelImageAITagging()
 	case string(services.BackgroundTaskFace), "face_analysis":
@@ -265,8 +261,6 @@ func (s *iosHTTPServer) handleCancelTaskAction(w http.ResponseWriter, taskKey st
 		err = s.app.CancelSceneIndex()
 	case string(services.BackgroundTaskProxy):
 		err = s.app.CancelPlaybackProxyTask()
-	case string(services.BackgroundTaskEXIF):
-		err = s.app.CancelImageEXIFBackfill()
 	case string(services.BackgroundTaskImagePerceptualHash):
 		err = s.app.CancelImagePerceptualHashBackfill()
 	case string(services.BackgroundTaskSubtitle):
@@ -281,9 +275,9 @@ func (s *iosHTTPServer) handleCancelTaskAction(w http.ResponseWriter, taskKey st
 			return
 		}
 		err = s.app.CancelEnhancementTask(taskID)
-	case string(services.BackgroundTaskMovieChart):
+	case "movie_chart":
 		err = s.app.CancelMovieChartRefresh()
-	case string(services.BackgroundTaskCollectionSuggest):
+	case "collection_suggest":
 		err = s.app.CancelCollectionSuggestionAnalysis()
 	default:
 		writeIOSError(w, http.StatusBadRequest, "invalid_task_key", "不支持取消的任务类型")
