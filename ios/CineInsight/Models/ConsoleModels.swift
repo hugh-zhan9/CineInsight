@@ -154,6 +154,23 @@ public struct BackgroundTaskItem: Codable, Identifiable, Hashable, Sendable {
         status == "running" || status == "queued" || status == "waiting" || status == "active"
     }
 
+    public var isAttentionNeeded: Bool {
+        isRunning || status == "failed" || status == "error"
+    }
+
+    public var statusLabel: String {
+        switch status.lowercased() {
+        case "running", "active": return "运行中"
+        case "queued": return "排队中"
+        case "waiting": return "等待空闲"
+        case "completed", "done", "succeeded": return "已完成"
+        case "failed", "error": return "失败"
+        case "cancelled", "canceled": return "已取消"
+        case "idle": return "空闲"
+        default: return status
+        }
+    }
+
     private struct TaskProgressDTO: Decodable {
         let done: Int
         let total: Int
@@ -198,10 +215,11 @@ public struct BackgroundTaskItem: Codable, Identifiable, Hashable, Sendable {
         case "technical", "technical_backfill": return "技术信息探测"
         case "phash": return "视频感知哈希"
         case "image_phash": return "图片感知哈希"
-        case "local_metadata": return "本地元数据补全"
+        case "local_metadata": return "本地元数据"
         case "local_metadata_export": return "本地元数据导出"
         case "semantic", "semantic_index": return "视频语义索引"
         case "image_semantic", "image_semantic_index": return "图片语义索引"
+        case "content_analysis": return "AI 内容分析"
         case "ai_tagging": return "AI 视频打标"
         case "image_ai_tagging": return "AI 图片打标"
         case "face", "face_analysis": return "人脸识别分析"
@@ -210,6 +228,13 @@ public struct BackgroundTaskItem: Codable, Identifiable, Hashable, Sendable {
         case "exif": return "图片 EXIF 补全"
         case "subtitle": return "字幕识别与翻译"
         case "enhancement": return "视频画质超分"
+        case "cleanup": return "重复与空间清理"
+        case "cleanup_consolidation": return "清理归档整理"
+        case "backup": return "片库备份"
+        case "browser_download": return "浏览器下载"
+        case "video_edit": return "视频裁剪导出"
+        case "data_care": return "数据整理与核查"
+        case "image_jxl": return "图片 JXL 转换"
         case "movie_chart": return "电影榜单更新"
         case "collection_suggest": return "作品集智能建议"
         default: return key

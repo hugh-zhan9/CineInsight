@@ -22,6 +22,7 @@ struct VideoDetailView: View {
     @State private var showLinkManagerSheet: Bool = false
     @State private var showAddDiarySheet: Bool = false
     @State private var showAddBookmarkSheet: Bool = false
+    @State private var showFullAnalysisSummary: Bool = false
     @State private var showTechSpecs: Bool = false
     @State private var showTrashStepOne: Bool = false
     @State private var pendingTrashDeleteFile: Bool?
@@ -43,6 +44,8 @@ struct VideoDetailView: View {
                         ratingDeck(detail)
                             .padding(.horizontal, 18)
                         synopsisSection(detail)
+                            .padding(.horizontal, 18)
+                        contentAnalysisSection(detail)
                             .padding(.horizontal, 18)
                         tagsSection(detail)
                             .padding(.horizontal, 18)
@@ -161,7 +164,7 @@ struct VideoDetailView: View {
             }
             Button("取消", role: .cancel) {}
         } message: {
-            Text("所有删除操作均不会永久粉碎文件，您仍可在控制台或 Mac 废纸篓中恢复。")
+            Text("不会永久粉碎文件，仍可在控制台或 Mac 废纸篓恢复。")
         }
         .alert(
             pendingTrashDeleteFile == true ? "确认将原文件移入 Mac 废纸篓？" : "确认从片库中移除此记录？",
@@ -181,9 +184,9 @@ struct VideoDetailView: View {
             }
         } message: {
             if pendingTrashDeleteFile == true {
-                Text("Mac 端将把该影片源文件移入系统废纸篓，并从片库归档隐藏。")
+                Text("源文件将移入 Mac 系统废纸篓。")
             } else {
-                Text("仅从析微影策片库记录中移入回收站，Mac 本地视频文件保持原样。")
+                Text("仅移除片库记录，原文件保留不变。")
             }
         }
         .alert("清除离线整片缓存？", isPresented: $showClearCacheConfirm) {
@@ -192,8 +195,6 @@ struct VideoDetailView: View {
                 proxy.clearCache(videoID: videoID)
                 router.showToast("已清除本片本地缓存")
             }
-        } message: {
-            Text("将释放本机磁盘占用的该影片缓存分片。")
         }
     }
 
@@ -459,7 +460,7 @@ struct VideoDetailView: View {
     private func ratingDeck(_ detail: VideoDetailResponse) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Text("个人评分（0–10 半分制）")
+                Text("个人评分")
                     .font(CinemaTheme.cardTitle(14))
                     .foregroundStyle(CinemaTheme.inkPrimary)
                 Spacer()
@@ -563,13 +564,122 @@ struct VideoDetailView: View {
                 showEditMetadataSheet = true
             }
 
-            Text(detail.description.isEmpty ? "暂无影片简介，点击右上角「编辑资料」补充剧情介绍、译名或年份。" : detail.description)
+            Text(detail.description.isEmpty ? "暂无简介" : detail.description)
                 .font(.system(size: 14))
                 .foregroundStyle(detail.description.isEmpty ? CinemaTheme.inkMuted : CinemaTheme.inkSecondary)
                 .lineSpacing(5)
                 .padding(14)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .cinemaCard(cornerRadius: CinemaTheme.radiusMD)
+        }
+    }
+
+    // MARK: - AI Content Analysis
+
+    @ViewBuilder
+    private func contentAnalysisSection(_ detail: VideoDetailResponse) -> some View {
+        if let analysis = detail.contentAnalysis, analysis.hasContent {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(alignment: .center, spacing: 8) {
+                    CinemaSectionHeader(title: "AI 内容概览")
+                    if analysis.isPartial {
+                        metaBadge("部分覆盖")
+                    } else if analysis.freshness == "stale_source" || analysis.freshness == "stale_subtitle" {
+                        metaBadge("待更新")
+                    }
+                }
+
+                if !analysis.oneLineSummary.isEmpty || !analysis.fullSummary.isEmpty {
+                    let lead = analysis.oneLineSummary.isEmpty ? analysis.fullSummary : analysis.oneLineSummary
+                    let hasExtraSummary = !analysis.fullSummary.isEmpty && analysis.fullSummary != lead
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text(lead)
+                            .font(.system(size: 14, weight: .medium))
+                            .foregroundStyle(CinemaTheme.inkPrimary)
+                            .lineSpacing(5)
+
+                        if hasExtraSummary && showFullAnalysisSummary {
+                            Divider().overlay(CinemaTheme.hairline)
+                            Text(analysis.fullSummary)
+                                .font(.system(size: 13.5))
+                                .foregroundStyle(CinemaTheme.inkSecondary)
+                                .lineSpacing(5)
+                        }
+
+                        if hasExtraSummary {
+                            Button(showFullAnalysisSummary ? "收起完整摘要" : "展开完整摘要") {
+                                withAnimation(.easeInOut(duration: 0.2)) {
+                                    showFullAnalysisSummary.toggle()
+                                }
+                            }
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(CinemaTheme.amberBright)
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(14)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .cinemaCard(cornerRadius: CinemaTheme.radiusMD)
+                }
+
+                if !analysis.facets.isEmpty {
+                    CinemaFlowLayout(spacing: 8, lineSpacing: 8) {
+                        ForEach(analysis.facets) { facet in
+                            Text(facet.value)
+                                .font(CinemaTheme.caption(11.5))
+                                .foregroundStyle(CinemaTheme.inkSecondary)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 5)
+                                .background(CinemaTheme.surfaceElevated)
+                                .clipShape(Capsule())
+                                .overlay(Capsule().stroke(CinemaTheme.hairline, lineWidth: 1))
+                        }
+                    }
+                }
+
+                if !analysis.highlights.isEmpty {
+                    VStack(spacing: 8) {
+                        ForEach(analysis.highlights) { item in
+                            Button {
+                                router.playVideo(
+                                    id: detail.id,
+                                    title: detail.effectiveTitle,
+                                    sourceVersion: detail.sourceVersion,
+                                    startPosition: item.jumpSeconds,
+                                    duration: detail.duration,
+                                    macID: api.macID
+                                )
+                            } label: {
+                                HStack(alignment: .top, spacing: 10) {
+                                    Text(item.formattedTime)
+                                        .font(CinemaTheme.metadata(12))
+                                        .foregroundStyle(CinemaTheme.amberBright)
+                                        .frame(width: 48, alignment: .leading)
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(item.title.isEmpty ? item.description : item.title)
+                                            .font(CinemaTheme.cardTitle(13.5))
+                                            .foregroundStyle(CinemaTheme.inkPrimary)
+                                            .lineLimit(2)
+                                        if !item.highlightReason.isEmpty {
+                                            Text(item.highlightReason)
+                                                .font(CinemaTheme.caption(11.5))
+                                                .foregroundStyle(CinemaTheme.inkSecondary)
+                                                .lineLimit(2)
+                                        }
+                                    }
+                                    Spacer(minLength: 0)
+                                    Image(systemName: "play.circle")
+                                        .font(.system(size: 15))
+                                        .foregroundStyle(CinemaTheme.inkMuted)
+                                }
+                                .padding(12)
+                                .cinemaCard(cornerRadius: CinemaTheme.radiusMD)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -586,7 +696,7 @@ struct VideoDetailView: View {
             }
 
             if detail.tags.isEmpty {
-                Text("暂无标签，点击「管理标签」快速添加或新建。")
+                Text("暂无标签")
                     .font(.system(size: 13))
                     .foregroundStyle(CinemaTheme.inkMuted)
             } else {
@@ -616,7 +726,7 @@ struct VideoDetailView: View {
             .padding(.horizontal, 18)
 
             if detail.people.isEmpty && detail.collections.isEmpty {
-                Text("尚未关联演职人员或系列合集")
+                Text("暂无关联")
                     .font(.system(size: 13))
                     .foregroundStyle(CinemaTheme.inkMuted)
                     .padding(.horizontal, 18)
@@ -757,7 +867,7 @@ struct VideoDetailView: View {
             }
 
             if detail.chapters.isEmpty && detail.bookmarks.isEmpty {
-                Text("暂无章节或书签，可在播放时随时记录精彩片段时间点。")
+                Text("暂无章节或书签")
                     .font(.system(size: 13))
                     .foregroundStyle(CinemaTheme.inkMuted)
             } else {
@@ -858,7 +968,7 @@ struct VideoDetailView: View {
             }
 
             if diaryEntries.isEmpty {
-                Text("还没有关于这部影片的观影日记。")
+                Text("暂无观影笔记")
                     .font(.system(size: 13))
                     .foregroundStyle(CinemaTheme.inkMuted)
             } else {
@@ -911,10 +1021,7 @@ struct VideoDetailView: View {
 
     private func macRemoteProcessingSection(_ detail: VideoDetailResponse) -> some View {
         VStack(alignment: .leading, spacing: 12) {
-            CinemaSectionHeader(
-                title: "Mac 远程处理",
-                subtitle: "唤醒 Mac 桌面端对本片执行后台任务"
-            )
+            CinemaSectionHeader(title: "Mac 远程处理")
 
             LazyVGrid(
                 columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)],
@@ -922,7 +1029,6 @@ struct VideoDetailView: View {
             ) {
                 remoteActionCard(
                     title: "生成字幕",
-                    subtitle: "Whisper 语音识别",
                     icon: "captions.bubble.fill"
                 ) {
                     triggerMacTask(
@@ -935,7 +1041,6 @@ struct VideoDetailView: View {
 
                 remoteActionCard(
                     title: "翻译字幕",
-                    subtitle: "双语对照字幕",
                     icon: "character.book.closed.fill"
                 ) {
                     triggerMacTask(
@@ -948,7 +1053,6 @@ struct VideoDetailView: View {
 
                 remoteActionCard(
                     title: "视频超分",
-                    subtitle: "画质增强重编码",
                     icon: "wand.and.stars"
                 ) {
                     triggerMacTask(
@@ -961,7 +1065,6 @@ struct VideoDetailView: View {
 
                 remoteActionCard(
                     title: "刷新技术信息",
-                    subtitle: "重新探测流信息",
                     icon: "arrow.clockwise.icloud.fill"
                 ) {
                     triggerMacTask(
@@ -977,31 +1080,25 @@ struct VideoDetailView: View {
 
     private func remoteActionCard(
         title: String,
-        subtitle: String,
         icon: String,
         action: @escaping () -> Void
     ) -> some View {
         Button(action: action) {
             HStack(spacing: 10) {
                 Image(systemName: icon)
-                    .font(.system(size: 17, weight: .semibold))
+                    .font(.system(size: 16, weight: .semibold))
                     .foregroundStyle(CinemaTheme.amber)
-                    .frame(width: 36, height: 36)
+                    .frame(width: 34, height: 34)
                     .background(CinemaTheme.amber.opacity(0.12))
                     .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
 
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(title)
-                        .font(CinemaTheme.cardTitle(13))
-                        .foregroundStyle(CinemaTheme.inkPrimary)
-                    Text(subtitle)
-                        .font(CinemaTheme.caption(10.5))
-                        .foregroundStyle(CinemaTheme.inkSecondary)
-                        .lineLimit(1)
-                }
+                Text(title)
+                    .font(CinemaTheme.cardTitle(13))
+                    .foregroundStyle(CinemaTheme.inkPrimary)
+                    .lineLimit(1)
                 Spacer(minLength: 0)
             }
-            .padding(12)
+            .padding(11)
             .cinemaCard(cornerRadius: CinemaTheme.radiusMD)
         }
         .buttonStyle(.plain)
@@ -1066,10 +1163,7 @@ struct VideoDetailView: View {
         let merged = mergeSimilar(primary: detail.similar, extra: similarVideos)
         if !merged.isEmpty {
             VStack(alignment: .leading, spacing: 14) {
-                CinemaSectionHeader(
-                    title: "相关推荐与相似影片",
-                    subtitle: "基于导演/人物、标签与视觉语义"
-                )
+                CinemaSectionHeader(title: "相似影片")
                 .padding(.horizontal, 18)
 
                 ScrollView(.horizontal, showsIndicators: false) {
@@ -1107,7 +1201,7 @@ struct VideoDetailView: View {
                 HStack(spacing: 10) {
                     Image(systemName: "trash")
                         .font(.system(size: 14, weight: .semibold))
-                    Text("移入 Mac 废纸篓或移除记录")
+                    Text("移入废纸篓")
                         .font(.system(size: 14, weight: .semibold))
                     Spacer()
                 }

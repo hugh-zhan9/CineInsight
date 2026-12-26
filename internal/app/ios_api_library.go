@@ -344,6 +344,11 @@ func (s *iosHTTPServer) handleGetVideoDetail(w http.ResponseWriter, r *http.Requ
 		chaptersData = chRes.Data
 	}
 
+	var contentAnalysis any
+	if caRes := s.app.GetVideoContentAnalysis(videoID); caRes.Status == "ok" && caRes.Data != nil {
+		contentAnalysis = caRes.Data
+	}
+
 	bookmarks := []services.BookmarkDTO{}
 	if bmPage, bmErr := s.app.ListVideoBookmarks(services.BookmarkQuery{VideoID: videoID, Limit: 50}); bmErr == nil && bmPage != nil && bmPage.Items != nil {
 		bookmarks = bmPage.Items
@@ -418,6 +423,7 @@ func (s *iosHTTPServer) handleGetVideoDetail(w http.ResponseWriter, r *http.Requ
 		"collections":        details.Collections,
 		"version_group":      versionGroup,
 		"chapters":           chaptersData,
+		"content_analysis":   contentAnalysis,
 		"bookmarks":          bookmarks,
 		"diary":              diary,
 		"recommendations": map[string]any{

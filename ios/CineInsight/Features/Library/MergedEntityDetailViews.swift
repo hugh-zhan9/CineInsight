@@ -595,7 +595,7 @@ struct MergedCollectionDetailView: View {
 
                         CinemaSectionHeader(
                             title: "作品列表",
-                            subtitle: "共 \(max(videosTotal, ownedVideos.count)) 部 · 点击查看详情或直接续播"
+                            subtitle: "共 \(max(videosTotal, ownedVideos.count)) 部"
                         )
 
                         if ownedVideos.isEmpty {

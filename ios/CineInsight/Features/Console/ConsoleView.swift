@@ -90,7 +90,7 @@ private struct ConsoleMacContent: View {
         case queue = 1
 
         var id: Int { rawValue }
-        var title: String { rawValue == 0 ? "资源搜索 (Prowlarr)" : "下载队列 (BT & 浏览器)" }
+        var title: String { rawValue == 0 ? "资源搜索" : "下载队列" }
     }
 
     enum TrashKind: String, CaseIterable, Identifiable {
@@ -115,6 +115,7 @@ private struct ConsoleMacContent: View {
     // MARK: - Task Center
     @State private var tasksResponse: TasksResponse?
     @State private var isLoadingTasks: Bool = false
+    @State private var showIdleTasks: Bool = false
     @State private var runningActionKey: String?
 
     // MARK: - BT Search & Downloads
@@ -170,7 +171,7 @@ private struct ConsoleMacContent: View {
             }
             Button("取消", role: .cancel) {}
         } message: {
-            Text("当 Mac 路由器分配新局域网 IP 时可直接更新，无需重新扫码配对。离开局域网时会自动经 Tailscale 连接（需 Mac 与 iPhone 都登录同一 tailnet）。")
+            Text("用于更新局域网 IP，无需重新配对。离网时自动经 Tailscale 连接。")
         }
         .confirmationDialog(
             "移除「\(api.pairing.serverName.isEmpty ? "这台 Mac" : api.pairing.serverName)」？",
@@ -210,14 +211,10 @@ private struct ConsoleMacContent: View {
                     }
 
                     let pairing = api.pairing
-                    Text("\(pairing.host):\(pairing.port)")
-                        .font(CinemaTheme.metadata(12.5))
-                        .foregroundStyle(CinemaTheme.inkSecondary)
-
                     let currentHost = api.activeHost
                     let isTailscale = pairing.tailnetHosts.contains(currentHost)
-                    Text(isTailscale ? "Tailscale · \(currentHost)" : "局域网 · \(currentHost)")
-                        .font(CinemaTheme.metadata(11.5))
+                    Text("\(isTailscale ? "Tailscale" : "局域网") · \(currentHost):\(pairing.port)")
+                        .font(CinemaTheme.metadata(12))
                         .foregroundStyle(isTailscale ? CinemaTheme.amberBright : CinemaTheme.inkSecondary)
                 }
 
@@ -253,7 +250,7 @@ private struct ConsoleMacContent: View {
                     Image(systemName: "lock.shield.fill")
                         .font(.system(size: 11))
                         .foregroundStyle(CinemaTheme.emerald)
-                    Text("已固定证书 \(shortFP)")
+                    Text(shortFP)
                         .font(CinemaTheme.metadata(11))
                         .foregroundStyle(CinemaTheme.inkSecondary)
                 }
@@ -426,10 +423,10 @@ private struct ConsoleMacContent: View {
         .cinemaCard()
     }
 
-    private var remoteSubtitle: String {
-        guard let q = queueState else { return "等待同步桌面播放状态" }
+    private var remoteSubtitle: String? {
+        guard let q = queueState else { return nil }
         let statusText = q.status.isEmpty ? "空闲" : q.status
-        return "状态: \(statusText) · 待播 \(q.items.count) 项"
+        return "\(statusText) · 待播 \(q.items.count)"
     }
 
     private func remoteButton(icon: String, title: String, tint: Color, action: @escaping () -> Void) -> some View {
@@ -468,9 +465,45 @@ private struct ConsoleMacContent: View {
             }
 
             if let tasks = tasksResponse?.tasks, !tasks.isEmpty {
-                VStack(spacing: 10) {
-                    ForEach(tasks) { task in
-                        taskRow(task)
+                let activeTasks = tasks.filter(\.isAttentionNeeded)
+                let idleTasks = tasks.filter { !$0.isAttentionNeeded }
+
+                if !activeTasks.isEmpty {
+                    VStack(spacing: 10) {
+                        ForEach(activeTasks) { task in
+                            taskRow(task)
+                        }
+                    }
+                }
+
+                if !idleTasks.isEmpty {
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.2)) {
+                            showIdleTasks.toggle()
+                        }
+                    } label: {
+                        HStack(spacing: 6) {
+                            Text(activeTasks.isEmpty ? "全部 \(idleTasks.count) 项空闲" : "其余 \(idleTasks.count) 项空闲")
+                                .font(CinemaTheme.caption(12))
+                                .foregroundStyle(CinemaTheme.inkSecondary)
+                            Spacer()
+                            Image(systemName: showIdleTasks ? "chevron.up" : "chevron.down")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(CinemaTheme.inkMuted)
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
+                        .background(CinemaTheme.surfaceElevated.opacity(0.65))
+                        .clipShape(RoundedRectangle(cornerRadius: CinemaTheme.radiusSM + 2, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+
+                    if showIdleTasks {
+                        VStack(spacing: 8) {
+                            ForEach(idleTasks) { task in
+                                taskRow(task)
+                            }
+                        }
                     }
                 }
             } else if isLoadingTasks {
@@ -482,9 +515,7 @@ private struct ConsoleMacContent: View {
                 .padding(.vertical, 16)
             }
 
-            Text("快捷命令面板")
-                .font(CinemaTheme.cardTitle(13))
-                .foregroundStyle(CinemaTheme.inkSecondary)
+            Divider().overlay(CinemaTheme.hairline)
 
             LazyVGrid(
                 columns: [
@@ -529,23 +560,26 @@ private struct ConsoleMacContent: View {
         .cinemaCard()
     }
 
-    private var taskSummarySubtitle: String {
-        guard let res = tasksResponse else { return "Mac 后台调度与索引任务" }
-        return "运行中 \(res.activeCount) · 失败 \(res.failedCount)"
+    private var taskSummarySubtitle: String? {
+        guard let res = tasksResponse else { return nil }
+        if res.activeCount == 0 && res.failedCount == 0 { return nil }
+        return res.failedCount > 0
+            ? "运行中 \(res.activeCount) · 失败 \(res.failedCount)"
+            : "运行中 \(res.activeCount)"
     }
 
     private var quickCommands: [(key: String, title: String, icon: String)] {
         [
-            ("scan_videos", "扫描视频目录", "film.stack"),
-            ("scan_images", "扫描图片目录", "photo.on.rectangle"),
-            ("technical_backfill", "补全技术信息", "wrench.and.screwdriver"),
+            ("scan_videos", "扫描视频", "film.stack"),
+            ("scan_images", "扫描图片", "photo.on.rectangle"),
+            ("technical_backfill", "技术探测", "wrench.and.screwdriver"),
             ("ai_tagging", "AI 视频打标", "sparkles"),
             ("image_ai_tagging", "AI 图片打标", "wand.and.stars"),
             ("face_analysis", "人脸分析", "person.crop.circle"),
-            ("semantic_index", "构建语义索引", "brain.head.profile"),
-            ("scene_index", "构建场景索引", "camera.viewfinder"),
-            ("phash", "帧/感知哈希", "square.grid.3x3"),
-            ("local_metadata", "本地元数据补全", "doc.text.magnifyingglass"),
+            ("semantic_index", "语义索引", "brain.head.profile"),
+            ("scene_index", "场景索引", "camera.viewfinder"),
+            ("phash", "感知哈希", "square.grid.3x3"),
+            ("local_metadata", "本地元数据", "doc.text.magnifyingglass"),
         ]
     }
 
@@ -563,7 +597,7 @@ private struct ConsoleMacContent: View {
 
                 Spacer()
 
-                Text(task.status)
+                Text(task.statusLabel)
                     .font(CinemaTheme.caption(10.5))
                     .foregroundStyle(taskStatusColor(task.status))
                     .padding(.horizontal, 7)
@@ -678,16 +712,17 @@ private struct ConsoleMacContent: View {
         .cinemaCard()
     }
 
-    private var btStatusSubtitle: String {
-        guard let st = btStatus else { return "Prowlarr 检索与 qBittorrent / 浏览器下载" }
+    private var btStatusSubtitle: String? {
+        guard let st = btStatus else { return nil }
+        if st.activeCount == 0 && st.downloadSpeedBytes == 0 { return nil }
         let dl = MediaFormatting.speedString(bytesPerSecond: st.downloadSpeedBytes)
-        return "活跃 \(st.activeCount) · 下载 \(dl)"
+        return "活跃 \(st.activeCount) · \(dl)"
     }
 
     private var prowlarrSearchSection: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 8) {
-                TextField("搜索种子资源 (Prowlarr)…", text: $btSearchQuery)
+                TextField("搜索种子资源…", text: $btSearchQuery)
                     .font(.system(size: 13.5))
                     .foregroundStyle(CinemaTheme.inkPrimary)
                     .padding(.horizontal, 12)
@@ -757,7 +792,7 @@ private struct ConsoleMacContent: View {
             }
 
             if btResults.isEmpty {
-                Text(btStatus?.prowlarrReady == false ? "Mac 端尚未配置或连接 Prowlarr。" : "输入关键词检索资源，点击结果可预览文件清单并发送到 qBittorrent。")
+                Text(btStatus?.prowlarrReady == false ? "Mac 端未配置 Prowlarr" : "输入关键词搜索资源")
                     .font(CinemaTheme.caption(12))
                     .foregroundStyle(CinemaTheme.inkSecondary)
                     .padding(.vertical, 8)
@@ -840,7 +875,7 @@ private struct ConsoleMacContent: View {
                 .padding(.vertical, 20)
             } else if let dl = downloads {
                 if dl.btTasks.isEmpty && dl.browserDownloads.isEmpty {
-                    Text("当前没有进行中或最近的下载任务。")
+                    Text("暂无下载任务")
                         .font(CinemaTheme.caption(12))
                         .foregroundStyle(CinemaTheme.inkSecondary)
                         .padding(.vertical, 10)
@@ -1033,7 +1068,7 @@ private struct ConsoleMacContent: View {
                 }
                 .padding(.vertical, 20)
             } else if trashItems.isEmpty {
-                Text("Mac 回收站当前没有已移除的\(trashKind.title)。")
+                Text("暂无已移除的\(trashKind.title)")
                     .font(CinemaTheme.caption(12))
                     .foregroundStyle(CinemaTheme.inkSecondary)
                     .padding(.vertical, 8)

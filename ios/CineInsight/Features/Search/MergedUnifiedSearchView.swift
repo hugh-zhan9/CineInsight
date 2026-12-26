@@ -336,10 +336,7 @@ struct MergedUnifiedSearchView: View {
                     message: "请尝试更换画面截图，或先在控制台构建场景索引。"
                 )
             } else {
-                CinemaSectionHeader(
-                    title: "视觉画面命中",
-                    subtitle: "点击直接从命中时间点前 2 秒开始播放"
-                )
+                CinemaSectionHeader(title: "视觉画面命中")
 
                 LazyVStack(spacing: 10) {
                     ForEach(sceneMatches, id: \.scopedID) { owned in
@@ -480,7 +477,7 @@ struct MergedUnifiedSearchView: View {
         // Videos
         if !res.videos.isEmpty {
             VStack(alignment: .leading, spacing: 12) {
-                CinemaSectionHeader(title: "视频", subtitle: "\(res.videos.count) 部匹配")
+                CinemaSectionHeader(title: "视频", subtitle: "\(res.videos.count) 部")
 
                 LazyVStack(spacing: 10) {
                     ForEach(res.videos) { owned in
@@ -545,7 +542,7 @@ struct MergedUnifiedSearchView: View {
         // Images
         if !res.images.isEmpty {
             VStack(alignment: .leading, spacing: 12) {
-                CinemaSectionHeader(title: "图片", subtitle: "\(res.images.count) 张匹配")
+                CinemaSectionHeader(title: "图片", subtitle: "\(res.images.count) 张")
 
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 8) {

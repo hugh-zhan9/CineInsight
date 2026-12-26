@@ -961,7 +961,7 @@ private struct PhotoTagsEditorSheet: View {
                             .foregroundStyle(CinemaTheme.inkPrimary)
 
                         if assignedTags.isEmpty {
-                            Text("暂未添加标签，点击下方标签即可关联")
+                            Text("暂无标签")
                                 .font(CinemaTheme.caption(12))
                                 .foregroundStyle(CinemaTheme.inkSecondary)
                         } else {
@@ -1047,7 +1047,7 @@ private struct PhotoTagsEditorSheet: View {
                         if isLoading && allTags.isEmpty {
                             ProgressView().tint(CinemaTheme.amber)
                         } else if filteredAllTags.isEmpty {
-                            Text("没有匹配的已有标签，点击右侧「创建并添加」即可新建。")
+                            Text("无匹配标签")
                                 .font(CinemaTheme.caption(12))
                                 .foregroundStyle(CinemaTheme.inkSecondary)
                         } else {

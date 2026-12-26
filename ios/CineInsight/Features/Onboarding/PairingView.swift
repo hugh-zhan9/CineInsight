@@ -150,7 +150,7 @@ struct PairingView: View {
                     .foregroundStyle(CinemaTheme.inkPrimary)
                     .tracking(2)
 
-                Text("私人放映厅 · 局域网固定证书直连")
+                Text("私人放映厅")
                     .font(.system(size: 13.5, weight: .medium))
                     .foregroundStyle(CinemaTheme.amberBright)
             }
@@ -274,11 +274,8 @@ struct PairingView: View {
             )
 
             VStack(spacing: 6) {
-                Text("打开 Mac 端「析微影策」→「iPhone 伴侣端配对」")
-                    .font(.system(size: 13.5, weight: .semibold))
-                    .foregroundStyle(CinemaTheme.inkPrimary)
-                Text("将配对二维码置于取景框内即可自动识别并验证证书指纹")
-                    .font(.system(size: 12))
+                Text("扫描 Mac 端「设置 › 手机端浏览」二维码")
+                    .font(.system(size: 13, weight: .medium))
                     .foregroundStyle(CinemaTheme.inkSecondary)
                     .multilineTextAlignment(.center)
             }
@@ -443,7 +440,7 @@ struct PairingView: View {
             Image(systemName: "checkmark.shield.fill")
                 .font(.system(size: 13))
                 .foregroundStyle(CinemaTheme.emerald)
-            Text("全程经局域网 TLS 证书指纹固定（SPKI Pinning）加密，凭证仅存本机钥匙串")
+            Text("局域网固定证书加密 · 凭证仅存本机钥匙串")
                 .font(.system(size: 11.5))
                 .foregroundStyle(CinemaTheme.inkMuted)
         }

@@ -753,7 +753,6 @@ struct ListsView: View {
 
                 CinemaSectionHeader(
                     title: "观影笔记",
-                    subtitle: "按年份记录观影心情与短评",
                     actionTitle: "写观影笔记",
                     actionIcon: "square.and.pencil"
                 ) {

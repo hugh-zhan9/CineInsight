@@ -297,7 +297,7 @@ struct CollectionDetailView: View {
                     VStack(alignment: .leading, spacing: 12) {
                         CinemaSectionHeader(
                             title: "作品列表",
-                            subtitle: "共 \(detail.videos.count) 部 · 点击查看详情或直接续播"
+                            subtitle: "共 \(detail.videos.count) 部"
                         )
 
                         if detail.videos.isEmpty {

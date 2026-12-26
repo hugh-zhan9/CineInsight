@@ -68,7 +68,7 @@ struct HomeView: View {
                         if !home.recentlyAdded.isEmpty {
                             posterRail(
                                 title: "最近入库",
-                                subtitle: "新近扫描进入片库的影片",
+                                subtitle: nil,
                                 videos: home.recentlyAdded,
                                 actionTitle: "全部",
                                 actionIcon: "chevron.right"
@@ -80,7 +80,7 @@ struct HomeView: View {
                         if !home.watchlistReady.isEmpty {
                             posterRail(
                                 title: "想看片库已有",
-                                subtitle: "你在想看清单标记且已入库的片目",
+                                subtitle: nil,
                                 videos: home.watchlistReady
                             )
                         }
@@ -404,7 +404,7 @@ struct HomeView: View {
             Text("私人放映厅")
                 .font(CinemaTheme.heroTitle(28))
                 .foregroundStyle(CinemaTheme.inkPrimary)
-            Text("片库暂未检测到可放映的影片，请前往「控制台」扫描 Mac 视频目录。")
+            Text("暂无影片，前往控制台扫描目录")
                 .font(.system(size: 13.5))
                 .foregroundStyle(CinemaTheme.inkSecondary)
         }
@@ -418,10 +418,7 @@ struct HomeView: View {
     private func continueWatchingRail(_ videos: [VideoCard]) -> some View {
         let queueIDs = videos.map(\.id)
         return VStack(alignment: .leading, spacing: 14) {
-            CinemaSectionHeader(
-                title: "继续观看",
-                subtitle: "同步 Mac 端与本机的播放断点"
-            )
+            CinemaSectionHeader(title: "继续观看")
             .padding(.horizontal, 18)
 
             ScrollView(.horizontal, showsIndicators: false) {
@@ -458,7 +455,6 @@ struct HomeView: View {
         VStack(alignment: .leading, spacing: 14) {
             CinemaSectionHeader(
                 title: "今晚看什么",
-                subtitle: "私人策展精选推荐",
                 actionTitle: isRefreshingTonight ? "刷新中…" : "换一批",
                 actionIcon: "arrow.triangle.2.circlepath"
             ) {
@@ -539,10 +535,7 @@ struct HomeView: View {
 
     private func collectionProgressRail(_ items: [CollectionProgressItem]) -> some View {
         VStack(alignment: .leading, spacing: 14) {
-            CinemaSectionHeader(
-                title: "追到哪了",
-                subtitle: "系列合集与剧集进度"
-            )
+            CinemaSectionHeader(title: "追到哪了")
             .padding(.horizontal, 18)
 
             ScrollView(.horizontal, showsIndicators: false) {
@@ -669,7 +662,7 @@ struct HomeView: View {
                     Text("那年今天")
                         .font(CinemaTheme.sectionTitle(17))
                         .foregroundStyle(CinemaTheme.inkPrimary)
-                    Text("往年今日共有 \(count) 份影像回忆留存，点击重温")
+                    Text("\(count) 份往年今日回忆")
                         .font(.system(size: 12.5))
                         .foregroundStyle(CinemaTheme.inkSecondary)
                 }

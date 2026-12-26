@@ -1809,6 +1809,165 @@ public struct VideoChapter: Codable, Identifiable, Hashable, Sendable {
     }
 }
 
+public struct VideoContentHighlight: Codable, Identifiable, Hashable, Sendable {
+    public var id: String
+    public var eventSeq: Int
+    public var startMs: Int64
+    public var endMs: Int64
+    public var representativeMs: Int64
+    public var title: String
+    public var description: String
+    public var highlightReason: String
+
+    public init(
+        id: String = "",
+        eventSeq: Int = 0,
+        startMs: Int64 = 0,
+        endMs: Int64 = 0,
+        representativeMs: Int64 = 0,
+        title: String = "",
+        description: String = "",
+        highlightReason: String = ""
+    ) {
+        self.id = id.isEmpty ? "\(eventSeq)_\(startMs)_\(title)" : id
+        self.eventSeq = eventSeq
+        self.startMs = startMs
+        self.endMs = endMs
+        self.representativeMs = representativeMs
+        self.title = title
+        self.description = description
+        self.highlightReason = highlightReason
+    }
+
+    public var jumpSeconds: Double {
+        let ms = representativeMs > 0 ? representativeMs : startMs
+        return Double(max(0, ms)) / 1000.0
+    }
+
+    public var formattedTime: String { MediaFormatting.durationString(seconds: jumpSeconds) }
+
+    enum CodingKeys: String, CodingKey {
+        case eventSeq = "event_seq"
+        case startMs = "start_ms"
+        case endMs = "end_ms"
+        case representativeMs = "representative_ms"
+        case title
+        case description
+        case highlightReason = "highlight_reason"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let seq = c.decodeInt(.eventSeq)
+        let start = c.decodeInt64(.startMs)
+        let decodedTitle = c.decodeString(.title)
+        id = "\(seq)_\(start)_\(decodedTitle)"
+        eventSeq = seq
+        startMs = start
+        endMs = c.decodeInt64(.endMs)
+        representativeMs = c.decodeInt64(.representativeMs)
+        title = decodedTitle
+        description = c.decodeString(.description)
+        highlightReason = c.decodeString(.highlightReason)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(eventSeq, forKey: .eventSeq)
+        try c.encode(startMs, forKey: .startMs)
+        try c.encode(endMs, forKey: .endMs)
+        try c.encode(representativeMs, forKey: .representativeMs)
+        try c.encode(title, forKey: .title)
+        try c.encode(description, forKey: .description)
+        try c.encode(highlightReason, forKey: .highlightReason)
+    }
+}
+
+public struct VideoContentFacet: Codable, Identifiable, Hashable, Sendable {
+    public var id: String
+    public var facetKey: String
+    public var value: String
+
+    public init(facetKey: String, value: String) {
+        self.id = "\(facetKey):\(value)"
+        self.facetKey = facetKey
+        self.value = value
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case facetKey = "facet_key"
+        case value
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let key = c.decodeString(.facetKey)
+        let val = c.decodeString(.value)
+        id = "\(key):\(val)"
+        facetKey = key
+        value = val
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(facetKey, forKey: .facetKey)
+        try c.encode(value, forKey: .value)
+    }
+}
+
+public struct VideoContentAnalysis: Codable, Hashable, Sendable {
+    public var freshness: String
+    public var oneLineSummary: String
+    public var fullSummary: String
+    public var keyTakeaways: [String]
+    public var highlights: [VideoContentHighlight]
+    public var facets: [VideoContentFacet]
+    public var isPartial: Bool
+
+    public init(
+        freshness: String = "",
+        oneLineSummary: String = "",
+        fullSummary: String = "",
+        keyTakeaways: [String] = [],
+        highlights: [VideoContentHighlight] = [],
+        facets: [VideoContentFacet] = [],
+        isPartial: Bool = false
+    ) {
+        self.freshness = freshness
+        self.oneLineSummary = oneLineSummary
+        self.fullSummary = fullSummary
+        self.keyTakeaways = keyTakeaways
+        self.highlights = highlights
+        self.facets = facets
+        self.isPartial = isPartial
+    }
+
+    public var hasContent: Bool {
+        !oneLineSummary.isEmpty || !fullSummary.isEmpty || !highlights.isEmpty || !facets.isEmpty
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case freshness
+        case oneLineSummary = "one_line_summary"
+        case fullSummary = "full_summary"
+        case keyTakeaways = "key_takeaways"
+        case highlights
+        case facets
+        case isPartial = "is_partial"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        freshness = c.decodeString(.freshness)
+        oneLineSummary = c.decodeString(.oneLineSummary)
+        fullSummary = c.decodeString(.fullSummary)
+        keyTakeaways = c.decodeArray(String.self, forKey: .keyTakeaways)
+        highlights = c.decodeArray(VideoContentHighlight.self, forKey: .highlights)
+        facets = c.decodeArray(VideoContentFacet.self, forKey: .facets)
+        isPartial = c.decodeBool(.isPartial)
+    }
+}
+
 public struct VideoDetailResponse: Codable, Identifiable, Hashable, Sendable {
     public var id: Int
     public var title: String
@@ -1840,6 +1999,7 @@ public struct VideoDetailResponse: Codable, Identifiable, Hashable, Sendable {
     public var collections: [NamedRef]
     public var bookmarks: [VideoBookmark]
     public var chapters: [VideoChapter]
+    public var contentAnalysis: VideoContentAnalysis?
     public var history: [String]
     public var similar: [VideoCard]
     public var queueAvailable: Bool
@@ -1876,6 +2036,7 @@ public struct VideoDetailResponse: Codable, Identifiable, Hashable, Sendable {
         collections: [NamedRef] = [],
         bookmarks: [VideoBookmark] = [],
         chapters: [VideoChapter] = [],
+        contentAnalysis: VideoContentAnalysis? = nil,
         history: [String] = [],
         similar: [VideoCard] = [],
         queueAvailable: Bool = true,
@@ -1911,6 +2072,7 @@ public struct VideoDetailResponse: Codable, Identifiable, Hashable, Sendable {
         self.collections = collections
         self.bookmarks = bookmarks
         self.chapters = chapters
+        self.contentAnalysis = contentAnalysis
         self.history = history
         self.similar = similar
         self.queueAvailable = queueAvailable
@@ -2093,6 +2255,7 @@ private struct VideoRecommendationsDTO: Decodable {
         case collections
         case bookmarks
         case chapters
+        case contentAnalysis = "content_analysis"
         case diary
         case history
         case recommendations
@@ -2199,6 +2362,13 @@ private struct VideoRecommendationsDTO: Decodable {
             chapters = []
         }
 
+        if let decodedAnalysis = try? c.decodeIfPresent(VideoContentAnalysis.self, forKey: .contentAnalysis),
+           decodedAnalysis.hasContent {
+            contentAnalysis = decodedAnalysis
+        } else {
+            contentAnalysis = nil
+        }
+
         let topHistory = c.decodeArray(String.self, forKey: .history)
         if !topHistory.isEmpty {
             history = topHistory
@@ -2260,6 +2430,7 @@ private struct VideoRecommendationsDTO: Decodable {
         try c.encode(collections, forKey: .collections)
         try c.encode(bookmarks, forKey: .bookmarks)
         try c.encode(chapters, forKey: .chapters)
+        try c.encodeIfPresent(contentAnalysis, forKey: .contentAnalysis)
         try c.encode(history, forKey: .history)
         try c.encode(similar, forKey: .similar)
         try c.encode(queueAvailable, forKey: .queueAvailable)
