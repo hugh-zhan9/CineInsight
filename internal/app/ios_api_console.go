@@ -253,6 +253,12 @@ func (s *iosHTTPServer) handleCancelTaskAction(w http.ResponseWriter, taskKey st
 		err = s.app.CancelLocalMetadataExport()
 	case string(services.BackgroundTaskSemantic), "semantic_index":
 		err = s.app.CancelSemanticIndex()
+	case string(services.BackgroundTaskContentAnalysis):
+		res := s.app.CancelAllContentAnalyses()
+		if res.Error != nil {
+			writeIOSError(w, http.StatusBadRequest, "cancel_failed", res.Error.Message)
+			return
+		}
 	case string(services.BackgroundTaskImageAITagging):
 		err = s.app.CancelImageAITagging()
 	case string(services.BackgroundTaskFace), "face_analysis":
