@@ -12,7 +12,7 @@
         :disabled="asking"
         data-test="video-qa-clear"
         @click="clearConversation"
-      >清空本轮对话</button>
+      >清空</button>
     </header>
 
     <SkeletonBlock v-if="loading && !prep" :lines="2" />
@@ -52,7 +52,7 @@
     <template v-else-if="prep">
       <div class="video-ask-panel__context" data-test="video-qa-context-bar">
         <span>{{ contextSummaryText }}</span>
-        <AppBadge v-if="prep.analysis_stale" tone="warning">旧分析已过期，建议重新分析</AppBadge>
+        <AppBadge v-if="prep.analysis_stale" tone="warning">旧分析已过期</AppBadge>
       </div>
 
       <div v-if="turns.length" class="video-ask-panel__turns">
@@ -65,14 +65,14 @@
           <p class="video-ask-turn__question">{{ turn.question }}</p>
           <div class="video-ask-turn__answer-head">
             <AppBadge v-if="!turn.grounded" tone="warning">证据有限</AppBadge>
-            <AppBadge v-if="turn.used_visual_zoom" tone="accent">已参考 {{ turn.visual_frames_sent || 0 }} 张局部高清帧</AppBadge>
+            <AppBadge v-if="turn.used_visual_zoom" tone="accent">已补看 {{ turn.visual_frames_sent || 0 }} 帧</AppBadge>
             <button
               v-if="turn.citations?.length && !sourceChanged"
               type="button"
               class="btn btn--ghost btn--sm video-ask-turn__bookmark-btn"
               data-test="video-qa-save-bookmark"
               @click="openBookmarkDialog(turn)"
-            >存为片段书签</button>
+            >存为书签</button>
           </div>
 
           <div class="video-ask-turn__body">
@@ -99,15 +99,14 @@
             data-test="video-qa-zoom-request"
           >
             <span class="video-ask-zoom-bar__text">
-              当前文本细节不足，可向视觉模型补看 {{ formatZoomSuggestions(turn.suggested_zoom_ranges) }}
-              （最多 {{ turn.estimated_zoom_frames || 4 }} 张高清帧）并追问。
+              {{ formatZoomSuggestions(turn.suggested_zoom_ranges) }} · ≤{{ turn.estimated_zoom_frames || 4 }} 帧
             </span>
             <button
               type="button"
               class="btn btn--secondary btn--sm"
               :disabled="asking"
               @click="openZoomDisclosure(turn)"
-            >补看画面并追问…</button>
+            >补看画面…</button>
           </div>
 
           <ul v-if="(turn.notices || []).length" class="video-ask-turn__notices">
@@ -134,7 +133,7 @@
           rows="2"
           maxlength="500"
           :disabled="asking"
-          placeholder="输入关于这部片的问题，例如「高潮片段出现在哪里？」"
+          placeholder="问关于这部片的问题…"
           data-test="video-qa-input"
           @keydown.enter.exact="handleEnterSubmit"
         ></textarea>
@@ -143,15 +142,15 @@
             v-if="sessionDisclosureConfirmed"
             class="video-ask-panel__inline-disclosure"
             data-test="video-qa-inline-disclosure"
-          >将发送至 {{ prep.provider }} · {{ prep.model }}（仅本片文本上下文，0 张图片）</span>
-          <span v-else class="video-ask-panel__inline-disclosure">首次发送前将弹出模型与发送范围确认。</span>
+          >{{ prep.model }} · 仅文本（0 图）</span>
+          <span v-else class="video-ask-panel__inline-disclosure"></span>
           <button
             v-if="asking"
             type="button"
             class="btn btn--secondary btn--sm"
             data-test="video-qa-cancel"
             @click="cancelAsking"
-          >停止生成</button>
+          >停止</button>
           <button
             v-else
             type="button"
@@ -165,7 +164,7 @@
 
       <div v-if="asking" class="video-ask-panel__inflight" role="status">
         <AppSpinner :size="16" />
-        <span>正在结合本片内容回答并核验时间引用…（已用 {{ elapsedSeconds }} 秒）</span>
+        <span>回答中… {{ elapsedSeconds }}s</span>
       </div>
 
       <p v-if="error" class="video-ask-panel__error" role="alert" data-test="video-qa-error">{{ error }}</p>
@@ -319,11 +318,13 @@ export default {
     contextSummaryText() {
       const p = this.prep;
       if (!p) return '';
-      const sources = [];
-      if (p.has_saved_analysis && !p.analysis_stale) sources.push(`已保存内容分析（${p.event_count || 0} 个时间节点）`);
-      if (p.subtitle_segment_count > 0) sources.push(`字幕（${p.subtitle_segment_count} 条）`);
-      const head = sources.length ? `上下文：${sources.join(' + ')}` : '上下文：本片文本';
-      return `${head} · 预计文本约 ${p.estimated_context_chars || 0} 字 · 默认 0 张图片`;
+      const parts = [];
+      if (p.has_saved_analysis && !p.analysis_stale) parts.push(`分析 ${p.event_count || 0} 节点`);
+      if (p.subtitle_segment_count > 0) parts.push(`字幕 ${p.subtitle_segment_count} 条`);
+      if (!parts.length) parts.push('本片文本');
+      parts.push(`约 ${p.estimated_context_chars || 0} 字`);
+      parts.push('0 图');
+      return parts.join(' · ');
     },
     sessionDisclosureConfirmed() {
       const p = this.prep;

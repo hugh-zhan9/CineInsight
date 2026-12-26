@@ -203,8 +203,7 @@ describe('AITagSection capability routing overrides and probes', () => {
     await checkbox.setValue(true);
     expect(form.ai_tagging_suggest_new_tags).toBe(true);
 
-    expect(wrapper.text()).toContain('严格闭集');
-    expect(wrapper.text()).toContain('Apple 系统语音识别');
+    expect(wrapper.text()).toContain('仅入待审');
     expect(wrapper.text()).not.toContain('WhisperX');
     expect(wrapper.text()).not.toContain('Qwen');
   });

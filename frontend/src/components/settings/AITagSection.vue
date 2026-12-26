@@ -39,7 +39,6 @@
           role="status"
         >{{ connectionResult.message }}<template v-if="connectionResult.ok && connectionResult.reply">，回复「{{ connectionResult.reply }}」</template></span>
       </div>
-      <p class="help-text">用上面填写的地址、Key 与模型发一条极短的文本请求，只验证接口与模型可达（不验证图像输入）。打标失败率高时先据此排除接口问题，剩下的就是抽帧或扫描那一侧。留空字段按已保存或环境变量配置。</p>
     </div>
     <details
       class="setting-item ai-routing-overrides"
@@ -47,41 +46,40 @@
       :open="routingOverridesOpen"
       @toggle="routingOverridesOpen = $event.target.open"
     >
-      <summary class="ai-routing-overrides__summary">按能力分流覆盖（视觉 / 文本模型，留空沿用上方默认网关）</summary>
+      <summary class="ai-routing-overrides__summary">视觉 / 文本独立覆盖</summary>
       <div class="ai-routing-overrides__body">
         <div class="ai-routing-slot">
-          <h4 class="ai-routing-slot__title">视觉模型覆盖（Vision）</h4>
-          <p class="help-text">用于内容分析抽帧拼图、局部补帧与图片打标；留空沿用上方默认网关与模型。</p>
+          <h4 class="ai-routing-slot__title">视觉模型</h4>
           <div class="setting-item">
-            <label>视觉接口地址</label>
+            <label>接口地址</label>
             <input
               type="text"
               v-model.trim="form.ai_vision_base_url"
-              placeholder="留空沿用上方默认接口地址"
+              placeholder="留空沿用默认"
               class="text-input"
               data-test="ai-vision-base-url"
             />
           </div>
           <div class="setting-item">
-            <label>视觉 API Key</label>
+            <label>API Key</label>
             <input
               type="password"
               v-model="form.ai_vision_api_key"
-              placeholder="同主机留空沿用默认 Key；跨主机需单独填写"
+              placeholder="同主机沿用默认"
               class="text-input"
               autocomplete="off"
               data-test="ai-vision-api-key"
             />
             <p v-if="visionCrossHostKeyHint" class="help-text ai-routing-cross-host-hint" data-test="ai-vision-cross-host-hint">
-              跨主机不会自动复用默认 API Key，如该服务需要鉴权请单独填写。
+              跨主机不继承默认 Key
             </p>
           </div>
           <div class="setting-item">
-            <label>视觉模型</label>
+            <label>模型</label>
             <input
               type="text"
               v-model.trim="form.ai_vision_model"
-              placeholder="留空沿用上方默认模型"
+              placeholder="留空沿用默认"
               class="text-input"
               data-test="ai-vision-model"
             />
@@ -104,38 +102,37 @@
         </div>
 
         <div class="ai-routing-slot">
-          <h4 class="ai-routing-slot__title">文本模型覆盖（Text）</h4>
-          <p class="help-text">用于内容归约摘要、视频内问答、组合搜索与章节生成；可选用高性价比纯文本模型，留空沿用上方默认配置。</p>
+          <h4 class="ai-routing-slot__title">文本模型</h4>
           <div class="setting-item">
-            <label>文本接口地址</label>
+            <label>接口地址</label>
             <input
               type="text"
               v-model.trim="form.ai_text_base_url"
-              placeholder="留空沿用上方默认接口地址"
+              placeholder="留空沿用默认"
               class="text-input"
               data-test="ai-text-base-url"
             />
           </div>
           <div class="setting-item">
-            <label>文本 API Key</label>
+            <label>API Key</label>
             <input
               type="password"
               v-model="form.ai_text_api_key"
-              placeholder="同主机留空沿用默认 Key；跨主机需单独填写"
+              placeholder="同主机沿用默认"
               class="text-input"
               autocomplete="off"
               data-test="ai-text-api-key"
             />
             <p v-if="textCrossHostKeyHint" class="help-text ai-routing-cross-host-hint" data-test="ai-text-cross-host-hint">
-              跨主机不会自动复用默认 API Key，如该服务需要鉴权请单独填写。
+              跨主机不继承默认 Key
             </p>
           </div>
           <div class="setting-item">
-            <label>文本模型</label>
+            <label>模型</label>
             <input
               type="text"
               v-model.trim="form.ai_text_model"
-              placeholder="留空沿用上方默认模型"
+              placeholder="留空沿用默认"
               class="text-input"
               data-test="ai-text-model"
             />
@@ -159,15 +156,10 @@
       </div>
     </details>
     <div class="setting-item">
-      <h4>可选文本能力</h4>
-      <label><input v-model="form.query_parse_enabled" type="checkbox" data-test="query-parse-enabled" />允许外部 AI 解析组合搜索</label>
-      <p class="help-text">只在主动点击解析后发送查询文字；调用前显示服务与模型。不发送图片、视频、路径或片库清单。</p>
-      <label><input v-model="form.chapter_summary_enabled" type="checkbox" data-test="chapter-summary-enabled" />允许外部 AI 生成章节摘要</label>
-      <p class="help-text">只在明确选择字幕范围并启动后发送所选字幕。两种用途均复用上方地址与模型；关闭会取消未完成请求，已经发送的内容无法撤回。</p>
-      <p class="help-text">
-        全片内容分析、无字幕/混合章节与视频内问答开关位于下方
-        <button type="button" class="btn-link" @click="$emit('open-analysis-section')">「视频内容分析与问答」分区</button>。
-      </p>
+      <h4>文本能力</h4>
+      <label><input v-model="form.query_parse_enabled" type="checkbox" data-test="query-parse-enabled" />组合搜索解析</label>
+      <label><input v-model="form.chapter_summary_enabled" type="checkbox" data-test="chapter-summary-enabled" />字幕章节摘要</label>
+      <button type="button" class="btn-link" @click="$emit('open-analysis-section')">视频内容分析与问答设置</button>
     </div>
     <div class="setting-grid">
       <div class="setting-item">
@@ -180,7 +172,6 @@
           step="1"
           class="number-input"
         />
-		  <p class="help-text">视频按每分钟一帧、至少 10 帧抽取；超过此数量时拆成多个模型请求。</p>
       </div>
       <div class="setting-item">
         <label>字幕字符上限</label>
@@ -205,7 +196,7 @@
         />
       </div>
       <div class="setting-item">
-        <label>Agent 额外补帧上限</label>
+        <label>补帧上限</label>
         <input
           type="number"
           v-model.number="form.ai_tagging_max_extra_frames"
@@ -214,46 +205,41 @@
           step="1"
           class="number-input"
         />
-        <p class="help-text">模型决定每次补多少帧，服务端按此值限制单个视频的额外总量，默认 20。</p>
       </div>
     </div>
     <div class="setting-item ai-suggest-new-tags">
       <label class="checkbox-label">
         <input v-model="form.ai_tagging_suggest_new_tags" type="checkbox" data-test="ai-tagging-suggest-new-tags" />
-        <span>允许 AI 按结构化分类建议词表外新标签</span>
+        <span>允许建议词表外新标签（仅入待审）</span>
       </label>
-      <p class="help-text">默认关闭（严格闭集，只匹配片库已有标签）。开启后，AI 可按题材、场景、氛围、人物特征、内容看点、画质特征提出词表外新标签建议；建议仅进入待审工作台并明确隔离，不会自动写入正式标签库，也不会加入一键批量批准。</p>
     </div>
-    <p class="help-text">AI Agent 可按证据决定补帧、临时生成字幕或查找同源视频。临时字幕只在内存中使用，不写入 SRT；仅使用已准备的 Apple 系统语音识别，不自动下载组件。</p>
-    <p class="help-text">抽帧图片、临时字幕文本和同源候选帧可能发送到上方配置的外部 API；原始音频不会发送。保存后后台会自动使用新配置。</p>
     <div class="setting-item semantic-index-controls">
-      <label>语义索引</label>
-      <input type="text" v-model.trim="form.semantic_embedding_model" class="text-input" placeholder="例如 text-embedding-3-small；留空复用上方模型" />
-      <p class="help-text">复用上方 OpenAI 兼容接口的 <code>/embeddings</code> 能力。索引仅在显式启动后构建；模型或向量维度变化时必须显式重建。</p>
+      <label>语义索引模型</label>
+      <input type="text" v-model.trim="form.semantic_embedding_model" class="text-input" placeholder="如 text-embedding-3-small（留空沿用默认）" />
       <details
         class="ai-routing-overrides ai-embedding-overrides"
         data-test="ai-embedding-overrides"
         :open="embeddingOverridesOpen"
         @toggle="embeddingOverridesOpen = $event.target.open"
       >
-        <summary class="ai-routing-overrides__summary">向量接口独立覆盖（可选，留空沿用上方默认网关）</summary>
+        <summary class="ai-routing-overrides__summary">向量接口独立覆盖</summary>
         <div class="ai-routing-overrides__body">
           <div class="setting-item">
-            <label>向量接口地址</label>
+            <label>接口地址</label>
             <input
               type="text"
               v-model.trim="form.ai_embedding_base_url"
-              placeholder="留空沿用上方默认接口地址"
+              placeholder="留空沿用默认"
               class="text-input"
               data-test="ai-embedding-base-url"
             />
           </div>
           <div class="setting-item">
-            <label>向量 API Key</label>
+            <label>API Key</label>
             <input
               type="password"
               v-model="form.ai_embedding_api_key"
-              placeholder="同主机留空沿用默认 Key；跨主机需单独填写"
+              placeholder="同主机沿用默认"
               class="text-input"
               autocomplete="off"
               data-test="ai-embedding-api-key"

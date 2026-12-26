@@ -83,7 +83,6 @@
             title="先统计数量，再批准当前全部筛选结果，包括未加载的候选"
             @click="approveByTag"
           >批准全部筛选结果…</button>
-          <span class="help-text ai-tag-review-batch-hint">手动添加标签只会让同一标签的候选退出待审，不会作废这个视频的其他候选；新标签建议不会加入一键批量批准。</span>
         </div>
 
         <AIReviewBatchControls ref="reviewBatch" kind="video" :visible="visible && reviewSection === 'tags'" :query="candidateQuery" @busy="reviewBatchBusy = $event" @outcomes="applyBatchOutcomes" @settled="batchSettled" />

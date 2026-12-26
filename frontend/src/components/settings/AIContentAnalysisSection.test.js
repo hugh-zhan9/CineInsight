@@ -14,7 +14,7 @@ function createForm(overrides = {}) {
 }
 
 describe('AIContentAnalysisSection', () => {
-  it('renders the section root, heading, and disclosure banner with all 4 boundary commitments', () => {
+  it('renders the section root, heading, and compact disclosure banner', () => {
     const wrapper = mount(AIContentAnalysisSection, { props: { form: createForm() } });
 
     expect(wrapper.find('#settings-ai-analysis.settings-section').exists()).toBe(true);
@@ -22,11 +22,8 @@ describe('AIContentAnalysisSection', () => {
 
     const banner = wrapper.get('[data-test="ai-analysis-disclosure-banner"]');
     const bannerText = banner.text();
-    expect(bannerText).toContain('外部 AI 数据外发与费用边界');
-    expect(bannerText).toContain('可能发送');
-    expect(bannerText).toContain('绝不发送');
-    expect(bannerText).toContain('按需确认');
-    expect(bannerText).toContain('即时撤销');
+    expect(bannerText).toContain('按次确认外发');
+    expect(bannerText).toContain('不上传原片');
   });
 
   it('binds all 3 independent purpose toggles with no auto-run toggle', async () => {

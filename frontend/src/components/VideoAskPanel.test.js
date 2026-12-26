@@ -96,7 +96,7 @@ describe('VideoAskPanel', () => {
     });
     await flushPromises();
 
-    expect(wrapper.get('[data-test="video-qa-context-bar"]').text()).toContain('默认 0 张图片');
+    expect(wrapper.get('[data-test="video-qa-context-bar"]').text()).toContain('0 图');
     await wrapper.get('[data-test="video-qa-input"]').setValue('高潮在哪里？');
     await wrapper.get('[data-test="video-qa-submit"]').trigger('click');
     await flushPromises();

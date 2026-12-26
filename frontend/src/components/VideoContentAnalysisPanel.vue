@@ -5,9 +5,8 @@
   >
     <header class="content-analysis-panel__head">
       <div class="content-analysis-panel__title-group">
-        <h3>AI 内容分析与看点时间线</h3>
+        <h3>内容分析</h3>
         <AppBadge v-if="analysis" tone="accent">{{ modeLabel }}</AppBadge>
-        <AppBadge v-if="analysis" tone="neutral">{{ tierLabel }}</AppBadge>
       </div>
       <div class="content-analysis-panel__actions">
         <button
@@ -17,7 +16,7 @@
           :disabled="busy || Boolean(activeJob)"
           data-test="content-analysis-prepare"
           @click="openPrepareDialog()"
-        >{{ analysis ? '重新分析…' : '分析视频内容…' }}</button>
+        >{{ analysis ? '重新分析…' : '分析内容…' }}</button>
         <button
           v-if="analysis"
           type="button"
@@ -25,7 +24,7 @@
           :disabled="busy"
           data-test="content-analysis-copy"
           @click="copySummary"
-        >复制摘要</button>
+        >复制</button>
         <button
           v-if="analysis"
           type="button"
@@ -33,7 +32,7 @@
           :disabled="busy || Boolean(activeJob)"
           data-test="content-analysis-delete"
           @click="deleteAnalysis"
-        >清除分析数据…</button>
+        >清除…</button>
       </div>
     </header>
 
@@ -54,7 +53,6 @@
           >{{ cancelling ? '取消中…' : '取消分析' }}</button>
         </div>
         <ProgressBar :value="activeProgressRatio" :label="activeProgressLabel" />
-        <p class="content-analysis-panel__hint">可离开当前页，分析会在后台继续并在任务中心展示进度。</p>
       </div>
 
       <AppBanner
@@ -91,18 +89,15 @@
         </template>
       </AppBanner>
 
-      <div v-if="!analysis && !activeJob" class="content-analysis-panel__empty" data-test="content-analysis-empty">
-        <p v-if="canPrepare" class="content-analysis-panel__hint">
-          生成本片核心梗概、高能看点与结构化时间线，供章节生成、视频问答与 AI 打标重复复用，避免二次付费。
-        </p>
-        <div v-else class="content-analysis-panel__blocked">
+      <div v-if="!analysis && !activeJob && !canPrepare" class="content-analysis-panel__empty" data-test="content-analysis-empty">
+        <div class="content-analysis-panel__blocked">
           <p class="content-analysis-panel__hint">{{ unavailableMessage }}</p>
           <button
             type="button"
             class="btn btn--secondary btn--sm"
             data-test="content-analysis-open-settings"
             @click="$emit('open-settings', settingsTargetSection)"
-          >前往 AI 设置</button>
+          >AI 设置</button>
         </div>
       </div>
 
@@ -110,22 +105,19 @@
         <AppBanner
           v-if="analysis.freshness === 'stale_source'"
           tone="warning"
-          title="原片已变化，旧分析仅保留阅读，不可定位播放"
-          message="原文件大小或修改时间已变化；为防误定位已禁用帧预览与跳播，可按需重新分析。"
+          title="原片已变化，暂不可跳播"
           data-test="content-analysis-stale-source"
         />
         <AppBanner
           v-else-if="analysis.freshness === 'source_unavailable'"
           tone="warning"
-          title="原片当前不可用"
-          message="原片所在存储暂不可访问，已有摘要与时间线文字仍可阅读，暂不支持预览画面与跳播。"
+          title="原片离线，仅保留文字阅读"
           data-test="content-analysis-source-unavailable"
         />
         <AppBanner
           v-else-if="analysis.freshness === 'stale_subtitle'"
           tone="accent"
-          title="同名字幕已更新"
-          message="当前分析结果仍可正常定位播放；如需纳入最新字幕对白，可点击上方「重新分析…」。"
+          title="字幕已更新，可重新分析"
           data-test="content-analysis-stale-subtitle"
         />
         <AppBanner
@@ -138,9 +130,7 @@
 
         <article class="content-analysis-summary" data-test="content-analysis-summary">
           <p class="content-analysis-summary__meta">
-            <span>视觉：{{ analysis.vision_model || '默认' }}</span>
-            <span>文本：{{ analysis.text_model || '默认' }}</span>
-            <span v-if="analyzedAtText">分析于 {{ analyzedAtText }}</span>
+            <span>{{ [analysis.vision_model, analysis.text_model, analyzedAtText].filter(Boolean).join(' · ') }}</span>
           </p>
           <p v-if="analysis.one_line_summary" class="content-analysis-summary__headline">{{ analysis.one_line_summary }}</p>
           <p
@@ -152,14 +142,13 @@
             type="button"
             class="btn-link content-analysis-summary__toggle"
             @click="summaryExpanded = !summaryExpanded"
-          >{{ summaryExpanded ? '收起摘要' : '展开完整摘要' }}</button>
+          >{{ summaryExpanded ? '收起' : '展开' }}</button>
 
           <ul v-if="(analysis.key_takeaways || []).length" class="content-analysis-summary__takeaways">
             <li v-for="(item, index) in analysis.key_takeaways" :key="index">{{ item }}</li>
           </ul>
 
-          <div v-if="(analysis.facets || []).length" class="content-analysis-facets">
-            <span class="content-analysis-facets__label">AI 内容线索 · 非正式标签</span>
+          <div v-if="(analysis.facets || []).length" class="content-analysis-facets" title="AI 内容线索">
             <div class="content-analysis-facets__pills">
               <span
                 v-for="(facet, index) in analysis.facets"
@@ -176,19 +165,19 @@
               :disabled="!canSeek"
               data-test="content-analysis-generate-chapters"
               @click="$emit('generate-chapters')"
-            >以此生成章节草稿…</button>
+            >生成章节…</button>
           </div>
         </article>
 
         <section v-if="highlights.length" class="content-analysis-highlights">
           <header class="content-analysis-section-head">
-            <h4>高能看点（{{ highlights.length }}）</h4>
+            <h4>看点（{{ highlights.length }}）</h4>
             <button
               v-if="layout === 'drawer' && highlights.length > 4"
               type="button"
               class="btn-link"
               @click="showAllHighlights = !showAllHighlights"
-            >{{ showAllHighlights ? '收起' : `展开全部 ${highlights.length} 个看点` }}</button>
+            >{{ showAllHighlights ? '收起' : `全部 ${highlights.length}` }}</button>
           </header>
           <div :class="['content-analysis-highlights__grid', `content-analysis-highlights__grid--${layout}`]">
             <button
@@ -215,7 +204,6 @@
               <span class="content-analysis-highlight-card__copy">
                 <strong>{{ item.title }}</strong>
                 <small v-if="item.highlight_reason">{{ item.highlight_reason }}</small>
-                <small v-if="item.zoom_refined" class="content-analysis-zoom-tag">已局部补帧细查</small>
               </span>
             </button>
           </div>
@@ -223,7 +211,7 @@
 
         <section v-if="events.length" class="content-analysis-timeline">
           <details v-if="layout === 'drawer'" class="analysis-timeline-fold">
-            <summary>全部时间线（{{ events.length }} 个节点）</summary>
+            <summary>时间线（{{ events.length }}）</summary>
             <div class="analysis-timeline-fold__fields">
               <div class="content-analysis-timeline__filter">
                 <SegmentedControl v-model="timelineFilter" :options="timelineFilterOptions" label="筛选时间线节点" />

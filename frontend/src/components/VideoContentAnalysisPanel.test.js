@@ -137,7 +137,6 @@ describe('VideoContentAnalysisPanel', () => {
     await flushPromises();
 
     expect(wrapper.get('[data-test="content-analysis-summary"]').text()).toContain('海边日落航拍短片');
-    expect(wrapper.get('[data-test="content-analysis-summary"]').text()).toContain('AI 内容线索 · 非正式标签');
     expect(wrapper.get('[data-test="content-analysis-summary"]').text()).toContain('场景：海边');
 
     await wrapper.get('[data-test="content-analysis-highlight"]').trigger('click');

@@ -28,9 +28,8 @@
       </section>
     </div>
     <details class="chapter-generation">
-      <summary>生成 AI 章节草稿（字幕 / 混合 / 纯画面）</summary>
+      <summary>AI 章节草稿</summary>
       <div class="chapter-generation__fields">
-        <p class="help-text">支持基于同名 SRT 字幕、已保存的视频内容分析（纯画面）或音画混合生成章节草稿。不会自动生成字幕，也不上传原始视频或路径；草稿须人工核对后采纳。</p>
         <div class="chapter-mode-group" role="radiogroup" aria-label="章节生成输入模式" data-test="chapter-mode-group">
           <label v-for="option in modeOptions" :key="option.value" class="chapter-mode-option">
             <input v-model="inputMode" type="radio" :value="option.value" :disabled="busy" :data-test="`chapter-mode-${option.value}`" />
@@ -39,7 +38,7 @@
         </div>
         <label v-if="inputMode === 'visual' || inputMode === 'auto'" class="chapter-check-row">
           <input v-model="preferAnalysisSeeds" type="checkbox" :disabled="busy" data-test="chapter-prefer-seeds" />
-          <span>若本片已有内容分析章节种子，优先零外发直接复用（0 次外部请求）</span>
+          <span>优先复用分析种子（0 请求）</span>
         </label>
         <label class="chapter-check-row"><input v-model="whole" type="checkbox" :disabled="busy" />全片范围</label>
         <div v-if="!whole" class="chapter-toolbar">
