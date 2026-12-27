@@ -173,6 +173,7 @@
         @open-tag="openLibraryTag"
         @open-entity="openRecapEntity"
         @find-similar="openSimilarScenes"
+        @run-command="runPendingCommand"
       />
       <ManageHomePage
         v-if="currentPage === 'manage-home'"
@@ -323,6 +324,7 @@
         @update:tab="navigateTo('entities-manage', { tab: $event })"
         @open-video="openVideo($event, { from: 'entities-manage' })"
         @resource-search="navigateTo('downloads', { query: $event.query, episodeOrigin: $event })"
+        @run-command="runPendingCommand"
       />
       <!-- 清理中心（D-P3-02）：视频 · 图片两个标签。首次进入才挂载，之后只隐藏：视频这一侧的审阅进度（勾选、保留项、
            已移到废纸篓的标记）在页面里，删除宿主（撤销提示、「最近操作」的撤销回调）也一直在。当前标签是页面参数
@@ -428,6 +430,7 @@
       @open-consolidation="openConsolidationTask"
       @open-video-edit="openVideoEditProject"
       @open-library-missing="openMissingFilter"
+      @run-command="runPendingCommand"
     />
     <QuitConfirmDialog @cancelled="$refs.explorePage?.resumeClose()" />
     <ExplorationQuitDialog :flush="() => $refs.explorePage?.prepareClose()" :resume="() => $refs.explorePage?.resumeClose()" />

@@ -120,6 +120,8 @@
         @open-settings="$emit('open-settings', $event)"
         @generate-chapters="triggerVisualChapterFromAnalysis"
         @analysis-changed="handleAnalysisChanged"
+        @tags-changed="handleInlineTagsChanged"
+        @run-command="(id, label) => $emit('run-command', id, label)"
       />
 
       <ChapterPanel
@@ -309,7 +311,7 @@ export default {
   // ready：每次挂载只发一次——主详情读到并渲染之后（读取失败、没有视频 ID 也发），宿主据此还原滚动等；
   // video-state-changed({ id, changes })：收藏、已看、评分、进度保存成功，或「播放」失败并标了失效之后，
   // changes 是变了的字段（videoDetail.js 的 STATE_CHANGE_FIELDS / playbackStaleChanges），宿主拿去更新片库行。
-  emits: ['chapter-settings', 'open-settings', 'subtitle-tools', 'delete-video', 'reload-tags', 'back', 'open-video', 'navigate', 'edit-in-manage', 'manage-in-library', 'open-tag', 'open-entity', 'find-similar', 'ready', 'video-state-changed', 'playback-started'],
+  emits: ['chapter-settings', 'open-settings', 'subtitle-tools', 'delete-video', 'reload-tags', 'back', 'open-video', 'navigate', 'edit-in-manage', 'manage-in-library', 'open-tag', 'open-entity', 'find-similar', 'ready', 'video-state-changed', 'playback-started', 'run-command'],
   data() {
     return {
       loading: false, error: '', details: null, posterFailed: false, bookmarkRefreshKey: 0,
@@ -472,6 +474,10 @@ export default {
       } catch {
         // A background refresh failure should leave the current viewer untouched.
       }
+    },
+    handleInlineTagsChanged() {
+      this.refreshExternalState();
+      this.$emit('reload-tags');
     },
     // ready 每次挂载只发一次，等这一轮渲染完（宿主拿到的是已经有内容的页面）；被更新的读取取代时不发。
     emitReady(token) {

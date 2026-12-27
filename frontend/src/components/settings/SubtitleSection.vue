@@ -5,10 +5,12 @@
     <p class="help-text">使用苹果系统翻译，无需 API Key。缺少语言资源时，由 macOS 提示下载；已安装资源由系统共享。</p>
     <div class="setting-item">
       <label>准备翻译语言</label>
-      <select v-model="prepareSource" class="select-input" data-test="apple-translation-source"><option v-for="language in translationLanguages" :key="language.code" :value="language.code">{{ language.name }}</option></select>
-      <span> → </span>
-      <select v-model="prepareTarget" class="select-input" data-test="apple-translation-target"><option v-for="language in translationLanguages" :key="language.code" :value="language.code">{{ language.name }}</option></select>
-      <button type="button" class="btn btn--secondary btn--sm" data-test="apple-translation-prepare" :disabled="preparing || !prepareSource || !prepareTarget || prepareSource === prepareTarget" @click="prepareLanguage(true)">准备系统翻译语言</button>
+      <div class="subtitle-language-row">
+        <select v-model="prepareSource" class="select-input subtitle-language-select" data-test="apple-translation-source"><option v-for="language in translationLanguages" :key="language.code" :value="language.code">{{ language.name }}</option></select>
+        <span class="subtitle-language-sep">→</span>
+        <select v-model="prepareTarget" class="select-input subtitle-language-select" data-test="apple-translation-target"><option v-for="language in translationLanguages" :key="language.code" :value="language.code">{{ language.name }}</option></select>
+        <button type="button" class="btn btn--secondary" data-test="apple-translation-prepare" :disabled="preparing || !prepareSource || !prepareTarget || prepareSource === prepareTarget" @click="prepareLanguage(true)">准备系统翻译语言</button>
+      </div>
     </div>
     <div class="setting-item">
       <label class="switch">
@@ -74,8 +76,10 @@
     </div>
     <div class="setting-item">
       <label>系统识别语言</label>
-      <select v-model="speechLanguage" class="select-input" data-test="apple-speech-language"><option v-for="language in speechLanguages" :key="language.code" :value="language.code">{{ language.name }}{{ language.installed ? '（本机可用）' : '' }}</option></select>
-      <button type="button" class="btn btn--secondary btn--sm" data-test="apple-speech-prepare" :disabled="preparing || !speechLanguage" @click="prepareLanguage(false)">准备系统识别语言</button>
+      <div class="subtitle-language-row">
+        <select v-model="speechLanguage" class="select-input subtitle-language-select" data-test="apple-speech-language"><option v-for="language in speechLanguages" :key="language.code" :value="language.code">{{ language.name }}{{ language.installed ? '（本机可用）' : '' }}</option></select>
+        <button type="button" class="btn btn--secondary" data-test="apple-speech-prepare" :disabled="preparing || !speechLanguage" @click="prepareLanguage(false)">准备系统识别语言</button>
+      </div>
       <p class="help-text">需要 macOS 15 或更新版本。macOS 15 的准备按钮只检查本机识别能力，不会在应用内下载识别资源。</p>
       <ol class="help-text" data-test="apple-speech-local-guidance">
         <li>在「系统设置 › 键盘 › 听写」核对所选语言；如有系统资源提示，按提示完成。</li>
@@ -227,6 +231,21 @@ export default {
 <style scoped>
 /* 下拉框占满一行，紧跟其后的「准备…」按钮另起一行，留出间距。 */
 .select-input + .btn { margin-top: var(--space-2); }
+.subtitle-language-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+.subtitle-language-select {
+  width: auto;
+  min-width: 150px;
+  flex: 0 1 190px;
+}
+.subtitle-language-sep {
+  color: var(--text-muted);
+  font-size: var(--fs-secondary);
+}
 .subtitle-engine-list { display: grid; gap: 8px; margin-bottom: 10px; }
 .subtitle-engine-row {
   display: flex;

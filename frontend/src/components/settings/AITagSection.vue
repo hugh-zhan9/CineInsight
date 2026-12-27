@@ -155,13 +155,23 @@
         </div>
       </div>
     </details>
-    <div class="setting-item">
-      <h4>文本能力</h4>
-      <label><input v-model="form.query_parse_enabled" type="checkbox" data-test="query-parse-enabled" />组合搜索解析</label>
-      <label><input v-model="form.chapter_summary_enabled" type="checkbox" data-test="chapter-summary-enabled" />字幕章节摘要</label>
-      <button type="button" class="btn-link" @click="$emit('open-analysis-section')">视频内容分析与问答设置</button>
+    <div class="setting-item ai-text-capabilities">
+      <label>文本能力</label>
+      <div class="ai-text-capabilities__checks">
+        <label class="checkbox-label">
+          <input v-model="form.query_parse_enabled" type="checkbox" data-test="query-parse-enabled" />
+          <span>组合搜索解析</span>
+        </label>
+        <label class="checkbox-label">
+          <input v-model="form.chapter_summary_enabled" type="checkbox" data-test="chapter-summary-enabled" />
+          <span>字幕章节摘要</span>
+        </label>
+      </div>
+      <div>
+        <button type="button" class="btn-link" @click="$emit('open-analysis-section')">视频内容分析与问答设置</button>
+      </div>
     </div>
-    <div class="setting-grid">
+    <div class="setting-grid ai-limits-grid">
       <div class="setting-item">
         <label>单次请求图片上限</label>
         <input
@@ -589,8 +599,38 @@ export default {
   color: var(--warning-text);
 }
 
+.ai-text-capabilities {
+  display: grid;
+  gap: var(--space-2);
+}
+
+.ai-text-capabilities > label {
+  margin-bottom: 2px;
+}
+
+.ai-text-capabilities__checks {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-2);
+}
+
+.ai-text-capabilities__checks .checkbox-label {
+  margin-bottom: 0;
+}
+
+.ai-limits-grid {
+  grid-template-columns: repeat(2, minmax(180px, 1fr));
+}
+
+@media (max-width: 760px) {
+  .ai-limits-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
 .ai-suggest-new-tags {
-  margin-top: var(--space-4);
+  margin-top: 0;
 }
 
 .ai-embedding-overrides {

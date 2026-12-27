@@ -19,13 +19,17 @@
 
       <div class="settings-body" ref="settingsBody">
         <h2 class="settings-category-heading">{{ currentCategory.label }}</h2>
-        <nav v-if="currentSections.length > 1" class="settings-section-nav" aria-label="当前类别分区">
+        <nav v-if="currentSections.length > 1" class="settings-section-nav" role="tablist" aria-label="当前类别分区">
           <button
             v-for="section in currentSections"
             :key="section.key"
             type="button"
-            class="btn btn--ghost settings-section-nav__item"
-            @click="scrollToSection(section.key)"
+            role="tab"
+            :aria-selected="activeSectionKey === section.key ? 'true' : 'false'"
+            :aria-controls="`settings-${section.key}`"
+            :class="['btn', 'btn--ghost', 'settings-section-nav__item', { active: activeSectionKey === section.key }]"
+            :data-test="`settings-tab-${section.key}`"
+            @click="selectSection(section.key)"
           >{{ section.label }}</button>
         </nav>
 
@@ -85,7 +89,7 @@
           />
         </div>
 
-        <div class="settings-actions">
+        <div v-show="showGlobalSaveBar" :hidden="!showGlobalSaveBar" class="settings-actions" data-test="settings-actions">
           <span v-if="dirtyFields.length && !settingsSaving" class="settings-dirty-hint" data-test="settings-dirty-hint" role="status">有未保存的修改</span>
           <span v-if="connectionDirty" class="settings-dirty-hint" role="status">连接配置需在分区内独立保存</span>
           <div
@@ -366,12 +370,19 @@ export default {
     const form = normalizeSettingsForm(this.settings);
     const requested = settingsSection(this.navigationRequest?.section);
     const category = requested?.category || SETTINGS_CATEGORIES[0].key;
+    const initialSections = {};
+    for (const cat of SETTINGS_CATEGORIES) {
+      const first = SETTINGS_SECTIONS.find(item => item.category === cat.key);
+      if (first) initialSections[cat.key] = first.key;
+    }
+    if (requested) initialSections[requested.category] = requested.key;
     return {
       settingsForm: form, btDirty: false, jellyfinDirty: false,
       // 最近一次读回或保存成功时的表单快照：脏状态以它为基准。
       savedSnapshot: { ...form },
       categories: SETTINGS_CATEGORIES,
       activeCategory: category,
+      activeSections: initialSections,
       visited: { [category]: true },
       categoryRequest: 0,
       watcherStatus: null,
@@ -387,6 +398,18 @@ export default {
     },
     currentSections() {
       return SETTINGS_SECTIONS.filter(section => section.category === this.activeCategory);
+    },
+    activeSectionKey() {
+      const selected = this.activeSections[this.activeCategory];
+      if (selected && this.currentSections.some(section => section.key === selected)) return selected;
+      return this.currentSections[0]?.key || '';
+    },
+    currentSection() {
+      return this.currentSections.find(section => section.key === this.activeSectionKey) || this.currentSections[0] || null;
+    },
+    showGlobalSaveBar() {
+      if (!this.currentSection || this.currentSection.saveMode !== 'instant') return true;
+      return this.dirtyFields.length > 0 || this.connectionDirty || this.settingsSaving || this.saveState !== 'idle';
     },
     dirtyFields() {
       return changedSettingsFields(this.settingsForm, this.savedSnapshot);
@@ -445,11 +468,18 @@ export default {
     // SETTINGS_SECTIONS 给分区根节点打上 data-save-mode，标记由全局样式画在标题后面——
     // 清单是唯一来源，新增分区不用在每个组件里再写一遍。
     applySectionSaveModes() {
+      const multi = this.currentSections.length > 1;
+      const activeKey = this.activeSectionKey;
       for (const section of this.currentSections) {
         const element = this.sectionElement(section.key);
-        if (!element || !section.saveMode) continue;
-        element.dataset.saveMode = section.saveMode;
-        element.dataset.saveModeLabel = SAVE_MODE_LABELS[section.saveMode] || '';
+        if (!element) continue;
+        if (section.saveMode) {
+          element.dataset.saveMode = section.saveMode;
+          element.dataset.saveModeLabel = SAVE_MODE_LABELS[section.saveMode] || '';
+        }
+        const visible = !multi || section.key === activeKey;
+        element.hidden = !visible;
+        element.style.display = visible ? '' : 'none';
       }
     },
     loadCategoryStatus(key) {
@@ -464,6 +494,13 @@ export default {
       if (!this.categories.some(category => category.key === key)) return;
       const request = ++this.categoryRequest;
       const switched = this.activeCategory !== key;
+      const validSection = sectionKey && SETTINGS_SECTIONS.some(item => item.category === key && item.key === sectionKey)
+        ? sectionKey
+        : null;
+      const switchedSection = Boolean(validSection && this.activeSections[key] !== validSection);
+      if (validSection) {
+        this.activeSections = { ...this.activeSections, [key]: validSection };
+      }
       this.activeCategory = key;
       if (!this.visited[key]) {
         this.visited[key] = true;
@@ -472,19 +509,20 @@ export default {
       await this.$nextTick();
       if (request !== this.categoryRequest) return;
       this.applySectionSaveModes();
-      if (sectionKey) {
-        this.sectionElement(sectionKey)?.scrollIntoView?.({ block: 'start' });
-      } else if (switched) {
+      if (switched || switchedSection) {
         const host = this.$refs.settingsBody?.closest('.main-view');
         if (host) host.scrollTop = 0;
       }
+    },
+    selectSection(key) {
+      const section = settingsSection(key);
+      if (section) return this.selectCategory(section.category, section.key);
     },
     sectionElement(key) {
       return this.$el?.querySelector(`#settings-${key}`) || null;
     },
     scrollToSection(key) {
-      const section = settingsSection(key);
-      if (section) return this.selectCategory(section.category, section.key);
+      return this.selectSection(key);
     },
     // 子分区里做不了的操作（选目录之类）失败时，统一报到顶部的保存状态栏。
     reportSettingsError(message) {
@@ -642,15 +680,28 @@ export default {
 }
 .settings-section-nav__item {
   min-height: var(--h-compact);
-  padding: 0 10px;
+  padding: 0 12px;
+  border: 1px solid transparent;
   border-radius: var(--radius-sm);
+  background: transparent;
   font-size: var(--fs-caption);
   font-weight: var(--fw-medium);
   color: var(--text-secondary);
 }
-.settings-section-nav__item:hover:not(:disabled) {
-  background: var(--panel-bg);
+.settings-section-nav__item:focus:not(.active) {
+  background: transparent;
+  box-shadow: none;
+}
+.settings-section-nav__item:hover:not(.active):not(:disabled) {
+  background: var(--manage-sidebar-hover);
   color: var(--text-primary);
+}
+.settings-section-nav__item.active,
+.settings-section-nav__item.active:hover:not(:disabled) {
+  background: var(--panel-bg);
+  border-color: var(--hairline);
+  color: var(--text-primary);
+  font-weight: var(--fw-semibold);
   box-shadow: var(--shadow-control);
 }
 

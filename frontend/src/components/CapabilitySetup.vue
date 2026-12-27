@@ -1,19 +1,26 @@
 <template>
   <DialogShell title="按目标准备" size="lg" data-test="capability-setup" @close="$emit('close')">
-    <p>选择你想做的事。这里读取当前状态；扫描、下载模型和准备语言都需要你明确操作。</p>
-    <div class="capability-setup__goals" aria-label="使用目标">
-      <button v-for="item in goals" :key="item.key" type="button" class="btn btn--secondary" :aria-pressed="goal === item.key" @click="goal = item.key">{{ item.label }}</button>
+    <div class="capability-setup">
+      <p class="capability-setup__lead">选择你想做的事。这里读取当前状态；扫描、下载模型和准备语言都需要你明确操作。</p>
+      <div class="capability-setup__goals" aria-label="使用目标">
+        <button v-for="item in goals" :key="item.key" type="button" class="btn btn--secondary" :aria-pressed="goal === item.key" @click="goal = item.key">{{ item.label }}</button>
+      </div>
+      <p v-if="error" class="capability-setup__error" role="alert">{{ error }}</p>
+      <ul class="capability-setup__steps" :aria-busy="loading">
+        <li v-for="step in steps" :key="step.key" :data-test="`setup-step-${step.key}`">
+          <div class="capability-setup__step-head">
+            <strong>{{ step.label }}</strong>
+            <span :class="['capability-setup__badge', `capability-setup__badge--${step.state}`]">{{ labels[step.state] }}</span>
+          </div>
+          <p v-if="step.detail && step.detail !== labels[step.state]" class="capability-setup__detail">{{ step.detail }}</p>
+          <p v-if="step.metrics?.length" class="capability-setup__metrics">{{ step.metrics.map(metric => `${metric.label}：${metric.value}${metric.unit || ''}`).join(' · ') }}</p>
+          <div class="capability-setup__step-foot">
+            <small v-if="step.checkedAt">检查于 {{ formatTime(step.checkedAt) }}</small>
+            <button type="button" class="btn btn--secondary btn--sm capability-setup__action" :disabled="busy || !actionAvailable(step.command)" @click="run(step.command)">{{ step.actionLabel }}</button>
+          </div>
+        </li>
+      </ul>
     </div>
-    <p v-if="error" role="alert">{{ error }}</p>
-    <ul class="capability-setup__steps" :aria-busy="loading">
-      <li v-for="step in steps" :key="step.key" :data-test="`setup-step-${step.key}`">
-        <div><strong>{{ step.label }}</strong><span>{{ labels[step.state] }}</span></div>
-        <p>{{ step.detail }}</p>
-        <small v-if="step.checkedAt">检查于 {{ formatTime(step.checkedAt) }}</small>
-        <p v-if="step.metrics?.length">{{ step.metrics.map(metric => `${metric.label}：${metric.value}${metric.unit || ''}`).join(' · ') }}</p>
-        <button type="button" class="btn btn--secondary btn--sm" :disabled="busy || !actionAvailable(step.command)" @click="run(step.command)">{{ step.actionLabel }}</button>
-      </li>
-    </ul>
     <template #footer>
       <button type="button" class="btn btn--ghost" :disabled="loading || busy" @click="check">{{ loading ? '检查中…' : '检查当前状态' }}</button>
       <button type="button" class="btn btn--secondary" @click="$emit('close')">稍后再说</button>
@@ -68,11 +75,95 @@ export default {
 };
 </script>
 <style scoped>
-.capability-setup__goals { display: flex; flex-wrap: wrap; gap: var(--space-2); }
-.capability-setup__goals [aria-pressed=true] { background: var(--accent-soft); color: var(--accent-color); border-color: var(--accent-color); }
-.capability-setup__steps { list-style: none; padding: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: var(--space-3); }
-.capability-setup__steps li { padding: var(--space-4); border: 1px solid var(--hairline); border-radius: var(--radius); }
-.capability-setup__steps li > div { display: flex; justify-content: space-between; gap: var(--space-2); }
-.capability-setup__steps span, .capability-setup__steps small { font-size: var(--fs-caption); color: var(--text-muted); }
-.capability-setup__steps p { font-size: var(--fs-body); color: var(--text-secondary); line-height: 1.5; }
+.capability-setup {
+  display: grid;
+  gap: var(--space-4);
+}
+.capability-setup__lead {
+  font-size: var(--fs-secondary);
+  color: var(--text-secondary);
+  line-height: 1.5;
+}
+.capability-setup__error {
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--danger-border);
+  border-radius: var(--radius-sm);
+  background: var(--danger-soft);
+  color: var(--danger-text);
+  font-size: var(--fs-secondary);
+}
+.capability-setup__goals {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+.capability-setup__goals [aria-pressed="true"] {
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  border-color: var(--accent-border);
+}
+.capability-setup__steps {
+  list-style: none;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: var(--space-3);
+}
+.capability-setup__steps li {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-4);
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-md);
+  background: var(--panel-subtle-bg);
+}
+.capability-setup__step-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+.capability-setup__step-head strong {
+  font-size: var(--fs-body);
+  font-weight: var(--fw-semibold);
+  color: var(--text-primary);
+}
+.capability-setup__badge {
+  flex-shrink: 0;
+  padding: 2px 8px;
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-pill);
+  background: var(--panel-bg);
+  font-size: var(--fs-caption);
+  font-weight: var(--fw-medium);
+  color: var(--text-muted);
+}
+.capability-setup__badge--ready {
+  border-color: var(--accent-border);
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
+.capability-setup__detail,
+.capability-setup__metrics {
+  font-size: var(--fs-secondary);
+  color: var(--text-secondary);
+  line-height: 1.5;
+}
+.capability-setup__step-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2) var(--space-3);
+  margin-top: auto;
+  padding-top: var(--space-2);
+}
+.capability-setup__step-foot small {
+  font-size: var(--fs-caption);
+  color: var(--text-muted);
+}
+.capability-setup__action {
+  margin-left: auto;
+}
 </style>

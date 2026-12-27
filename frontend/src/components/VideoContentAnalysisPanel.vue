@@ -100,6 +100,65 @@
           >AI 设置</button>
         </div>
       </div>
+      <p
+        v-else-if="!analysis && !activeJob && !resumableJob && canPrepare"
+        class="content-analysis-panel__hint"
+        data-test="content-analysis-ready-hint"
+      >尚未生成本片的全片摘要与时间线；点击右上角「分析内容…」可按画面与字幕生成梗概、高能看点及问答依据。</p>
+
+      <div v-if="tagCandidates.length" class="content-analysis-tag-candidates" data-test="video-ai-tag-candidates">
+        <div class="content-analysis-section-head">
+          <h4>AI 标签建议（待审核 {{ tagCandidates.length }}{{ tagCandidatesNextID ? '+' : '' }} 项）</h4>
+          <div class="content-analysis-panel__actions">
+            <button
+              type="button"
+              class="btn btn--primary btn--sm"
+              :disabled="Boolean(tagActionBusy)"
+              data-test="video-ai-tag-approve-all"
+              @click="approveAllTagCandidates"
+            >{{ tagActionBusy === 'all' ? '采纳中…' : `全部采纳（${tagCandidates.length}）` }}</button>
+            <button
+              type="button"
+              class="btn btn--ghost btn--sm"
+              data-test="video-ai-tag-open-review"
+              @click="openGlobalAIReview"
+            >打开 AI 标签审阅</button>
+          </div>
+        </div>
+        <ul class="content-analysis-tag-candidates__list">
+          <li
+            v-for="candidate in tagCandidates"
+            :key="candidate.id"
+            class="content-analysis-tag-candidate"
+            :data-test="`video-ai-tag-candidate-${candidate.id}`"
+          >
+            <div class="content-analysis-tag-candidate__copy">
+              <div class="content-analysis-tag-candidate__head">
+                <strong class="content-analysis-tag-candidate__name">{{ formatCandidateLabel(candidate) }}</strong>
+                <AppBadge :tone="candidate.confidence === 'high' ? 'accent' : 'neutral'">{{ candidate.confidence === 'high' ? '高置信' : '中置信' }}</AppBadge>
+                <span v-if="!candidate.matched_tag_id" class="content-analysis-mini-pill">新标签建议</span>
+              </div>
+              <small v-if="candidate.reasoning" class="content-analysis-tag-candidate__reason">{{ candidate.reasoning }}</small>
+            </div>
+            <div class="content-analysis-tag-candidate__actions">
+              <button
+                type="button"
+                class="btn btn--secondary btn--sm"
+                :disabled="Boolean(tagActionBusy)"
+                :data-test="`video-ai-tag-approve-${candidate.id}`"
+                @click="approveTagCandidate(candidate)"
+              >采纳</button>
+              <button
+                type="button"
+                class="btn btn--ghost btn--sm"
+                :disabled="Boolean(tagActionBusy)"
+                :data-test="`video-ai-tag-reject-${candidate.id}`"
+                @click="rejectTagCandidate(candidate)"
+              >忽略</button>
+            </div>
+          </li>
+        </ul>
+      </div>
 
       <template v-if="analysis">
         <AppBanner
@@ -313,6 +372,12 @@
 </template>
 
 <script>
+import {
+  ApproveAITagCandidate,
+  ApproveStructuredFacetCandidate,
+  ListAITagCandidatePage,
+  RejectAITagCandidate
+} from '../../wailsjs/go/app/App';
 import AppBadge from './ui/AppBadge.vue';
 import AppBanner from './ui/AppBanner.vue';
 import AppIcon from './ui/AppIcon.vue';
@@ -321,6 +386,7 @@ import SegmentedControl from './ui/SegmentedControl.vue';
 import SkeletonBlock from './ui/SkeletonBlock.vue';
 import VideoAnalysisDisclosureDialog from './VideoAnalysisDisclosureDialog.vue';
 import { runtimeEventsMixin } from './video-list/runtimeEvents.js';
+import { findCommand, isCommandEnabled } from '../utils/commandRegistry.js';
 import { confirmAction, notifyError, notifySuccess } from '../utils/feedback.js';
 import { buildPreviewFrameURL, createBoundedFrameLoader } from '../utils/videoThumbnail.js';
 import {
@@ -353,9 +419,10 @@ export default {
     videoId: { type: Number, required: true },
     layout: { type: String, default: 'page' }, // page | drawer
     pageActive: { type: Boolean, default: true },
-    api: { type: Object, default: () => videoAnalysisAPI }
+    api: { type: Object, default: () => videoAnalysisAPI },
+    tagApi: { type: Object, default: null }
   },
-  emits: ['seek', 'open-settings', 'generate-chapters', 'analysis-changed'],
+  emits: ['seek', 'open-settings', 'generate-chapters', 'analysis-changed', 'tags-changed', 'run-command'],
   data() {
     return {
       loading: false,
@@ -366,6 +433,9 @@ export default {
       routing: null,
       analysis: null,
       jobs: [],
+      tagCandidates: [],
+      tagCandidatesNextID: 0,
+      tagActionBusy: '',
       summaryExpanded: false,
       showAllHighlights: false,
       timelineFilter: 'all',
@@ -647,6 +717,7 @@ export default {
       const token = ++this.loadToken;
       this.loading = true;
       this.error = '';
+      this.loadTagCandidates(token);
       try {
         const [routingRes, analysisRes, jobsRes] = await Promise.allSettled([
           this.api.routingStatus(),
@@ -827,6 +898,118 @@ export default {
         notifyError(formatContentAnalysisError(err, '清除分析数据失败'));
       } finally {
         this.busy = false;
+      }
+    },
+    resolveTagAPI() {
+      if (this.tagApi) return this.tagApi;
+      if (typeof window !== 'undefined' && window?.go?.app?.App?.ListAITagCandidatePage) {
+        return {
+          listPage: ListAITagCandidatePage,
+          approve: ApproveAITagCandidate,
+          approveFacet: ApproveStructuredFacetCandidate,
+          reject: RejectAITagCandidate
+        };
+      }
+      return null;
+    },
+    async loadTagCandidates(token = this.loadToken) {
+      const tagAPI = this.resolveTagAPI();
+      if (!tagAPI || !this.videoId) {
+        this.tagCandidates = [];
+        this.tagCandidatesNextID = 0;
+        return;
+      }
+      try {
+        const page = await tagAPI.listPage(Number(this.videoId), '', 'pending', 0, 50);
+        if (token !== this.loadToken) return;
+        this.tagCandidates = Array.isArray(page?.items) ? page.items : [];
+        this.tagCandidatesNextID = Number(page?.next_id || 0);
+      } catch (_) {
+        if (token === this.loadToken) {
+          this.tagCandidates = [];
+          this.tagCandidatesNextID = 0;
+        }
+      }
+    },
+    formatCandidateLabel(candidate) {
+      const ns = String(candidate?.suggested_namespace || candidate?.matched_tag?.namespace || '').trim();
+      const name = String(candidate?.suggested_name || '').trim();
+      return ns ? `${ns} · ${name}` : name;
+    },
+    async approveSingleCandidate(tagAPI, candidate) {
+      if (candidate.matched_tag_id) {
+        return tagAPI.approve(Number(candidate.id));
+      }
+      return tagAPI.approveFacet({ candidate_id: Number(candidate.id) });
+    },
+    async approveTagCandidate(candidate) {
+      const tagAPI = this.resolveTagAPI();
+      if (!tagAPI || !candidate?.id || this.tagActionBusy) return;
+      this.tagActionBusy = String(candidate.id);
+      try {
+        await this.approveSingleCandidate(tagAPI, candidate);
+        this.tagCandidates = this.tagCandidates.filter(item => item.id !== candidate.id);
+        this.$emit('tags-changed');
+        notifySuccess(`已采纳标签「${candidate.suggested_name}」`);
+      } catch (err) {
+        notifyError(String(err?.message || err || '采纳标签失败'));
+        await this.loadTagCandidates();
+      } finally {
+        this.tagActionBusy = '';
+      }
+    },
+    async approveAllTagCandidates() {
+      const tagAPI = this.resolveTagAPI();
+      if (!tagAPI || !this.tagCandidates.length || this.tagActionBusy) return;
+      this.tagActionBusy = 'all';
+      let approvedCount = 0;
+      const snapshot = [...this.tagCandidates];
+      try {
+        for (const candidate of snapshot) {
+          try {
+            await this.approveSingleCandidate(tagAPI, candidate);
+            approvedCount += 1;
+          } catch (_) {}
+        }
+        await this.loadTagCandidates();
+        if (approvedCount > 0) {
+          this.$emit('tags-changed');
+          notifySuccess(`已采纳 ${approvedCount} 个 AI 标签`);
+        } else {
+          notifyError('未能采纳待审标签，请在 AI 标签审阅工作台中查看');
+        }
+      } finally {
+        this.tagActionBusy = '';
+      }
+    },
+    async rejectTagCandidate(candidate) {
+      const tagAPI = this.resolveTagAPI();
+      if (!tagAPI || !candidate?.id || this.tagActionBusy) return;
+      this.tagActionBusy = String(candidate.id);
+      try {
+        await tagAPI.reject(Number(candidate.id));
+        this.tagCandidates = this.tagCandidates.filter(item => item.id !== candidate.id);
+      } catch (err) {
+        notifyError(String(err?.message || err || '忽略标签失败'));
+        await this.loadTagCandidates();
+      } finally {
+        this.tagActionBusy = '';
+      }
+    },
+    async openGlobalAIReview() {
+      if (typeof this.$.vnode.props?.onRunCommand === 'function') {
+        this.$emit('run-command', 'library.openAIReview', 'AI 标签审阅');
+        return;
+      }
+      const command = findCommand('library.openAIReview');
+      if (!command || !isCommandEnabled(command)) {
+        notifyError('AI 标签审阅当前不可用');
+        return;
+      }
+      try {
+        await command.run();
+      } catch (_) {
+        notifyError('打开 AI 标签审阅失败');
       }
     }
   }
@@ -1195,5 +1378,68 @@ export default {
   border: 1px solid var(--hairline-soft);
   font-size: var(--fs-caption);
   color: var(--text-muted);
+}
+
+.content-analysis-tag-candidates {
+  padding: var(--space-3);
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-md);
+  background: var(--panel-bg);
+  display: grid;
+  gap: var(--space-2);
+}
+
+.content-analysis-tag-candidates__list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: var(--space-2);
+}
+
+.content-analysis-tag-candidate {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: var(--space-2);
+  border: 1px solid var(--hairline-soft);
+  border-radius: var(--radius-sm);
+  background: var(--panel-subtle-bg);
+}
+
+.content-analysis-tag-candidate__copy {
+  min-width: 0;
+  flex: 1;
+  display: grid;
+  gap: var(--space-1);
+}
+
+.content-analysis-tag-candidate__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.content-analysis-tag-candidate__name {
+  font-size: var(--fs-secondary);
+  font-weight: var(--fw-semibold);
+  color: var(--text-primary);
+}
+
+.content-analysis-tag-candidate__reason {
+  font-size: var(--fs-caption);
+  color: var(--text-secondary);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.content-analysis-tag-candidate__actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  flex-shrink: 0;
 }
 </style>

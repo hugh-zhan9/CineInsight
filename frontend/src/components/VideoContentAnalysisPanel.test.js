@@ -249,4 +249,43 @@ describe('VideoContentAnalysisPanel', () => {
     await flushPromises();
     expect(api.resumeAnalysis).not.toHaveBeenCalled();
   });
+
+  it('shows empty guidance and inline pending AI tag candidates with approve and reject actions', async () => {
+    const api = makeAPI();
+    const tagApi = {
+      listPage: vi.fn()
+        .mockResolvedValueOnce({
+          items: [
+            { id: 101, video_id: 42, suggested_name: '卧室场景', suggested_namespace: '场景', matched_tag_id: null, confidence: 'high', reasoning: '多帧呈现卧室床铺与室内灯光' },
+            { id: 102, video_id: 42, suggested_name: '特写', suggested_namespace: '画质', matched_tag_id: 8, confidence: 'medium', reasoning: '包含多处近景镜头' }
+          ],
+          next_id: 0
+        })
+        .mockResolvedValue({ items: [], next_id: 0 }),
+      approve: vi.fn().mockResolvedValue({ id: 102 }),
+      approveFacet: vi.fn().mockResolvedValue({ id: 101, suggested_name: '卧室场景' }),
+      reject: vi.fn().mockResolvedValue()
+    };
+    const wrapper = mount(VideoContentAnalysisPanel, {
+      props: { videoId: 42, layout: 'page', api, tagApi },
+      global: { stubs: { teleport: true } }
+    });
+    await flushPromises();
+
+    expect(wrapper.get('[data-test="content-analysis-ready-hint"]').text()).toContain('点击右上角「分析内容…」');
+    expect(wrapper.get('[data-test="video-ai-tag-candidates"]').text()).toContain('AI 标签建议（待审核 2 项）');
+    expect(wrapper.get('[data-test="video-ai-tag-candidate-101"]').text()).toContain('场景 · 卧室场景');
+    expect(wrapper.get('[data-test="video-ai-tag-candidate-101"]').text()).toContain('多帧呈现卧室床铺与室内灯光');
+
+    await wrapper.get('[data-test="video-ai-tag-approve-101"]').trigger('click');
+    await flushPromises();
+    expect(tagApi.approveFacet).toHaveBeenCalledWith({ candidate_id: 101 });
+    expect(wrapper.emitted('tags-changed')).toHaveLength(1);
+    expect(wrapper.find('[data-test="video-ai-tag-candidate-101"]').exists()).toBe(false);
+
+    await wrapper.get('[data-test="video-ai-tag-reject-102"]').trigger('click');
+    await flushPromises();
+    expect(tagApi.reject).toHaveBeenCalledWith(102);
+    expect(wrapper.find('[data-test="video-ai-tag-candidates"]').exists()).toBe(false);
+  });
 });

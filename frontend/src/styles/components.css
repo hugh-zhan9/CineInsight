@@ -15,6 +15,12 @@
   background: transparent;
 }
 
+input[type="checkbox"],
+input[type="radio"],
+input[type="range"] {
+  accent-color: var(--accent-color);
+}
+
 .search-input,
 .text-input,
 .select-input,
@@ -605,11 +611,33 @@ input:checked + .slider::before {
 .video-wall-tile__stale { position: absolute; left: 4px; bottom: 4px; }
 
 .setting-item { margin-bottom: 24px; }
+.setting-item:last-child { margin-bottom: 0; }
 .setting-item label { display: block; margin-bottom: 10px; font-size: var(--fs-body); font-weight: 600; }
 .setting-item label.switch { display: inline-flex; margin-bottom: 0; font-weight: 400; }
-/* 普通勾选行：与 .switch 同级的行内控件，不该继承设置项标题的粗体块级样式。 */
-.setting-item label.checkbox-label { display: inline-flex; align-items: center; gap: 8px; margin-bottom: 6px; font-size: var(--fs-secondary); font-weight: 500; }
-.checkbox-label input[type="checkbox"] { width: 16px; height: 16px; margin: 0; accent-color: var(--accent-color); }
+/* 普通勾选行：与 .switch 同级的行内控件，不该继承设置项标题的粗体块级样式；即使漏写 .checkbox-label 也保持一致对齐与主题色。 */
+.setting-item label.checkbox-label,
+.setting-item label:has(> input[type="checkbox"]):not(.switch),
+.setting-item label:has(> input[type="radio"]) {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin-bottom: 6px;
+  font-size: var(--fs-secondary);
+  font-weight: 500;
+  cursor: pointer;
+}
+.checkbox-label input[type="checkbox"],
+.setting-item label:has(> input[type="checkbox"]):not(.switch) > input[type="checkbox"],
+.setting-item label:has(> input[type="radio"]) > input[type="radio"] {
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  flex-shrink: 0;
+  accent-color: var(--accent-color);
+}
+.setting-item > .help-text + .btn {
+  margin-top: var(--space-3);
+}
 
 .divider { height: 1px; background: var(--border-color); margin: 24px 0; }
 
@@ -698,6 +726,10 @@ input:checked + .slider::before {
   margin-top: 15px;
 }
 
+.settings-section > .help-text + .setting-item {
+  margin-top: var(--space-4);
+}
+
 .setting-control-row {
   margin-top: 10px;
 }
@@ -709,7 +741,8 @@ input:checked + .slider::before {
   resize: vertical;
 }
 
-.setting-grid { display: grid; grid-template-columns: repeat(3, minmax(160px, 1fr)); gap: 16px; }
+.setting-grid { display: grid; grid-template-columns: repeat(3, minmax(160px, 1fr)); gap: 16px; margin-bottom: 24px; }
+.setting-grid:last-child { margin-bottom: 0; }
 .setting-grid .setting-item { margin-bottom: 0; }
 
 @media (max-width: 760px) {

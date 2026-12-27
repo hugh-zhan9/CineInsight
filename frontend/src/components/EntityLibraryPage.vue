@@ -209,6 +209,7 @@
       @relations-updated="handleRelationsUpdated"
       @media-deleted="handlePersonMediaDeleted($event, true)"
       @media-restored="handlePersonMediaRestored($event, true)"
+      @run-command="(id, label) => { drawerEntity = null; $emit('run-command', id, label); }"
     />
   </main>
 </template>
@@ -267,7 +268,7 @@ export default {
   name: 'EntityLibraryPage',
   components: { CollectionEpisodePanel, AppBanner, AppIcon, AppTabs, EmptyState, FaceClusterReviewPanel, PreviewDrawer, ImageSourceDialog, ImageBatchTagControls, PageHeader, PersonMediaDeleteDialog, SkeletonBlock },
   // open-video(video)：点了某部相关视频，App 按管理区分流（片库管理 + 详情抽屉）。update:tab(key)：用户点了标签。
-  emits: ['open-video', 'update:tab', 'resource-search'],
+  emits: ['open-video', 'update:tab', 'resource-search', 'run-command'],
   props: {
     tab: { type: String, default: DEFAULT_ENTITIES_MANAGE_TAB },
     focusEntity: { type: Object, default: null }

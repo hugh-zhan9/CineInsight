@@ -85,7 +85,12 @@
                   <ProgressBar class="task-item__bar" :value="progressPercent(item) / 100" />
                   <span class="task-item__progress-text">{{ item.progress.done }}/{{ item.progress.total }}</span>
                 </div>
-                <TaskFailureDetails v-if="['content_analysis', 'technical', 'proxy'].includes(item.key)" :task-key="item.key === 'content_analysis' ? 'ai_tagging' : item.key" />
+                <TaskFailureDetails
+                  v-if="['content_analysis', 'technical', 'proxy'].includes(item.key)"
+                  :task-key="item.key === 'content_analysis' ? 'ai_tagging' : item.key"
+                  :refresh-key="failureRefreshKey(item)"
+                  @retry-settled="scheduleRefresh"
+                />
                 <p v-if="runCountsText(item)" class="task-item__last" :data-test="`task-item-run-counts-${item.key}`">{{ runCountsText(item) }}</p>
                 <p v-if="lastRunText(item)" class="task-item__last" :data-test="`task-item-last-${item.key}`">{{ lastRunText(item) }}</p>
                 <p v-for="(note, index) in itemNotes(item)" :key="`${item.key}-note-${index}`" class="task-item__note" :data-test="`task-item-note-${item.key}`">{{ note }}</p>
@@ -95,8 +100,16 @@
                     <li v-for="(failure, index) in failures(item)" :key="`${item.key}-failure-${index}`" :title="failure">{{ failure }}</li>
                   </ul>
                 </details>
-                <p v-if="failureLink(item)" class="task-item__note">
+                <p v-if="failureLink(item) || successLink(item)" class="task-item__note task-item__links">
                   <button
+                    v-if="successLink(item)"
+                    type="button"
+                    class="btn-link"
+                    :data-test="`task-item-success-link-${item.key}`"
+                    @click="openSuccessLink(item)"
+                  >{{ successLink(item).label }}</button>
+                  <button
+                    v-if="failureLink(item)"
                     type="button"
                     class="btn-link"
                     :data-test="`task-item-failure-link-${item.key}`"
@@ -194,6 +207,10 @@ const FAILURE_LINKS = {
   technical: { missing: 'technical', label: '在片库管理中查看缺技术信息的视频' }
 };
 
+const SUCCESS_LINKS = {
+  content_analysis: { command: 'library.openAIReview', label: '打开 AI 标签审阅查看结果' }
+};
+
 // 片库页后台任务状态条原有的几种说法（D-P3-05 收进任务中心，文案照搬）。
 const PREPARING_TEXT = '正在统计待处理项…';
 // 「总数为 0」的一轮：补全类沿用状态条的「无需补全」，其余任务（索引、打标、代理、写出）说「无需处理」。
@@ -204,6 +221,9 @@ const TASK_NOTES = {
   phash: {
     about: '指纹用于后续查找近重复视频，候选结果请在清理中心查看。',
     failed: '处理失败表示未能生成指纹，部分视频仍可播放；具体原因见下方。'
+  },
+  content_analysis: {
+    about: '「启动」批量生成待审 AI 视频标签（在 AI 标签审阅或视频详情页查看与采纳）；单部全片摘要与时间线请在视频详情页点「分析内容…」。'
   }
 };
 
@@ -293,7 +313,7 @@ export default {
   props: {
     open: { type: Boolean, default: false }
   },
-  emits: ['open-content-analysis', 'open-chapters','open-bt-downloads', 'close', 'badge-change', 'open-video', 'open-consolidation', 'open-video-edit', 'open-library-missing'],
+  emits: ['open-content-analysis', 'open-chapters','open-bt-downloads', 'close', 'badge-change', 'open-video', 'open-consolidation', 'open-video-edit', 'open-library-missing', 'run-command'],
   data() {
     return {
       snapshot: { items: [], recent: [], warnings: [] },
@@ -518,7 +538,11 @@ export default {
     itemNotes(item) {
       const notes = TASK_NOTES[item.key];
       if (!notes || (item.state === 'idle' && !item.last_run)) return [];
-      return this.lastRunFailed(item) ? [notes.about, notes.failed] : [notes.about];
+      return this.lastRunFailed(item) && notes.failed ? [notes.about, notes.failed] : [notes.about];
+    },
+    failureRefreshKey(item) {
+      const run = item.last_run;
+      return [item.state, run?.succeeded, run?.failed, run?.remaining, run?.skipped].join('|');
     },
     failures(item) {
       return asArray(item.last_run?.failures);
@@ -529,6 +553,24 @@ export default {
     },
     failureLink(item) {
       return Number(item.last_run?.failed || 0) > 0 ? FAILURE_LINKS[item.key] || null : null;
+    },
+    successLink(item) {
+      return Number(item.last_run?.succeeded || 0) > 0 ? SUCCESS_LINKS[item.key] || null : null;
+    },
+    async openSuccessLink(item) {
+      const link = SUCCESS_LINKS[item.key];
+      if (!link) return;
+      this.$emit('close');
+      if (typeof this.$.vnode.props?.onRunCommand === 'function') {
+        this.$emit('run-command', link.command, link.label);
+        return;
+      }
+      const command = findCommand(link.command);
+      if (!command || !isCommandEnabled(command)) {
+        notifyError('AI 标签审阅暂时打不开，请稍后再试');
+        return;
+      }
+      try { await command.run(); } catch (_) { notifyError('打开 AI 标签审阅失败，请稍后再试'); }
     },
     async openFailureLink(item) {
       const link = FAILURE_LINKS[item.key];
@@ -770,6 +812,7 @@ export default {
 .task-item__progress-text { color: var(--text-muted); font-family: var(--font-mono); font-size: var(--fs-caption); font-variant-numeric: tabular-nums; }
 .task-item__last { margin-top: var(--space-1); color: var(--text-muted); font-size: var(--fs-caption); overflow-wrap: anywhere; }
 .task-item__note { margin-top: var(--space-1); color: var(--text-secondary); font-size: var(--fs-caption); line-height: 1.6; }
+.task-item__links { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); }
 .task-item__failures { margin-top: var(--space-2); color: var(--text-secondary); font-size: var(--fs-caption); }
 .task-item__failures summary { cursor: pointer; color: var(--warning-text); }
 .task-item__failures ul { margin: var(--space-1) 0 0; padding-left: 18px; max-height: 160px; overflow-y: auto; }

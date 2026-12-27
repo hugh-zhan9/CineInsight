@@ -162,6 +162,8 @@
             @seek="seekFromAnalysis"
             @open-settings="$emit('open-settings', $event)"
             @generate-chapters="openDrawerVisualChapters"
+            @tags-changed="handleInlineTagsChanged"
+            @run-command="handleInlineRunCommand"
           />
         </section>
 
@@ -451,6 +453,7 @@ import {
 } from '../../wailsjs/go/app/App';
 import { createDetailNavigator, createVideoDetailsDraft, formatBytes, formatFrameRate as formatFrameRateValue, mergeCollectionCandidates, mergePersonCandidates, moveCollectionMember, toggleEntityID, validateRatingDraft, validateYearDraft } from '../utils/mediaDetails.js';
 import { resumePosition } from '../utils/watchState.js';
+import { findCommand, isCommandEnabled } from '../utils/commandRegistry.js';
 import ImageSourceDialog from './ImageSourceDialog.vue';
 import WallpaperButton from './WallpaperButton.vue';
 import ImageLibraryPicker from './ImageLibraryPicker.vue';
@@ -503,7 +506,7 @@ export default {
   // watch-progress 载荷：{ videoID, positionSeconds, completed, origin: resume|start|jump, durationSeconds（未知为 0）}（D-PC42）。
   // media-restored：人物媒体删除后被撤销或从回收站恢复，载荷 { kind, ids }，宿主据此重读列表。
   // playback-attempted：动作条「播放」的 PlaybackAttemptResult，宿主可按自己的列表口径处理失效与重定位。
-  emits: ['close', 'preview-externally', 'watch-progress', 'details-updated', 'collection-deleted', 'person-deleted', 'relations-updated', 'media-deleted', 'open-local-metadata', 'export-local-metadata', 'enhance', 'find-similar', 'find-similar-scenes', 'shortcut', 'preview-session-stale', 'playback-attempted', 'subtitle-tools', 'open-settings'],
+  emits: ['close', 'preview-externally', 'watch-progress', 'details-updated', 'collection-deleted', 'person-deleted', 'relations-updated', 'media-deleted', 'open-local-metadata', 'export-local-metadata', 'enhance', 'find-similar', 'find-similar-scenes', 'shortcut', 'preview-session-stale', 'playback-attempted', 'subtitle-tools', 'open-settings', 'run-command'],
   data() {
     return {
       selectedPersonImageIDs: [], imagePreview: null, avatarPickerOpen: false, avatarSaving: false, avatarError: '',
@@ -730,6 +733,30 @@ export default {
       this.chaptersPanelOpen = true;
       await this.$nextTick();
       this.$refs.chapterPanel?.prepareVisualFromAnalysis?.();
+    },
+    async handleInlineTagsChanged() {
+      const videoID = Number(this.details?.video?.id || 0);
+      if (!videoID) return;
+      const entryToken = this._entryLoadToken;
+      try {
+        const fresh = await GetVideoDetails(videoID);
+        if (this._entryLoadToken === entryToken && fresh?.video) {
+          this.details = fresh;
+          this.$emit('details-updated', fresh);
+        }
+      } catch (_) {}
+    },
+    async handleInlineRunCommand(commandID, label) {
+      if (typeof this.$.vnode.props?.onRunCommand === 'function') {
+        this.$emit('close');
+        this.$emit('run-command', commandID, label);
+        return;
+      }
+      const command = findCommand(commandID);
+      if (command && isCommandEnabled(command)) {
+        this.$emit('close');
+        await command.run();
+      }
     },
     async previewCurrentBookmarkVideo() {
       this.setBookmarkRequest(null);

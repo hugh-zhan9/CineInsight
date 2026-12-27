@@ -114,6 +114,10 @@ export default {
 </script>
 <style scoped>
 .library-query__mode { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); }
+.library-query__mode label,
+.library-query__conditions label { display: inline-flex; align-items: center; gap: var(--space-2); font-size: var(--fs-secondary); cursor: pointer; }
+.library-query__mode input[type="radio"],
+.library-query__conditions input[type="checkbox"] { width: 15px; height: 15px; margin: 0; flex-shrink: 0; }
 .library-query__input { display: grid; gap: var(--space-2); margin-block: var(--space-3); }
 .library-query__conditions { list-style: none; padding: 0; }
 .library-query__conditions li { display: grid; gap: var(--space-2); padding-block: var(--space-3); border-bottom: 1px solid var(--hairline); }

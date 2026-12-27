@@ -111,6 +111,7 @@ async function mountPage(status = {
   api.StartImageAITagging.mockResolvedValue({ running: true, total: 5, processed: 0, failures: [] });
   api.CancelImageAITagging.mockResolvedValue();
   const wrapper = mount(SettingsPage, {
+    ...(options.attachTo ? { attachTo: options.attachTo } : {}),
     props: {
       settings: baseSettings(),
       directories: [{ id: 7, alias: '电影', path: '/media/movies' }],
@@ -520,20 +521,45 @@ describe('SettingsPage 类别导航', () => {
     wrapper.unmount();
   });
 
-  it('opens the requested category on cold mount and scrolls on later requests', async () => {
-    const wrapper = await mountPage(undefined, {}, { lazy: true, navigationRequest: { section: 'backup', token: 1 } });
+  it('opens the requested category and tab on cold mount, switches tabs cleanly, and hides global save bar on clean instant tabs', async () => {
+    const wrapper = await mountPage(undefined, {}, { lazy: true, attachTo: document.body, navigationRequest: { section: 'backup', token: 1 } });
     expect(wrapper.vm.activeCategory).toBe('data');
-    expect(wrapper.find('#settings-backup').exists()).toBe(true);
+    expect(wrapper.vm.activeSectionKey).toBe('backup');
+    expect(wrapper.find('#settings-backup').isVisible()).toBe(true);
+    expect(wrapper.find('#settings-database').isVisible()).toBe(false);
+    expect(wrapper.get('[data-test="settings-actions"]').isVisible()).toBe(true);
     expect(wrapper.find('#settings-basic').exists()).toBe(false);
     expect(api.GetBackupStatus).toHaveBeenCalledTimes(1);
-    await wrapper.vm.selectCategory('library');
-    const target = wrapper.find('#settings-scan-dirs').element;
-    target.scrollIntoView = vi.fn();
-    await wrapper.vm.selectCategory('data');
+
     await wrapper.setProps({ navigationRequest: { section: 'scan-dirs', token: 2 } });
     await flushPromises();
     expect(wrapper.vm.activeCategory).toBe('library');
-    expect(target.scrollIntoView).toHaveBeenCalled();
+    expect(wrapper.vm.activeSectionKey).toBe('scan-dirs');
+    expect(wrapper.find('#settings-scan-dirs').isVisible()).toBe(true);
+    expect(wrapper.find('#settings-image-dirs').isVisible()).toBe(false);
+    // 纯即时生效的 Tab 在没有未保存修改时隐藏底部「保存所有设置」栏。
+    expect(wrapper.vm.showGlobalSaveBar).toBe(false);
+    expect(wrapper.get('[data-test="settings-actions"]').isVisible()).toBe(false);
+
+    // 点击顶部 Tab 切换到「图片扫描目录」，只展示对应单面板。
+    await wrapper.get('[data-test="settings-tab-image-dirs"]').trigger('click');
+    await flushPromises();
+    expect(wrapper.vm.activeSectionKey).toBe('image-dirs');
+    expect(wrapper.find('#settings-scan-dirs').isVisible()).toBe(false);
+    expect(wrapper.find('#settings-image-dirs').isVisible()).toBe(true);
+    expect(wrapper.get('[data-test="settings-tab-image-dirs"]').attributes('aria-selected')).toBe('true');
+
+    // 切到需保存的 Tab 时显示保存栏，修改后切回即时生效 Tab 仍保持显示保存栏且保留草稿。
+    await wrapper.get('[data-test="settings-tab-video-formats"]').trigger('click');
+    await flushPromises();
+    expect(wrapper.find('#settings-video-formats').isVisible()).toBe(true);
+    expect(wrapper.find('#settings-image-dirs').isVisible()).toBe(false);
+    expect(wrapper.get('[data-test="settings-actions"]').isVisible()).toBe(true);
+    wrapper.vm.settingsForm.video_extensions = '.mp4,.mkv';
+    await wrapper.get('[data-test="settings-tab-scan-dirs"]').trigger('click');
+    await flushPromises();
+    expect(wrapper.get('[data-test="settings-actions"]').isVisible()).toBe(true);
+    expect(wrapper.vm.settingsForm.video_extensions).toBe('.mp4,.mkv');
     wrapper.unmount();
   });
 

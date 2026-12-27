@@ -137,8 +137,12 @@
       <label>桌面播放器</label>
       <select v-model="form.desktop_player" class="select-input"><option value="system">系统默认播放器</option><option value="iina_controlled">IINA 精确同步</option></select>
       <p class="help-text">精确同步会打开应用管理的独立 IINA 窗口，按实际播放记录进度；不可用时明确提示。队列播放期间请先停止队列。</p>
-      <button type="button" class="btn btn--secondary" @click="stopControlled">停止精确同步播放</button>
-      <p v-if="controlledError" role="alert">{{ controlledError }}</p>
+      <div class="setting-control-row">
+        <button type="button" class="btn btn--secondary" @click="stopControlled">停止精确同步播放</button>
+      </div>
+      <p v-if="controlledError" class="help-text settings-error" role="alert">{{ controlledError }}</p>
+    </div>
+    <div class="setting-item">
       <label>点「播放」时的续播口径</label>
       <select v-model="form.playback_resume_mode" class="select-input" data-test="playback-resume-mode">
         <option value="resume">接着上次的位置播</option>

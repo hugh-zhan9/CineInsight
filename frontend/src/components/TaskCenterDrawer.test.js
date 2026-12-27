@@ -709,3 +709,36 @@ it('projects BT status and opens downloads without coercing IDs or controlling e
  expect(api.ControlBTTask).not.toHaveBeenCalled(); expect(api.CancelBrowserDownloadTask).not.toHaveBeenCalled();
  for (const [status, text] of Object.entries({ queued: '待执行', running: '处理中 / 下载中', stopped: '已停止', importing: '待入库', done: '已完成（可继续做种）', failed: '需处理', cancelled: '已取消', abandoned: '已放弃管理', released: '已解除管理' })) expect(w.vm.recentStatusText({ kind: 'bt_download', status })).toBe(text);
 });
+
+it('refreshes the content analysis card and expanded AI records together', async () => {
+  vi.useFakeTimers();
+  const card = (failed, remaining) => snapshot({ overrides: {
+    content_analysis: { last_run: { succeeded: 1, failed, remaining, failures: [] } }
+  } });
+  api.GetTaskCenterSnapshot.mockResolvedValueOnce(card(1, 0)).mockResolvedValueOnce(card(0, 1));
+  api.ListTaskFailureRuns.mockResolvedValue({ runs: [{ id: 1, state: 'completed' }] });
+  const page = { items: [{ id: 7, media_id: 1586 }], total: 1, next_cursor: 0, records_complete: true };
+  api.ListTaskFailures.mockResolvedValueOnce({ ...page, item_states: { 7: 'failed' }, active_total: 1 })
+    .mockResolvedValueOnce({ ...page, item_states: { 7: 'queued' }, active_total: 0 });
+  const wrapper = mountDrawer();
+  await flushPromises();
+  const item = wrapper.get('[data-test="task-item-content_analysis"]');
+  await item.get('.failure-details button').trigger('click');
+  await flushPromises();
+  expect(api.ListTaskFailureRuns).toHaveBeenCalledWith('ai_tagging');
+  item.getComponent({ name: 'TaskFailureDetails' }).vm.$emit('retry-settled');
+  await vi.advanceTimersByTimeAsync(300);
+  expect(item.text()).toContain('成功 1 · 失败 0 · 未处理 1');
+  expect(item.text()).toContain('[已排队待重试]');
+  expect(item.text()).toContain('「启动」批量生成待审 AI 视频标签');
+
+  const openReview = vi.fn();
+  registerCommands('test-ai-review', [{ id: 'library.openAIReview', group: 'action', label: 'AI 标签审阅', run: openReview }]);
+  try {
+    await wrapper.get('[data-test="task-item-success-link-content_analysis"]').trigger('click');
+    await flushPromises();
+    expect(openReview).toHaveBeenCalledOnce();
+  } finally {
+    unregisterCommands('test-ai-review');
+  }
+});
