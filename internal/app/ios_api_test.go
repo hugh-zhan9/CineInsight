@@ -794,3 +794,95 @@ func TestIOSExploreSkipsWatchedAndAdvancesBatches(t *testing.T) {
 		}
 	}
 }
+
+func TestIOSVideoAITagCandidatesApproveAndReject(t *testing.T) {
+	h := newIOSTestHarness(t)
+
+	existingTag := models.Tag{Name: "悬疑", Color: "#E5A93C"}
+	if err := database.DB.Create(&existingTag).Error; err != nil {
+		t.Fatal(err)
+	}
+	c1 := models.AITagCandidate{
+		VideoID:        h.video.ID,
+		SuggestedName:  "悬疑",
+		NormalizedName: "悬疑",
+		MatchedTagID:   &existingTag.ID,
+		Confidence:     models.AITagConfidenceHigh,
+		Reasoning:      "多帧出现悬疑线索",
+		Status:         models.AITagCandidateStatusPending,
+	}
+	c2 := models.AITagCandidate{
+		VideoID:            h.video.ID,
+		SuggestedName:      "雨夜街头",
+		NormalizedName:     "雨夜街头",
+		CandidateKind:      models.AITagCandidateKindStructuredFacet,
+		SuggestedNamespace: "setting",
+		Confidence:         models.AITagConfidenceHigh,
+		Reasoning:          "全片主要在雨夜街道拍摄",
+		Status:             models.AITagCandidateStatusPending,
+	}
+	if err := database.DB.Create(&c1).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := database.DB.Create(&c2).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Video detail returns pending AI tag candidates.
+	rec := h.do(http.MethodGet, fmt.Sprintf("/api/ios/v1/videos/%d", h.video.ID), nil, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET detail status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var detail struct {
+		Candidates []services.AITaggingReviewItem `json:"ai_tag_candidates"`
+	}
+	decodeTestJSON(t, rec, &detail)
+	if len(detail.Candidates) != 2 {
+		t.Fatalf("expected 2 pending AI tag candidates, got %d", len(detail.Candidates))
+	}
+
+	// 2. Reject candidate 1.
+	rec = h.do(http.MethodPost, fmt.Sprintf("/api/ios/v1/videos/%d/ai-tags", h.video.ID), map[string]any{
+		"action":       "reject",
+		"candidate_id": c1.ID,
+	}, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST reject status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var afterReject struct {
+		Tags       []iosTag                       `json:"tags"`
+		Candidates []services.AITaggingReviewItem `json:"ai_tag_candidates"`
+	}
+	decodeTestJSON(t, rec, &afterReject)
+	if len(afterReject.Candidates) != 1 || afterReject.Candidates[0].ID != c2.ID {
+		t.Fatalf("unexpected candidates after reject: %+v", afterReject.Candidates)
+	}
+
+	// 3. Approve structured facet candidate 2.
+	rec = h.do(http.MethodPost, fmt.Sprintf("/api/ios/v1/videos/%d/ai-tags", h.video.ID), map[string]any{
+		"action":       "approve",
+		"candidate_id": c2.ID,
+	}, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST approve status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var afterApprove struct {
+		Approved   int                            `json:"approved"`
+		Tags       []iosTag                       `json:"tags"`
+		Candidates []services.AITaggingReviewItem `json:"ai_tag_candidates"`
+	}
+	decodeTestJSON(t, rec, &afterApprove)
+	if afterApprove.Approved != 1 || len(afterApprove.Candidates) != 0 {
+		t.Fatalf("unexpected result after approve: %+v", afterApprove)
+	}
+	found := false
+	for _, tg := range afterApprove.Tags {
+		if tg.Name == "雨夜街头" {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("expected newly approved tag 雨夜街头 in video tags, got %+v", afterApprove.Tags)
+	}
+}

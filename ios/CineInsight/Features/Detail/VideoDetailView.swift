@@ -23,11 +23,10 @@ struct VideoDetailView: View {
     @State private var showAddDiarySheet: Bool = false
     @State private var showAddBookmarkSheet: Bool = false
     @State private var showFullAnalysisSummary: Bool = false
-    @State private var showTechSpecs: Bool = false
-    @State private var showTrashStepOne: Bool = false
-    @State private var pendingTrashDeleteFile: Bool?
+    @State private var showTrashDialog: Bool = false
     @State private var showClearCacheConfirm: Bool = false
     @State private var isMutating: Bool = false
+    @State private var aiTagActionBusyKey: String?
 
     var body: some View {
         ZStack {
@@ -50,15 +49,11 @@ struct VideoDetailView: View {
                         tagsSection(detail)
                             .padding(.horizontal, 18)
                         peopleAndCollectionsSection(detail)
-                        versionAndHistorySection(detail)
-                            .padding(.horizontal, 18)
                         chaptersAndBookmarksSection(detail)
                             .padding(.horizontal, 18)
                         diarySection(detail)
                             .padding(.horizontal, 18)
                         macRemoteProcessingSection(detail)
-                            .padding(.horizontal, 18)
-                        technicalInfoSection(detail)
                             .padding(.horizontal, 18)
                         similarSection(detail)
                         trashSection(detail)
@@ -153,41 +148,18 @@ struct VideoDetailView: View {
         }
         .confirmationDialog(
             "选择移入废纸篓方式",
-            isPresented: $showTrashStepOne,
+            isPresented: $showTrashDialog,
             titleVisibility: .visible
         ) {
             Button("仅移除片库记录（保留 Mac 原文件）") {
-                pendingTrashDeleteFile = false
+                executeTrash(deleteFile: false)
             }
             Button("将原文件移入 Mac 废纸篓", role: .destructive) {
-                pendingTrashDeleteFile = true
+                executeTrash(deleteFile: true)
             }
             Button("取消", role: .cancel) {}
         } message: {
             Text("不会永久粉碎文件，仍可在控制台或 Mac 废纸篓恢复。")
-        }
-        .alert(
-            pendingTrashDeleteFile == true ? "确认将原文件移入 Mac 废纸篓？" : "确认从片库中移除此记录？",
-            isPresented: Binding(
-                get: { pendingTrashDeleteFile != nil },
-                set: { if !$0 { pendingTrashDeleteFile = nil } }
-            )
-        ) {
-            Button("取消", role: .cancel) {
-                pendingTrashDeleteFile = nil
-            }
-            Button(pendingTrashDeleteFile == true ? "移入 Mac 废纸篓" : "确认移除", role: .destructive) {
-                if let deleteFile = pendingTrashDeleteFile {
-                    pendingTrashDeleteFile = nil
-                    executeTrash(deleteFile: deleteFile)
-                }
-            }
-        } message: {
-            if pendingTrashDeleteFile == true {
-                Text("源文件将移入 Mac 系统废纸篓。")
-            } else {
-                Text("仅移除片库记录，原文件保留不变。")
-            }
         }
         .alert("清除离线整片缓存？", isPresented: $showClearCacheConfirm) {
             Button("取消", role: .cancel) {}
@@ -696,7 +668,7 @@ struct VideoDetailView: View {
             }
 
             if detail.tags.isEmpty {
-                Text("暂无标签")
+                Text(detail.aiTagCandidates.isEmpty ? "暂无标签" : "暂无已采纳标签")
                     .font(.system(size: 13))
                     .foregroundStyle(CinemaTheme.inkMuted)
             } else {
@@ -707,6 +679,90 @@ struct VideoDetailView: View {
                         })
                     }
                 }
+            }
+
+            if !detail.aiTagCandidates.isEmpty {
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack(spacing: 8) {
+                        Label("待审 AI 标签 (\(detail.aiTagCandidates.count))", systemImage: "sparkles")
+                            .font(CinemaTheme.cardTitle(13.5))
+                            .foregroundStyle(CinemaTheme.amberBright)
+                        Spacer()
+                        Button {
+                            mutateAITag(action: "approve_all", candidateID: nil, busyKey: "all")
+                        } label: {
+                            Text(aiTagActionBusyKey == "all" ? "采纳中…" : "全部采纳")
+                                .font(.system(size: 12, weight: .bold))
+                                .foregroundStyle(CinemaTheme.canvas)
+                                .padding(.horizontal, 11)
+                                .padding(.vertical, 5)
+                                .background(CinemaTheme.amberGradient)
+                                .clipShape(Capsule())
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(aiTagActionBusyKey != nil)
+                    }
+
+                    VStack(spacing: 8) {
+                        ForEach(detail.aiTagCandidates) { candidate in
+                            HStack(alignment: .top, spacing: 10) {
+                                VStack(alignment: .leading, spacing: 4) {
+                                    HStack(spacing: 6) {
+                                        Text(candidate.displayLabel)
+                                            .font(CinemaTheme.cardTitle(13))
+                                            .foregroundStyle(CinemaTheme.inkPrimary)
+                                        Text(candidate.isNewTag ? "新标签" : "已有")
+                                            .font(.system(size: 10.5, weight: .semibold))
+                                            .foregroundStyle(candidate.isNewTag ? CinemaTheme.amberBright : CinemaTheme.inkSecondary)
+                                            .padding(.horizontal, 6)
+                                            .padding(.vertical, 2)
+                                            .background(CinemaTheme.surfaceHighlight)
+                                            .clipShape(Capsule())
+                                    }
+                                    if !candidate.reasoning.isEmpty {
+                                        Text(candidate.reasoning)
+                                            .font(CinemaTheme.caption(11.5))
+                                            .foregroundStyle(CinemaTheme.inkSecondary)
+                                            .lineLimit(2)
+                                    }
+                                }
+                                Spacer(minLength: 4)
+                                HStack(spacing: 6) {
+                                    Button {
+                                        mutateAITag(action: "approve", candidateID: candidate.id, busyKey: "\(candidate.id)")
+                                    } label: {
+                                        Text("采纳")
+                                            .font(.system(size: 12, weight: .semibold))
+                                            .foregroundStyle(CinemaTheme.amberBright)
+                                            .padding(.horizontal, 10)
+                                            .padding(.vertical, 5)
+                                            .background(CinemaTheme.amber.opacity(0.14))
+                                            .clipShape(Capsule())
+                                    }
+                                    .buttonStyle(.plain)
+                                    .disabled(aiTagActionBusyKey != nil)
+
+                                    Button {
+                                        mutateAITag(action: "reject", candidateID: candidate.id, busyKey: "\(candidate.id)")
+                                    } label: {
+                                        Text("忽略")
+                                            .font(.system(size: 12, weight: .medium))
+                                            .foregroundStyle(CinemaTheme.inkMuted)
+                                            .padding(.horizontal, 8)
+                                            .padding(.vertical, 5)
+                                    }
+                                    .buttonStyle(.plain)
+                                    .disabled(aiTagActionBusyKey != nil)
+                                }
+                            }
+                            .padding(10)
+                            .background(CinemaTheme.surfaceElevated.opacity(0.65))
+                            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        }
+                    }
+                }
+                .padding(12)
+                .cinemaCard(cornerRadius: CinemaTheme.radiusMD)
             }
         }
     }
@@ -801,55 +857,6 @@ struct VideoDetailView: View {
                     }
                     .padding(.horizontal, 18)
                 }
-            }
-        }
-    }
-
-    // MARK: - Version & Play History
-
-    @ViewBuilder
-    private func versionAndHistorySection(_ detail: VideoDetailResponse) -> some View {
-        if !detail.sourceVersion.isEmpty || !detail.history.isEmpty {
-            VStack(alignment: .leading, spacing: 10) {
-                CinemaSectionHeader(title: "片源版本与动态")
-
-                VStack(alignment: .leading, spacing: 10) {
-                    HStack {
-                        Label("当前版本", systemImage: "film.circle")
-                            .font(.system(size: 13, weight: .semibold))
-                            .foregroundStyle(CinemaTheme.inkSecondary)
-                        Spacer()
-                        Text(detail.sourceVersion.isEmpty ? "默认版本" : detail.sourceVersion)
-                            .font(CinemaTheme.metadata(12))
-                            .foregroundStyle(CinemaTheme.amberBright)
-                    }
-
-                    HStack {
-                        Label("累计放映", systemImage: "play.square")
-                            .font(.system(size: 13, weight: .semibold))
-                            .foregroundStyle(CinemaTheme.inkSecondary)
-                        Spacer()
-                        Text("\(detail.playCount) 次")
-                            .font(CinemaTheme.metadata(12))
-                            .foregroundStyle(CinemaTheme.inkPrimary)
-                    }
-
-                    if !detail.history.isEmpty {
-                        Divider().background(CinemaTheme.hairline)
-                        ForEach(detail.history.prefix(5), id: \.self) { entry in
-                            HStack(spacing: 8) {
-                                Circle()
-                                    .fill(CinemaTheme.amber.opacity(0.6))
-                                    .frame(width: 5, height: 5)
-                                Text(entry)
-                                    .font(CinemaTheme.caption(12))
-                                    .foregroundStyle(CinemaTheme.inkSecondary)
-                            }
-                        }
-                    }
-                }
-                .padding(14)
-                .cinemaCard(cornerRadius: CinemaTheme.radiusMD)
             }
         }
     }
@@ -1023,10 +1030,7 @@ struct VideoDetailView: View {
         VStack(alignment: .leading, spacing: 12) {
             CinemaSectionHeader(title: "Mac 远程处理")
 
-            LazyVGrid(
-                columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)],
-                spacing: 10
-            ) {
+            HStack(spacing: 10) {
                 remoteActionCard(
                     title: "生成字幕",
                     icon: "captions.bubble.fill"
@@ -1062,18 +1066,6 @@ struct VideoDetailView: View {
                         label: "视频超分"
                     )
                 }
-
-                remoteActionCard(
-                    title: "刷新技术信息",
-                    icon: "arrow.clockwise.icloud.fill"
-                ) {
-                    triggerMacTask(
-                        taskKey: "technical",
-                        action: "technical_backfill",
-                        params: ["video_id": "\(detail.id)"],
-                        label: "刷新技术信息"
-                    )
-                }
             }
         }
     }
@@ -1084,76 +1076,25 @@ struct VideoDetailView: View {
         action: @escaping () -> Void
     ) -> some View {
         Button(action: action) {
-            HStack(spacing: 10) {
+            VStack(spacing: 7) {
                 Image(systemName: icon)
-                    .font(.system(size: 16, weight: .semibold))
+                    .font(.system(size: 15, weight: .semibold))
                     .foregroundStyle(CinemaTheme.amber)
                     .frame(width: 34, height: 34)
                     .background(CinemaTheme.amber.opacity(0.12))
                     .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
 
                 Text(title)
-                    .font(CinemaTheme.cardTitle(13))
+                    .font(CinemaTheme.cardTitle(12.5))
                     .foregroundStyle(CinemaTheme.inkPrimary)
                     .lineLimit(1)
-                Spacer(minLength: 0)
             }
-            .padding(11)
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 11)
+            .padding(.horizontal, 6)
             .cinemaCard(cornerRadius: CinemaTheme.radiusMD)
         }
         .buttonStyle(.plain)
-    }
-
-    // MARK: - Technical Stream Specs
-
-    private func technicalInfoSection(_ detail: VideoDetailResponse) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Button {
-                withAnimation(.easeInOut(duration: 0.2)) {
-                    showTechSpecs.toggle()
-                }
-            } label: {
-                HStack {
-                    CinemaSectionHeader(title: "技术流信息")
-                    Image(systemName: showTechSpecs ? "chevron.up" : "chevron.down")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(CinemaTheme.inkSecondary)
-                }
-            }
-            .buttonStyle(.plain)
-
-            if showTechSpecs {
-                VStack(spacing: 8) {
-                    techRow("分辨率", detail.width > 0 && detail.height > 0 ? "\(detail.width) × \(detail.height)" : "未知")
-                    techRow("视频编码", detail.codec.isEmpty ? "未知" : detail.codec.uppercased())
-                    techRow("音频编码", detail.audioCodec.isEmpty ? "未知" : detail.audioCodec.uppercased())
-                    techRow("帧率", detail.fps > 0 ? String(format: "%.2f fps", detail.fps) : "未知")
-                    techRow("码率", detail.bitrate > 0 ? "\(detail.bitrate / 1000) kbps" : "未知")
-                    techRow("文件大小", detail.formattedSize)
-                    techRow("外挂字幕", detail.hasSubtitle ? "已就绪" : "暂无")
-                    if !detail.path.isEmpty {
-                        techRow("Mac 路径", detail.path)
-                    }
-                }
-                .padding(14)
-                .cinemaCard(cornerRadius: CinemaTheme.radiusMD)
-            }
-        }
-    }
-
-    private func techRow(_ label: String, _ value: String) -> some View {
-        HStack(alignment: .top, spacing: 12) {
-            Text(label)
-                .font(.system(size: 12.5))
-                .foregroundStyle(CinemaTheme.inkSecondary)
-                .frame(width: 72, alignment: .leading)
-            Spacer()
-            Text(value)
-                .font(CinemaTheme.metadata(12))
-                .foregroundStyle(CinemaTheme.inkPrimary)
-                .multilineTextAlignment(.trailing)
-                .textSelection(.enabled)
-        }
     }
 
     // MARK: - Similar & Recommendations
@@ -1196,7 +1137,7 @@ struct VideoDetailView: View {
     private func trashSection(_ detail: VideoDetailResponse) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             Button {
-                showTrashStepOne = true
+                showTrashDialog = true
             } label: {
                 HStack(spacing: 10) {
                     Image(systemName: "trash")
@@ -1391,6 +1332,25 @@ struct VideoDetailView: View {
             do {
                 try await api.triggerTaskAction(TaskActionRequest(taskKey: taskKey, action: action, params: params))
                 router.showToast("已通知 Mac 执行「\(label)」")
+            } catch {
+                router.showToast(error.localizedDescription, isError: true)
+            }
+        }
+    }
+
+    private func mutateAITag(action: String, candidateID: Int?, busyKey: String) {
+        guard aiTagActionBusyKey == nil else { return }
+        aiTagActionBusyKey = busyKey
+        Task { @MainActor in
+            defer { aiTagActionBusyKey = nil }
+            do {
+                let res = try await api.mutateVideoAITags(videoID: videoID, action: action, candidateID: candidateID)
+                detail?.tags = res.tags
+                detail?.aiTagCandidates = res.aiTagCandidates
+                if action == "approve" || action == "approve_all" {
+                    router.libraryRefreshToken += 1
+                    router.showToast(action == "approve_all" ? "已采纳 \(res.approved) 个 AI 标签" : "已采纳 AI 标签")
+                }
             } catch {
                 router.showToast(error.localizedDescription, isError: true)
             }

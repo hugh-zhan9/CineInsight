@@ -866,6 +866,22 @@ public final class APIClient {
         try await requestVoid(method: "DELETE", path: "/api/ios/v1/videos/\(videoID)/tags/\(tagID)")
     }
 
+    public func mutateVideoAITags(videoID: Int, action: String, candidateID: Int? = nil) async throws -> VideoAITagMutationResponse {
+        struct Body: Encodable {
+            let action: String
+            let candidateID: Int?
+            enum CodingKeys: String, CodingKey {
+                case action
+                case candidateID = "candidate_id"
+            }
+        }
+        return try await requestJSON(
+            method: "POST",
+            path: "/api/ios/v1/videos/\(videoID)/ai-tags",
+            body: AnyEncodableBody(Body(action: action, candidateID: candidateID))
+        )
+    }
+
     public func addVideoPerson(videoID: Int, personID: Int) async throws {
         struct Body: Encodable {
             let personID: Int

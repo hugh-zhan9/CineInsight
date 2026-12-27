@@ -1968,6 +1968,67 @@ public struct VideoContentAnalysis: Codable, Hashable, Sendable {
     }
 }
 
+public struct AITagCandidateItem: Codable, Identifiable, Hashable, Sendable {
+    public let id: Int
+    public let videoID: Int
+    public let suggestedName: String
+    public let matchedTagID: Int?
+    public let candidateKind: String
+    public let suggestedNamespace: String
+    public let confidence: String
+    public let reasoning: String
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case videoID = "video_id"
+        case suggestedName = "suggested_name"
+        case matchedTagID = "matched_tag_id"
+        case candidateKind = "candidate_kind"
+        case suggestedNamespace = "suggested_namespace"
+        case confidence
+        case reasoning
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = c.decodeInt(.id)
+        videoID = c.decodeInt(.videoID)
+        suggestedName = c.decodeString(.suggestedName)
+        matchedTagID = c.decodeOptionalInt(.matchedTagID)
+        candidateKind = c.decodeString(.candidateKind)
+        suggestedNamespace = c.decodeString(.suggestedNamespace)
+        confidence = c.decodeString(.confidence)
+        reasoning = c.decodeString(.reasoning)
+    }
+
+    public var isNewTag: Bool { (matchedTagID ?? 0) == 0 }
+
+    public var displayLabel: String {
+        let ns = suggestedNamespace.trimmingCharacters(in: .whitespacesAndNewlines)
+        let name = suggestedName.trimmingCharacters(in: .whitespacesAndNewlines)
+        return ns.isEmpty ? name : "\(ns) · \(name)"
+    }
+}
+
+public struct VideoAITagMutationResponse: Decodable, Sendable {
+    public let approved: Int
+    public let tags: [MediaTag]
+    public let aiTagCandidates: [AITagCandidateItem]
+
+    enum CodingKeys: String, CodingKey {
+        case approved
+        case tags
+        case aiTagCandidates = "ai_tag_candidates"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        approved = c.decodeInt(.approved)
+        tags = c.decodeArray(MediaTag.self, forKey: .tags)
+        aiTagCandidates = c.decodeArray(AITagCandidateItem.self, forKey: .aiTagCandidates)
+    }
+}
+
 public struct VideoDetailResponse: Codable, Identifiable, Hashable, Sendable {
     public var id: Int
     public var title: String
@@ -2000,6 +2061,7 @@ public struct VideoDetailResponse: Codable, Identifiable, Hashable, Sendable {
     public var bookmarks: [VideoBookmark]
     public var chapters: [VideoChapter]
     public var contentAnalysis: VideoContentAnalysis?
+    public var aiTagCandidates: [AITagCandidateItem]
     public var history: [String]
     public var similar: [VideoCard]
     public var queueAvailable: Bool
@@ -2037,6 +2099,7 @@ public struct VideoDetailResponse: Codable, Identifiable, Hashable, Sendable {
         bookmarks: [VideoBookmark] = [],
         chapters: [VideoChapter] = [],
         contentAnalysis: VideoContentAnalysis? = nil,
+        aiTagCandidates: [AITagCandidateItem] = [],
         history: [String] = [],
         similar: [VideoCard] = [],
         queueAvailable: Bool = true,
@@ -2073,6 +2136,7 @@ public struct VideoDetailResponse: Codable, Identifiable, Hashable, Sendable {
         self.bookmarks = bookmarks
         self.chapters = chapters
         self.contentAnalysis = contentAnalysis
+        self.aiTagCandidates = aiTagCandidates
         self.history = history
         self.similar = similar
         self.queueAvailable = queueAvailable
@@ -2256,6 +2320,7 @@ private struct VideoRecommendationsDTO: Decodable {
         case bookmarks
         case chapters
         case contentAnalysis = "content_analysis"
+        case aiTagCandidates = "ai_tag_candidates"
         case diary
         case history
         case recommendations
@@ -2368,6 +2433,7 @@ private struct VideoRecommendationsDTO: Decodable {
         } else {
             contentAnalysis = nil
         }
+        aiTagCandidates = c.decodeArray(AITagCandidateItem.self, forKey: .aiTagCandidates)
 
         let topHistory = c.decodeArray(String.self, forKey: .history)
         if !topHistory.isEmpty {
@@ -2431,6 +2497,7 @@ private struct VideoRecommendationsDTO: Decodable {
         try c.encode(bookmarks, forKey: .bookmarks)
         try c.encode(chapters, forKey: .chapters)
         try c.encodeIfPresent(contentAnalysis, forKey: .contentAnalysis)
+        try c.encode(aiTagCandidates, forKey: .aiTagCandidates)
         try c.encode(history, forKey: .history)
         try c.encode(similar, forKey: .similar)
         try c.encode(queueAvailable, forKey: .queueAvailable)

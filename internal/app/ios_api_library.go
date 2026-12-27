@@ -2,6 +2,7 @@ package app
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -278,6 +279,12 @@ func (s *iosHTTPServer) handleVideoByID(w http.ResponseWriter, r *http.Request, 
 		s.handleVideoProgress(w, r, videoID)
 	case "tags":
 		s.handleVideoTags(w, r, videoID, parts[2:])
+	case "ai-tags":
+		if len(parts) != 2 {
+			writeIOSError(w, http.StatusNotFound, "not_found", "接口不存在")
+			return
+		}
+		s.handleVideoAITags(w, r, videoID)
 	case "people":
 		s.handleVideoPeople(w, r, videoID, parts[2:])
 	case "collections":
@@ -348,6 +355,8 @@ func (s *iosHTTPServer) handleGetVideoDetail(w http.ResponseWriter, r *http.Requ
 	if caRes := s.app.GetVideoContentAnalysis(videoID); caRes.Status == "ok" && caRes.Data != nil {
 		contentAnalysis = caRes.Data
 	}
+
+	aiTagCandidates := s.listIOSPendingAITagCandidates(videoID)
 
 	bookmarks := []services.BookmarkDTO{}
 	if bmPage, bmErr := s.app.ListVideoBookmarks(services.BookmarkQuery{VideoID: videoID, Limit: 50}); bmErr == nil && bmPage != nil && bmPage.Items != nil {
@@ -424,6 +433,7 @@ func (s *iosHTTPServer) handleGetVideoDetail(w http.ResponseWriter, r *http.Requ
 		"version_group":      versionGroup,
 		"chapters":           chaptersData,
 		"content_analysis":   contentAnalysis,
+		"ai_tag_candidates":  aiTagCandidates,
 		"bookmarks":          bookmarks,
 		"diary":              diary,
 		"recommendations": map[string]any{
@@ -638,6 +648,140 @@ func (s *iosHTTPServer) handleVideoTags(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 	writeIOSError(w, http.StatusMethodNotAllowed, "method_not_allowed", "不支持的请求方法")
+}
+
+func (s *iosHTTPServer) listIOSPendingAITagCandidates(videoID uint) []services.AITaggingReviewItem {
+	out := []services.AITaggingReviewItem{}
+	if s == nil || s.app == nil || s.app.aiTaggingService == nil || videoID == 0 {
+		return out
+	}
+	page, err := s.app.aiTaggingService.ListCandidatePage(videoID, "", models.AITagCandidateStatusPending, 0, 50)
+	if err != nil || page == nil || len(page.Items) == 0 {
+		return out
+	}
+	out = make([]services.AITaggingReviewItem, 0, len(page.Items))
+	for _, item := range page.Items {
+		item.Video = nil
+		out = append(out, item)
+	}
+	return out
+}
+
+func (s *iosHTTPServer) approveSingleIOSAITagCandidate(ctx context.Context, videoID uint, candidateID uint) error {
+	if database.DB == nil || s.app == nil || s.app.aiTaggingService == nil {
+		return errors.New("AI 审阅服务未初始化")
+	}
+	var candidate models.AITagCandidate
+	if err := database.DB.WithContext(ctx).Where("id = ? AND video_id = ?", candidateID, videoID).First(&candidate).Error; err != nil {
+		return err
+	}
+	if candidate.MatchedTagID != nil && *candidate.MatchedTagID > 0 {
+		_, err := s.app.ApproveAITagCandidate(candidate.ID)
+		return err
+	}
+	_, err := s.app.ApproveStructuredFacetCandidate(services.ApproveStructuredFacetRequest{CandidateID: candidate.ID})
+	return err
+}
+
+func (s *iosHTTPServer) handleVideoAITags(w http.ResponseWriter, r *http.Request, videoID uint) {
+	ctx := r.Context()
+	if _, err := mobile.ResolveVisibleIOSMediaSource(ctx, "video", videoID); err != nil {
+		writeIOSError(w, http.StatusNotFound, "video_not_found", "视频不存在或不可访问")
+		return
+	}
+	if r.Method == http.MethodGet {
+		writeIOSJSON(w, http.StatusOK, map[string]any{
+			"items": s.listIOSPendingAITagCandidates(videoID),
+		})
+		return
+	}
+	if r.Method != http.MethodPost {
+		writeIOSError(w, http.StatusMethodNotAllowed, "method_not_allowed", "不支持的请求方法")
+		return
+	}
+	if s.app == nil || s.app.aiTaggingService == nil {
+		writeIOSError(w, http.StatusServiceUnavailable, "ai_review_unavailable", "AI 审阅服务未初始化")
+		return
+	}
+	var body struct {
+		Action      string `json:"action"`
+		CandidateID uint   `json:"candidate_id"`
+	}
+	if !decodeIOSJSON(w, r, &body) {
+		return
+	}
+	approvedCount := 0
+	tagsChanged := false
+	switch strings.TrimSpace(body.Action) {
+	case "approve":
+		if body.CandidateID == 0 {
+			writeIOSError(w, http.StatusBadRequest, "invalid_candidate_id", "无效的候选标签 ID")
+			return
+		}
+		if err := s.approveSingleIOSAITagCandidate(ctx, videoID, body.CandidateID); err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				writeIOSError(w, http.StatusNotFound, "candidate_not_found", "待审标签不存在")
+				return
+			}
+			writeIOSError(w, http.StatusBadRequest, "ai_tag_approve_failed", err.Error())
+			return
+		}
+		approvedCount = 1
+		tagsChanged = true
+	case "approve_all":
+		pending := s.listIOSPendingAITagCandidates(videoID)
+		var lastErr error
+		for _, item := range pending {
+			if err := s.approveSingleIOSAITagCandidate(ctx, videoID, item.ID); err != nil {
+				lastErr = err
+				continue
+			}
+			approvedCount++
+		}
+		if approvedCount == 0 && lastErr != nil {
+			writeIOSError(w, http.StatusBadRequest, "ai_tag_approve_failed", lastErr.Error())
+			return
+		}
+		tagsChanged = approvedCount > 0
+	case "reject":
+		if body.CandidateID == 0 {
+			writeIOSError(w, http.StatusBadRequest, "invalid_candidate_id", "无效的候选标签 ID")
+			return
+		}
+		var candidate models.AITagCandidate
+		if err := database.DB.WithContext(ctx).Where("id = ? AND video_id = ?", body.CandidateID, videoID).First(&candidate).Error; err != nil {
+			writeIOSError(w, http.StatusNotFound, "candidate_not_found", "待审标签不存在")
+			return
+		}
+		if err := s.app.RejectAITagCandidate(candidate.ID); err != nil {
+			writeIOSError(w, http.StatusBadRequest, "ai_tag_reject_failed", err.Error())
+			return
+		}
+	case "reject_all":
+		if _, err := s.app.RejectAITagCandidatesByVideo(videoID); err != nil {
+			writeIOSError(w, http.StatusBadRequest, "ai_tag_reject_failed", err.Error())
+			return
+		}
+	default:
+		writeIOSError(w, http.StatusBadRequest, "invalid_action", "不支持的待审标签操作")
+		return
+	}
+
+	if tagsChanged {
+		services.PublishMediaStateChange(services.MediaStateKindVideo, services.MediaStateActionTag, services.MediaStateSourceIOS, []uint{videoID}, nil)
+	}
+	tags := []iosTag{}
+	if details, err := s.app.GetVideoDetails(videoID); err == nil && details != nil {
+		cards := toIOSVideoCards(ctx, []models.Video{details.Video}, nil)
+		if len(cards) > 0 && cards[0].Tags != nil {
+			tags = cards[0].Tags
+		}
+	}
+	writeIOSJSON(w, http.StatusOK, map[string]any{
+		"approved":          approvedCount,
+		"tags":              tags,
+		"ai_tag_candidates": s.listIOSPendingAITagCandidates(videoID),
+	})
 }
 
 func (s *iosHTTPServer) handleVideoPeople(w http.ResponseWriter, r *http.Request, videoID uint, rest []string) {
