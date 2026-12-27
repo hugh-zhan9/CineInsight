@@ -177,13 +177,14 @@ func (a *App) UpdateSettings(input models.Settings) error {
 		visionChanged := unknownBefore || beforeVision.Fingerprint != afterVision.Fingerprint
 		textChanged := unknownBefore || beforeText.Fingerprint != afterText.Fingerprint
 		tierChanged := unknownBefore || services.NormalizeContentAnalysisQualityTier(bridgeBefore.ContentAnalysisQualityTier) != services.NormalizeContentAnalysisQualityTier(input.ContentAnalysisQualityTier)
+		outputLangChanged := unknownBefore || services.NormalizeAIOutputLanguage(bridgeBefore.AIOutputLanguage) != services.NormalizeAIOutputLanguage(input.AIOutputLanguage)
 
 		queryChanged := textChanged || bridgeBefore.QueryParseEnabled != input.QueryParseEnabled
-		chapterSummaryChanged := textChanged || bridgeBefore.ChapterSummaryEnabled != input.ChapterSummaryEnabled
-		contentAnalysisChanged := visionChanged || textChanged || tierChanged || bridgeBefore.ContentAnalysisEnabled != input.ContentAnalysisEnabled
-		visualChapterChanged := textChanged || bridgeBefore.VisualChapterEnabled != input.VisualChapterEnabled
-		videoQAChanged := textChanged || bridgeBefore.VideoQAEnabled != input.VideoQAEnabled
-		videoQAZoomChanged := visionChanged || bridgeBefore.VideoQAEnabled != input.VideoQAEnabled
+		chapterSummaryChanged := textChanged || outputLangChanged || bridgeBefore.ChapterSummaryEnabled != input.ChapterSummaryEnabled
+		contentAnalysisChanged := visionChanged || textChanged || tierChanged || outputLangChanged || bridgeBefore.ContentAnalysisEnabled != input.ContentAnalysisEnabled
+		visualChapterChanged := textChanged || outputLangChanged || bridgeBefore.VisualChapterEnabled != input.VisualChapterEnabled
+		videoQAChanged := textChanged || outputLangChanged || bridgeBefore.VideoQAEnabled != input.VideoQAEnabled
+		videoQAZoomChanged := visionChanged || outputLangChanged || bridgeBefore.VideoQAEnabled != input.VideoQAEnabled
 
 		invalidatedPurposes := make([]string, 0, 6)
 		invalidatePurpose := func(purpose string) {

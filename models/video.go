@@ -171,34 +171,34 @@ type Settings struct {
 
 	// 扫描完成后自动接着跑的后台任务。默认全关：这些都吃 CPU/IO，
 	// 什么时候跑该由用户决定，不能装完就替他占着机器。
-	AutoTechnicalBackfill        bool       `json:"auto_technical_backfill"`    // 补全分辨率/时长等技术元数据
-	AutoPerceptualHash           bool       `json:"auto_perceptual_hash"`       // 补全感知哈希（近似重复检测的前提）
-	AutoCleanupAnalysis          bool       `json:"auto_cleanup_analysis"`      // 扫描后重算清理候选
-	AutoImageEXIFBackfill        bool       `json:"auto_image_exif_backfill"`   // 图片 EXIF/GPS 补全
-	AutoImagePerceptualHash      bool       `json:"auto_image_perceptual_hash"` // 图片感知哈希补全（近似重复检测的前提）
-	AutoCollectionSuggestions    bool       `json:"auto_collection_suggestions"`
-	AIQualityEnabled             bool       `json:"ai_quality_enabled"` // 显示 AI 质量评估入口
-	ShortFeedMaxDurationMinutes  int        `gorm:"default:5" json:"short_feed_max_duration_minutes"`
-	ShortFeedFeedbackSyncEnabled bool       `gorm:"not null;default:true" json:"short_feed_feedback_sync_enabled"`
-	Theme                        string     `gorm:"default:'system'" json:"theme"` // 主题模式: light, dark, system
-	LogEnabled                   bool       `json:"log_enabled"`                   // 是否启用日志
-	DiscoverVideoCount           int        `gorm:"not null;default:12" json:"discover_video_count"`
-	PerfLogEnabled               *bool      `gorm:"not null;default:true" json:"perf_log_enabled"` // 性能诊断日志；nil 表示旧输入没有设置此字段
-	BilingualEnabled             bool       `json:"bilingual_enabled"`                             // 是否开启双语字幕
-	BilingualLang                string     `gorm:"default:'zh'" json:"bilingual_lang"`            // 双语目标语言代码 (zh/ja/ko/fr/de/es)
-	DeepLApiKey                  string     `json:"-"`                                             // Retired subtitle setting retained for historical database compatibility.
-	SubtitleTranslationProvider  string     `gorm:"default:'deepl'" json:"-"`                      // Retired subtitle setting retained for historical database compatibility.
-	SubtitleTranslationBaseURL   string     `json:"-"`                                             // Retired subtitle setting retained for historical database compatibility.
-	SubtitleTranslationAPIKey    string     `json:"-"`                                             // Retired subtitle setting retained for historical database compatibility.
-	SubtitleTranslationModel     string     `json:"-"`                                             // Retired subtitle setting retained for historical database compatibility.
-	SubtitleWhisperXModel        string     `gorm:"default:'medium'" json:"-"`                     // Retired subtitle setting retained for historical database compatibility.
-	SubtitleWhisperXBatchSize    int        `gorm:"default:8" json:"-"`                            // Retired subtitle setting retained for historical database compatibility.
-	QueryParseEnabled            bool       `gorm:"not null;default:false" json:"query_parse_enabled"`
-	ChapterSummaryEnabled        bool       `gorm:"not null;default:false" json:"chapter_summary_enabled"`
-	AITaggingBaseURL             string     `json:"ai_tagging_base_url"` // OpenAI 兼容接口地址
-	AITaggingAPIKey              string     `json:"ai_tagging_api_key"`  // AI 标签 API Key
-	AITaggingModel               string     `json:"ai_tagging_model"`    // AI 标签模型
-	SemanticEmbeddingModel       string     `gorm:"type:text;not null;default:''" json:"semantic_embedding_model"`
+	AutoTechnicalBackfill        bool   `json:"auto_technical_backfill"`    // 补全分辨率/时长等技术元数据
+	AutoPerceptualHash           bool   `json:"auto_perceptual_hash"`       // 补全感知哈希（近似重复检测的前提）
+	AutoCleanupAnalysis          bool   `json:"auto_cleanup_analysis"`      // 扫描后重算清理候选
+	AutoImageEXIFBackfill        bool   `json:"auto_image_exif_backfill"`   // 图片 EXIF/GPS 补全
+	AutoImagePerceptualHash      bool   `json:"auto_image_perceptual_hash"` // 图片感知哈希补全（近似重复检测的前提）
+	AutoCollectionSuggestions    bool   `json:"auto_collection_suggestions"`
+	AIQualityEnabled             bool   `json:"ai_quality_enabled"` // 显示 AI 质量评估入口
+	ShortFeedMaxDurationMinutes  int    `gorm:"default:5" json:"short_feed_max_duration_minutes"`
+	ShortFeedFeedbackSyncEnabled bool   `gorm:"not null;default:true" json:"short_feed_feedback_sync_enabled"`
+	Theme                        string `gorm:"default:'system'" json:"theme"` // 主题模式: light, dark, system
+	LogEnabled                   bool   `json:"log_enabled"`                   // 是否启用日志
+	DiscoverVideoCount           int    `gorm:"not null;default:12" json:"discover_video_count"`
+	PerfLogEnabled               *bool  `gorm:"not null;default:true" json:"perf_log_enabled"` // 性能诊断日志；nil 表示旧输入没有设置此字段
+	BilingualEnabled             bool   `json:"bilingual_enabled"`                             // 是否开启双语字幕
+	BilingualLang                string `gorm:"default:'zh'" json:"bilingual_lang"`            // 双语目标语言代码 (zh/ja/ko/fr/de/es)
+	DeepLApiKey                  string `json:"-"`                                             // Retired subtitle setting retained for historical database compatibility.
+	SubtitleTranslationProvider  string `gorm:"default:'deepl'" json:"-"`                      // Retired subtitle setting retained for historical database compatibility.
+	SubtitleTranslationBaseURL   string `json:"-"`                                             // Retired subtitle setting retained for historical database compatibility.
+	SubtitleTranslationAPIKey    string `json:"-"`                                             // Retired subtitle setting retained for historical database compatibility.
+	SubtitleTranslationModel     string `json:"-"`                                             // Retired subtitle setting retained for historical database compatibility.
+	SubtitleWhisperXModel        string `gorm:"default:'medium'" json:"-"`                     // Retired subtitle setting retained for historical database compatibility.
+	SubtitleWhisperXBatchSize    int    `gorm:"default:8" json:"-"`                            // Retired subtitle setting retained for historical database compatibility.
+	QueryParseEnabled            bool   `gorm:"not null;default:false" json:"query_parse_enabled"`
+	ChapterSummaryEnabled        bool   `gorm:"not null;default:false" json:"chapter_summary_enabled"`
+	AITaggingBaseURL             string `json:"ai_tagging_base_url"` // OpenAI 兼容接口地址
+	AITaggingAPIKey              string `json:"ai_tagging_api_key"`  // AI 标签 API Key
+	AITaggingModel               string `json:"ai_tagging_model"`    // AI 标签模型
+	SemanticEmbeddingModel       string `gorm:"type:text;not null;default:''" json:"semantic_embedding_model"`
 	// 能力路由覆盖项（留空继承 AITaggingBaseURL / AITaggingAPIKey / AITaggingModel）
 	AIVisionBaseURL    string `gorm:"type:text;not null;default:''" json:"ai_vision_base_url"`
 	AIVisionAPIKey     string `gorm:"type:text;not null;default:''" json:"ai_vision_api_key"`
@@ -209,22 +209,23 @@ type Settings struct {
 	AIEmbeddingBaseURL string `gorm:"type:text;not null;default:''" json:"ai_embedding_base_url"`
 	AIEmbeddingAPIKey  string `gorm:"type:text;not null;default:''" json:"ai_embedding_api_key"`
 	// 新增外部用途与分类能力独立开关（严格默认 false，升级绝不隐式开启）
-	ContentAnalysisEnabled     bool   `gorm:"not null;default:false" json:"content_analysis_enabled"`
-	VisualChapterEnabled       bool   `gorm:"not null;default:false" json:"visual_chapter_enabled"`
-	VideoQAEnabled             bool   `gorm:"not null;default:false" json:"video_qa_enabled"`
-	AITaggingSuggestNewTags    bool   `gorm:"not null;default:false" json:"ai_tagging_suggest_new_tags"`
-	ContentAnalysisQualityTier string `gorm:"size:16;not null;default:''" json:"content_analysis_quality_tier"`
-	AITaggingFrameCount          int        `gorm:"default:0" json:"ai_tagging_frame_count"` // 兼容旧设置；抽帧现按视频时长自动规划
-	AITaggingImagesPerRequest    int        `gorm:"default:10" json:"ai_tagging_images_per_request"`
-	AITaggingSubtitleCharLimit   int        `gorm:"default:4000" json:"ai_tagging_subtitle_char_limit"`
-	AITaggingStartupBatchSize    int        `gorm:"default:10" json:"ai_tagging_startup_batch_size"`
-	AITaggingMaxExtraFrames      int        `gorm:"default:20" json:"ai_tagging_max_extra_frames"`
-	BackupDirectory              string     `gorm:"type:text;not null;default:''" json:"backup_directory"`
-	BackupRetentionCount         int        `gorm:"not null;default:7" json:"backup_retention_count"`
-	BackupIntervalHours          int        `gorm:"not null;default:24" json:"backup_interval_hours"`
-	BackupLastAttemptAt          *time.Time `json:"backup_last_attempt_at" ts_type:"string"`
-	BackupLastSuccessAt          *time.Time `json:"backup_last_success_at" ts_type:"string"`
-	BackupLastError              string     `gorm:"type:text;not null;default:''" json:"backup_last_error"`
+	ContentAnalysisEnabled     bool       `gorm:"not null;default:false" json:"content_analysis_enabled"`
+	VisualChapterEnabled       bool       `gorm:"not null;default:false" json:"visual_chapter_enabled"`
+	VideoQAEnabled             bool       `gorm:"not null;default:false" json:"video_qa_enabled"`
+	AITaggingSuggestNewTags    bool       `gorm:"not null;default:false" json:"ai_tagging_suggest_new_tags"`
+	ContentAnalysisQualityTier string     `gorm:"size:16;not null;default:''" json:"content_analysis_quality_tier"`
+	AIOutputLanguage           string     `gorm:"size:16;not null;default:''" json:"ai_output_language"`
+	AITaggingFrameCount        int        `gorm:"default:0" json:"ai_tagging_frame_count"` // 兼容旧设置；抽帧现按视频时长自动规划
+	AITaggingImagesPerRequest  int        `gorm:"default:10" json:"ai_tagging_images_per_request"`
+	AITaggingSubtitleCharLimit int        `gorm:"default:4000" json:"ai_tagging_subtitle_char_limit"`
+	AITaggingStartupBatchSize  int        `gorm:"default:10" json:"ai_tagging_startup_batch_size"`
+	AITaggingMaxExtraFrames    int        `gorm:"default:20" json:"ai_tagging_max_extra_frames"`
+	BackupDirectory            string     `gorm:"type:text;not null;default:''" json:"backup_directory"`
+	BackupRetentionCount       int        `gorm:"not null;default:7" json:"backup_retention_count"`
+	BackupIntervalHours        int        `gorm:"not null;default:24" json:"backup_interval_hours"`
+	BackupLastAttemptAt        *time.Time `json:"backup_last_attempt_at" ts_type:"string"`
+	BackupLastSuccessAt        *time.Time `json:"backup_last_success_at" ts_type:"string"`
+	BackupLastError            string     `gorm:"type:text;not null;default:''" json:"backup_last_error"`
 	// 后台任务空闲调度（D-032）。只挡自动触发的任务，用户显式启动永远不受影响。
 	//
 	// 这一列有意不带 gorm default：默认值为 true 的布尔列会被 GORM 的 Create 当成

@@ -1168,7 +1168,8 @@ describe('AI 能力路由与视频内容分析设置（Milestone 3）', () => {
     visual_chapter_enabled: false,
     video_qa_enabled: false,
     ai_tagging_suggest_new_tags: false,
-    content_analysis_quality_tier: 'balanced'
+    content_analysis_quality_tier: 'balanced',
+    ai_output_language: 'zh-CN'
   };
 
   it('冷打开设置页零脏字段，且 13 个新列在 normalizeSettingsForm 与 buildSettingsPayload 中完整对称', async () => {
@@ -1199,10 +1200,13 @@ describe('AI 能力路由与视频内容分析设置（Milestone 3）', () => {
     await wrapper.get('[data-test="ai-text-model"]').setValue('gpt-4o-mini');
     await wrapper.get('[data-test="ai-embedding-base-url"]').setValue('https://emb.example.com/v1');
     await wrapper.get('[data-test="ai-embedding-api-key"]').setValue('ek');
+    await wrapper.get('[data-test="ai-tagging-suggest-new-tags"]').setValue(true);
+    await wrapper.get('[data-test="ai-output-language"]').setValue('en');
+    await wrapper.vm.selectSection('ai-analysis');
+    await flushPromises();
     await wrapper.get('[data-test="content-analysis-enabled"]').setValue(true);
     await wrapper.get('[data-test="visual-chapter-enabled"]').setValue(true);
     await wrapper.get('[data-test="video-qa-enabled"]').setValue(true);
-    await wrapper.get('[data-test="ai-tagging-suggest-new-tags"]').setValue(true);
     await wrapper.get('[data-test="content-analysis-quality-tier"]').setValue('detailed');
 
     await wrapper.vm.saveSettings();
@@ -1221,7 +1225,8 @@ describe('AI 能力路由与视频内容分析设置（Milestone 3）', () => {
       visual_chapter_enabled: true,
       video_qa_enabled: true,
       ai_tagging_suggest_new_tags: true,
-      content_analysis_quality_tier: 'detailed'
+      content_analysis_quality_tier: 'detailed',
+      ai_output_language: 'en'
     }));
     wrapper.unmount();
   });
@@ -1242,7 +1247,8 @@ describe('AI 能力路由与视频内容分析设置（Milestone 3）', () => {
       content_analysis_enabled: true,
       visual_chapter_enabled: true,
       video_qa_enabled: true,
-      content_analysis_quality_tier: 'economy'
+      content_analysis_quality_tier: 'economy',
+      ai_output_language: 'ja'
     });
     await wrapper.vm.saveSettings();
     await flushPromises();

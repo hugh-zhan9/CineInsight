@@ -9,6 +9,7 @@ function createForm(overrides = {}) {
     visual_chapter_enabled: false,
     video_qa_enabled: false,
     content_analysis_quality_tier: 'balanced',
+    ai_output_language: 'zh-CN',
     ...overrides
   };
 }
@@ -67,5 +68,10 @@ describe('AIContentAnalysisSection', () => {
 
     await select.setValue('detailed');
     expect(form.content_analysis_quality_tier).toBe('detailed');
+
+    const langSelect = wrapper.get('[data-test="analysis-ai-output-language"]');
+    expect(langSelect.findAll('option').map(option => option.element.value)).toEqual(['zh-CN', 'zh-TW', 'en', 'ja', 'ko']);
+    await langSelect.setValue('en');
+    expect(form.ai_output_language).toBe('en');
   });
 });

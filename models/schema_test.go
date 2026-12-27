@@ -241,7 +241,7 @@ func TestContentAnalysisModelsHaveNoNonZeroDefaults(t *testing.T) {
 		"ai_text_base_url", "ai_text_api_key", "ai_text_model",
 		"ai_embedding_base_url", "ai_embedding_api_key",
 		"content_analysis_enabled", "visual_chapter_enabled", "video_qa_enabled", "ai_tagging_suggest_new_tags",
-		"content_analysis_quality_tier",
+		"content_analysis_quality_tier", "ai_output_language",
 	})
 	checkZeroDefault(&ChapterDraftJob{}, []string{"input_mode", "analysis_id", "analysis_fingerprint"})
 	checkZeroDefault(&AITagCandidate{}, []string{"candidate_kind", "suggested_namespace", "evidence_timestamps_json"})

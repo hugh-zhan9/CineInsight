@@ -10,6 +10,12 @@ const (
 	ContentAnalysisTierBalanced = "balanced"
 	ContentAnalysisTierDetailed = "detailed"
 
+	AIOutputLanguageZhCN = "zh-CN"
+	AIOutputLanguageZhTW = "zh-TW"
+	AIOutputLanguageEn   = "en"
+	AIOutputLanguageJa   = "ja"
+	AIOutputLanguageKo   = "ko"
+
 	ContentAnalysisJobQueued      = "queued"
 	ContentAnalysisJobRunning     = "running"
 	ContentAnalysisJobReady       = "ready"
@@ -27,35 +33,35 @@ const (
 // 遵循 ChapterDraftJob 契约：VideoID 为逻辑可空引用（无外键），压缩后永久保留 RequestID + RequestDigest 占位，
 // 跨删除、备份恢复与双库迁移后仍杜绝重复计费。绝不持久化原始帧、完整字幕或密钥。
 type VideoContentAnalysisJob struct {
-	ID                  uint       `gorm:"primarykey" json:"id"`
-	RequestID           string     `gorm:"size:36;not null;uniqueIndex:idx_vca_job_request_id" json:"-"`
-	RequestDigest       string     `gorm:"size:64;not null" json:"-"`
-	VideoID             *uint      `gorm:"index:idx_vca_job_video_created,priority:1" json:"video_id"`
-	TitleSnapshot       string     `gorm:"type:text;not null;default:''" json:"title_snapshot"`
-	Status              string     `gorm:"size:24;not null;index:idx_vca_job_status" json:"status"`
-	Phase               string     `gorm:"size:24;not null;default:''" json:"phase"` // planning|extracting|mapping|zooming|reducing|committing
-	Revision            uint64     `gorm:"not null" json:"revision"`               // 代码初始化为 1，无非零 default
-	Attempt             uint64     `gorm:"not null;default:0" json:"attempt"`
-	SourceSize          int64      `gorm:"not null;default:0" json:"-"`
-	SourceModTimeNS     int64      `gorm:"not null;default:0" json:"-"`
-	SourceVersion       string     `gorm:"size:64;not null;default:''" json:"source_version"`
-	SubtitleFingerprint string     `gorm:"size:64;not null;default:''" json:"-"`
-	AnalysisMode        string     `gorm:"size:24;not null;default:''" json:"analysis_mode"`
-	QualityTier         string     `gorm:"size:16;not null;default:''" json:"quality_tier"`
-	PipelineVersion     string     `gorm:"size:64;not null;default:''" json:"pipeline_version"`
-	PurposeRevision     string     `gorm:"size:36;not null;default:''" json:"-"`
-	VisionModel         string     `gorm:"size:255;not null;default:''" json:"vision_model"`
-	TextModel           string     `gorm:"size:255;not null;default:''" json:"text_model"`
-	PlannedFrames       int        `gorm:"not null;default:0" json:"planned_frames"`
-	PlannedSheets       int        `gorm:"not null;default:0" json:"planned_sheets"`
-	TotalWindows        int        `gorm:"not null;default:0" json:"total_windows"`
-	CompletedWindows    int        `gorm:"not null;default:0" json:"completed_windows"`
-	FailedWindows       int        `gorm:"not null;default:0" json:"failed_windows"`
-	ZoomFramesUsed      int        `gorm:"not null;default:0" json:"zoom_frames_used"`
-	RequestCount        int        `gorm:"not null;default:0" json:"request_count"`
-	DurationMS          int64      `gorm:"not null;default:0" json:"duration_ms"`
-	AllowPartial        bool       `gorm:"not null;default:false" json:"allow_partial"`
-	ErrorCode           string     `gorm:"size:64;not null;default:''" json:"error_code"`
+	ID                  uint   `gorm:"primarykey" json:"id"`
+	RequestID           string `gorm:"size:36;not null;uniqueIndex:idx_vca_job_request_id" json:"-"`
+	RequestDigest       string `gorm:"size:64;not null" json:"-"`
+	VideoID             *uint  `gorm:"index:idx_vca_job_video_created,priority:1" json:"video_id"`
+	TitleSnapshot       string `gorm:"type:text;not null;default:''" json:"title_snapshot"`
+	Status              string `gorm:"size:24;not null;index:idx_vca_job_status" json:"status"`
+	Phase               string `gorm:"size:24;not null;default:''" json:"phase"` // planning|extracting|mapping|zooming|reducing|committing
+	Revision            uint64 `gorm:"not null" json:"revision"`                 // 代码初始化为 1，无非零 default
+	Attempt             uint64 `gorm:"not null;default:0" json:"attempt"`
+	SourceSize          int64  `gorm:"not null;default:0" json:"-"`
+	SourceModTimeNS     int64  `gorm:"not null;default:0" json:"-"`
+	SourceVersion       string `gorm:"size:64;not null;default:''" json:"source_version"`
+	SubtitleFingerprint string `gorm:"size:64;not null;default:''" json:"-"`
+	AnalysisMode        string `gorm:"size:24;not null;default:''" json:"analysis_mode"`
+	QualityTier         string `gorm:"size:16;not null;default:''" json:"quality_tier"`
+	PipelineVersion     string `gorm:"size:64;not null;default:''" json:"pipeline_version"`
+	PurposeRevision     string `gorm:"size:36;not null;default:''" json:"-"`
+	VisionModel         string `gorm:"size:255;not null;default:''" json:"vision_model"`
+	TextModel           string `gorm:"size:255;not null;default:''" json:"text_model"`
+	PlannedFrames       int    `gorm:"not null;default:0" json:"planned_frames"`
+	PlannedSheets       int    `gorm:"not null;default:0" json:"planned_sheets"`
+	TotalWindows        int    `gorm:"not null;default:0" json:"total_windows"`
+	CompletedWindows    int    `gorm:"not null;default:0" json:"completed_windows"`
+	FailedWindows       int    `gorm:"not null;default:0" json:"failed_windows"`
+	ZoomFramesUsed      int    `gorm:"not null;default:0" json:"zoom_frames_used"`
+	RequestCount        int    `gorm:"not null;default:0" json:"request_count"`
+	DurationMS          int64  `gorm:"not null;default:0" json:"duration_ms"`
+	AllowPartial        bool   `gorm:"not null;default:false" json:"allow_partial"`
+	ErrorCode           string `gorm:"size:64;not null;default:''" json:"error_code"`
 	// ErrorMessage 落库前必经 redactFrameHashErrorPaths(boundedError(err, 500)) 脱敏，不含路径/密钥/正文。
 	ErrorMessage string     `gorm:"type:text;not null;default:''" json:"error_message"`
 	Compacted    bool       `gorm:"not null;default:false;index:idx_vca_job_compacted" json:"compacted"`
@@ -131,7 +137,7 @@ type VideoTimelineEvent struct {
 	ID                  uint                 `gorm:"primarykey" json:"id"`
 	AnalysisID          uint                 `gorm:"not null;uniqueIndex:idx_vte_analysis_seq,priority:1;index:idx_vte_analysis_highlight,priority:1" json:"analysis_id"`
 	Analysis            VideoContentAnalysis `gorm:"foreignKey:AnalysisID;constraint:OnDelete:CASCADE;" json:"-"`
-	VideoID             uint                 `gorm:"not null;index:idx_vte_video_time,priority:1" json:"video_id"`     // 非外键冗余索引列，随 Analysis 原子维护
+	VideoID             uint                 `gorm:"not null;index:idx_vte_video_time,priority:1" json:"video_id"`          // 非外键冗余索引列，随 Analysis 原子维护
 	EventSeq            int                  `gorm:"not null;uniqueIndex:idx_vte_analysis_seq,priority:2" json:"event_seq"` // 1..M，与 Reduce event_id 精确对应
 	StartMS             int64                `gorm:"not null;index:idx_vte_video_time,priority:2;check:chk_vte_range,start_ms >= 0 AND end_ms > start_ms" json:"start_ms"`
 	EndMS               int64                `gorm:"not null" json:"end_ms"`
@@ -163,7 +169,7 @@ type VideoContentFacet struct {
 	Value            string               `gorm:"size:128;not null" json:"value"`
 	NormalizedValue  string               `gorm:"size:128;not null;uniqueIndex:idx_vcf_analysis_key_val,priority:3;index:idx_vcf_key_norm,priority:2" json:"normalized_value"`
 	Confidence       string               `gorm:"size:16;not null;default:''" json:"confidence"` // high|medium
-	EvidenceSeqsJSON string               `gorm:"type:text;not null;default:'[]'" json:"-"`     // []int 指向 VideoTimelineEvent.EventSeq
+	EvidenceSeqsJSON string               `gorm:"type:text;not null;default:'[]'" json:"-"`      // []int 指向 VideoTimelineEvent.EventSeq
 }
 
 func (VideoContentFacet) TableName() string { return "video_content_facets" }

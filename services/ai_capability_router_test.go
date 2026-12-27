@@ -51,13 +51,13 @@ func TestAICapabilityRoutingPrecedenceAndCrossHostSecretIsolation(t *testing.T) 
 
 	// 3. 跨主机严格隔离：指向本机 Ollama 且未填专属 Key 时，严禁继承默认云端 Key。
 	crossHostSettings := &models.Settings{
-		AITaggingBaseURL:   "https://cloud.example.com/v1",
-		AITaggingAPIKey:    "cloud-secret-do-not-leak",
-		AITaggingModel:     "cloud-vlm",
-		AITextBaseURL:      "http://127.0.0.1:11434/v1",
-		AITextModel:        "qwen3:14b",
-		AIEmbeddingBaseURL: "http://127.0.0.1:11434/v1",
-		AIEmbeddingAPIKey:  "local-embed-key",
+		AITaggingBaseURL:       "https://cloud.example.com/v1",
+		AITaggingAPIKey:        "cloud-secret-do-not-leak",
+		AITaggingModel:         "cloud-vlm",
+		AITextBaseURL:          "http://127.0.0.1:11434/v1",
+		AITextModel:            "qwen3:14b",
+		AIEmbeddingBaseURL:     "http://127.0.0.1:11434/v1",
+		AIEmbeddingAPIKey:      "local-embed-key",
 		SemanticEmbeddingModel: "bge-m3",
 	}
 	textCross := ResolveCapabilityConfig(crossHostSettings, AICapabilityText)
@@ -118,7 +118,7 @@ func TestAICapabilityRoutingPrecedenceAndCrossHostSecretIsolation(t *testing.T) 
 		t.Fatalf("expected vision override in SettingsAITaggingConfigProvider: %+v", loaded)
 	}
 
-	// 6. 质量档位归一化。
+	// 6. 质量档位与 AI 产物语言归一化。
 	for raw, want := range map[string]string{
 		"":           models.ContentAnalysisTierBalanced,
 		"economy":    models.ContentAnalysisTierEconomy,
@@ -128,6 +128,22 @@ func TestAICapabilityRoutingPrecedenceAndCrossHostSecretIsolation(t *testing.T) 
 	} {
 		if got := NormalizeContentAnalysisQualityTier(raw); got != want {
 			t.Fatalf("NormalizeContentAnalysisQualityTier(%q)=%q want %q", raw, got, want)
+		}
+	}
+	for raw, want := range map[string]string{
+		"":        models.AIOutputLanguageZhCN,
+		"zh":      models.AIOutputLanguageZhCN,
+		"zh_cn":   models.AIOutputLanguageZhCN,
+		" ZH-TW ": models.AIOutputLanguageZhTW,
+		"zh-hant": models.AIOutputLanguageZhTW,
+		"en":      models.AIOutputLanguageEn,
+		"EN-US":   models.AIOutputLanguageEn,
+		"ja-jp":   models.AIOutputLanguageJa,
+		"ko":      models.AIOutputLanguageKo,
+		"unknown": models.AIOutputLanguageZhCN,
+	} {
+		if got := NormalizeAIOutputLanguage(raw); got != want {
+			t.Fatalf("NormalizeAIOutputLanguage(%q)=%q want %q", raw, got, want)
 		}
 	}
 }
@@ -301,6 +317,7 @@ func TestUpdateSettingsPersistsAll13ContentAnalysisAndRoutingFields(t *testing.T
 		VideoQAEnabled:             true,
 		AITaggingSuggestNewTags:    true,
 		ContentAnalysisQualityTier: "  ECONOMY ",
+		AIOutputLanguage:           " EN-US ",
 		MapTilesEnabled:            false, // 应被 Omit 保护
 	})
 	if err != nil {
@@ -315,18 +332,20 @@ func TestUpdateSettingsPersistsAll13ContentAnalysisAndRoutingFields(t *testing.T
 		saved.AITextBaseURL != "https://text.example.com/v1" || saved.AITextAPIKey != "tk" || saved.AITextModel != "t-model" ||
 		saved.AIEmbeddingBaseURL != "https://embed.example.com/v1" || saved.AIEmbeddingAPIKey != "ek" ||
 		!saved.ContentAnalysisEnabled || !saved.VisualChapterEnabled || !saved.VideoQAEnabled || !saved.AITaggingSuggestNewTags ||
-		saved.ContentAnalysisQualityTier != models.ContentAnalysisTierEconomy {
-		t.Fatalf("13 new settings columns were not persisted/normalized cleanly: %+v", saved)
+		saved.ContentAnalysisQualityTier != models.ContentAnalysisTierEconomy ||
+		saved.AIOutputLanguage != models.AIOutputLanguageEn {
+		t.Fatalf("AI settings columns were not persisted/normalized cleanly: %+v", saved)
 	}
 	if !saved.MapTilesEnabled {
 		t.Fatal("UpdateSettings must not overwrite independent omitted column map_tiles_enabled")
 	}
 
-	// 未知档位与关闭全部 4 个开关均应生效。
+	// 未知档位/未知语言与关闭全部 4 个开关均应生效。
 	err = svc.UpdateSettings(models.Settings{
 		VideoExtensions:            ".mp4",
 		PlayWeight:                 2,
 		ContentAnalysisQualityTier: "invalid-tier",
+		AIOutputLanguage:           "invalid-lang",
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -336,7 +355,74 @@ func TestUpdateSettingsPersistsAll13ContentAnalysisAndRoutingFields(t *testing.T
 		t.Fatal(err)
 	}
 	if saved.ContentAnalysisEnabled || saved.VisualChapterEnabled || saved.VideoQAEnabled || saved.AITaggingSuggestNewTags ||
-		saved.ContentAnalysisQualityTier != models.ContentAnalysisTierBalanced {
-		t.Fatalf("disabling switches or normalizing unknown tier failed: %+v", saved)
+		saved.ContentAnalysisQualityTier != models.ContentAnalysisTierBalanced ||
+		saved.AIOutputLanguage != models.AIOutputLanguageZhCN {
+		t.Fatalf("disabling switches or normalizing unknown tier/lang failed: %+v", saved)
+	}
+}
+
+func TestTextAIOutputLanguageDirectiveAndGrantRotation(t *testing.T) {
+	setupVideoServiceTestDB(t)
+	var lastSystemPrompt atomic.Value
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		var body struct {
+			Messages []struct {
+				Role    string `json:"role"`
+				Content string `json:"content"`
+			} `json:"messages"`
+		}
+		_ = json.Unmarshal(raw, &body)
+		if len(body.Messages) > 0 {
+			lastSystemPrompt.Store(body.Messages[0].Content)
+		}
+		textAIReply(w, `{"ok":true}`)
+	}))
+	defer srv.Close()
+
+	if err := database.DB.Model(&models.Settings{}).Where("id > 0").Updates(map[string]any{
+		"ai_vision_base_url":       srv.URL + "/v1",
+		"ai_vision_model":          "v-model",
+		"ai_text_base_url":         srv.URL + "/v1",
+		"ai_text_model":            "t-model",
+		"content_analysis_enabled": true,
+		"query_parse_enabled":      true,
+		"ai_output_language":       models.AIOutputLanguageZhCN,
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	svc := NewTextAIService()
+	t.Cleanup(svc.Invalidate)
+	r1, err := svc.RoutingStatus(context.Background())
+	if err != nil || r1.OutputLanguage != models.AIOutputLanguageZhCN {
+		t.Fatalf("expected default zh-CN output_language, got %+v err=%v", r1, err)
+	}
+	if _, err := svc.CompleteText(context.Background(), AIPurposeContentAnalysis, r1.Purposes[AIPurposeContentAnalysis].Revision, "base-inst", "events", TextCompletionOpts{}); err != nil {
+		t.Fatal(err)
+	}
+	if sys, _ := lastSystemPrompt.Load().(string); !strings.Contains(sys, "简体中文") {
+		t.Fatalf("expected zh-CN directive in system prompt, got %q", sys)
+	}
+
+	// 切换为 English：content_analysis 授权代次旋转，query_parse 代次保持不变，系统提示词注入 English 约束。
+	if err := database.DB.Model(&models.Settings{}).Where("id > 0").Update("ai_output_language", models.AIOutputLanguageEn).Error; err != nil {
+		t.Fatal(err)
+	}
+	r2, err := svc.RoutingStatus(context.Background())
+	if err != nil || r2.OutputLanguage != models.AIOutputLanguageEn {
+		t.Fatalf("expected en output_language, got %+v err=%v", r2, err)
+	}
+	if r2.Purposes[AIPurposeContentAnalysis].Revision == r1.Purposes[AIPurposeContentAnalysis].Revision {
+		t.Fatal("changing ai_output_language must rotate content_analysis grant revision")
+	}
+	if r2.Purposes[TextAIQueryPurpose].Revision != r1.Purposes[TextAIQueryPurpose].Revision {
+		t.Fatal("changing ai_output_language must not rotate query_parse grant revision")
+	}
+	if _, err := svc.CompleteText(context.Background(), AIPurposeContentAnalysis, r2.Purposes[AIPurposeContentAnalysis].Revision, "base-inst", "events", TextCompletionOpts{}); err != nil {
+		t.Fatal(err)
+	}
+	if sys, _ := lastSystemPrompt.Load().(string); !strings.Contains(sys, "MUST be written in English") {
+		t.Fatalf("expected English directive in system prompt, got %q", sys)
 	}
 }

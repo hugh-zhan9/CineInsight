@@ -155,6 +155,15 @@ export function normalizeQualityTier(value) {
   return VALID_QUALITY_TIERS.has(normalized) ? normalized : 'balanced';
 }
 
+export function normalizeOutputLanguage(value) {
+  const key = String(value || '').trim().replace(/_/g, '-').toLowerCase();
+  if (['zh-tw', 'zh-hk', 'zh-mo', 'zh-hant'].includes(key)) return 'zh-TW';
+  if (['en', 'en-us', 'en-gb'].includes(key)) return 'en';
+  if (['ja', 'ja-jp', 'jp'].includes(key)) return 'ja';
+  if (['ko', 'ko-kr', 'kr'].includes(key)) return 'ko';
+  return 'zh-CN';
+}
+
 export function normalizeSettingsForm(settings) {
   const form = { ...(settings || {}) };
   form.log_enabled = form.log_enabled !== false;
@@ -182,6 +191,7 @@ export function normalizeSettingsForm(settings) {
   form.video_qa_enabled = Boolean(form.video_qa_enabled);
   form.ai_tagging_suggest_new_tags = Boolean(form.ai_tagging_suggest_new_tags);
   form.content_analysis_quality_tier = normalizeQualityTier(form.content_analysis_quality_tier);
+  form.ai_output_language = normalizeOutputLanguage(form.ai_output_language);
   form.short_feed_max_duration_minutes = form.short_feed_max_duration_minutes || 5;
   // 「反馈回流」开关已从界面删除（P-021 结论：它只控制已删掉的收藏 / 点赞投影）。
   // 通用保存仍会无条件写这一列，所以原值照样带回去，不借保存把它悄悄改掉。
@@ -302,6 +312,7 @@ export function buildSettingsPayload(form) {
     video_qa_enabled: Boolean(form.video_qa_enabled),
     ai_tagging_suggest_new_tags: Boolean(form.ai_tagging_suggest_new_tags),
     content_analysis_quality_tier: normalizeQualityTier(form.content_analysis_quality_tier),
+    ai_output_language: normalizeOutputLanguage(form.ai_output_language),
     ai_tagging_frame_count: 0,
     ai_tagging_images_per_request: form.ai_tagging_images_per_request || 10,
     ai_tagging_subtitle_char_limit: form.ai_tagging_subtitle_char_limit || 4000,

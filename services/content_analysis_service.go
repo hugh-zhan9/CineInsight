@@ -506,9 +506,13 @@ func (s *ContentAnalysisService) CompleteZoomVision(ctx context.Context, req Vis
 	if len(req.Frames) == 0 {
 		return "", ErrVideoQAZoomInvalid
 	}
+	maxZoomTimeout := 90 * time.Second
+	if req.Purpose == AIPurposeContentAnalysis {
+		maxZoomTimeout = 180 * time.Second
+	}
 	timeout := 60 * time.Second
 	if req.TimeoutSec > 0 {
-		timeout = clampDuration(time.Duration(req.TimeoutSec)*time.Second, 60*time.Second, 90*time.Second)
+		timeout = clampDuration(time.Duration(req.TimeoutSec)*time.Second, 60*time.Second, maxZoomTimeout)
 	}
 	resolved, _ := s.textAI.ResolveCapability(ctx, AICapabilityVision)
 	parts := buildZoomVisionParts(req.TextPayload, req.Frames, resolved.APIKey)

@@ -59,6 +59,23 @@
         <option value="detailed">精细</option>
       </select>
     </div>
+
+    <div class="setting-item">
+      <label for="analysis-ai-output-language">AI 产物语言</label>
+      <select
+        id="analysis-ai-output-language"
+        v-model="form.ai_output_language"
+        class="select-input ai-analysis-tier-select"
+        data-test="analysis-ai-output-language"
+      >
+        <option value="zh-CN">简体中文（默认）</option>
+        <option value="zh-TW">繁體中文</option>
+        <option value="en">English</option>
+        <option value="ja">日本語</option>
+        <option value="ko">한국어</option>
+      </select>
+      <p class="help-text">与「AI 标签」页共用同一配置，决定摘要、时间线事件、看点、章节草稿及问答的生成语言。</p>
+    </div>
   </div>
 </template>
 

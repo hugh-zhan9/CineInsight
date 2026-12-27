@@ -82,6 +82,10 @@
           <dt>文本模型</dt>
           <dd>{{ textRouteText }}</dd>
         </template>
+        <template v-if="outputLanguageText">
+          <dt>产物语言</dt>
+          <dd>{{ outputLanguageText }}</dd>
+        </template>
         <dt>发送规模</dt>
         <dd v-if="kind === 'analysis' && !resumeJob && preparation">
           {{ preparation.estimated_frames }} 帧 → {{ preparation.estimated_sheets }} 张拼图
@@ -89,7 +93,7 @@
           · {{ preparation.estimated_map_requests }}+{{ preparation.estimated_reduce_calls }} 次请求 · ≈{{ preparation.estimated_input_tokens }} tok
         </dd>
         <dd v-else-if="kind === 'analysis' && resumeJob">
-          {{ allowPartial ? `仅汇总已完成 ${resumeJob.completed_windows} 窗（0 新增视觉请求）` : `续跑剩余 ${remainingWindows} 窗` }}
+          {{ allowPartial || remainingWindows === 0 ? `汇总已完成 ${resumeJob.completed_windows} 窗（0 新增视觉请求）` : `续跑剩余 ${remainingWindows} 窗` }}
         </dd>
         <dd v-else-if="kind === 'chapter' && preparation">
           <template v-if="preparation.reused_from_analysis">0 张图片 · 0 次外部请求</template>
@@ -147,9 +151,11 @@
 import AppBanner from './ui/AppBanner.vue';
 import DialogShell from './ui/DialogShell.vue';
 import {
+  AI_OUTPUT_LANGUAGE_LABELS,
   CONTENT_ANALYSIS_MODE_LABELS,
   formatAnalysisRange,
-  formatAnalysisTimestamp
+  formatAnalysisTimestamp,
+  normalizeAIOutputLanguage
 } from '../utils/videoAnalysisAPI.js';
 
 const CHAPTER_MODE_LABELS = {
@@ -239,7 +245,7 @@ export default {
       return ranges.map(r => formatAnalysisRange(r.start_ms, r.end_ms)).join('、') || '指定时段';
     },
     usesVision() {
-      if (this.kind === 'analysis') return !(this.resumeJob && this.allowPartial);
+      if (this.kind === 'analysis') return !(this.resumeJob && (this.allowPartial || this.remainingWindows === 0));
       if (this.kind === 'qa') return Boolean(this.zoomRequest);
       return false;
     },
@@ -263,6 +269,11 @@ export default {
       const model = this.preparation?.text_model || this.resumeJob?.text_model || '默认模型';
       return `${provider} · ${model}`;
     },
+    outputLanguageText() {
+      const raw = this.preparation?.output_language;
+      if (!raw) return '';
+      return AI_OUTPUT_LANGUAGE_LABELS[normalizeAIOutputLanguage(raw)] || '';
+    },
     confirmCheckboxLabel() {
       if (this.kind === 'chapter' && this.preparation?.reused_from_analysis) {
         return '我确认基于已有内容分析生成章节草稿（0 次外部请求）';
@@ -280,7 +291,9 @@ export default {
         return this.zoomRequest ? '发送补帧并追问' : '确认并发送提问';
       }
       if (this.resumeJob) {
-        return this.allowPartial ? '汇总已完成部分' : '继续分析剩余时间窗';
+        if (this.allowPartial) return '汇总已完成部分';
+        if (this.remainingWindows === 0) return '确认重新汇总';
+        return '继续分析剩余时间窗';
       }
       return '确认并开始分析';
     }

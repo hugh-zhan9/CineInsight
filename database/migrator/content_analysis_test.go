@@ -35,6 +35,7 @@ func TestMigrateContentAnalysisTablesAndExtendedColumnsRoundTrip(t *testing.T) {
 		VideoQAEnabled:             false,
 		AITaggingSuggestNewTags:    true,
 		ContentAnalysisQualityTier: models.ContentAnalysisTierDetailed,
+		AIOutputLanguage:           models.AIOutputLanguageEn,
 	}
 	if err := source.Create(&settings).Error; err != nil {
 		t.Fatal(err)
@@ -232,7 +233,8 @@ func TestMigrateContentAnalysisTablesAndExtendedColumnsRoundTrip(t *testing.T) {
 			!gotSettings.VisualChapterEnabled ||
 			gotSettings.VideoQAEnabled ||
 			!gotSettings.AITaggingSuggestNewTags ||
-			gotSettings.ContentAnalysisQualityTier != models.ContentAnalysisTierDetailed {
+			gotSettings.ContentAnalysisQualityTier != models.ContentAnalysisTierDetailed ||
+			gotSettings.AIOutputLanguage != models.AIOutputLanguageEn {
 			t.Fatalf("settings roundtrip mismatch: %+v", gotSettings)
 		}
 		if gotJob.RequestID != job.RequestID || gotJob.RequestDigest != job.RequestDigest ||

@@ -35,6 +35,7 @@ type AITaggingConfig struct {
 	StartupBatchSize  int
 	MaxExtraFrames    int
 	SuggestNewTags    bool
+	OutputLanguage    string
 }
 
 type AITaggingConfigProvider interface {
@@ -52,6 +53,7 @@ func (EnvAITaggingConfigProvider) Load() (AITaggingConfig, error) {
 		SubtitleCharLimit: envInt(envAITaggingSubtitleCharLimit, defaultAITaggingSubtitleCharLimit),
 		StartupBatchSize:  envInt(envAITaggingStartupBatchSize, defaultAITaggingStartupBatchSize),
 		MaxExtraFrames:    normalizeAITaggingMaxExtraFrames(envInt(envAITaggingMaxExtraFrames, defaultAITaggingMaxExtraFrames)),
+		OutputLanguage:    models.AIOutputLanguageZhCN,
 	}
 	if config.BaseURL == "" || config.Model == "" {
 		return config, fmt.Errorf("AI tagging config unavailable")
@@ -85,6 +87,7 @@ func aiTaggingConfigFromSettings(settings *models.Settings) (AITaggingConfig, er
 		SubtitleCharLimit: envInt(envAITaggingSubtitleCharLimit, defaultAITaggingSubtitleCharLimit),
 		StartupBatchSize:  envInt(envAITaggingStartupBatchSize, defaultAITaggingStartupBatchSize),
 		MaxExtraFrames:    normalizeAITaggingMaxExtraFrames(envInt(envAITaggingMaxExtraFrames, defaultAITaggingMaxExtraFrames)),
+		OutputLanguage:    models.AIOutputLanguageZhCN,
 	}
 
 	if settings != nil {
@@ -99,6 +102,7 @@ func aiTaggingConfigFromSettings(settings *models.Settings) (AITaggingConfig, er
 		}
 		config.MaxExtraFrames = normalizeAITaggingMaxExtraFrames(settings.AITaggingMaxExtraFrames)
 		config.SuggestNewTags = settings.AITaggingSuggestNewTags
+		config.OutputLanguage = NormalizeAIOutputLanguage(settings.AIOutputLanguage)
 	}
 	if config.BaseURL == "" || config.Model == "" {
 		return config, fmt.Errorf("AI tagging config unavailable")

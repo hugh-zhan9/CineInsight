@@ -360,6 +360,9 @@ func aiConfidenceRank(confidence string) int {
 }
 
 func (c *OpenAICompatibleAITaggingClient) buildRequest(req AITaggingRequest) map[string]interface{} {
+	if strings.TrimSpace(req.OutputLanguage) == "" {
+		req.OutputLanguage = c.config.OutputLanguage
+	}
 	evidence := req.Evidence
 	totalFrames := req.TotalFrames
 	if totalFrames <= 0 {
@@ -645,6 +648,7 @@ func buildAITaggingPromptText(req AITaggingRequest, subtitleCharLimit int) strin
 	}
 	closedLibrary := formatClosedTagLibraryForPrompt(req.ExistingTags)
 	suggestNew := req.SuggestNewTags || evidence.SuggestNewTags
+	langLabel := AIOutputLanguageLabel(req.OutputLanguage)
 
 	var lead string
 	if evidence.AnalysisReused {
@@ -668,7 +672,7 @@ func buildAITaggingPromptText(req AITaggingRequest, subtitleCharLimit int) strin
 3. 文件名与字幕仅作辅助，不得仅因标题给 high。
 4. 不得对闭集中的标签名称做同义改写、扩写或缩写。
 5. 若输入包含时间线事件，请在 evidence_seqs 中填写对应 event_seq 整数数组。
-6. 单次请求最多输出 8 条最确定的高价值候选，每条 reasoning 控制在 25 字以内；直接输出紧凑 JSON，不要附加思考过程或额外解释。`, closedLibrary)
+6. 单次请求最多输出 8 条最确定的高价值候选，每条 reasoning 使用%s并控制在 25 字以内；直接输出紧凑 JSON，不要附加思考过程或额外解释。`, closedLibrary, langLabel)
 	} else {
 		policyBlock = fmt.Sprintf(`请优先从下列闭集标签库中匹配已有标签；仅当闭集无法覆盖明确且高价值的内容维度时，才允许补充结构化分类建议。
 
@@ -687,11 +691,11 @@ func buildAITaggingPromptText(req AITaggingRequest, subtitleCharLimit int) strin
 
 规则：
 1. 命中闭集时，label 与 matched_existing_name 必须原样使用闭集中的标签名称，不得同义改写。
-2. 未命中闭集的结构化建议必须填写合法 facet_key，标签名必须使用简短中文（1-16 字，不含斜杠或控制字符，禁止输出英文单词）。
+2. 未命中闭集的结构化建议必须填写合法 facet_key，标签名必须使用简短的%s（1-24 字，不含斜杠或控制字符）。
 3. 严禁建议“人物”“自动”分类下的标签，严禁输出真实人名、“短视频”或“低清”。
 4. 只标注视频中实际出现的内容；不确定就不要输出。
 5. 若输入包含时间线事件，请在 evidence_seqs 中填写对应 event_seq 整数数组。
-6. 单次请求最多输出 8 条最确定的高价值候选，每条 reasoning 控制在 25 字以内；直接输出紧凑 JSON，不要附加思考过程或额外解释。`, closedLibrary)
+6. 单次请求最多输出 8 条最确定的高价值候选，每条 reasoning 使用%s并控制在 25 字以内；直接输出紧凑 JSON，不要附加思考过程或额外解释。`, closedLibrary, langLabel, langLabel)
 	}
 
 	analysisSection := ""

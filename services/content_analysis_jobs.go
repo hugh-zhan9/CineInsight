@@ -244,6 +244,7 @@ func (s *ContentAnalysisService) PrepareContentAnalysis(ctx context.Context, req
 		SubtitleFingerprint:  snap.subtitleFingerprint,
 		AnalysisMode:         snap.analysisMode,
 		QualityTier:          tier,
+		OutputLanguage:       NormalizeAIOutputLanguage(routing.OutputLanguage),
 		VisionProvider:       routing.Vision.Provider,
 		VisionModel:          routing.Vision.Model,
 		TextProvider:         routing.Text.Provider,
@@ -750,7 +751,7 @@ func (s *ContentAnalysisService) runContentAnalysisJob(
 		winStart := s.now()
 		requestCount++
 		rawReply, callErr := s.textAI.CompleteVision(ctx, AIPurposeContentAnalysis, job.PurposeRevision, contentMapInstruction, userParts, VisionCompletionOpts{
-			Timeout:          90 * time.Second,
+			Timeout:          textAIContentAnalysisMaxTimeout,
 			MaxResponseBytes: 2 << 20,
 			Allow429Retry:    true,
 		})
@@ -865,7 +866,7 @@ func (s *ContentAnalysisService) runContentAnalysisJob(
 					Instruction: contentZoomInstruction,
 					TextPayload: zoomPayload,
 					Frames:      frames,
-					TimeoutSec:  60,
+					TimeoutSec:  180,
 				})
 				clearZoomFrameBytes(frames)
 				if zCallErr != nil {

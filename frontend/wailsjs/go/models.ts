@@ -2460,6 +2460,7 @@ export namespace models {
 	    video_qa_enabled: boolean;
 	    ai_tagging_suggest_new_tags: boolean;
 	    content_analysis_quality_tier: string;
+	    ai_output_language: string;
 	    ai_tagging_frame_count: number;
 	    ai_tagging_images_per_request: number;
 	    ai_tagging_subtitle_char_limit: number;
@@ -2557,6 +2558,7 @@ export namespace models {
 	        this.video_qa_enabled = source["video_qa_enabled"];
 	        this.ai_tagging_suggest_new_tags = source["ai_tagging_suggest_new_tags"];
 	        this.content_analysis_quality_tier = source["content_analysis_quality_tier"];
+	        this.ai_output_language = source["ai_output_language"];
 	        this.ai_tagging_frame_count = source["ai_tagging_frame_count"];
 	        this.ai_tagging_images_per_request = source["ai_tagging_images_per_request"];
 	        this.ai_tagging_subtitle_char_limit = source["ai_tagging_subtitle_char_limit"];
@@ -3208,6 +3210,7 @@ export namespace services {
 	    vision: AICapabilitySlotStatus;
 	    text: AICapabilitySlotStatus;
 	    embedding: AICapabilitySlotStatus;
+	    output_language: string;
 	    purposes: Record<string, AIPurposeStatus>;
 	
 	    static createFrom(source: any = {}) {
@@ -3219,6 +3222,7 @@ export namespace services {
 	        this.vision = this.convertValues(source["vision"], AICapabilitySlotStatus);
 	        this.text = this.convertValues(source["text"], AICapabilitySlotStatus);
 	        this.embedding = this.convertValues(source["embedding"], AICapabilitySlotStatus);
+	        this.output_language = source["output_language"];
 	        this.purposes = this.convertValues(source["purposes"], AIPurposeStatus, true);
 	    }
 	
@@ -7434,6 +7438,7 @@ export namespace services {
 	    subtitle_fingerprint: string;
 	    analysis_mode: string;
 	    quality_tier: string;
+	    output_language: string;
 	    vision_provider: string;
 	    vision_model: string;
 	    text_provider: string;
@@ -7461,6 +7466,7 @@ export namespace services {
 	        this.subtitle_fingerprint = source["subtitle_fingerprint"];
 	        this.analysis_mode = source["analysis_mode"];
 	        this.quality_tier = source["quality_tier"];
+	        this.output_language = source["output_language"];
 	        this.vision_provider = source["vision_provider"];
 	        this.vision_model = source["vision_model"];
 	        this.text_provider = source["text_provider"];

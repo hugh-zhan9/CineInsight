@@ -57,10 +57,11 @@ func buildImageAITaggingPrompt(tags []models.Tag) string {
 }
 
 func (c *OpenAICompatibleImageTaggingClient) AnalyzeImageTags(ctx context.Context, imageID uint, prompt string, jpegData []byte) ([]AITagSuggestion, error) {
+	systemPrompt := imageAITaggingSystemPrompt + "\n" + AIOutputLanguageDirective(c.config.OutputLanguage)
 	body := map[string]interface{}{
 		"model": c.config.Model,
 		"messages": []map[string]interface{}{
-			{"role": "system", "content": imageAITaggingSystemPrompt},
+			{"role": "system", "content": systemPrompt},
 			{"role": "user", "content": []map[string]interface{}{
 				{"type": "text", "text": prompt},
 				{"type": "image_url", "image_url": map[string]string{

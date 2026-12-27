@@ -542,6 +542,7 @@ func (s *AITaggingService) processVideoWithConfig(ctx context.Context, video mod
 		ExistingTags:   existingTags,
 		Evidence:       evidence,
 		SuggestNewTags: config.SuggestNewTags,
+		OutputLanguage: config.OutputLanguage,
 	})
 	if err != nil {
 		if ctx.Err() != nil {

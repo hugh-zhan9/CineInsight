@@ -60,10 +60,11 @@ type ResolvedEndpointConfig struct {
 }
 
 type AIRoutingStatus struct {
-	Vision    AICapabilitySlotStatus     `json:"vision"`
-	Text      AICapabilitySlotStatus     `json:"text"`
-	Embedding AICapabilitySlotStatus     `json:"embedding"`
-	Purposes  map[string]AIPurposeStatus `json:"purposes"`
+	Vision         AICapabilitySlotStatus     `json:"vision"`
+	Text           AICapabilitySlotStatus     `json:"text"`
+	Embedding      AICapabilitySlotStatus     `json:"embedding"`
+	OutputLanguage string                     `json:"output_language"`
+	Purposes       map[string]AIPurposeStatus `json:"purposes"`
 }
 
 type AICapabilitySlotStatus struct {
@@ -108,6 +109,54 @@ func NormalizeContentAnalysisQualityTier(value string) string {
 		return models.ContentAnalysisTierDetailed
 	default:
 		return models.ContentAnalysisTierBalanced
+	}
+}
+
+// NormalizeAIOutputLanguage 将 AI 产物目标语言归一到合法集合；零值或未知值默认归为简体中文（zh-CN）。
+func NormalizeAIOutputLanguage(value string) string {
+	switch strings.ToLower(strings.ReplaceAll(strings.TrimSpace(value), "_", "-")) {
+	case "zh-tw", "zh-hk", "zh-mo", "zh-hant":
+		return models.AIOutputLanguageZhTW
+	case "en", "en-us", "en-gb":
+		return models.AIOutputLanguageEn
+	case "ja", "ja-jp", "jp":
+		return models.AIOutputLanguageJa
+	case "ko", "ko-kr", "kr":
+		return models.AIOutputLanguageKo
+	default:
+		return models.AIOutputLanguageZhCN
+	}
+}
+
+// AIOutputLanguageLabel 返回目标语言的可读名称，供提示词与披露说明使用。
+func AIOutputLanguageLabel(value string) string {
+	switch NormalizeAIOutputLanguage(value) {
+	case models.AIOutputLanguageZhTW:
+		return "繁體中文"
+	case models.AIOutputLanguageEn:
+		return "English"
+	case models.AIOutputLanguageJa:
+		return "日本語"
+	case models.AIOutputLanguageKo:
+		return "한국어"
+	default:
+		return "简体中文"
+	}
+}
+
+// AIOutputLanguageDirective 返回追加至系统提示词的统一输出语言约束（保留原始屏幕 OCR 与已命中的闭集标签原名）。
+func AIOutputLanguageDirective(value string) string {
+	switch NormalizeAIOutputLanguage(value) {
+	case models.AIOutputLanguageZhTW:
+		return "輸出語言要求：所有生成的自然語言文字（摘要、標題、描述、看點、章節、回答、分析依據及新建標籤詞；畫面原始外文 OCR 與命中既有閉集標籤原名除外）必須統一使用繁體中文。"
+	case models.AIOutputLanguageEn:
+		return "Output Language Requirement: All generated natural-language text (summaries, titles, descriptions, highlights, chapters, answers, reasoning, and newly suggested tag labels; excluding verbatim on-screen OCR text and matched closed-vocabulary tag names) MUST be written in English."
+	case models.AIOutputLanguageJa:
+		return "出力言語要件：生成するすべての自然言語テキスト（要約、タイトル、説明、見どころ、チャプター、回答、根拠、および新規提案タグ名。画面上の原文OCRおよび既存タグライブラリの完全一致名を除く）は必ず日本語で記述してください。"
+	case models.AIOutputLanguageKo:
+		return "출력 언어 요구사항: 생성되는 모든 자연어 텍스트(요약, 제목, 설명, 하이라이트, 챕터, 답변, 근거 및 신규 제안 태그명; 화면 원본 OCR 및 기존 태그 라이브러리의 일치 항목 제외)는 반드시 한국어로 작성해야 합니다."
+	default:
+		return "输出语言要求：所有生成的自然语言文本（摘要、标题、描述、看点、章节、回答、分析依据及新建标签词；画面原始外文 OCR 与命中已有闭集标签原名除外）必须统一使用简体中文。"
 	}
 }
 

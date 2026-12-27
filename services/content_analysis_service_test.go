@@ -130,28 +130,39 @@ func TestContentTimelineCrossWindowNormalizationAndRepClamp(t *testing.T) {
 		}
 	}
 
-	// 2. 重度重叠（>5000ms）必须整体拒绝。
-	w1Bad := w1
-	w1Bad.MapOutput.Events = []ContentMapEvent{{StartMS: 50_000, EndMS: 120_000, FrameCells: []int{1}, Title: "重度重叠", Description: "非法", Importance: 3}}
-	if _, err := normalizeMergedTimelineEvents([]windowCheckpointPayload{w0, w1Bad}, 120_000); !errors.Is(err, ErrContentAnalysisOutputInvalid) {
-		t.Fatalf("overlap > 5s must be rejected: %v", err)
+	// 2. 重度重叠（>5000ms）与包裹式重叠也应由本地确定性切分收敛，绝不因模型时间边界偏差整单作废。
+	w1Heavy := w1
+	w1Heavy.MapOutput.Events = []ContentMapEvent{{StartMS: 40_000, EndMS: 120_000, FrameCells: []int{1, 2}, Title: "重度重叠", Description: "自动切分", Importance: 3}}
+	heavyMerged, err := normalizeMergedTimelineEvents([]windowCheckpointPayload{w0, w1Heavy}, 120_000)
+	if err != nil || len(heavyMerged) != 2 || heavyMerged[0].EndMS != 50_000 || heavyMerged[1].StartMS != 50_000 {
+		t.Fatalf("overlap > 5s should split deterministically at 50000ms: got=%+v err=%v", heavyMerged, err)
 	}
 
-	// 3. 严格 JSON 校验：拒绝未知字段、杂散文字、非法 cell、visual_only 编造 audio_cues。
+	// 3. 参照 Darwin 宽进严洗策略：包裹文本、额外字段、越界 cell 与 visual_only 幻觉音轨均由本地收敛，仅真正无可用事件/错误 schema 才拒绝。
 	validCells := map[int]int64{1: 5000, 2: 15000}
-	badPayloads := []struct {
-		name       string
-		body       string
-		visualOnly bool
+	salvagePayloads := []struct {
+		name string
+		body string
 	}{
-		{"unknown field", `{"schema_version":"content-map-v1","window_summary":"ok","extra":1,"events":[{"start_ms":0,"end_ms":10000,"frame_cells":[1],"title":"t","description":"d","visual_facts":[],"ocr_texts":[],"audio_cues":[],"importance":3}]}`, true},
-		{"trailing prose", `{"schema_version":"content-map-v1","window_summary":"ok","events":[{"start_ms":0,"end_ms":10000,"frame_cells":[1],"title":"t","description":"d","visual_facts":[],"ocr_texts":[],"audio_cues":[],"importance":3}]} 说明`, true},
-		{"invalid cell", `{"schema_version":"content-map-v1","window_summary":"ok","events":[{"start_ms":0,"end_ms":10000,"frame_cells":[9],"title":"t","description":"d","visual_facts":[],"ocr_texts":[],"audio_cues":[],"importance":3}]}`, true},
-		{"visual_only hallucinated audio", `{"schema_version":"content-map-v1","window_summary":"ok","events":[{"start_ms":0,"end_ms":10000,"frame_cells":[1],"title":"t","description":"d","visual_facts":[],"ocr_texts":[],"audio_cues":["编造对白"],"importance":3}]}`, true},
+		{"extra field ignored", `{"schema_version":"content-map-v1","window_summary":"ok","extra":1,"events":[{"start_ms":0,"end_ms":10000,"frame_cells":[1],"title":"t","description":"d","visual_facts":[],"ocr_texts":[],"audio_cues":[],"importance":3}]}`},
+		{"prose wrapper extracted", "模型说明：\n" + `{"schema_version":"content-map-v1","window_summary":"ok","events":[{"start_ms":0,"end_ms":10000,"frame_cells":[1],"title":"t","description":"d","visual_facts":[],"ocr_texts":[],"audio_cues":[],"importance":3}]}` + "\n以上为结果"},
+		{"out-of-range cell snapped to nearest valid cell", `{"schema_version":"content-map-v1","window_summary":"ok","events":[{"start_ms":0,"end_ms":10000,"frame_cells":[9],"title":"t","description":"d","visual_facts":[],"ocr_texts":[],"audio_cues":[],"importance":3}]}`},
+		{"visual_only hallucinated audio stripped locally", `{"schema_version":"content-map-v1","window_summary":"ok","events":[{"start_ms":0,"end_ms":10000,"frame_cells":[1],"title":"t","description":"d","visual_facts":[],"ocr_texts":[],"audio_cues":["编造对白"],"importance":9}]}`},
 	}
-	for _, tc := range badPayloads {
-		if _, err := parseAndValidateMapOutput(tc.body, 0, 30_000, 30_000, validCells, tc.visualOnly); !errors.Is(err, ErrContentAnalysisOutputInvalid) {
-			t.Fatalf("%s should be rejected: %v", tc.name, err)
+	for _, tc := range salvagePayloads {
+		parsed, err := parseAndValidateMapOutput(tc.body, 0, 30_000, 30_000, validCells, true)
+		if err != nil || len(parsed.Events) != 1 || len(parsed.Events[0].FrameCells) == 0 || len(parsed.Events[0].AudioCues) != 0 {
+			t.Fatalf("%s should salvage cleanly with empty audio_cues: parsed=%+v err=%v", tc.name, parsed, err)
+		}
+	}
+	// 错误 schema_version 或无任何有效事件仍必须拒绝。
+	for _, badBody := range []string{
+		`{"schema_version":"wrong-v1","window_summary":"ok","events":[{"start_ms":0,"end_ms":10000,"frame_cells":[1],"title":"t","description":"d"}]}`,
+		`{"schema_version":"content-map-v1","window_summary":"ok","events":[]}`,
+		`完全不是 JSON 文本`,
+	} {
+		if _, err := parseAndValidateMapOutput(badBody, 0, 30_000, 30_000, validCells, true); !errors.Is(err, ErrContentAnalysisOutputInvalid) {
+			t.Fatalf("expected unusable Map output rejected: body=%q err=%v", badBody, err)
 		}
 	}
 	// 单个干净 JSON 代码块围栏应允许。
@@ -832,14 +843,52 @@ func TestContentAnalysisHierarchicalReduceForLargeTimelines(t *testing.T) {
 		t.Fatalf("bounded top payload invalid or oversized: valid=%v runes=%d bytes=%d", json.Valid([]byte(boundedTop)), len([]rune(boundedTop)), len(boundedTop))
 	}
 
-	// 验证 forbidden auto tag（短视频 / 低清）在任意 facet 键与 tag_evidence 中均被拒绝。
-	for _, badReduce := range []string{
-		`{"schema_version":"content-reduce-v1","one_line_summary":"摘","full_summary":"全","key_takeaways":["点"],"highlights":[],"chapter_seeds":[{"title":"章","summary":"概","event_ids":[1]}],"structured_facets":{"genre":[{"value":"短视频","confidence":"high","event_ids":[1]}]},"tag_evidence":[]}`,
-		`{"schema_version":"content-reduce-v1","one_line_summary":"摘","full_summary":"全","key_takeaways":["点"],"highlights":[],"chapter_seeds":[{"title":"章","summary":"概","event_ids":[1]}],"structured_facets":{},"tag_evidence":[{"label":"低清","facet_key":"content_highlight","confidence":"high","reasoning":"r","event_ids":[1]}]}`,
-	} {
-		if _, err := parseAndValidateReduceOutput(badReduce, events[:1], 60_000, "src", ""); !errors.Is(err, ErrContentAnalysisOutputInvalid) {
-			t.Fatalf("expected forbidden auto tag rejected, got %v", err)
+	// 验证 forbidden auto tag（短视频 / 低清）在任意 facet 键与 tag_evidence 中均被本地过滤剔除，而不炸毁整单摘要。
+	noisyReduce := `{
+		"schema_version":"content-reduce-v1",
+		"extra_note":"ignored",
+		"one_line_summary":"全片核心梗概",
+		"full_summary":"完整内容摘要",
+		"key_takeaways":[],
+		"highlights":[
+			{"event_id":1,"title":"看点A","reason":"构图清晰","score":9,"start_ms":0},
+			{"event_id":1,"title":"重复看点","reason":"应自动去重","score":5},
+			{"event_id":999,"title":"越界看点","reason":"应跳过","score":5}
+		],
+		"chapter_seeds":[
+			{"title":"第一章","summary":"开场","event_ids":[1,2],"start_ms":0,"end_ms":120000},
+			{"title":"第二章（边界重叠2应自动去重）","summary":"后续","event_ids":[2,3]}
+		],
+		"structured_facets":{
+			"genre":[{"value":"短视频","confidence":"high","event_ids":[1]},{"value":"室内/纪实","confidence":"high","event_ids":[]}],
+			"unknown_bucket":[{"value":"未知桶","confidence":"high","event_ids":[1]}]
+		},
+		"tag_evidence":[
+			{"label":"低清","facet_key":"content_highlight","confidence":"high","reasoning":"r","event_ids":[1]},
+			{"label":"近景/特写镜头展示细节并且长度超过三十二个字符也会被安全截断保留","facet_key":"style","confidence":"very_high","reasoning":"特写","event_ids":[]}
+		]
+	}`
+	cleanedReduce, err := parseAndValidateReduceOutput(noisyReduce, events[:3], 180_000, "src", "")
+	if err != nil {
+		t.Fatalf("expected noisy real-world Reduce JSON salvaged cleanly, got err=%v", err)
+	}
+	if len(cleanedReduce.ChapterSeeds) != 2 || len(cleanedReduce.ChapterSeeds[1].EventSeqs) != 1 || cleanedReduce.ChapterSeeds[1].EventSeqs[0] != 3 {
+		t.Fatalf("expected overlapping boundary event_id deduplicated across chapters: %+v", cleanedReduce.ChapterSeeds)
+	}
+	for _, f := range cleanedReduce.Facets {
+		if f.Value == "短视频" || f.Value == "低清" || strings.ContainsAny(f.Value, `/\`) {
+			t.Fatalf("forbidden or slash-containing facet leaked: %+v", f)
 		}
+	}
+	if len(cleanedReduce.Facets) != 1 || cleanedReduce.Facets[0].Value != "室内·纪实" {
+		t.Fatalf("expected valid facet sanitized and kept: %+v", cleanedReduce.Facets)
+	}
+	if len(cleanedReduce.TagEvidence) != 1 || cleanedReduce.TagEvidence[0].FacetKey != "visual_style" || strings.ContainsAny(cleanedReduce.TagEvidence[0].Label, `/\`) {
+		t.Fatalf("expected forbidden tag_evidence dropped and alias/slash normalized: %+v", cleanedReduce.TagEvidence)
+	}
+	// 空摘要（无任何可用正文）仍必须拒绝。
+	if _, err := parseAndValidateReduceOutput(`{"schema_version":"content-reduce-v1","one_line_summary":"","full_summary":""}`, events[:1], 60_000, "src", ""); !errors.Is(err, ErrContentAnalysisOutputInvalid) {
+		t.Fatalf("expected completely empty reduce summary rejected, got %v", err)
 	}
 }
 
@@ -917,4 +966,112 @@ func TestContentAnalysisFinalizeTerminalSurvivesRevisionDriftAndDetailedZoomCeil
 	if !emitted || lastEvent.Status != models.ContentAnalysisJobFailed || lastEvent.Revision != persisted.Revision {
 		t.Fatalf("emitted state mismatch after drift rescue: emitted=%v ev=%+v", emitted, lastEvent)
 	}
+}
+
+func TestContentAnalysisPromptSchemasThinkBlocksAndTimeoutCeiling(t *testing.T) {
+	// 1. 系统提示词必须显式声明严格解码器要求的完整 JSON 字段名，避免真实模型盲猜字段导致 output_invalid。
+	for _, key := range []string{
+		"content-map-v1", "window_summary", "events", "start_ms", "end_ms", "frame_cells",
+		"title", "description", "visual_facts", "ocr_texts", "audio_cues",
+		"scene_setting", "mood", "importance", "is_highlight", "highlight_reason", "chapter_boundary_hint",
+	} {
+		if !strings.Contains(contentMapInstruction, key) {
+			t.Fatalf("contentMapInstruction missing required schema key %q", key)
+		}
+	}
+	for _, key := range []string{
+		"content-reduce-v1", "one_line_summary", "full_summary", "key_takeaways",
+		"highlights", "chapter_seeds", "structured_facets", "tag_evidence",
+	} {
+		if !strings.Contains(contentReduceInstruction, key) {
+			t.Fatalf("contentReduceInstruction missing required schema key %q", key)
+		}
+	}
+
+	// 2. 推理模型常见 <think>...</think> 前缀（含代码块围栏、超长文案与越界补帧请求）应兼容，未闭合或未知字段仍拒绝。
+	validCells := map[int]int64{1: 5000, 2: 15000}
+	longTitle := strings.Repeat("镜", 55)
+	thinkMapReply := "<think>\n逐格核对接触表时间戳与画面主体...\n</think>\n```json\n" +
+		fmt.Sprintf(`{"schema_version":"content-map-v1","window_summary":"首窗画面清晰","events":[{"start_ms":0,"end_ms":20000,"frame_cells":[1,2],"title":%q,"description":"人物走入室内并交谈","visual_facts":["室内灯光"],"ocr_texts":[],"audio_cues":[],"scene_setting":"客厅","mood":"日常","importance":4,"is_highlight":true,"highlight_reason":"核心开场"}],"zoom_requests":[{"start_ms":1000,"end_ms":25000,"reason":"放大细节"}]}`, longTitle) +
+		"\n```"
+	parsedMap, err := parseAndValidateMapOutput(thinkMapReply, 0, 30_000, 30_000, validCells, true)
+	if err != nil {
+		t.Fatalf("expected <think> + fenced JSON to pass Map validation: %v", err)
+	}
+	if len([]rune(parsedMap.Events[0].Title)) != 40 {
+		t.Fatalf("expected overlong event title clamped to 40 runes, got %d", len([]rune(parsedMap.Events[0].Title)))
+	}
+	if len(parsedMap.ZoomRequests) != 1 || parsedMap.ZoomRequests[0].EndMS-parsedMap.ZoomRequests[0].StartMS != contentMaxZoomRangeMS {
+		t.Fatalf("expected zoom request clamped to %dms, got %+v", contentMaxZoomRangeMS, parsedMap.ZoomRequests)
+	}
+	if _, err := parseAndValidateMapOutput("<think>未闭合思考"+`{"schema_version":"content-map-v1"}`, 0, 30_000, 30_000, validCells, true); !errors.Is(err, ErrContentAnalysisOutputInvalid) {
+		t.Fatalf("unclosed <think> block must be rejected, got %v", err)
+	}
+
+	events := []normalizedTimelineEvent{{EventSeq: 1, StartMS: 0, EndMS: 20_000, RepresentativeMS: 5000, Title: "开场", Description: "描述", Importance: 4}}
+	thinkReduceReply := "<THINK>汇总全片事件</THINK>\n" + `{"schema_version":"content-reduce-v1","one_line_summary":"全片一句话梗概","full_summary":"完整内容摘要","key_takeaways":["要点一"],"highlights":[{"event_id":1,"title":"开场看点","reason":"构图清晰","score":4}],"chapter_seeds":[{"title":"第一章","summary":"开场段落","event_ids":[1]}],"structured_facets":{"setting":[{"value":"室内","confidence":"high","event_ids":[1]}]},"tag_evidence":[{"label":"室内","facet_key":"setting","confidence":"high","reasoning":"客厅场景","event_ids":[1]}]}`
+	if _, err := parseAndValidateReduceOutput(thinkReduceReply, events, 30_000, "sv-1", ""); err != nil {
+		t.Fatalf("expected <THINK> prefixed JSON to pass Reduce validation: %v", err)
+	}
+
+	// 3. content_analysis 单次多模态请求超时上限提升至 300s，而交互式 video_qa_zoom 仍受 90s 硬上限约束。
+	setupVideoServiceTestDB(t)
+	if err := database.DB.Model(&models.Settings{}).Where("id > 0").Updates(map[string]any{
+		"ai_vision_base_url":       "https://vision.invalid/v1",
+		"ai_vision_model":          "grok-vision",
+		"ai_text_base_url":         "https://text.invalid/v1",
+		"ai_text_model":            "grok-text",
+		"content_analysis_enabled": true,
+		"video_qa_enabled":         true,
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+	var observedRemaining atomic.Int64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		textAIReply(w, `{"ok":true}`)
+	}))
+	defer srv.Close()
+	if err := database.DB.Model(&models.Settings{}).Where("id > 0").Updates(map[string]any{
+		"ai_vision_base_url": srv.URL + "/v1",
+		"ai_text_base_url":   srv.URL + "/v1",
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	textAI := NewTextAIService()
+	t.Cleanup(textAI.Invalidate)
+	origTransport := textAI.client.Transport
+	textAI.client.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		if dl, ok := req.Context().Deadline(); ok {
+			observedRemaining.Store(int64(time.Until(dl)))
+		}
+		rt := origTransport
+		if rt == nil {
+			rt = http.DefaultTransport
+		}
+		return rt.RoundTrip(req)
+	})
+	routing, err := textAI.RoutingStatus(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	parts := []map[string]any{{"type": "text", "text": "check"}}
+	if _, err := textAI.CompleteVision(context.Background(), AIPurposeContentAnalysis, routing.Purposes[AIPurposeContentAnalysis].Revision, "sys", parts, VisionCompletionOpts{Timeout: 300 * time.Second}); err != nil {
+		t.Fatalf("CompleteVision(content_analysis) failed: %v", err)
+	}
+	if rem := time.Duration(observedRemaining.Load()); rem < 240*time.Second || rem > 305*time.Second {
+		t.Fatalf("expected ~300s deadline for content_analysis vision call, got %v", rem)
+	}
+	if _, err := textAI.CompleteVision(context.Background(), AIPurposeVideoQAZoom, routing.Purposes[AIPurposeVideoQAZoom].Revision, "sys", parts, VisionCompletionOpts{Timeout: 300 * time.Second}); err != nil {
+		t.Fatalf("CompleteVision(video_qa_zoom) failed: %v", err)
+	}
+	if rem := time.Duration(observedRemaining.Load()); rem <= 0 || rem > 95*time.Second {
+		t.Fatalf("expected interactive video_qa_zoom clamped to <=90s, got %v", rem)
+	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) {
+	return f(req)
 }

@@ -97,6 +97,31 @@ export const CONTENT_ANALYSIS_TIER_LABELS = {
   detailed: '精细'
 };
 
+export const AI_OUTPUT_LANGUAGE_OPTIONS = [
+  { value: 'zh-CN', label: '简体中文（默认）' },
+  { value: 'zh-TW', label: '繁體中文' },
+  { value: 'en', label: 'English' },
+  { value: 'ja', label: '日本語' },
+  { value: 'ko', label: '한국어' }
+];
+
+export const AI_OUTPUT_LANGUAGE_LABELS = {
+  'zh-CN': '简体中文',
+  'zh-TW': '繁體中文',
+  en: 'English',
+  ja: '日本語',
+  ko: '한국어'
+};
+
+export function normalizeAIOutputLanguage(value) {
+  const key = String(value || '').trim().replace(/_/g, '-').toLowerCase();
+  if (['zh-tw', 'zh-hk', 'zh-mo', 'zh-hant'].includes(key)) return 'zh-TW';
+  if (['en', 'en-us', 'en-gb'].includes(key)) return 'en';
+  if (['ja', 'ja-jp', 'jp'].includes(key)) return 'ja';
+  if (['ko', 'ko-kr', 'kr'].includes(key)) return 'ko';
+  return 'zh-CN';
+}
+
 export const CONTENT_ANALYSIS_MODE_LABELS = {
   visual_only: '纯画面',
   audiovisual_hybrid: '音画混合'

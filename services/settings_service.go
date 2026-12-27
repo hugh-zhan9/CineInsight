@@ -109,6 +109,7 @@ func (s *SettingsService) UpdateSettings(input models.Settings) error {
 		settings.VideoQAEnabled = input.VideoQAEnabled
 		settings.AITaggingSuggestNewTags = input.AITaggingSuggestNewTags
 		settings.ContentAnalysisQualityTier = NormalizeContentAnalysisQualityTier(input.ContentAnalysisQualityTier)
+		settings.AIOutputLanguage = NormalizeAIOutputLanguage(input.AIOutputLanguage)
 		settings.AITaggingFrameCount = 0
 		settings.AITaggingImagesPerRequest = positiveOrDefault(input.AITaggingImagesPerRequest, defaultAITaggingImagesPerRequest)
 		settings.AITaggingSubtitleCharLimit = positiveOrDefault(input.AITaggingSubtitleCharLimit, defaultAITaggingSubtitleCharLimit)

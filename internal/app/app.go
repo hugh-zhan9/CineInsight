@@ -1122,7 +1122,7 @@ func summarizeSettings(settings *models.Settings) string {
 	if settings == nil {
 		return "<nil>"
 	}
-	return fmt.Sprintf("{id:%d theme:%q log_enabled:%v auto_scan:%v watch_enabled:%v play_weight:%.2f short_feed_max_minutes:%d bilingual:%v lang:%q content_analysis:%v visual_chapter:%v video_qa:%v quality_tier:%q suggest_new_tags:%v vision_model:%q text_model:%q}",
+	return fmt.Sprintf("{id:%d theme:%q log_enabled:%v auto_scan:%v watch_enabled:%v play_weight:%.2f short_feed_max_minutes:%d bilingual:%v lang:%q content_analysis:%v visual_chapter:%v video_qa:%v quality_tier:%q output_lang:%q suggest_new_tags:%v vision_model:%q text_model:%q}",
 		settings.ID,
 		settings.Theme,
 		settings.LogEnabled,
@@ -1136,6 +1136,7 @@ func summarizeSettings(settings *models.Settings) string {
 		settings.VisualChapterEnabled,
 		settings.VideoQAEnabled,
 		services.NormalizeContentAnalysisQualityTier(settings.ContentAnalysisQualityTier),
+		services.NormalizeAIOutputLanguage(settings.AIOutputLanguage),
 		settings.AITaggingSuggestNewTags,
 		settings.AIVisionModel,
 		settings.AITextModel,

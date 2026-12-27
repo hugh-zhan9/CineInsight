@@ -81,6 +81,7 @@ type textAIConfig struct {
 	text                   ResolvedEndpointConfig
 	embedding              ResolvedEndpointConfig
 	qualityTier            string
+	outputLanguage         string
 	queryEnabled           bool
 	summaryEnabled         bool
 	contentAnalysisEnabled bool
@@ -110,19 +111,20 @@ func (c textAIConfig) purposeEnabled(purpose string) (bool, bool) {
 // purposeDependencyKey 返回每个用途精确依赖的生效配置签名：
 // 改 AIVision* 绝不改变纯文本用途的签名，改 AIText* 绝不改变 video_qa_zoom 的签名。
 func (c textAIConfig) purposeDependencyKey(purpose string) string {
+	lang := NormalizeAIOutputLanguage(c.outputLanguage)
 	switch purpose {
 	case TextAIQueryPurpose:
 		return "q:" + strconv.FormatBool(c.queryEnabled) + ":" + c.text.Fingerprint
 	case TextAIChapterPurpose:
-		return "c:" + strconv.FormatBool(c.summaryEnabled) + ":" + c.text.Fingerprint
+		return "c:" + strconv.FormatBool(c.summaryEnabled) + ":" + c.text.Fingerprint + ":" + lang
 	case AIPurposeContentAnalysis:
-		return "ca:" + strconv.FormatBool(c.contentAnalysisEnabled) + ":" + c.vision.Fingerprint + ":" + c.text.Fingerprint + ":" + c.qualityTier
+		return "ca:" + strconv.FormatBool(c.contentAnalysisEnabled) + ":" + c.vision.Fingerprint + ":" + c.text.Fingerprint + ":" + c.qualityTier + ":" + lang
 	case AIPurposeVisualChapter:
-		return "vc:" + strconv.FormatBool(c.visualChapterEnabled) + ":" + c.text.Fingerprint
+		return "vc:" + strconv.FormatBool(c.visualChapterEnabled) + ":" + c.text.Fingerprint + ":" + lang
 	case AIPurposeVideoQA:
-		return "qa:" + strconv.FormatBool(c.videoQAEnabled) + ":" + c.text.Fingerprint
+		return "qa:" + strconv.FormatBool(c.videoQAEnabled) + ":" + c.text.Fingerprint + ":" + lang
 	case AIPurposeVideoQAZoom:
-		return "qz:" + strconv.FormatBool(c.videoQAEnabled) + ":" + c.vision.Fingerprint
+		return "qz:" + strconv.FormatBool(c.videoQAEnabled) + ":" + c.vision.Fingerprint + ":" + lang
 	default:
 		return ""
 	}
@@ -171,6 +173,7 @@ func loadTextAIConfig(ctx context.Context) (textAIConfig, error) {
 		text:                   ResolveCapabilityConfig(&settings, AICapabilityText),
 		embedding:              ResolveCapabilityConfig(&settings, AICapabilityEmbedding),
 		qualityTier:            NormalizeContentAnalysisQualityTier(settings.ContentAnalysisQualityTier),
+		outputLanguage:         NormalizeAIOutputLanguage(settings.AIOutputLanguage),
 		queryEnabled:           settings.QueryParseEnabled,
 		summaryEnabled:         settings.ChapterSummaryEnabled,
 		contentAnalysisEnabled: settings.ContentAnalysisEnabled,
@@ -284,10 +287,11 @@ func (s *TextAIService) RoutingStatus(ctx context.Context) (*AIRoutingStatus, er
 		}
 	}
 	return &AIRoutingStatus{
-		Vision:    slotStatusFromResolved(s.config.vision),
-		Text:      slotStatusFromResolved(s.config.text),
-		Embedding: slotStatusFromResolved(s.config.embedding),
-		Purposes:  purposes,
+		Vision:         slotStatusFromResolved(s.config.vision),
+		Text:           slotStatusFromResolved(s.config.text),
+		Embedding:      slotStatusFromResolved(s.config.embedding),
+		OutputLanguage: NormalizeAIOutputLanguage(s.config.outputLanguage),
+		Purposes:       purposes,
 	}, nil
 }
 
@@ -369,16 +373,18 @@ func (s *TextAIService) Complete(owner context.Context, purpose, revision, instr
 }
 
 const (
-	textAIMaxTimeout       = 90 * time.Second
-	textAIDefaultRespBytes = 1024 * 1024
-	textAIMaxRespBytes     = 2 * 1024 * 1024
-	textAIMax429Retries    = 2
-	textAIMaxRetryAfter    = 15 * time.Second
+	textAIMaxTimeout                = 90 * time.Second
+	textAIContentAnalysisMaxTimeout = 300 * time.Second
+	textAIDefaultRespBytes          = 1024 * 1024
+	textAIMaxRespBytes              = 2 * 1024 * 1024
+	textAIMax429Retries             = 2
+	textAIMaxRetryAfter             = 15 * time.Second
 )
 
 // CompleteText 使用 effectiveText 槽位执行纯文本请求；交互用途严格 0 次自动重试。
 func (s *TextAIService) CompleteText(owner context.Context, purpose, revision, instruction, userContent string, opts TextCompletionOpts) (string, error) {
 	var defaultTimeout time.Duration
+	maxTimeout := textAIMaxTimeout
 	var defaultMaxBytes int
 	var defaultRespBytes int64 = textAIDefaultRespBytes
 	switch purpose {
@@ -395,7 +401,8 @@ func (s *TextAIService) CompleteText(owner context.Context, purpose, revision, i
 		defaultTimeout = 45 * time.Second
 		defaultMaxBytes = 128 * 1024
 	case AIPurposeContentAnalysis:
-		defaultTimeout = 90 * time.Second
+		defaultTimeout = textAIContentAnalysisMaxTimeout
+		maxTimeout = textAIContentAnalysisMaxTimeout
 		defaultMaxBytes = 256 * 1024
 		defaultRespBytes = textAIMaxRespBytes
 	default:
@@ -408,16 +415,16 @@ func (s *TextAIService) CompleteText(owner context.Context, purpose, revision, i
 	if len(userContent) > maxInputBytes {
 		return "", ErrLibraryQueryInvalid
 	}
-	timeout := clampDuration(opts.Timeout, defaultTimeout, textAIMaxTimeout)
+	timeout := clampDuration(opts.Timeout, defaultTimeout, maxTimeout)
 	maxRespBytes := clampRespBytes(opts.MaxResponseBytes, defaultRespBytes, textAIMaxRespBytes)
 	// 仅批量内容分析允许可选 429 退避，交互式文本用途强制 0 重试。
 	allow429Retry := opts.Allow429Retry && purpose == AIPurposeContentAnalysis
 
-	return s.executeChatCompletion(owner, purpose, revision, AICapabilityText, func(model string, useJSON bool) map[string]any {
+	return s.executeChatCompletion(owner, purpose, revision, AICapabilityText, instruction, func(model, sysInstruction string, useJSON bool) map[string]any {
 		body := map[string]any{
 			"model": model,
 			"messages": []map[string]string{
-				{"role": "system", "content": instruction},
+				{"role": "system", "content": sysInstruction},
 				{"role": "user", "content": userContent},
 			},
 		}
@@ -434,23 +441,25 @@ func (s *TextAIService) CompleteVision(owner context.Context, purpose, revision,
 		return "", ErrLibraryQueryInvalid
 	}
 	var defaultTimeout time.Duration
+	maxTimeout := textAIMaxTimeout
 	switch purpose {
 	case AIPurposeContentAnalysis:
-		defaultTimeout = 90 * time.Second
+		defaultTimeout = textAIContentAnalysisMaxTimeout
+		maxTimeout = textAIContentAnalysisMaxTimeout
 	case AIPurposeVideoQAZoom:
 		defaultTimeout = 60 * time.Second
 	default:
 		return "", ErrLibraryQueryInvalid
 	}
-	timeout := clampDuration(opts.Timeout, defaultTimeout, textAIMaxTimeout)
+	timeout := clampDuration(opts.Timeout, defaultTimeout, maxTimeout)
 	maxRespBytes := clampRespBytes(opts.MaxResponseBytes, textAIMaxRespBytes, textAIMaxRespBytes)
 	allow429Retry := opts.Allow429Retry && purpose == AIPurposeContentAnalysis
 
-	return s.executeChatCompletion(owner, purpose, revision, AICapabilityVision, func(model string, useJSON bool) map[string]any {
+	return s.executeChatCompletion(owner, purpose, revision, AICapabilityVision, instruction, func(model, sysInstruction string, useJSON bool) map[string]any {
 		body := map[string]any{
 			"model": model,
 			"messages": []map[string]any{
-				{"role": "system", "content": instruction},
+				{"role": "system", "content": sysInstruction},
 				{"role": "user", "content": userParts},
 			},
 		}
@@ -465,7 +474,8 @@ func (s *TextAIService) executeChatCompletion(
 	owner context.Context,
 	purpose, revision string,
 	slot AICapabilitySlot,
-	buildBody func(model string, useJSON bool) map[string]any,
+	instruction string,
+	buildBody func(model, sysInstruction string, useJSON bool) map[string]any,
 	timeout time.Duration,
 	maxRespBytes int64,
 	disableJSONMode bool,
@@ -489,11 +499,17 @@ func (s *TextAIService) executeChatCompletion(
 	} else {
 		resolved = s.config.text
 	}
+	outputLang := NormalizeAIOutputLanguage(s.config.outputLanguage)
 	generation := s.grants[purpose].generation
 	useJSON := !disableJSONMode && !s.noJSONMode[resolved.Fingerprint]
 	stop := context.AfterFunc(generation, cancel)
 	s.mu.Unlock()
 	defer stop()
+
+	effectiveInstruction := instruction
+	if purpose != TextAIQueryPurpose {
+		effectiveInstruction = strings.TrimSpace(instruction) + "\n\n" + AIOutputLanguageDirective(outputLang)
+	}
 
 	if generation.Err() != nil {
 		return "", ErrTextAIConfigChanged
@@ -512,7 +528,7 @@ func (s *TextAIService) executeChatCompletion(
 		if generation.Err() != nil {
 			return "", ErrTextAIConfigChanged
 		}
-		payload, marshalErr := json.Marshal(buildBody(resolved.Model, useJSON))
+		payload, marshalErr := json.Marshal(buildBody(resolved.Model, effectiveInstruction, useJSON))
 		if marshalErr != nil {
 			return "", ErrTextAIOutput
 		}

@@ -64,13 +64,13 @@
       >
         <template #actions>
           <button
-            v-if="canPrepare && remainingWindows > 0"
+            v-if="canPrepare"
             type="button"
             class="btn btn--primary btn--sm"
             :disabled="busy"
             data-test="content-analysis-resume"
             @click="openResumeDialog(false)"
-          >继续剩余 {{ remainingWindows }} 个时间窗…</button>
+          >{{ resumePrimaryLabel }}</button>
           <button
             v-if="canPrepare && canPartialResume"
             type="button"
@@ -89,6 +89,25 @@
         </template>
       </AppBanner>
 
+      <AppBanner
+        v-else-if="failedJob"
+        :tone="failedJob.status === 'failed' ? 'danger' : 'warning'"
+        :title="failedTitle"
+        :message="failedMessage"
+        data-test="content-analysis-failed"
+      >
+        <template #actions>
+          <button
+            v-if="canPrepare"
+            type="button"
+            class="btn btn--primary btn--sm"
+            :disabled="busy"
+            data-test="content-analysis-retry"
+            @click="openPrepareDialog()"
+          >重新分析…</button>
+        </template>
+      </AppBanner>
+
       <div v-if="!analysis && !activeJob && !canPrepare" class="content-analysis-panel__empty" data-test="content-analysis-empty">
         <div class="content-analysis-panel__blocked">
           <p class="content-analysis-panel__hint">{{ unavailableMessage }}</p>
@@ -101,7 +120,7 @@
         </div>
       </div>
       <p
-        v-else-if="!analysis && !activeJob && !resumableJob && canPrepare"
+        v-else-if="!analysis && !activeJob && !resumableJob && !failedJob && canPrepare"
         class="content-analysis-panel__hint"
         data-test="content-analysis-ready-hint"
       >尚未生成本片的全片摘要与时间线；点击右上角「分析内容…」可按画面与字幕生成梗概、高能看点及问答依据。</p>
@@ -466,12 +485,24 @@ export default {
       if (!(Number(latest.total_windows || 0) > 0 && Number(latest.completed_windows || 0) > 0)) return null;
       return latest;
     },
+    failedJob() {
+      if (this.activeJob || this.resumableJob) return null;
+      const latest = this.jobs[0];
+      if (!latest || latest.compacted) return null;
+      if (!['failed', 'interrupted'].includes(latest.status)) return null;
+      return latest;
+    },
     remainingWindows() {
       if (!this.resumableJob) return 0;
       return Math.max(0, Number(this.resumableJob.total_windows || 0) - Number(this.resumableJob.completed_windows || 0));
     },
+    resumePrimaryLabel() {
+      if (!this.resumableJob) return '继续分析…';
+      if (this.remainingWindows > 0) return `继续剩余 ${this.remainingWindows} 个时间窗…`;
+      return `重新汇总已完成 ${this.resumableJob.completed_windows || 0} 个时间窗…`;
+    },
     canPartialResume() {
-      if (!this.resumableJob) return false;
+      if (!this.resumableJob || this.remainingWindows <= 0) return false;
       const total = Number(this.resumableJob.total_windows || 0);
       const done = Number(this.resumableJob.completed_windows || 0);
       return total > 0 && done / total >= PARTIAL_COVERAGE_THRESHOLD;
@@ -539,6 +570,19 @@ export default {
       const code = this.resumableJob?.error_code;
       if (code) return formatContentAnalysisError({ code });
       return this.resumableJob?.error_message || '已完成时间窗检查点已保留，可选择续跑剩余部分，不会重复计费已完成时段。';
+    },
+    failedTitle() {
+      if (!this.failedJob) return '';
+      return this.failedJob.status === 'interrupted' ? '上次分析已中断' : '上次分析未完成';
+    },
+    failedMessage() {
+      if (!this.failedJob) return '';
+      const code = String(this.failedJob.error_code || '').trim();
+      if (code === 'content_analysis_timeout') {
+        return '外部模型响应超时（首个时间窗未能在时限内返回），请重试或切换响应更快的模型。';
+      }
+      if (code) return formatContentAnalysisError({ code });
+      return this.failedJob.error_message || '首个时间窗未能完成，尚未产生可续跑的检查点，可重新发起分析。';
     },
     partialSummaryTitle() {
       const pct = Math.round(Number(this.analysis?.coverage_ratio || 0) * 100);

@@ -155,6 +155,22 @@
         </div>
       </div>
     </details>
+    <div class="setting-item ai-output-language">
+      <label for="ai-tags-output-language">AI 产物语言</label>
+      <select
+        id="ai-tags-output-language"
+        v-model="form.ai_output_language"
+        class="select-input ai-output-language__select"
+        data-test="ai-output-language"
+      >
+        <option value="zh-CN">简体中文（默认）</option>
+        <option value="zh-TW">繁體中文</option>
+        <option value="en">English</option>
+        <option value="ja">日本語</option>
+        <option value="ko">한국어</option>
+      </select>
+      <p class="help-text">控制内容分析、章节摘要、视频问答与新建标签建议的生成语言；匹配已有标签库时保持原标签名。</p>
+    </div>
     <div class="setting-item ai-text-capabilities">
       <label>文本能力</label>
       <div class="ai-text-capabilities__checks">

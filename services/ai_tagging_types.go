@@ -60,6 +60,7 @@ type AITaggingRequest struct {
 	ExistingTags   []models.Tag
 	Evidence       AITaggingEvidence
 	SuggestNewTags bool
+	OutputLanguage string
 	BatchIndex     int
 	BatchCount     int
 	TotalFrames    int

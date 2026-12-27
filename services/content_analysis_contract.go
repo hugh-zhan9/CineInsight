@@ -63,6 +63,7 @@ type ContentAnalysisPreparation struct {
 	SubtitleFingerprint  string `json:"subtitle_fingerprint"`
 	AnalysisMode         string `json:"analysis_mode"` // visual_only | audiovisual_hybrid
 	QualityTier          string `json:"quality_tier"`  // economy | balanced | detailed
+	OutputLanguage       string `json:"output_language"`
 	VisionProvider       string `json:"vision_provider"`
 	VisionModel          string `json:"vision_model"`
 	TextProvider         string `json:"text_provider"`

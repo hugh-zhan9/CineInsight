@@ -250,6 +250,82 @@ describe('VideoContentAnalysisPanel', () => {
     expect(api.resumeAnalysis).not.toHaveBeenCalled();
   });
 
+  it('surfaces zero-checkpoint failed job error banner instead of silently reverting to idle hint', async () => {
+    const api = makeAPI({
+      listJobs: vi.fn().mockResolvedValue({
+        items: [
+          {
+            id: 31,
+            video_id: 42,
+            status: 'failed',
+            phase: 'mapping',
+            completed_windows: 0,
+            total_windows: 6,
+            failed_windows: 1,
+            error_code: 'content_analysis_timeout'
+          }
+        ],
+        next_cursor: 0
+      })
+    });
+    const wrapper = mount(VideoContentAnalysisPanel, {
+      props: { videoId: 42, layout: 'page', api },
+      global: { stubs: { teleport: true } }
+    });
+    await flushPromises();
+
+    expect(wrapper.find('[data-test="content-analysis-resumable"]').exists()).toBe(false);
+    expect(wrapper.find('[data-test="content-analysis-ready-hint"]').exists()).toBe(false);
+    const failedBanner = wrapper.get('[data-test="content-analysis-failed"]');
+    expect(failedBanner.text()).toContain('上次分析未完成');
+    expect(failedBanner.text()).toContain('外部模型响应超时');
+
+    await wrapper.get('[data-test="content-analysis-retry"]').trigger('click');
+    await flushPromises();
+    expect(api.prepareAnalysis).toHaveBeenCalledWith({ video_id: 42, quality_tier: 'balanced' });
+  });
+
+  it('offers direct full re-reduce (allow_partial=false, 0 extra vision calls) when all windows completed before reduce failed', async () => {
+    const api = makeAPI({
+      listJobs: vi.fn().mockResolvedValue({
+        items: [
+          {
+            id: 32,
+            video_id: 42,
+            status: 'failed',
+            phase: 'reducing',
+            completed_windows: 6,
+            total_windows: 6,
+            failed_windows: 0,
+            quality_tier: 'detailed',
+            error_code: 'content_analysis_output_invalid'
+          }
+        ],
+        next_cursor: 0
+      })
+    });
+    const wrapper = mount(VideoContentAnalysisPanel, {
+      props: { videoId: 42, layout: 'page', api },
+      global: { stubs: { teleport: true } }
+    });
+    await flushPromises();
+
+    expect(wrapper.find('[data-test="content-analysis-resume-partial"]').exists()).toBe(false);
+    const resumeBtn = wrapper.get('[data-test="content-analysis-resume"]');
+    expect(resumeBtn.text()).toContain('重新汇总已完成 6 个时间窗…');
+
+    await resumeBtn.trigger('click');
+    await flushPromises();
+    await wrapper.get('[data-test="ai-disclosure-confirm-check"]').setValue(true);
+    await wrapper.get('[data-test="ai-disclosure-submit"]').trigger('click');
+    await flushPromises();
+
+    expect(api.resumeAnalysis).toHaveBeenCalledWith(expect.objectContaining({
+      job_id: 32,
+      allow_partial: false
+    }));
+  });
+
   it('shows empty guidance and inline pending AI tag candidates with approve and reject actions', async () => {
     const api = makeAPI();
     const tagApi = {
