@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Obsidian Mac Command Deck: Connection & Cache, Remote Control, Task Center, BT/Downloads, and Mac Trash.
+/// Obsidian Mac Command Deck: Connection & Cache, Remote Control, Task Center, and BT/Downloads.
 struct ConsoleView: View {
     @Environment(MacFleet.self) private var fleet
     @Environment(APIClient.self) private var api
@@ -93,14 +93,6 @@ private struct ConsoleMacContent: View {
         var title: String { rawValue == 0 ? "资源搜索" : "下载队列" }
     }
 
-    enum TrashKind: String, CaseIterable, Identifiable {
-        case video = "video"
-        case image = "image"
-
-        var id: String { rawValue }
-        var title: String { rawValue == "video" ? "视频" : "图片" }
-    }
-
     // MARK: - Connection & Cache
     @State private var cacheBytes: Int64 = 0
     @State private var isPinging: Bool = false
@@ -129,12 +121,6 @@ private struct ConsoleMacContent: View {
     @State private var downloads: DownloadsResponse?
     @State private var isLoadingDownloads: Bool = false
 
-    // MARK: - Trash Center
-    @State private var trashKind: TrashKind = .video
-    @State private var trashItems: [TrashItem] = []
-    @State private var selectedTrashIDs: Set<Int> = []
-    @State private var isLoadingTrash: Bool = false
-
     init() {}
 
     var body: some View {
@@ -144,7 +130,6 @@ private struct ConsoleMacContent: View {
                 macRemoteControlCard
                 taskCenterCard
                 btAndDownloadsCard
-                trashCenterCard
             }
             .padding(16)
             .padding(.bottom, 104)
@@ -158,9 +143,6 @@ private struct ConsoleMacContent: View {
         .task {
             refreshCacheSize()
             await refreshAll()
-        }
-        .onChange(of: router.libraryRefreshToken) { _, _ in
-            Task { await loadTrash() }
         }
         .alert("修改 Mac 局域网 IP", isPresented: $showEditIPAlert) {
             TextField("例如 192.168.1.100", text: $editIPText)
@@ -1025,110 +1007,6 @@ private struct ConsoleMacContent: View {
         .buttonStyle(.plain)
     }
 
-    // MARK: - 5. Mac Trash Center
-
-    private var trashCenterCard: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            let totalSize = trashItems.reduce(Int64(0)) { $0 + $1.size }
-            CinemaSectionHeader(
-                title: "回收站中心",
-                subtitle: "共 \(trashItems.count) 项 · \(MediaFormatting.fileSizeString(bytes: totalSize))",
-                actionTitle: selectedTrashIDs.isEmpty ? "刷新" : "恢复选中 (\(selectedTrashIDs.count))",
-                actionIcon: selectedTrashIDs.isEmpty ? "arrow.clockwise" : "arrow.uturn.backward"
-            ) {
-                if selectedTrashIDs.isEmpty {
-                    Task { await loadTrash() }
-                } else {
-                    Task { await restoreSelectedTrash(ids: Array(selectedTrashIDs)) }
-                }
-            }
-
-            HStack(spacing: 8) {
-                ForEach(TrashKind.allCases) { kind in
-                    Button {
-                        trashKind = kind
-                        selectedTrashIDs.removeAll()
-                        Task { await loadTrash() }
-                    } label: {
-                        Text(kind.title)
-                            .font(.system(size: 12, weight: .semibold))
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 7)
-                            .cinemaPill(active: trashKind == kind)
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-
-            if isLoadingTrash && trashItems.isEmpty {
-                HStack {
-                    Spacer()
-                    ProgressView().tint(CinemaTheme.amber)
-                    Spacer()
-                }
-                .padding(.vertical, 20)
-            } else if trashItems.isEmpty {
-                Text("暂无已移除的\(trashKind.title)")
-                    .font(CinemaTheme.caption(12))
-                    .foregroundStyle(CinemaTheme.inkSecondary)
-                    .padding(.vertical, 8)
-            } else {
-                LazyVStack(spacing: 8) {
-                    ForEach(trashItems) { item in
-                        let selected = selectedTrashIDs.contains(item.id)
-                        HStack(spacing: 10) {
-                            Button {
-                                if selected {
-                                    selectedTrashIDs.remove(item.id)
-                                } else {
-                                    selectedTrashIDs.insert(item.id)
-                                }
-                            } label: {
-                                Image(systemName: selected ? "checkmark.circle.fill" : "circle")
-                                    .font(.system(size: 18))
-                                    .foregroundStyle(selected ? CinemaTheme.amber : CinemaTheme.inkMuted)
-                            }
-                            .buttonStyle(.plain)
-
-                            if !item.thumbPath.isEmpty {
-                                PinnedAsyncImage(path: item.thumbPath, contentMode: .fill)
-                                    .frame(width: 44, height: 44)
-                                    .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-                            }
-
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(item.title.isEmpty ? "#\(item.id)" : item.title)
-                                    .font(CinemaTheme.cardTitle(13))
-                                    .foregroundStyle(CinemaTheme.inkPrimary)
-                                    .lineLimit(1)
-                                Text("\(item.formattedSize) · \(item.deletedAt)")
-                                    .font(CinemaTheme.caption(11))
-                                    .foregroundStyle(CinemaTheme.inkSecondary)
-                                    .lineLimit(1)
-                            }
-                            .frame(maxWidth: .infinity, alignment: .leading)
-
-                            Button("恢复") {
-                                Task { await restoreSelectedTrash(ids: [item.id]) }
-                            }
-                            .font(.system(size: 11.5, weight: .semibold))
-                            .foregroundStyle(CinemaTheme.canvas)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 5)
-                            .background(CinemaTheme.amber)
-                            .clipShape(Capsule())
-                        }
-                        .padding(10)
-                        .background(CinemaTheme.surfaceElevated)
-                        .clipShape(RoundedRectangle(cornerRadius: CinemaTheme.radiusSM + 2, style: .continuous))
-                    }
-                }
-            }
-        }
-        .padding(14)
-        .cinemaCard()
-    }
-
     // MARK: - Actions & Networking
 
     private func refreshAll() async {
@@ -1137,8 +1015,7 @@ private struct ConsoleMacContent: View {
         async let t: () = loadTasks()
         async let bt: () = loadBTStatus()
         async let dl: () = loadDownloads()
-        async let tr: () = loadTrash()
-        _ = await (p, q, t, bt, dl, tr)
+        _ = await (p, q, t, bt, dl)
     }
 
     private func refreshCacheSize() {
@@ -1287,27 +1164,6 @@ private struct ConsoleMacContent: View {
             try await api.browserDownloadAction(id: item.id, action: action, videoID: item.videoID)
             router.showToast("已执行下载操作")
             await loadDownloads()
-        } catch {
-            router.showToast(error.localizedDescription, isError: true)
-        }
-    }
-
-    private func loadTrash() async {
-        isLoadingTrash = true
-        defer { isLoadingTrash = false }
-        if let res = try? await api.fetchTrash(kind: trashKind.rawValue, limit: 100) {
-            trashItems = res.items
-        }
-    }
-
-    private func restoreSelectedTrash(ids: [Int]) async {
-        guard !ids.isEmpty else { return }
-        do {
-            try await api.restoreTrash(kind: trashKind.rawValue, ids: ids)
-            selectedTrashIDs.subtract(ids)
-            router.markRestored(kind: trashKind.rawValue, ids: ids, macID: api.macID)
-            router.showToast("已恢复 \(ids.count) 项到片库")
-            await loadTrash()
         } catch {
             router.showToast(error.localizedDescription, isError: true)
         }
