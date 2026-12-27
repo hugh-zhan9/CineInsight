@@ -881,3 +881,39 @@ func TestPerceptualHashTaskCenterShowsRunCountsMidRun(t *testing.T) {
 		assertLastRun(t, item.LastRun, TaskLastRun{Skipped: 2, Reused: 1, OutOfScope: 1, Failed: 1, Cancelled: true})
 	})
 }
+
+func TestTaskCenterContentAnalysisMergesAITaggingWithReadyJob(t *testing.T) {
+	setupAppTestDB(t)
+	a := &App{videoService: services.NewVideoService(nil), aiTaggingService: services.NewAITaggingService()}
+	finished := time.Now()
+	src := &taskCenterSources{contentAnalysisJobs: []models.VideoContentAnalysisJob{
+		{Status: models.ContentAnalysisJobReady, CompletedAt: &finished},
+	}}
+	if run := a.taskCenterContentAnalysis(src).lastRun; run == nil || run.Succeeded != 1 || run.FinishedAt == nil || !run.FinishedAt.Equal(finished) {
+		t.Fatalf("ready job alone: %+v", run)
+	}
+	root := t.TempDir()
+	if err := database.DB.Create(&models.ScanDirectory{Path: root}).Error; err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ dir, name, status string }{
+		{root, "failed.mp4", models.AITaggingStateStatusFailed},
+		{root, "retry.mp4", models.AITaggingStateStatusPending},
+		{root, "running.mp4", models.AITaggingStateStatusProcessing},
+		{root, "done.mp4", models.AITaggingStateStatusCompleted},
+		{root, "offline.mp4", models.AITaggingStateStatusPending},
+		{t.TempDir(), "outside.mp4", models.AITaggingStateStatusPending},
+	} {
+		v := models.Video{Name: tc.name, Directory: tc.dir, Path: filepath.Join(tc.dir, tc.name), IsStale: tc.name == "offline.mp4"}
+		if err := database.DB.Create(&v).Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := database.DB.Create(&models.AITaggingState{VideoID: v.ID, Status: tc.status}).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	run := a.taskCenterContentAnalysis(src).lastRun
+	if run == nil || run.Succeeded != 2 || run.Failed != 1 || run.Remaining != 2 || run.FinishedAt != nil {
+		t.Fatalf("combined result: %+v", run)
+	}
+}

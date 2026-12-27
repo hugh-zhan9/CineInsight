@@ -10,6 +10,7 @@ import (
 	"gorm.io/gorm/clause"
 	"log"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 	"video-master/database"
@@ -31,6 +32,8 @@ type TaskFailureListRequest struct {
 	Limit    int    `json:"limit"`
 }
 type TaskFailurePage struct {
+	ItemStates      map[uint]string          `json:"item_states,omitempty"`
+	ActiveTotal     int64                    `json:"active_total"`
 	Items           []models.TaskFailureItem `json:"items"`
 	Total           int64                    `json:"total"`
 	NextCursor      uint                     `json:"next_cursor"`
@@ -233,6 +236,9 @@ func (s *TaskFailureService) ListContext(ctx context.Context, request TaskFailur
 	if len(p.Items) > limit {
 		p.Items = p.Items[:limit]
 		p.NextCursor = p.Items[len(p.Items)-1].ID
+	}
+	if err := p.loadItemStates(db, run, request.CursorID); err != nil {
+		return nil, err
 	}
 	return p, nil
 }
@@ -521,7 +527,31 @@ func (s *TaskFailureService) Warning(key string) string {
 
 func taskFailureSafeSummary(key, code, message string) string {
 	if key == TaskFailureAI {
-		return "AI 分析失败，请检查资料源配置与服务可用性"
+		message = strings.ToLower(message)
+		contains := func(parts ...string) bool {
+			for _, part := range parts {
+				if strings.Contains(message, part) {
+					return true
+				}
+			}
+			return false
+		}
+		switch {
+		case contains("finish_reason=length", "output truncated", "unexpected end of json input", "unexpected eof", "parse ai", "parse same-source", "invalid character", "cannot unmarshal"):
+			return "AI 返回结果不完整或格式无效，可重试或切换更稳定的模型"
+		case contains("returned empty content"):
+			return "AI 返回内容为空，可重试或检查模型兼容性"
+		case contains("context deadline exceeded", "timeout"):
+			return "AI 请求超时，请检查服务响应速度后重试"
+		case contains("returned 429"):
+			return "AI 服务请求受限（HTTP 429），请稍后重试"
+		case contains("returned 401", "returned 403"):
+			return "AI 服务鉴权失败，请检查 API Key 配置"
+		case contains("returned 500", "returned 502", "returned 503", "returned 504", "api returned 5"):
+			return "AI 服务暂时不可用（HTTP 5xx），请稍后重试"
+		default:
+			return "AI 分析失败，请检查 AI 服务配置与可用性"
+		}
 	}
 	return truncateMediaProbeError(scrubPlaybackProxyPaths(message))
 }

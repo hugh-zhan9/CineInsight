@@ -139,21 +139,28 @@ func (a *App) CancelContentAnalysis(jobID uint, expectedRevision uint64) service
 	return services.ExperienceMutationResult{Status: "ok", Data: &services.ExperienceMutation{Changed: changed}}
 }
 
-// CancelAllContentAnalyses 取消全部运行中/排队的内容分析作业与章节草稿（供任务中心 content_analysis key 与命令面板零参取消）。
+// CancelAllContentAnalyses 取消全部运行中/排队的内容分析作业、章节草稿与当前批次视频 AI 打标（供任务中心 content_analysis key 与命令面板零参取消）。
 func (a *App) CancelAllContentAnalyses() services.ExperienceMutationResult {
 	ctx, done, err := a.beginFunctionalPolish()
 	if err != nil {
 		return services.ExperienceMutationResult{Status: "error", Error: a.experienceError(err)}
 	}
 	defer done()
-	if a.contentAnalysis == nil {
+	if a.contentAnalysis == nil && a.chapters == nil && a.aiTaggingService == nil {
 		return services.ExperienceMutationResult{Status: "error", Error: &services.ExperienceError{Code: "dependency_unavailable", Message: "视频内容分析服务尚未就绪"}}
 	}
-	changed, err := a.contentAnalysis.CancelAllContentAnalyses(ctx)
-	if err != nil {
-		return services.ExperienceMutationResult{Status: "error", Error: a.experienceError(err)}
+	var changed bool
+	if a.contentAnalysis != nil {
+		var cErr error
+		changed, cErr = a.contentAnalysis.CancelAllContentAnalyses(ctx)
+		if cErr != nil {
+			return services.ExperienceMutationResult{Status: "error", Error: a.experienceError(cErr)}
+		}
 	}
 	if a.chapters != nil && a.chapters.CancelActiveDrafts() > 0 {
+		changed = true
+	}
+	if a.aiTaggingService != nil && a.aiTaggingService.CancelCurrentRun() {
 		changed = true
 	}
 	if changed {

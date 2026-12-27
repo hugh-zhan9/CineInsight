@@ -20986,6 +20986,8 @@ export namespace services {
 	    }
 	}
 	export class TaskFailurePage {
+	    item_states?: Record<number, string>;
+	    active_total: number;
 	    items: models.TaskFailureItem[];
 	    total: number;
 	    next_cursor: number;
@@ -20997,6 +20999,8 @@ export namespace services {
 	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.item_states = source["item_states"];
+	        this.active_total = source["active_total"];
 	        this.items = this.convertValues(source["items"], models.TaskFailureItem);
 	        this.total = source["total"];
 	        this.next_cursor = source["next_cursor"];

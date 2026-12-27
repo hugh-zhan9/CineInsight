@@ -8,6 +8,8 @@ import (
 	"math"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -1158,5 +1160,188 @@ func TestListAITagCandidatePagePagesPendingCandidates(t *testing.T) {
 	}
 	if second.NextID != 0 {
 		t.Fatalf("末页不该给游标: next=%d", second.NextID)
+	}
+}
+
+func TestNormalizeAITaggingJSONContentSkipsCommentary(t *testing.T) {
+	const want = `{"suggestions":[{"label":"动作","confidence":"high"}]}`
+	for _, input := range []string{
+		"```json\n" + want + "\n```\n附加说明",
+		"<think>{非JSON}</think>\n" + want,
+	} {
+		if got := normalizeAITaggingJSONContent(input); got != want {
+			t.Errorf("got %q, want %q", got, want)
+		}
+	}
+}
+
+func TestOpenAICompatibleClientFinishReason(t *testing.T) {
+	for _, tc := range []struct{ content, reason, wantErr string }{
+		{`{"suggestions":[{"label":"动作"}`, "length", "AI tagging API output truncated (finish_reason=length)"},
+		{`{"suggestions":[]}`, "length", ""},
+		{" ", "stop", "AI tagging API returned empty content (finish_reason=stop)"},
+	} {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			fmt.Fprintf(w, `{"choices":[{"finish_reason":%q,"message":{"content":%q}}]}`, tc.reason, tc.content)
+		}))
+		client := NewOpenAICompatibleAITaggingClient(AITaggingConfig{BaseURL: server.URL}).(*OpenAICompatibleAITaggingClient)
+		got, err := client.doChatCompletion(context.Background(), 1, "tag_analysis", map[string]interface{}{})
+		server.Close()
+		if tc.wantErr == "" {
+			if err != nil || got != tc.content {
+				t.Fatalf("complete result %q: %v", got, err)
+			}
+		} else if err == nil || err.Error() != tc.wantErr {
+			t.Fatalf("got %v, want %q", err, tc.wantErr)
+		}
+		if client.AITaggingUsage().RequestCount != 1 {
+			t.Fatal("unexpected retry")
+		}
+	}
+}
+
+type blockingCancelTagClient struct {
+	entered chan struct{}
+}
+
+func (c *blockingCancelTagClient) AnalyzeTags(ctx context.Context, _ AITaggingRequest) ([]AITagSuggestion, error) {
+	close(c.entered)
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+func TestAITaggingCancelCurrentRunRestoresInFlightState(t *testing.T) {
+	setupVideoServiceTestDB(t)
+	if err := database.DB.Create(&models.Tag{Name: "动作", Color: "#3b82f6", Namespace: "genre"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	freshPath := filepath.Join(dir, "fresh.mp4")
+	retryPath := filepath.Join(dir, "retry.mp4")
+	for _, p := range []string{freshPath, retryPath} {
+		if err := os.WriteFile(p, []byte("video"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fresh := models.Video{Name: "fresh.mp4", Path: freshPath, Directory: dir}
+	retry := models.Video{Name: "retry.mp4", Path: retryPath, Directory: dir}
+	if err := database.DB.Create(&fresh).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := database.DB.Create(&retry).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := database.DB.Create(&models.AITaggingState{
+		VideoID: retry.ID, Status: models.AITaggingStateStatusPending, SkipReason: aiTaggingSkipReasonManualRetry, AttemptCount: 1,
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	svc := NewAITaggingService()
+	svc.SetBackgroundTaskRegistry(NewBackgroundTaskRegistry())
+	svc.configProvider = fakeAITaggingConfigProvider{config: AITaggingConfig{BaseURL: "http://127.0.0.1:1/v1", Model: "m", StartupBatchSize: 2}}
+	entered := make(chan struct{})
+	svc.clientFactory = func(AITaggingConfig) AITaggingAIClient {
+		return &blockingCancelTagClient{entered: entered}
+	}
+	svc.Start(context.Background())
+	t.Cleanup(svc.StopAndWait)
+	if !svc.Trigger() {
+		t.Fatal("trigger failed")
+	}
+	<-entered
+	if !svc.CancelCurrentRun() {
+		t.Fatal("CancelCurrentRun returned false")
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for len(svc.registry.Snapshot()) != 0 {
+		if time.Now().After(deadline) {
+			t.Fatal("worker did not exit cancelled round")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	var freshCount int64
+	if err := database.DB.Model(&models.AITaggingState{}).Where("video_id = ?", fresh.ID).Count(&freshCount).Error; err != nil || freshCount != 0 {
+		t.Fatalf("cancelled fresh video should not be marked failed: count=%d err=%v", freshCount, err)
+	}
+	var retryState models.AITaggingState
+	if err := database.DB.Where("video_id = ?", retry.ID).First(&retryState).Error; err != nil {
+		t.Fatal(err)
+	}
+	if retryState.Status != models.AITaggingStateStatusPending || retryState.SkipReason != aiTaggingSkipReasonManualRetry {
+		t.Fatalf("pending retry disturbed: %+v", retryState)
+	}
+	var run models.AITaggingRun
+	if err := database.DB.Where("video_id = ?", fresh.ID).First(&run).Error; err != nil {
+		t.Fatal(err)
+	}
+	if run.FailureCode != aiRunFailureInterrupted {
+		t.Fatalf("expected interrupted run, got %+v", run)
+	}
+}
+
+func TestOpenAICompatibleClientRetriesTransientBatchWithoutLosingProgress(t *testing.T) {
+	var calls int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		switch calls {
+		case 1:
+			fmt.Fprint(w, `{"choices":[{"finish_reason":"stop","message":{"content":"{\"suggestions\":[{\"label\":\"剧情\",\"confidence\":\"high\",\"match_type\":\"existing_exact\",\"matched_existing_name\":\"剧情\"}]}"}}]}`)
+		case 2:
+			// Simulate upstream gateway mid-JSON truncation with HTTP 200 and finish_reason=stop.
+			fmt.Fprint(w, `{"choices":[{"finish_reason":"stop","message":{"content":"{\"suggestions\":[{\"label\":\"夜景\""}}]}`)
+		case 3:
+			w.WriteHeader(http.StatusBadGateway)
+			fmt.Fprint(w, `bad gateway`)
+		default:
+			fmt.Fprint(w, `{"choices":[{"finish_reason":"stop","message":{"content":"{\"suggestions\":[{\"label\":\"夜景\",\"confidence\":\"high\",\"match_type\":\"existing_exact\",\"matched_existing_name\":\"夜景\"}]}"}}]}`)
+		}
+	}))
+	defer srv.Close()
+
+	client := NewOpenAICompatibleAITaggingClient(AITaggingConfig{
+		BaseURL:          srv.URL + "/v1",
+		Model:            "grok-4.7",
+		ImagesPerRequest: 2,
+	}).(*OpenAICompatibleAITaggingClient)
+	client.retryBaseDelay = 0
+
+	frames := []AITaggingFrame{
+		{Index: 1, Position: 10, DataURL: "data:image/jpeg;base64,a"},
+		{Index: 2, Position: 20, DataURL: "data:image/jpeg;base64,b"},
+		{Index: 3, Position: 30, DataURL: "data:image/jpeg;base64,c"},
+	}
+	got, err := client.AnalyzeTags(context.Background(), AITaggingRequest{
+		Video:        models.Video{ID: 1615, Name: "movie.mp4"},
+		ExistingTags: []models.Tag{{Name: "剧情"}, {Name: "夜景"}},
+		Evidence:     AITaggingEvidence{Frames: frames},
+	})
+	if err != nil {
+		t.Fatalf("expected transient batch errors to recover on retry, got %v", err)
+	}
+	if len(got) != 2 || got[0].Label != "剧情" || got[1].Label != "夜景" {
+		t.Fatalf("unexpected merged suggestions: %+v", got)
+	}
+	if client.AITaggingUsage().RequestCount != 4 {
+		t.Fatalf("expected 4 total HTTP attempts (1 + 3), got %d", client.AITaggingUsage().RequestCount)
+	}
+
+	// Non-retryable 401 should fail immediately on first attempt.
+	authSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+		fmt.Fprint(w, `unauthorized`)
+	}))
+	defer authSrv.Close()
+	authClient := NewOpenAICompatibleAITaggingClient(AITaggingConfig{
+		BaseURL: authSrv.URL + "/v1",
+		Model:   "grok-4.7",
+	}).(*OpenAICompatibleAITaggingClient)
+	authClient.retryBaseDelay = 0
+	if _, err := authClient.AnalyzeTags(context.Background(), AITaggingRequest{Video: models.Video{ID: 2, Name: "x.mp4"}}); err == nil {
+		t.Fatal("expected 401 error")
+	}
+	if authClient.AITaggingUsage().RequestCount != 1 {
+		t.Fatalf("401 must not retry, got %d requests", authClient.AITaggingUsage().RequestCount)
 	}
 }

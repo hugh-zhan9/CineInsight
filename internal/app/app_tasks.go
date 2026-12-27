@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"time"
+	"video-master/database"
 	"video-master/internal/browserbridge"
 	"video-master/models"
 	"video-master/services"
@@ -666,13 +667,26 @@ func semanticIndexRun(status services.SemanticIndexStatus) batchRun {
 	}
 }
 
+func aiTagRemainingVideoCount() (int, error) {
+	q, err := services.ApplyScanRootScope(database.DB.Model(&models.Video{}))
+	if err != nil {
+		return 0, err
+	}
+	var count int64
+	err = q.Joins("JOIN ai_tagging_states ON ai_tagging_states.video_id = videos.id").
+		Where("videos.is_stale = ? AND ai_tagging_states.status IN ?", false, []string{
+			models.AITaggingStateStatusPending, models.AITaggingStateStatusProcessing,
+		}).Count(&count).Error
+	return int(count), err
+}
+
 // taskCenterContentAnalysis：统一聚合视频内容分析、AI 章节草稿与视频 AI 打标三类内容理解任务
 // （共用 content_analysis 任务键）。付费分析与章节生成严禁无披露零参启动，运行中支持统一取消。
 func (a *App) taskCenterContentAnalysis(src *taskCenterSources) taskCenterKeyState {
 	running := src.running[string(services.BackgroundTaskContentAnalysis)]
 	preparing := false
 	caDone, caTotal := 0, 0
-	var lastRun *TaskLastRun
+	var caLastRun *TaskLastRun
 
 	for _, job := range src.contentAnalysisJobs {
 		switch job.Status {
@@ -685,7 +699,7 @@ func (a *App) taskCenterContentAnalysis(src *taskCenterSources) taskCenterKeySta
 			caDone += job.CompletedWindows
 			caTotal += job.TotalWindows
 		default:
-			if lastRun != nil {
+			if caLastRun != nil {
 				continue
 			}
 			finishedAt := job.CompletedAt
@@ -710,7 +724,7 @@ func (a *App) taskCenterContentAnalysis(src *taskCenterSources) taskCenterKeySta
 				}
 				run.Failures = boundTaskFailures([]string{taskFailure(job.TitleSnapshot, reason)})
 			}
-			lastRun = run
+			caLastRun = run
 		}
 	}
 
@@ -735,7 +749,8 @@ func (a *App) taskCenterContentAnalysis(src *taskCenterSources) taskCenterKeySta
 		}
 	}
 
-	if lastRun == nil && a.aiTaggingService != nil && src.dbUnavailable == "" {
+	lastRun := caLastRun
+	if a.aiTaggingService != nil && src.dbUnavailable == "" {
 		summary, err := a.aiTaggingService.StatusSummary()
 		if err != nil {
 			log.Printf("API GetTaskCenterSnapshot ai tagging summary err=%v", err)
@@ -743,8 +758,17 @@ func (a *App) taskCenterContentAnalysis(src *taskCenterSources) taskCenterKeySta
 		} else if failed, fErr := a.aiTagFailedVideoCount(); fErr != nil {
 			log.Printf("API GetTaskCenterSnapshot ai tagging failed count err=%v", fErr)
 			src.warn("视频 AI 打标状态读取失败")
-		} else if int(summary.Completed)+failed > 0 {
-			lastRun = &TaskLastRun{Succeeded: int(summary.Completed), Failed: failed, Failures: []string{}}
+		} else if remaining, rErr := aiTagRemainingVideoCount(); rErr != nil {
+			log.Printf("API GetTaskCenterSnapshot ai tagging remaining count err=%v", rErr)
+			src.warn("视频 AI 打标状态读取失败")
+		} else if int(summary.Completed)+failed+remaining > 0 {
+			aiRun := &TaskLastRun{Succeeded: int(summary.Completed), Failed: failed, Remaining: remaining, Failures: []string{}}
+			if caLastRun != nil && !caLastRun.Cancelled {
+				aiRun.Succeeded += caLastRun.Succeeded
+				aiRun.Failed += caLastRun.Failed
+				aiRun.Failures = boundTaskFailures(caLastRun.Failures)
+			}
+			lastRun = aiRun
 		}
 	}
 
@@ -753,7 +777,8 @@ func (a *App) taskCenterContentAnalysis(src *taskCenterSources) taskCenterKeySta
 		preparing: preparing,
 		progress:  progress,
 		lastRun:   lastRun,
-		canCancel: a.contentAnalysis != nil && running,
+		canStart:  a.aiTaggingService != nil,
+		canCancel: (a.contentAnalysis != nil || a.aiTaggingService != nil) && running,
 	}
 }
 

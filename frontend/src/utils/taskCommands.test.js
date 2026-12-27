@@ -85,7 +85,8 @@ describe('任务中心动作与绑定对齐（APP-03）', () => {
     expect(api.CancelAutomationRuleRun).toHaveBeenCalledTimes(1);
     expect(api.CancelDataHealthCheck).toHaveBeenCalledTimes(1);
 
-    expect(taskActionRunner('content_analysis', 'start')).toBeNull();
+    await taskActionRunner('content_analysis', 'start')();
+    expect(api.TriggerAITagging).toHaveBeenCalledTimes(1);
     api.CancelAllContentAnalyses.mockResolvedValueOnce({ status: 'ok', data: { changed: true }, error: null });
     await taskActionRunner('content_analysis', 'cancel')();
     expect(api.CancelAllContentAnalyses).toHaveBeenCalledTimes(1);

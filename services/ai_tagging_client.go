@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -28,9 +29,10 @@ type AITaggingSameSourceClient interface {
 }
 
 type OpenAICompatibleAITaggingClient struct {
-	config       AITaggingConfig
-	client       *http.Client
-	requestCount atomic.Int64
+	config         AITaggingConfig
+	client         *http.Client
+	retryBaseDelay time.Duration
+	requestCount   atomic.Int64
 }
 
 type AITaggingUsage struct {
@@ -45,12 +47,53 @@ func (c *OpenAICompatibleAITaggingClient) AITaggingUsage() AITaggingUsage {
 	return AITaggingUsage{RequestCount: int(c.requestCount.Load())}
 }
 
-const aiTaggingRequestTimeout = 5 * time.Minute
+const (
+	aiTaggingRequestTimeout = 5 * time.Minute
+	aiTaggingMaxAttempts    = 3
+	aiTaggingRetryBaseDelay = 1500 * time.Millisecond
+)
+
+type aiTaggingHTTPStatusError struct {
+	StatusCode int
+}
+
+func (e *aiTaggingHTTPStatusError) Error() string {
+	return fmt.Sprintf("AI tagging API returned %d", e.StatusCode)
+}
+
+func isRetryableAITaggingError(ctx context.Context, err error) bool {
+	if err == nil || ctx.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return false
+	}
+	var statusErr *aiTaggingHTTPStatusError
+	if errors.As(err, &statusErr) {
+		return statusErr.StatusCode == http.StatusTooManyRequests ||
+			statusErr.StatusCode == http.StatusRequestTimeout ||
+			statusErr.StatusCode >= http.StatusInternalServerError
+	}
+	return true
+}
 
 func NewOpenAICompatibleAITaggingClient(config AITaggingConfig) AITaggingAIClient {
 	return &OpenAICompatibleAITaggingClient{
-		config: config,
-		client: &http.Client{Timeout: aiTaggingRequestTimeout},
+		config:         config,
+		client:         &http.Client{Timeout: aiTaggingRequestTimeout},
+		retryBaseDelay: aiTaggingRetryBaseDelay,
+	}
+}
+
+func (c *OpenAICompatibleAITaggingClient) waitBeforeRetry(ctx context.Context, attempt int) error {
+	if c.retryBaseDelay <= 0 {
+		return ctx.Err()
+	}
+	delay := c.retryBaseDelay * time.Duration(attempt)
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
 	}
 }
 
@@ -76,45 +119,86 @@ func (c *OpenAICompatibleAITaggingClient) AnalyzeTags(ctx context.Context, req A
 
 func (c *OpenAICompatibleAITaggingClient) analyzeBatch(ctx context.Context, req AITaggingRequest) ([]AITagSuggestion, error) {
 	body := c.buildRequest(req)
-	content, err := c.doChatCompletion(ctx, req.Video.ID, "tag_analysis", body)
-	if err != nil {
-		return nil, err
+	var lastErr error
+	for attempt := 1; attempt <= aiTaggingMaxAttempts; attempt++ {
+		content, err := c.doChatCompletion(ctx, req.Video.ID, "tag_analysis", body)
+		if err == nil {
+			var suggestions []AITagSuggestion
+			suggestions, err = parseAITagSuggestions(content)
+			if err == nil {
+				log.Printf("[AITagging] parsed suggestions video_id=%d count=%d", req.Video.ID, len(suggestions))
+				return suggestions, nil
+			}
+			log.Printf("[AITagging] response content parse failed video_id=%d operation=tag_analysis attempt=%d/%d err=%v", req.Video.ID, attempt, aiTaggingMaxAttempts, err)
+		}
+		lastErr = err
+		if attempt == aiTaggingMaxAttempts || !isRetryableAITaggingError(ctx, err) {
+			return nil, lastErr
+		}
+		log.Printf("[AITagging] retrying tag_analysis batch %d/%d (attempt %d/%d) video_id=%d err=%v",
+			req.BatchIndex, req.BatchCount, attempt+1, aiTaggingMaxAttempts, req.Video.ID, err)
+		if waitErr := c.waitBeforeRetry(ctx, attempt); waitErr != nil {
+			return nil, waitErr
+		}
 	}
-	suggestions, err := parseAITagSuggestions(content)
-	if err != nil {
-		log.Printf("[AITagging] response content parse failed video_id=%d operation=tag_analysis err=%v", req.Video.ID, err)
-		return nil, err
-	}
-	log.Printf("[AITagging] parsed suggestions video_id=%d count=%d", req.Video.ID, len(suggestions))
-	return suggestions, nil
+	return nil, lastErr
 }
 
 func (c *OpenAICompatibleAITaggingClient) DecideNextAction(ctx context.Context, req AITagAgentDecisionRequest) (AITagAgentDecision, error) {
 	body := c.buildDecisionRequest(req)
-	content, err := c.doChatCompletion(ctx, req.Video.ID, "agent_decision", body)
-	if err != nil {
-		return AITagAgentDecision{}, err
+	var lastErr error
+	for attempt := 1; attempt <= aiTaggingMaxAttempts; attempt++ {
+		content, err := c.doChatCompletion(ctx, req.Video.ID, "agent_decision", body)
+		if err == nil {
+			var decision AITagAgentDecision
+			decision, err = parseAITagAgentDecision(content)
+			if err == nil {
+				return decision, nil
+			}
+		}
+		lastErr = err
+		if attempt == aiTaggingMaxAttempts || !isRetryableAITaggingError(ctx, err) {
+			return AITagAgentDecision{}, lastErr
+		}
+		log.Printf("[AITagging] retrying agent_decision (attempt %d/%d) video_id=%d err=%v",
+			attempt+1, aiTaggingMaxAttempts, req.Video.ID, err)
+		if waitErr := c.waitBeforeRetry(ctx, attempt); waitErr != nil {
+			return AITagAgentDecision{}, waitErr
+		}
 	}
-	return parseAITagAgentDecision(content)
+	return AITagAgentDecision{}, lastErr
 }
 
 func (c *OpenAICompatibleAITaggingClient) CompareSameSource(ctx context.Context, req AISameSourceComparisonRequest) (AISameSourceComparison, error) {
 	body := c.buildSameSourceRequest(req)
-	content, err := c.doChatCompletion(ctx, req.Video.ID, "same_source_compare", body)
-	if err != nil {
-		return AISameSourceComparison{}, err
+	var lastErr error
+	for attempt := 1; attempt <= aiTaggingMaxAttempts; attempt++ {
+		content, err := c.doChatCompletion(ctx, req.Video.ID, "same_source_compare", body)
+		if err == nil {
+			content = normalizeAITaggingJSONContent(content)
+			var comparison AISameSourceComparison
+			if unmarshalErr := json.Unmarshal([]byte(content), &comparison); unmarshalErr != nil {
+				err = fmt.Errorf("parse same-source comparison: %w", unmarshalErr)
+			} else {
+				comparison.Confidence = normalizeAIConfidence(comparison.Confidence)
+				if comparison.Confidence == "" {
+					comparison.Confidence = models.AITagConfidenceLow
+				}
+				comparison.Reasoning = strings.TrimSpace(comparison.Reasoning)
+				return comparison, nil
+			}
+		}
+		lastErr = err
+		if attempt == aiTaggingMaxAttempts || !isRetryableAITaggingError(ctx, err) {
+			return AISameSourceComparison{}, lastErr
+		}
+		log.Printf("[AITagging] retrying same_source_compare (attempt %d/%d) video_id=%d err=%v",
+			attempt+1, aiTaggingMaxAttempts, req.Video.ID, err)
+		if waitErr := c.waitBeforeRetry(ctx, attempt); waitErr != nil {
+			return AISameSourceComparison{}, waitErr
+		}
 	}
-	content = normalizeAITaggingJSONContent(content)
-	var comparison AISameSourceComparison
-	if err := json.Unmarshal([]byte(content), &comparison); err != nil {
-		return comparison, fmt.Errorf("parse same-source comparison: %w", err)
-	}
-	comparison.Confidence = normalizeAIConfidence(comparison.Confidence)
-	if comparison.Confidence == "" {
-		comparison.Confidence = models.AITagConfidenceLow
-	}
-	comparison.Reasoning = strings.TrimSpace(comparison.Reasoning)
-	return comparison, nil
+	return AISameSourceComparison{}, lastErr
 }
 
 func (c *OpenAICompatibleAITaggingClient) doChatCompletion(ctx context.Context, videoID uint, operation string, body map[string]interface{}) (string, error) {
@@ -143,13 +227,17 @@ func (c *OpenAICompatibleAITaggingClient) doChatCompletion(ctx context.Context, 
 	if readErr != nil {
 		return "", readErr
 	}
-	log.Printf("[AITagging] response video_id=%d operation=%s status=%d bytes=%d", videoID, operation, resp.StatusCode, len(respBody))
+	var content, finishReason string
+	defer func() {
+		log.Printf("[AITagging] response video_id=%d operation=%s status=%d bytes=%d finish_reason=%q", videoID, operation, resp.StatusCode, len(respBody), finishReason)
+	}()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return "", fmt.Errorf("AI tagging API returned %d", resp.StatusCode)
+		return "", &aiTaggingHTTPStatusError{StatusCode: resp.StatusCode}
 	}
 	var parsed struct {
 		Choices []struct {
-			Message struct {
+			FinishReason string `json:"finish_reason"`
+			Message      struct {
 				Content string `json:"content"`
 			} `json:"message"`
 		} `json:"choices"`
@@ -157,10 +245,20 @@ func (c *OpenAICompatibleAITaggingClient) doChatCompletion(ctx context.Context, 
 	if err := json.Unmarshal(respBody, &parsed); err != nil {
 		return "", fmt.Errorf("parse AI tagging API response: %w", err)
 	}
-	if len(parsed.Choices) == 0 || strings.TrimSpace(parsed.Choices[0].Message.Content) == "" {
+	if len(parsed.Choices) > 0 {
+		content = parsed.Choices[0].Message.Content
+		finishReason = parsed.Choices[0].FinishReason
+	}
+	if strings.TrimSpace(content) == "" {
+		if finishReason != "" {
+			return "", fmt.Errorf("AI tagging API returned empty content (finish_reason=%s)", finishReason)
+		}
 		return "", fmt.Errorf("AI tagging API returned empty content")
 	}
-	return parsed.Choices[0].Message.Content, nil
+	if finishReason == "length" && !json.Valid([]byte(normalizeAITaggingJSONContent(content))) {
+		return "", fmt.Errorf("AI tagging API output truncated (finish_reason=length)")
+	}
+	return content, nil
 }
 
 func splitAITaggingFrames(frames []AITaggingFrame, limit int) [][]AITaggingFrame {
@@ -569,7 +667,8 @@ func buildAITaggingPromptText(req AITaggingRequest, subtitleCharLimit int) strin
 2. 只标注视频中实际出现的内容；不确定就不要输出。
 3. 文件名与字幕仅作辅助，不得仅因标题给 high。
 4. 不得对闭集中的标签名称做同义改写、扩写或缩写。
-5. 若输入包含时间线事件，请在 evidence_seqs 中填写对应 event_seq 整数数组。`, closedLibrary)
+5. 若输入包含时间线事件，请在 evidence_seqs 中填写对应 event_seq 整数数组。
+6. 单次请求最多输出 8 条最确定的高价值候选，每条 reasoning 控制在 25 字以内；直接输出紧凑 JSON，不要附加思考过程或额外解释。`, closedLibrary)
 	} else {
 		policyBlock = fmt.Sprintf(`请优先从下列闭集标签库中匹配已有标签；仅当闭集无法覆盖明确且高价值的内容维度时，才允许补充结构化分类建议。
 
@@ -588,10 +687,11 @@ func buildAITaggingPromptText(req AITaggingRequest, subtitleCharLimit int) strin
 
 规则：
 1. 命中闭集时，label 与 matched_existing_name 必须原样使用闭集中的标签名称，不得同义改写。
-2. 未命中闭集的结构化建议必须填写合法 facet_key，标签名 1-32 字且不含斜杠或控制字符。
+2. 未命中闭集的结构化建议必须填写合法 facet_key，标签名必须使用简短中文（1-16 字，不含斜杠或控制字符，禁止输出英文单词）。
 3. 严禁建议“人物”“自动”分类下的标签，严禁输出真实人名、“短视频”或“低清”。
 4. 只标注视频中实际出现的内容；不确定就不要输出。
-5. 若输入包含时间线事件，请在 evidence_seqs 中填写对应 event_seq 整数数组。`, closedLibrary)
+5. 若输入包含时间线事件，请在 evidence_seqs 中填写对应 event_seq 整数数组。
+6. 单次请求最多输出 8 条最确定的高价值候选，每条 reasoning 控制在 25 字以内；直接输出紧凑 JSON，不要附加思考过程或额外解释。`, closedLibrary)
 	}
 
 	analysisSection := ""
@@ -698,7 +798,7 @@ func normalizeAITaggingJSONContent(content string) string {
 			content = strings.TrimSpace(strings.Join(lines, "\n"))
 		}
 	}
-	if strings.HasPrefix(content, "{") || strings.HasPrefix(content, "[") {
+	if json.Valid([]byte(content)) {
 		return content
 	}
 	if extracted, ok := extractFirstJSONValue(content); ok {
@@ -719,7 +819,13 @@ func extractFirstJSONValue(content string) (string, bool) {
 			continue
 		}
 		if end, ok := findJSONValueEnd(content[start:], r, close); ok {
-			return strings.TrimSpace(content[start : start+end+1]), true
+			candidate := content[start : start+end+1]
+			if json.Valid([]byte(candidate)) {
+				return candidate, true
+			}
+		} else if start == 0 {
+			// 顶层结果被截断时，不能把已闭合的内部数组或对象当成完整回复。
+			return "", false
 		}
 	}
 	return "", false

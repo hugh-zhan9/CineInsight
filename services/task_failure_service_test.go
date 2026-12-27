@@ -140,7 +140,7 @@ func TestTaskFailureMediaDeletionPreservesHistory(t *testing.T) {
 		t.Fatal(err)
 	}
 	p, err := store.List(TaskFailureListRequest{RunID: runID})
-	if err != nil || p.Total != 73 {
+	if err != nil || p.Total != 73 || p.ActiveTotal != 72 || p.ItemStates[p.Items[0].ID] != "deleted_or_out_of_scope" {
 		t.Fatalf("history erased: %+v %v", p, err)
 	}
 }
@@ -165,6 +165,10 @@ func TestTaskFailureClaimDoesNotUpgradeFrozenFailure(t *testing.T) {
 	database.DB.Where("video_id = ?", videos[0].ID).First(&state)
 	if state.Status != models.AITaggingStateStatusFailed || state.AttemptCount != 2 {
 		t.Fatalf("new attempt modified: %+v", state)
+	}
+	page, err = store.List(TaskFailureListRequest{RunID: runID, Limit: 1})
+	if err != nil || page.ItemStates[page.Items[0].ID] != "failure_changed" || page.ActiveTotal != 72 {
+		t.Fatalf("old failure still active: %+v %v", page, err)
 	}
 }
 
@@ -277,7 +281,11 @@ func TestTaskFailureTechnicalCancelReleasesUnstartedClaim(t *testing.T) {
 		t.Fatalf("queue %+v", results)
 	}
 	<-started
+	queued, err := store.List(TaskFailureListRequest{RunID: runID, CursorID: page.Items[0].ID})
 	svc.StopAndWait()
+	if err != nil || queued.ActiveTotal != 0 || queued.ItemStates[page.Items[1].ID] != "queued" {
+		t.Fatalf("claimed technical retry: %+v %v", queued, err)
+	}
 	reason, err := taskFailureEligibility(database.DB, TaskFailureTechnical, page.Items[1])
 	if err != nil || reason != "" {
 		t.Fatalf("cancel stranded original failure: %q %v", reason, err)
@@ -353,7 +361,7 @@ func TestTaskFailureTechnicalWorkerPersistsBeyondSummaryLimit(t *testing.T) {
 		t.Fatalf("runs %+v %v", runs, err)
 	}
 	page, err := store.List(TaskFailureListRequest{RunID: runs[0].ID, CursorID: 0, Limit: 200})
-	if err != nil || page.Total != 73 || len(page.Items) != 73 || !page.RecordsComplete {
+	if err != nil || page.Total != 73 || page.ActiveTotal != 73 || len(page.Items) != 73 || !page.RecordsComplete {
 		t.Fatalf("lost actual worker failures %+v %v", page, err)
 	}
 }
@@ -405,6 +413,39 @@ func TestTaskFailureTechnicalRechecksQueuedSource(t *testing.T) {
 		t.Fatalf("processed new source: calls=%d status=%+v", calls, status)
 	}
 }
+func TestTaskFailureListResolvesDeletedProxy(t *testing.T) {
+	setupVideoServiceTestDB(t)
+	store := NewTaskFailureService()
+	runID, err := store.Begin(TaskFailureProxy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc, _ := newProxyTestService(t)
+	v := createProxyTestVideo(t, "failed.mkv", 10)
+	fp, err := mediaProbeStat(v.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	row := models.VideoPlaybackProxy{
+		VideoID: v.ID, SourceSize: fp.size, SourceModTimeNS: fp.modTimeNS,
+		Strategy: models.PlaybackProxyStrategyTranscode, Status: models.PlaybackProxyStatusFailed,
+		LastUsedAt: time.Now(), LastError: "encode failed",
+	}
+	if err := database.DB.Create(&row).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Record(runID, TaskFailureProxy, v.ID, "", "", "encode_failed", row.LastError); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.DeletePlaybackProxy(v.ID); err != nil {
+		t.Fatal(err)
+	}
+	page, err := store.List(TaskFailureListRequest{RunID: runID})
+	if err != nil || len(page.Items) != 1 || page.ActiveTotal != 0 || page.ItemStates[page.Items[0].ID] != "resolved" {
+		t.Fatalf("deleted proxy: %+v %v", page, err)
+	}
+}
+
 func TestTaskFailureProxyRechecksQueuedSource(t *testing.T) {
 	store, _, _ := newTaskFailureFixture(t)
 	runID, err := store.Begin(TaskFailureProxy)
@@ -426,6 +467,9 @@ func TestTaskFailureProxyRechecksQueuedSource(t *testing.T) {
 	page, err := store.List(TaskFailureListRequest{RunID: runID})
 	if err != nil {
 		t.Fatal(err)
+	}
+	if page.ActiveTotal != 2 {
+		t.Fatalf("active proxy failures: %d", page.ActiveTotal)
 	}
 	svc, stub := newProxyTestService(t)
 	entered := make(chan struct{})
@@ -693,5 +737,61 @@ func TestTaskFailurePreviewContextCancellationLeavesNoToken(t *testing.T) {
 	defer store.mu.Unlock()
 	if len(store.previews) != 0 {
 		t.Fatal("cancelled preview left confirmable token")
+	}
+}
+
+func TestTaskFailureListTracksCurrentAttemptAcrossPages(t *testing.T) {
+	store, runID, videos := newTaskFailureFixture(t)
+	first, err := store.List(TaskFailureListRequest{RunID: runID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first.ActiveTotal != 73 || len(first.ItemStates) != 50 || first.ItemStates[first.Items[0].ID] != "failed" {
+		t.Fatalf("initial active=%d states=%v", first.ActiveTotal, first.ItemStates)
+	}
+	retry := NewAITaggingService().claimTaskFailures(context.Background(), []taskFailureFrozen{{Item: first.Items[0]}}, nil)
+	if retry[0].Status != "accepted" {
+		t.Fatal(retry)
+	}
+	queued, err := store.List(TaskFailureListRequest{RunID: runID})
+	if err != nil || queued.ActiveTotal != 72 || queued.ItemStates[first.Items[0].ID] != "queued" {
+		t.Fatalf("after claim: %+v %v", queued, err)
+	}
+	second, err := store.List(TaskFailureListRequest{RunID: runID, CursorID: first.NextCursor})
+	if err != nil || second.ActiveTotal != 72 || second.ItemStates[second.Items[0].ID] != "failed" {
+		t.Fatalf("second page: %+v %v", second, err)
+	}
+	end, err := store.List(TaskFailureListRequest{RunID: runID, CursorID: second.Items[len(second.Items)-1].ID})
+	if err != nil || len(end.Items) != 0 || len(end.ItemStates) != 0 || end.ActiveTotal != 72 {
+		t.Fatalf("past last item: %+v %v", end, err)
+	}
+	for _, step := range []struct{ status, want string }{
+		{models.AITaggingStateStatusProcessing, "running"},
+		{models.AITaggingStateStatusCompleted, "succeeded"},
+	} {
+		if err := database.DB.Model(&models.AITaggingState{}).Where("video_id = ?", videos[0].ID).Update("status", step.status).Error; err != nil {
+			t.Fatal(err)
+		}
+		page, err := store.List(TaskFailureListRequest{RunID: runID, Limit: 200})
+		if err != nil || page.Total != 73 || page.ActiveTotal != 72 || page.ItemStates[first.Items[0].ID] != step.want {
+			t.Fatalf("want %s: %+v %v", step.want, page, err)
+		}
+	}
+}
+
+func TestTaskFailureAISafeSummary(t *testing.T) {
+	for _, tc := range []struct{ message, want string }{
+		{"AI tagging API output truncated (finish_reason=length)", "AI 返回结果不完整或格式无效，可重试或切换更稳定的模型"},
+		{"parse AI agent decision: unexpected EOF", "AI 返回结果不完整或格式无效，可重试或切换更稳定的模型"},
+		{"AI tagging API returned empty content (finish_reason=stop)", "AI 返回内容为空，可重试或检查模型兼容性"},
+		{"context deadline exceeded (Client.Timeout exceeded)", "AI 请求超时，请检查服务响应速度后重试"},
+		{"AI tagging API returned 429", "AI 服务请求受限（HTTP 429），请稍后重试"},
+		{"AI tagging API returned 401", "AI 服务鉴权失败，请检查 API Key 配置"},
+		{"AI tagging API returned 500", "AI 服务暂时不可用（HTTP 5xx），请稍后重试"},
+		{"connection refused", "AI 分析失败，请检查 AI 服务配置与可用性"},
+	} {
+		if got := taskFailureSafeSummary(TaskFailureAI, "analysis_failed", tc.message+" https://example.invalid/?key=secret /private/file"); got != tc.want {
+			t.Errorf("%s: got %q, want %q", tc.message, got, tc.want)
+		}
 	}
 }

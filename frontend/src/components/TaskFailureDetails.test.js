@@ -48,3 +48,73 @@ it('keeps expanded result pages while polling progress', async () => {
     expect(wrapper.text()).toContain('视频 #1 · 已接受');
   } finally { vi.useRealTimers(); }
 });
+
+it('refreshes retry eligibility after submission and keeps the submission result', async () => {
+  const page = {
+    items: [{ id: 7, media_id: 1586, error_summary: 'AI 请求超时', failed_at: '2026-01-01T00:00:00Z' }],
+    total: 1, next_cursor: 0, records_complete: true
+  };
+  api.ListTaskFailures
+    .mockResolvedValueOnce({ ...page, item_states: { 7: 'failed' }, active_total: 1 })
+    .mockResolvedValueOnce({ ...page, item_states: { 7: 'queued' }, active_total: 0 })
+    .mockResolvedValueOnce({ ...page, item_states: { 7: 'succeeded' }, active_total: 0 });
+  wrapper = mount(TaskFailureDetails, { props: { taskKey: 'ai_tagging' } });
+  await button('查看完整失败记录').trigger('click');
+  await flushPromises();
+  expect(wrapper.text()).toContain('视频 #1586 · AI 请求超时');
+  await wrapper.get('input').setValue(true);
+  await button('重试所选（1）').trigger('click');
+  await flushPromises();
+  await button('确认重试').trigger('click');
+  await flushPromises();
+
+  expect(wrapper.emitted('retry-settled')).toHaveLength(1);
+  expect(api.ListTaskFailures).toHaveBeenCalledTimes(2);
+  expect(wrapper.text()).toContain('共 1 条历史失败记录，当前仍失败 0 条');
+  expect(wrapper.text()).toContain('[已排队待重试] 原失败：AI 请求超时');
+  expect(wrapper.get('input').element.disabled).toBe(true);
+  expect(wrapper.get('input').element.checked).toBe(false);
+  expect(button('重试所选（0）').element.disabled).toBe(true);
+  expect(button('重试本次全部失败').element.disabled).toBe(true);
+
+  await wrapper.setProps({ refreshKey: 'idle|1|0|0' });
+  await flushPromises();
+  expect(wrapper.text()).toContain('[已恢复成功]');
+  expect(wrapper.get('input').element.disabled).toBe(true);
+  expect(wrapper.text()).toContain('重试提交：已接受 1');
+});
+
+it.each([73, 223])('refreshes the total and cursor after loading %i failures', async loaded => {
+  let total = loaded;
+  api.ListTaskFailureRuns.mockResolvedValue({ runs: [{ id: 1, state: 'running', started_at: '2026-01-01T00:00:00Z' }] });
+  api.ListTaskFailures.mockImplementation(async ({ cursor_id, limit }) => {
+    const end = Math.min(cursor_id + limit, total);
+    const items = Array.from({ length: end - cursor_id }, (_, index) => ({
+      id: cursor_id + index + 1, media_id: cursor_id + index + 1,
+      error_summary: 'AI 请求超时', failed_at: '2026-01-01T00:01:00Z'
+    }));
+    return {
+      items, item_states: Object.fromEntries(items.map(item => [item.id, 'failed'])),
+      total, active_total: total, next_cursor: end < total ? end : 0, records_complete: true
+    };
+  });
+  wrapper = mount(TaskFailureDetails, { props: { taskKey: 'ai_tagging' } });
+  await button('查看完整失败记录').trigger('click');
+  await flushPromises();
+  for (let offset = 50; offset < loaded; offset += 50) {
+    await button('加载更多失败').trigger('click');
+    await flushPromises();
+  }
+  expect(wrapper.findAll('input')).toHaveLength(loaded);
+  expect(button('加载更多失败')).toBeUndefined();
+
+  total += 2;
+  await wrapper.setProps({ refreshKey: `running|0|${total}` });
+  await flushPromises();
+  expect(wrapper.text()).toContain(`共 ${total} 条失败记录。`);
+  expect(wrapper.findAll('input')).toHaveLength(loaded);
+  await button('加载更多失败').trigger('click');
+  await flushPromises();
+  expect(wrapper.findAll('input')).toHaveLength(total);
+  expect(wrapper.text()).toContain(`视频 #${total}`);
+});

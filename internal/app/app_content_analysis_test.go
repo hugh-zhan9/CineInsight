@@ -350,15 +350,15 @@ func TestAppContentAnalysisTaskCenterRecentCancelAllAndPureMemoryQuitGuard(t *te
 		t.Fatalf("failed recent item must NOT expose silent retry: %+v", foundFailed)
 	}
 
-	// CancelAllContentAnalyses 取消活跃作业后转为 cancelled，空闲态不再提供 start。
+	// CancelAllContentAnalyses 取消活跃作业后转为 cancelled，空闲态保留视频 AI 打标的显式启动入口。
 	cancelRes := a.CancelAllContentAnalyses()
 	if cancelRes.Status != "ok" || cancelRes.Data == nil || !cancelRes.Data.Changed {
 		t.Fatalf("CancelAllContentAnalyses failed: %+v", cancelRes)
 	}
 	snapAfter := a.GetTaskCenterSnapshot()
 	caIdle := taskCenterItemByKey(t, snapAfter, string(services.BackgroundTaskContentAnalysis))
-	if caIdle.State != TaskCenterStateIdle || len(caIdle.Actions) != 0 {
-		t.Fatalf("idle content_analysis must expose zero-arg actions=[]: %+v", caIdle)
+	if caIdle.State != TaskCenterStateIdle || !reflect.DeepEqual(caIdle.Actions, []string{TaskCenterActionStart}) {
+		t.Fatalf("idle content_analysis must expose start action: %+v", caIdle)
 	}
 
 	// 验证 beforeClose/quitBlockingTasks 绝不触碰数据库（database.DB == nil 下照常返回）。

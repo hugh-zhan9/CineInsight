@@ -107,7 +107,7 @@ func (s *iosHTTPServer) handleTasksAction(w http.ResponseWriter, r *http.Request
 			return
 		}
 		writeIOSJSON(w, http.StatusOK, res)
-	case "ai_tagging":
+	case "ai_tagging", string(services.BackgroundTaskContentAnalysis):
 		triggered := s.app.TriggerAITagging()
 		writeIOSJSON(w, http.StatusOK, map[string]bool{"triggered": triggered})
 	case "image_ai_tagging":

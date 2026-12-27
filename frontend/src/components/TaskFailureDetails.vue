@@ -7,11 +7,22 @@
       <label>诊断时间段 <select v-model.number="runId" class="select-input" @change="load(true)"><option v-for="run in runs" :key="run.id" :value="run.id">{{ time(run.started_at) }} — {{ run.finished_at ? time(run.finished_at) : '进行中' }} · {{ runLabel(run.state) }}</option></select></label>
       <p v-if="!runs.length">尚无完整历史记录。升级前的失败不会补写成历史批次。</p>
       <template v-else>
-        <p>共 {{ total }} 条失败记录。AI 时间段表示连续后台运行期间，并不代表全库处理完成。</p>
-        <ul class="failure-details__list"><li v-for="item in items" :key="item.id"><label><input v-model="selected" type="checkbox" :value="item.id" />视频 #{{ item.media_id }} · {{ item.error_summary }} · {{ time(item.failed_at) }}</label></li></ul>
+        <p>
+          <template v-if="activeTotal < total && activeTotal === 0">共 {{ total }} 条历史失败记录，当前仍失败 0 条（已恢复或已排队重试）。</template>
+          <template v-else-if="activeTotal < total">共 {{ total }} 条失败记录，当前仍失败 {{ activeTotal }} 条（其余 {{ total - activeTotal }} 条已恢复或已排队重试）。</template>
+          <template v-else>共 {{ total }} 条失败记录。</template>AI 时间段表示连续后台运行期间，并不代表全库处理完成。
+        </p>
+        <ul class="failure-details__list">
+          <li v-for="item in items" :key="item.id">
+            <label>
+              <input v-model="selected" type="checkbox" :value="item.id" :disabled="busy || !isRetryable(item)" />视频 #{{ item.media_id }} ·
+              <template v-if="!isRetryable(item)"><span class="failure-details__badge">[{{ itemStateLabel(item) }}]</span> 原失败：</template>{{ item.error_summary }} · {{ time(item.failed_at) }}
+            </label>
+          </li>
+        </ul>
         <button v-if="cursor" type="button" class="btn btn--secondary btn--sm" :disabled="busy" @click="load(false)">加载更多失败</button>
         <button type="button" class="btn btn--secondary btn--sm" :disabled="busy || !complete || !selected.length" @click="preview(false)">重试所选（{{ selected.length }}）</button>
-        <button type="button" class="btn btn--secondary btn--sm" :disabled="busy || !complete || !total" @click="preview(true)">重试本次全部失败</button>
+        <button type="button" class="btn btn--secondary btn--sm" :disabled="busy || !complete || !activeTotal" @click="preview(true)">重试本次全部失败</button>
       </template>
       <div v-if="confirmation" role="status">
         <p>已冻结本次集合：可提交 {{ confirmation.eligible_count }} 项，跳过 {{ confirmation.skipped_count }} 项。之后新增的失败不会混入。</p>
@@ -36,16 +47,30 @@ import {
 import AppBanner from './ui/AppBanner.vue';
 import { functionalPolishError } from '../utils/functionalPolishErrors.js';
 
-const props = defineProps({ taskKey: { type: String, required: true } });
+const props = defineProps({
+  taskKey: { type: String, required: true },
+  refreshKey: { type: String, default: '' }
+});
+const emit = defineEmits(['retry-settled']);
+const itemStates = ref({}), activeTotal = ref(0);
 const opened = ref(false), busy = ref(false), error = ref(''), warning = ref('');
 const complete = ref(true), runs = ref([]), runId = ref(0), items = ref([]);
 const selected = ref([]), cursor = ref(0), total = ref(0), confirmation = ref(null);
 const result = ref(null), outcomes = ref([]), resultNextOffset = ref(0);
-let generation = 0, operation = '', timer, lastResultOffset = 0;
+let generation = 0, refreshId = 0, operation = '', timer, lastResultOffset = 0;
 
 function time(value) { return new Date(value).toLocaleString(); }
 function runLabel(value) {
   return ({ running: '进行中', completed: '已结束', interrupted: '上次中断', cancelled: '已取消' })[value] || '状态未知';
+}
+function itemStateById(id) { return itemStates.value[id] || 'failed'; }
+function isRetryable(item) { return itemStateById(item.id) === 'failed'; }
+function itemStateLabel(item) {
+  return ({
+    queued: '已排队待重试', running: '重试处理中', succeeded: '已恢复成功',
+    failure_changed: '已有新失败记录', source_changed: '源文件已变化',
+    offline: '文件离线', deleted_or_out_of_scope: '已删除或移出范围'
+  })[itemStateById(item.id)] || '已解除失败状态';
 }
 function resultLabel(value) {
   return ({ accepted: '已接受', skipped: '已跳过', failed: '提交失败' })[value] || '状态未知';
@@ -74,6 +99,9 @@ function clear() {
   confirmation.value = null;
 }
 watch(() => props.taskKey, clear);
+watch(() => props.refreshKey, () => {
+  if (opened.value && runId.value && !busy.value && !confirmation.value && !operation) refreshStates();
+});
 onBeforeUnmount(clear);
 
 async function open() {
@@ -95,11 +123,14 @@ async function open() {
   }
 }
 async function load(reset) {
+  refreshId++;
   const ticket = reset ? ++generation : generation;
   busy.value = true;
   error.value = '';
   if (reset) {
     items.value = [];
+    itemStates.value = {};
+    activeTotal.value = total.value = 0;
     selected.value = [];
     cursor.value = 0;
     confirmation.value = null;
@@ -109,13 +140,42 @@ async function load(reset) {
     const data = await ListTaskFailures({ task_key: props.taskKey, run_id: runId.value, cursor_id: reset ? 0 : cursor.value, limit: 50 });
     if (ticket !== generation) return;
     items.value = reset ? data.items : [...items.value, ...data.items];
-    cursor.value = data.next_cursor;
-    total.value = data.total;
-    complete.value = data.records_complete;
+    Object.assign(itemStates.value, data.item_states || {});
+    updatePage(data);
   } catch (err) {
     if (ticket === generation) error.value = functionalPolishError(err);
   } finally {
     if (ticket === generation) busy.value = false;
+  }
+}
+function updatePage(data) {
+  cursor.value = data.next_cursor;
+  total.value = data.total;
+  complete.value = data.records_complete;
+  activeTotal.value = typeof data.active_total === 'number' ? data.active_total : data.total;
+  selected.value = selected.value.filter(id => itemStateById(id) === 'failed');
+}
+async function refreshStates() {
+  const ticket = generation, id = ++refreshId;
+  const count = Math.max(50, items.value.length);
+  const nextItems = [], nextStates = {};
+  let after = 0, lastData;
+  try {
+    for (let offset = 0; offset < count; offset += 200) {
+      const limit = Math.min(200, count - offset);
+      const data = await ListTaskFailures({ task_key: props.taskKey, run_id: runId.value, cursor_id: after, limit });
+      if (ticket !== generation || id !== refreshId) return;
+      nextItems.push(...data.items);
+      Object.assign(nextStates, data.item_states || {});
+      lastData = data;
+      after = data.next_cursor;
+      if (!after) break;
+    }
+    items.value = nextItems;
+    itemStates.value = nextStates;
+    updatePage(lastData);
+  } catch (err) {
+    if (ticket === generation && id === refreshId) error.value = functionalPolishError(err);
   }
 }
 async function preview(all) {
@@ -153,12 +213,12 @@ async function confirm() {
   }
 }
 async function poll(offset = 0) {
-  const ticket = generation, id = operation;
+  const ticket = generation, id = operation || result.value?.operation_id;
   if (!id) return;
   clearTimeout(timer);
   try {
     const data = await GetTaskFailureRetryResults(id, offset, 50);
-    if (ticket !== generation || id !== operation) return;
+    if (ticket !== generation || id !== (operation || result.value?.operation_id)) return;
     result.value = data;
     const merged = new Map(outcomes.value.map(item => [item.item_id, item]));
     for (const item of data.items) merged.set(item.item_id, item);
@@ -167,7 +227,13 @@ async function poll(offset = 0) {
       lastResultOffset = offset;
       resultNextOffset.value = data.next_offset;
     }
-    if (data.state === 'running') timer = setTimeout(() => poll(lastResultOffset), 500);
+    if (data.state === 'running') {
+      timer = setTimeout(() => poll(lastResultOffset), 500);
+    } else if (operation) {
+      operation = '';
+      emit('retry-settled');
+      await refreshStates();
+    }
   } catch (err) {
     if (ticket === generation) error.value = functionalPolishError(err);
   }
@@ -185,6 +251,7 @@ async function cancel() {
 
 <style scoped>
 .failure-details { margin-block: var(--space-3); }
-.failure-details__list { max-height: 300px; overflow: auto; padding-inline-start: var(--space-4); }
+.failure-details__badge { font-weight: 600; }
+.failure-details__list { list-style: none; max-height: 300px; overflow: auto; padding-inline-start: var(--space-4); }
 .failure-details button { margin: var(--space-1); }
 </style>

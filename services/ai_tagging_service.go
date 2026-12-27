@@ -50,6 +50,9 @@ type AITaggingService struct {
 	gatedMu     sync.Mutex
 	gatedActive bool
 	gatedCancel context.CancelFunc
+	// roundMu 保护当前正在执行的一轮打标上下文，支持任务中心取消当前轮次而不销毁常驻 worker。
+	roundMu     sync.Mutex
+	roundCancel context.CancelFunc
 }
 
 // SetIdleGate 接入空闲门（D-PC19）：worker 的启动批次与定时轮次经 IdleGate.Run，
@@ -292,12 +295,56 @@ func (s *AITaggingService) cancelGatedWait() {
 	}
 }
 
+// CancelCurrentRun 取消当前排队或正在执行的视频 AI 打标轮次（不停止常驻 worker 协程）。
+func (s *AITaggingService) CancelCurrentRun() bool {
+	if s == nil {
+		return false
+	}
+	cancelled := false
+	s.gatedMu.Lock()
+	if s.gatedCancel != nil {
+		s.gatedCancel()
+		cancelled = true
+	}
+	s.gatedMu.Unlock()
+
+	s.workerMu.Lock()
+	wake := s.workerWake
+	s.workerMu.Unlock()
+	if wake != nil {
+		select {
+		case <-wake:
+			cancelled = true
+		default:
+		}
+	}
+
+	s.roundMu.Lock()
+	cancel := s.roundCancel
+	s.roundMu.Unlock()
+	if cancel != nil {
+		cancel()
+		cancelled = true
+	}
+	return cancelled
+}
+
 func (s *AITaggingService) runWorkerOnce(ctx context.Context) {
 	s.workerRunMu.Lock()
 	defer s.workerRunMu.Unlock()
 	if ctx.Err() != nil {
 		return
 	}
+	roundCtx, cancelRound := context.WithCancel(ctx)
+	s.roundMu.Lock()
+	s.roundCancel = cancelRound
+	s.roundMu.Unlock()
+	defer func() {
+		cancelRound()
+		s.roundMu.Lock()
+		s.roundCancel = nil
+		s.roundMu.Unlock()
+	}()
 	config, err := s.configProvider.Load()
 	if err != nil {
 		log.Printf("[AITagging] config unavailable; background worker idle err=%v", err)
@@ -327,10 +374,10 @@ func (s *AITaggingService) runWorkerOnce(ctx context.Context) {
 	registry.Begin(BackgroundTaskContentAnalysis)
 	defer registry.End(BackgroundTaskContentAnalysis)
 	for _, video := range videos {
-		if ctx.Err() != nil {
+		if roundCtx.Err() != nil {
 			return
 		}
-		if err := s.processVideoWithConfig(ctx, video, config); err != nil {
+		if err := s.processVideoWithConfig(roundCtx, video, config); err != nil {
 			log.Printf("[AITagging] process video id=%d failed: %v", video.ID, err)
 		}
 	}
@@ -415,6 +462,9 @@ func (s *AITaggingService) processVideoWithConfig(ctx context.Context, video mod
 	if !evidence.AnalysisReused {
 		evidence = s.extractor.Collect(ctx, video, config)
 	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	log.Printf("[AITagging] evidence video_id=%d reused=%t subtitle_len=%d frames=%d events=%d warning_count=%d",
 		video.ID,
 		evidence.AnalysisReused,
@@ -470,6 +520,10 @@ func (s *AITaggingService) processVideoWithConfig(ctx context.Context, video mod
 	}
 	evidence, client, err = s.runAgentEvidenceLoopWithSource(ctx, video, existingTags, evidence, fingerprint, sourceVersion, activeConfig, client, getVisionClient)
 	if err != nil {
+		if ctx.Err() != nil {
+			failureCode = aiRunFailureInterrupted
+			return s.restoreCancelledState(video.ID, retryState)
+		}
 		failureCode = "agent_evidence_failed"
 		log.Printf("[AITagging] agent evidence loop failed video_id=%d err=%v", video.ID, err)
 		return s.markState(video.ID, models.AITaggingStateStatusFailed, "", fingerprint, err.Error())
@@ -490,6 +544,10 @@ func (s *AITaggingService) processVideoWithConfig(ctx context.Context, video mod
 		SuggestNewTags: config.SuggestNewTags,
 	})
 	if err != nil {
+		if ctx.Err() != nil {
+			failureCode = aiRunFailureInterrupted
+			return s.restoreCancelledState(video.ID, retryState)
+		}
 		failureCode = "analysis_failed"
 		log.Printf("[AITagging] analyze failed video_id=%d err=%v", video.ID, err)
 		return s.markState(video.ID, models.AITaggingStateStatusFailed, "", fingerprint, err.Error())
@@ -679,6 +737,25 @@ func (s *AITaggingService) setProcessing(videoID uint, fingerprint string) error
 			"last_processed_at":            &now,
 		}).Error
 	})
+}
+
+func (s *AITaggingService) restoreCancelledState(videoID uint, prev models.AITaggingState) error {
+	if prev.ID == 0 {
+		return database.DB.Where("video_id = ? AND status = ?", videoID, models.AITaggingStateStatusProcessing).
+			Delete(&models.AITaggingState{}).Error
+	}
+	return database.DB.Model(&models.AITaggingState{}).
+		Where("id = ? AND status = ?", prev.ID, models.AITaggingStateStatusProcessing).
+		UpdateColumns(map[string]any{
+			"failure_retry_source_version": prev.FailureRetrySourceVersion,
+			"status":                       prev.Status,
+			"skip_reason":                  prev.SkipReason,
+			"evidence_fingerprint":         prev.EvidenceFingerprint,
+			"attempt_count":                prev.AttemptCount,
+			"last_error":                   prev.LastError,
+			"last_processed_at":            prev.LastProcessedAt,
+			"updated_at":                   prev.UpdatedAt,
+		}).Error
 }
 
 func (s *AITaggingService) markState(videoID uint, status, skipReason, fingerprint, lastError string) (returnErr error) {
