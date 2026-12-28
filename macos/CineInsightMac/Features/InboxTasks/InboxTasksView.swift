@@ -133,8 +133,7 @@ struct InboxTasksView: View {
             if pendingTags.isEmpty && !isLoading {
                 CinemaEmptyState(
                     icon: "checkmark.seal",
-                    title: "AI 标签已全部审阅完毕",
-                    message: "分析视频内容或运行 AI 视频打标后，待审标签会汇总到这里。"
+                    title: "暂无待审标签"
                 )
                 Spacer()
             } else {
@@ -244,7 +243,7 @@ struct InboxTasksView: View {
                     CinemaSectionHeader(title: "任务状态", subtitle: "\(tasks.filter(\.isRunning).count) 项运行中")
 
                     if tasks.isEmpty {
-                        CinemaEmptyState(icon: "checkmark.circle", title: "暂无后台任务", message: "所有任务当前处于空闲状态。")
+                        CinemaEmptyState(icon: "checkmark.circle", title: "暂无后台任务")
                     } else {
                         ForEach(tasks) { task in
                             HStack(spacing: 14) {
@@ -340,7 +339,7 @@ struct InboxTasksView: View {
             .padding(.vertical, 12)
 
             if trashItems.isEmpty {
-                CinemaEmptyState(icon: "trash", title: "废纸篓为空", message: "移除的影片或照片可在此一键恢复。")
+                CinemaEmptyState(icon: "trash", title: "废纸篓为空")
                 Spacer()
             } else {
                 ScrollView {

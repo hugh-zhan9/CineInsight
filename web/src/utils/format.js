@@ -1,10 +1,18 @@
+const MEDIA_EXT_RE = /\.(mp4|mkv|mov|avi|webm|m4v|ts|flv|wmv|mpg|mpeg|rmvb|rm|3gp|jpg|jpeg|png|webp|heic|heif|gif|bmp)$/i
+
+export function cleanMediaTitle(text) {
+  const raw = String(text || '').trim()
+  if (!raw) return ''
+  return raw.replace(MEDIA_EXT_RE, '') || raw
+}
+
 export function formatDuration(seconds) {
   const s = Math.max(0, Math.floor(Number(seconds) || 0))
   const h = Math.floor(s / 3600)
   const m = Math.floor((s % 3600) / 60)
   const sec = s % 60
   const pad = (n) => String(n).padStart(2, '0')
-  return h > 0 ? `${h}:${pad(m)}:${pad(sec)}` : `${m}:${pad(sec)}`
+  return h > 0 ? `${h}:${pad(m)}:${pad(sec)}` : `${pad(m)}:${pad(sec)}`
 }
 
 export function formatTimestampMs(ms) {
@@ -39,26 +47,65 @@ export function formatDateTime(iso) {
   return `${formatDate(iso)} ${hh}:${mm}`
 }
 
-export function resolutionBadge(width, height) {
+export function resolutionBadge(width, height, hdOnly = false) {
   const h = Math.max(Number(height) || 0, 0)
   const w = Math.max(Number(width) || 0, 0)
+  if (h >= 4000 || w >= 7200) return '8K'
   if (h >= 2000 || w >= 3600) return '4K'
+  if (h >= 1350 || w >= 2400) return '2K'
   if (h >= 1000 || w >= 1800) return '1080p'
-  if (h >= 700 || w >= 1200) return '720p'
+  if (!hdOnly && (h >= 700 || w >= 1200)) return '720p'
   return ''
 }
 
 export function videoDisplayTitle(video) {
   if (!video) return ''
-  return (video.title || video.name || `视频 #${video.id || ''}`).trim()
+  const raw = (video.display_title || video.title || video.name || `视频 #${video.id || ''}`).trim()
+  return raw.replace(MEDIA_EXT_RE, '') || raw
+}
+
+export function cleanVideoTags(video) {
+  if (!Array.isArray(video?.tags)) return []
+  return video.tags.filter((t) => t && t.name && t.name !== '低清')
+}
+
+export function isVideoResumable(video) {
+  if (!video || video.watched || video.is_watched) return false
+  return Boolean(video.resumable) || Number(video.watch_position) > 0.5
 }
 
 export function watchProgressPercent(video) {
-  if (!video || !video.duration || video.duration <= 0) return 0
-  if (video.watched) return 100
+  if (!video) return 0
+  if (video.watched || video.is_watched) return 0
+  const dur = Number(video.duration) || 0
   const pos = Number(video.watch_position) || 0
-  if (pos <= 0) return 0
-  return Math.min(100, Math.max(2, Math.round((pos / video.duration) * 100)))
+  if (!isVideoResumable(video) || dur <= 0) return 0
+  return Math.min(100, Math.max(3, Math.round((pos / dur) * 100)))
+}
+
+export function resumeSubtitleText(video) {
+  const pos = Number(video?.watch_position) || 0
+  const dur = Number(video?.duration) || 0
+  const posText = formatDuration(pos)
+  if (dur > pos && dur > 0) {
+    return `已看至 ${posText} · 剩余 ${formatDuration(dur - pos)}`
+  }
+  return `已看至 ${posText}`
+}
+
+export function heroTargetMs(video) {
+  if (!video) return 0
+  const dur = Number(video.duration) || 0
+  const pos = Number(video.watch_position) || 0
+  let sec = 0
+  if (!video.watched && pos > 3) {
+    sec = pos
+  } else if (dur > 12) {
+    sec = Math.min(dur * 0.22, Math.max(4, dur - 2))
+  } else {
+    sec = Math.max(0, dur * 0.25)
+  }
+  return Math.max(0, Math.round(sec * 1000))
 }
 
 function vttTime(ms) {

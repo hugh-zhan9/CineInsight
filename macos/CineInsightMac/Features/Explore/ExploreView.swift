@@ -194,7 +194,7 @@ struct ExploreView: View {
     private var galleryContent: some View {
         if isLoadingGallery && exploreResult == nil {
             Spacer()
-            ProgressView("正在展开探索画廊…").tint(CinemaTheme.amber)
+            ProgressView().tint(CinemaTheme.amber)
             Spacer()
         } else if let items = exploreResult?.items, !items.isEmpty {
             ScrollView {
@@ -206,20 +206,21 @@ struct ExploreView: View {
                             }
                         } onPlay: {
                             if item.kind == "video" {
-                                appState.playVideo(id: item.itemID, title: item.title, duration: item.duration)
+                                appState.playVideo(id: item.itemID, title: item.cleanTitle, duration: item.duration)
                             }
                         }
                     }
                 }
-                .padding(24)
+                .padding(.horizontal, 28)
+                .padding(.vertical, 22)
 
                 HStack(spacing: 12) {
                     Button {
                         Task { await advanceGallery() }
                     } label: {
-                        Label("换下一批", systemImage: "shuffle")
-                            .font(.system(size: 13.5, weight: .bold))
-                            .foregroundStyle(CinemaTheme.canvas)
+                        Label("换一批", systemImage: "shuffle")
+                            .font(.system(size: 13.5, weight: .semibold))
+                            .foregroundStyle(Color.white)
                             .padding(.horizontal, 22)
                             .padding(.vertical, 10)
                             .background(CinemaTheme.amberGradient)
@@ -233,7 +234,7 @@ struct ExploreView: View {
             CinemaEmptyState(
                 icon: "sparkles.tv",
                 title: "暂无可探索内容",
-                message: errorMessage ?? "尝试切换范围或扫描更多视频与照片。",
+                message: errorMessage ?? "",
                 actionTitle: "重新随机"
             ) {
                 Task { await reshuffleGallery() }
@@ -246,7 +247,7 @@ struct ExploreView: View {
     private var shortFeedContent: some View {
         if isLoadingFeed && currentFeedItem == nil {
             Spacer()
-            ProgressView("正在抽取推荐…").tint(CinemaTheme.amber)
+            ProgressView().tint(CinemaTheme.amber)
             Spacer()
         } else if let item = currentFeedItem {
             VStack(spacing: 20) {
@@ -260,15 +261,16 @@ struct ExploreView: View {
 
                     if item.kind == "video" {
                         Button {
-                            appState.playVideo(id: item.itemID, title: item.title, duration: item.duration, forceEmbedded: true)
+                            appState.playVideo(id: item.itemID, title: item.cleanTitle, duration: item.duration, forceEmbedded: true)
                         } label: {
                             Image(systemName: "play.fill")
-                                .font(.system(size: 24, weight: .bold))
-                                .foregroundStyle(CinemaTheme.canvas)
-                                .frame(width: 62, height: 62)
-                                .background(CinemaTheme.amberGradient)
+                                .font(.system(size: 22, weight: .bold))
+                                .foregroundStyle(Color.black)
+                                .offset(x: 1.5)
+                                .frame(width: 58, height: 58)
+                                .background(Color.white.opacity(0.95))
                                 .clipShape(Circle())
-                                .shadow(color: CinemaTheme.amber.opacity(0.45), radius: 16, y: 4)
+                                .shadow(color: .black.opacity(0.45), radius: 14, y: 4)
                         }
                         .buttonStyle(.plain)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -281,7 +283,7 @@ struct ExploreView: View {
                 )
 
                 VStack(spacing: 10) {
-                    Text(item.title)
+                    Text(item.cleanTitle)
                         .font(CinemaTheme.sectionTitle(20))
                         .foregroundStyle(CinemaTheme.inkPrimary)
                         .lineLimit(2)
@@ -289,14 +291,14 @@ struct ExploreView: View {
                     HStack(spacing: 12) {
                         if item.kind == "video" {
                             Button {
-                                appState.playVideo(id: item.itemID, title: item.title, duration: item.duration, forceEmbedded: true)
+                                appState.playVideo(id: item.itemID, title: item.cleanTitle, duration: item.duration, forceEmbedded: true)
                             } label: {
-                                Label("立即播放", systemImage: "play.fill")
+                                Label("播放", systemImage: "play.fill")
                                     .font(.system(size: 13.5, weight: .bold))
-                                    .foregroundStyle(CinemaTheme.canvas)
+                                    .foregroundStyle(Color.black)
                                     .padding(.horizontal, 18)
                                     .padding(.vertical, 9)
-                                    .background(CinemaTheme.amberGradient)
+                                    .background(Color.white)
                                     .clipShape(Capsule())
                             }
                             .buttonStyle(.plain)
@@ -346,8 +348,7 @@ struct ExploreView: View {
         } else {
             CinemaEmptyState(
                 icon: "play.square.stack",
-                title: "当前范围暂无更多推荐",
-                message: "可以切换范围或重置已浏览记录。",
+                title: "暂无更多推荐",
                 actionTitle: "重新抽取"
             ) {
                 seenFeedKeys = []
@@ -441,34 +442,55 @@ private struct ExploreGalleryTile: View {
     @State private var hovered = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 7) {
+        VStack(alignment: .leading, spacing: 8) {
             ZStack(alignment: .bottomLeading) {
-                RemoteAsyncImage(path: item.effectiveThumbPath, contentMode: .fill) {
-                    CinemaTheme.surfaceElevated
-                }
-                .aspectRatio(16.0 / 10.0, contentMode: .fill)
-                .clipped()
+                Color.clear
+                    .aspectRatio(16.0 / 9.0, contentMode: .fit)
+                    .overlay {
+                        RemoteAsyncImage(path: item.effectiveThumbPath, contentMode: .fill) {
+                            ZStack {
+                                CinemaTheme.surfaceElevated
+                                Image(systemName: item.kind == "image" ? "photo" : "film")
+                                    .font(.system(size: 22, weight: .light))
+                                    .foregroundStyle(CinemaTheme.inkMuted)
+                            }
+                        }
+                    }
+                    .clipped()
 
                 LinearGradient(colors: [.clear, Color.black.opacity(0.68)], startPoint: .center, endPoint: .bottom)
 
                 if hovered && item.kind == "video" {
-                    Button(action: onPlay) {
-                        Image(systemName: "play.fill")
-                            .font(.system(size: 15, weight: .bold))
-                            .foregroundStyle(CinemaTheme.canvas)
-                            .frame(width: 40, height: 40)
-                            .background(CinemaTheme.amberGradient)
-                            .clipShape(Circle())
+                    ZStack {
+                        Color.black.opacity(0.24)
+                        Button(action: onPlay) {
+                            Image(systemName: "play.fill")
+                                .font(.system(size: 15, weight: .bold))
+                                .foregroundStyle(Color.black)
+                                .offset(x: 1)
+                                .frame(width: 42, height: 42)
+                                .background(Color.white.opacity(0.95))
+                                .clipShape(Circle())
+                                .shadow(color: .black.opacity(0.42), radius: 10, y: 3)
+                        }
+                        .buttonStyle(.plain)
                     }
-                    .buttonStyle(.plain)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
 
                 HStack {
-                    CinemaMetaBadge(text: item.kind == "video" ? "视频" : "照片")
+                    if item.kind == "image" {
+                        CinemaMetaBadge(text: "照片")
+                    }
                     Spacer()
                     if item.kind == "video" && item.duration > 0 {
-                        CinemaMetaBadge(text: item.formattedDuration)
+                        Text(item.formattedDuration)
+                            .font(CinemaTheme.metadata(11))
+                            .fontWeight(.medium)
+                            .foregroundStyle(Color.white.opacity(0.92))
+                            .padding(.horizontal, 6.5)
+                            .padding(.vertical, 2.5)
+                            .background(Color.black.opacity(0.62))
+                            .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
                     }
                 }
                 .padding(8)
@@ -476,15 +498,18 @@ private struct ExploreGalleryTile: View {
             .clipShape(RoundedRectangle(cornerRadius: CinemaTheme.radiusMD, style: .continuous))
             .overlay(
                 RoundedRectangle(cornerRadius: CinemaTheme.radiusMD, style: .continuous)
-                    .stroke(hovered ? CinemaTheme.amberBorder : CinemaTheme.hairline, lineWidth: hovered ? 1.2 : 1)
+                    .stroke(hovered ? Color.white.opacity(0.24) : CinemaTheme.hairline, lineWidth: 1)
             )
+            .shadow(color: .black.opacity(hovered ? 0.36 : 0.16), radius: hovered ? 12 : 6, y: hovered ? 5 : 2)
 
-            Text(item.title)
+            Text(item.cleanTitle)
                 .font(CinemaTheme.cardTitle(13))
-                .foregroundStyle(CinemaTheme.inkPrimary)
+                .foregroundStyle(hovered ? Color.white : CinemaTheme.inkPrimary)
                 .lineLimit(1)
         }
         .contentShape(Rectangle())
+        .scaleEffect(hovered ? 1.015 : 1.0)
+        .animation(.easeOut(duration: 0.15), value: hovered)
         .onHover { hovered = $0 }
         .onTapGesture(perform: onTap)
     }

@@ -64,7 +64,6 @@ struct HomeView: View {
                             if let home, !home.recentlyAdded.isEmpty {
                                 horizontalVideoShelf(
                                     title: "最近添加",
-                                    subtitle: home.stats.map { "近期新收录入库 · 共 \($0.videoCount) 部影片" } ?? "近期新收录进片库的影片",
                                     videos: home.recentlyAdded,
                                     actionTitle: "全部片库",
                                     actionIcon: "arrow.right"
@@ -76,7 +75,6 @@ struct HomeView: View {
                             if let home, !home.favorites.isEmpty {
                                 horizontalVideoShelf(
                                     title: "我的收藏",
-                                    subtitle: "已标记喜爱的精选影片",
                                     videos: home.favorites
                                 )
                             }
@@ -189,24 +187,6 @@ struct HomeView: View {
             CinemaTheme.heroLeadingGradient
             CinemaTheme.heroBottomGradient
 
-            // Left / Right Carousel Arrows
-            if slides.count > 1 {
-                HStack {
-                    CarouselArrowButton(systemImage: "chevron.left") {
-                        withAnimation(.easeInOut(duration: 0.35)) {
-                            heroIndex = (safeIndex - 1 + slides.count) % slides.count
-                        }
-                    }
-                    Spacer()
-                    CarouselArrowButton(systemImage: "chevron.right") {
-                        withAnimation(.easeInOut(duration: 0.35)) {
-                            heroIndex = (safeIndex + 1) % slides.count
-                        }
-                    }
-                }
-                .padding(.horizontal, 28)
-            }
-
             // Bottom-Left Hero Typography & Controls (exact STARVEIL hierarchy)
             VStack(alignment: .leading, spacing: 0) {
                 Spacer()
@@ -228,10 +208,13 @@ struct HomeView: View {
                         .shadow(color: Color.black.opacity(0.35), radius: 12, y: 4)
                         .frame(maxWidth: 680, alignment: .leading)
 
-                    Text(heroSubtitleLine(for: video, isResumable: isResumable))
-                        .font(.system(size: 14, weight: .medium))
-                        .foregroundStyle(Color.white.opacity(0.76))
-                        .lineLimit(1)
+                    let heroSub = heroSubtitleLine(for: video, isResumable: isResumable)
+                    if !heroSub.isEmpty {
+                        Text(heroSub)
+                            .font(.system(size: 14, weight: .medium))
+                            .foregroundStyle(Color.white.opacity(0.76))
+                            .lineLimit(1)
+                    }
 
                     // STARVEIL 3-Button Row: White Play Pill + Frosted Detail Pill + Circular Heart
                     HStack(spacing: 12) {
@@ -310,6 +293,28 @@ struct HomeView: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
 
+            // Bottom-Right Carousel Prev/Next Arrows (zero collision with multi-line Hero titles)
+            if slides.count > 1 {
+                VStack {
+                    Spacer()
+                    HStack(spacing: 10) {
+                        Spacer()
+                        CarouselArrowButton(systemImage: "chevron.left") {
+                            withAnimation(.easeInOut(duration: 0.35)) {
+                                heroIndex = (safeIndex - 1 + slides.count) % slides.count
+                            }
+                        }
+                        CarouselArrowButton(systemImage: "chevron.right") {
+                            withAnimation(.easeInOut(duration: 0.35)) {
+                                heroIndex = (safeIndex + 1) % slides.count
+                            }
+                        }
+                    }
+                    .padding(.trailing, 48)
+                    .padding(.bottom, 44)
+                }
+            }
+
             // Bottom-Center STARVEIL Carousel Pill Dots (━━ • • • •)
             if slides.count > 1 {
                 VStack {
@@ -349,21 +354,9 @@ struct HomeView: View {
             CinemaTheme.heroBottomGradient
 
             VStack(alignment: .leading, spacing: 14) {
-                Text("私人光影放映厅")
-                    .font(.system(size: 11.5, weight: .semibold))
-                    .foregroundStyle(Color.white.opacity(0.92))
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 4)
-                    .background(Color.white.opacity(0.16))
-                    .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-
-                Text("开始构建你的专属影库与图库")
+                Text("添加媒体目录")
                     .font(CinemaTheme.heroTitle(38))
                     .foregroundStyle(Color.white)
-
-                Text("支持 4K libmpv 零拷贝硬解、IINA 无缝联动、无损图库浏览与 AI 人文观影导览。")
-                    .font(.system(size: 14.5, weight: .regular))
-                    .foregroundStyle(Color.white.opacity(0.78))
 
                 HStack(spacing: 12) {
                     if appState.activeProfile.isLocal {
@@ -435,7 +428,6 @@ struct HomeView: View {
         VStack(alignment: .leading, spacing: 14) {
             CinemaSectionHeader(
                 title: "继续观看",
-                subtitle: videos.isEmpty ? "播放任意视频中途退出后，将自动在此记录进度以便接着看" : "从上次停下的位置即刻续播",
                 actionTitle: videos.isEmpty ? nil : "查看全部",
                 actionIcon: videos.isEmpty ? nil : "arrow.right"
             ) {
@@ -443,18 +435,18 @@ struct HomeView: View {
             }
 
             if videos.isEmpty {
-                HStack(spacing: 12) {
+                HStack(spacing: 10) {
                     Image(systemName: "play.circle")
-                        .font(.system(size: 18, weight: .medium))
-                        .foregroundStyle(CinemaTheme.coralBright.opacity(0.9))
-                    Text("当前还没有未看完的影片 · 点击任一视频播放后中途返回（内置播放器或 IINA），断点续播都会自动出现在这里。")
-                        .font(.system(size: 13, weight: .regular))
-                        .foregroundStyle(CinemaTheme.inkSecondary)
+                        .font(.system(size: 16, weight: .medium))
+                        .foregroundStyle(CinemaTheme.inkMuted)
+                    Text("暂无播放记录")
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(CinemaTheme.inkMuted)
                     Spacer()
                 }
-                .padding(.horizontal, 18)
-                .padding(.vertical, 15)
-                .background(CinemaTheme.surface.opacity(0.75))
+                .padding(.horizontal, 16)
+                .padding(.vertical, 14)
+                .background(CinemaTheme.surface.opacity(0.6))
                 .clipShape(RoundedRectangle(cornerRadius: CinemaTheme.radiusMD, style: .continuous))
                 .overlay(
                     RoundedRectangle(cornerRadius: CinemaTheme.radiusMD, style: .continuous)
@@ -485,7 +477,6 @@ struct HomeView: View {
         VStack(alignment: .leading, spacing: 14) {
             CinemaSectionHeader(
                 title: "今晚看什么",
-                subtitle: "均衡随机抽取，播放越少越优先浮现",
                 actionTitle: isRefreshingTonight ? "刷新中…" : "换一批",
                 actionIcon: "arrow.triangle.2.circlepath"
             ) {
@@ -513,7 +504,6 @@ struct HomeView: View {
 
     private func horizontalVideoShelf(
         title: String,
-        subtitle: String,
         videos: [VideoCard],
         actionTitle: String? = nil,
         actionIcon: String? = nil,
@@ -522,7 +512,6 @@ struct HomeView: View {
         VStack(alignment: .leading, spacing: 14) {
             CinemaSectionHeader(
                 title: title,
-                subtitle: subtitle,
                 actionTitle: actionTitle,
                 actionIcon: actionIcon,
                 action: action
@@ -550,7 +539,6 @@ struct HomeView: View {
         VStack(alignment: .leading, spacing: 14) {
             CinemaSectionHeader(
                 title: "图库精选",
-                subtitle: "最近收录的高清照片与画册",
                 actionTitle: "打开图库",
                 actionIcon: "photo.on.rectangle.angled"
             ) {
@@ -590,7 +578,7 @@ struct HomeView: View {
         if isResumable {
             parts.append("已观看至 \(MediaFormatting.durationString(seconds: video.watchPosition))")
         }
-        return parts.isEmpty ? "本地高清典藏 · 支持内嵌硬解与 IINA 播放" : parts.joined(separator: " · ")
+        return parts.joined(separator: " · ")
     }
 
     private func toggleHeroFavorite(_ video: VideoCard) {

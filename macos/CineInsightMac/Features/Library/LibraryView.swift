@@ -374,7 +374,7 @@ struct LibraryView: View {
             CinemaEmptyState(
                 icon: "film",
                 title: searchText.isEmpty ? "片库暂无影片" : "未找到匹配的影片",
-                message: errorMessage ?? "点击下方按钮选择一个本地影片文件夹，即可自动入库生成海报。",
+                message: errorMessage ?? "",
                 actionTitle: appState.activeProfile.isLocal ? "添加影片目录" : nil
             ) {
                 appState.promptAndAddLocalDirectory(kind: "video")
@@ -421,7 +421,7 @@ struct LibraryView: View {
             CinemaEmptyState(
                 icon: "photo.on.rectangle.angled",
                 title: searchText.isEmpty ? "图库暂无图片" : "未找到匹配的图片",
-                message: errorMessage ?? "点击下方按钮添加本地照片或画册文件夹，支持无损看图与顺时针旋转。",
+                message: errorMessage ?? "",
                 actionTitle: appState.activeProfile.isLocal ? "添加图片目录" : nil
             ) {
                 appState.promptAndAddLocalDirectory(kind: "image")
@@ -617,11 +617,14 @@ private struct PhotoTileView: View {
 
     var body: some View {
         ZStack(alignment: .bottomLeading) {
-            RemoteAsyncImage(path: photo.thumbPath, contentMode: .fill) {
-                CinemaTheme.surfaceElevated
-            }
-            .aspectRatio(1.0, contentMode: .fill)
-            .clipped()
+            Color.clear
+                .aspectRatio(1.0, contentMode: .fit)
+                .overlay {
+                    RemoteAsyncImage(path: photo.thumbPath, contentMode: .fill) {
+                        CinemaTheme.surfaceElevated
+                    }
+                }
+                .clipped()
 
             if photo.isFavorite {
                 VStack {

@@ -17,6 +17,7 @@ MPV_SYM(mpv_set_option_string);
 MPV_SYM(mpv_set_option);
 MPV_SYM(mpv_set_property);
 MPV_SYM(mpv_get_property);
+MPV_SYM(mpv_free);
 MPV_SYM(mpv_command);
 MPV_SYM(mpv_wait_event);
 MPV_SYM(mpv_error_string);
@@ -75,6 +76,7 @@ static BOOL loadMPVLibrary(NSString *path, NSError **error) {
     LOAD_SYM(mpv_set_option);
     LOAD_SYM(mpv_set_property);
     LOAD_SYM(mpv_get_property);
+    LOAD_SYM(mpv_free);
     LOAD_SYM(mpv_command);
     LOAD_SYM(mpv_wait_event);
     LOAD_SYM(mpv_error_string);
@@ -96,6 +98,19 @@ static void *mpvGLProcAddress(void *ctx, const char *name) {
     (void)ctx;
     return dlsym(RTLD_DEFAULT, name);
 }
+
+@implementation MPVMediaTrackInfo
+- (instancetype)init {
+    self = [super init];
+    if (self) {
+        _type = @"";
+        _title = @"";
+        _lang = @"";
+        _codec = @"";
+    }
+    return self;
+}
+@end
 
 @implementation MPVPlaybackSnapshot
 - (instancetype)init {
@@ -552,6 +567,78 @@ static void mpvRenderUpdateCallback(void *ctx) {
     if (!_mpv || path.length == 0) return;
     const char *args[] = {"sub-add", path.UTF8String, "select", NULL};
     fn_mpv_command(_mpv, args);
+}
+
+- (void)selectSubtitleTrack:(NSInteger)trackID {
+    if (!_mpv) return;
+    if (trackID <= 0) {
+        const char *noStr = "no";
+        fn_mpv_set_property(_mpv, "sid", MPV_FORMAT_STRING, &noStr);
+    } else {
+        int64_t val = (int64_t)trackID;
+        fn_mpv_set_property(_mpv, "sid", MPV_FORMAT_INT64, &val);
+    }
+}
+
+- (void)selectAudioTrack:(NSInteger)trackID {
+    if (!_mpv || trackID <= 0) return;
+    int64_t val = (int64_t)trackID;
+    fn_mpv_set_property(_mpv, "aid", MPV_FORMAT_INT64, &val);
+}
+
+static NSString *readMPVStringProp(mpv_handle *mpv, const char *key) {
+    char *raw = NULL;
+    if (fn_mpv_get_property(mpv, key, MPV_FORMAT_STRING, &raw) >= 0 && raw != NULL) {
+        NSString *res = [NSString stringWithUTF8String:raw] ?: @"";
+        if (fn_mpv_free) {
+            fn_mpv_free(raw);
+        }
+        return res;
+    }
+    return @"";
+}
+
+- (NSArray<MPVMediaTrackInfo *> *)mediaTracks {
+    if (!_mpv) return @[];
+    int64_t count = 0;
+    if (fn_mpv_get_property(_mpv, "track-list/count", MPV_FORMAT_INT64, &count) < 0 || count <= 0) {
+        return @[];
+    }
+    NSMutableArray<MPVMediaTrackInfo *> *result = [NSMutableArray arrayWithCapacity:(NSUInteger)count];
+    char keyBuf[96];
+    for (int64_t i = 0; i < count && i < 64; i++) {
+        snprintf(keyBuf, sizeof(keyBuf), "track-list/%lld/type", (long long)i);
+        NSString *type = readMPVStringProp(_mpv, keyBuf);
+        if (![type isEqualToString:@"sub"] && ![type isEqualToString:@"audio"]) {
+            continue;
+        }
+        int64_t tid = 0;
+        int selected = 0, external = 0;
+        snprintf(keyBuf, sizeof(keyBuf), "track-list/%lld/id", (long long)i);
+        fn_mpv_get_property(_mpv, keyBuf, MPV_FORMAT_INT64, &tid);
+        snprintf(keyBuf, sizeof(keyBuf), "track-list/%lld/selected", (long long)i);
+        fn_mpv_get_property(_mpv, keyBuf, MPV_FORMAT_FLAG, &selected);
+        snprintf(keyBuf, sizeof(keyBuf), "track-list/%lld/external", (long long)i);
+        fn_mpv_get_property(_mpv, keyBuf, MPV_FORMAT_FLAG, &external);
+
+        snprintf(keyBuf, sizeof(keyBuf), "track-list/%lld/title", (long long)i);
+        NSString *title = readMPVStringProp(_mpv, keyBuf);
+        snprintf(keyBuf, sizeof(keyBuf), "track-list/%lld/lang", (long long)i);
+        NSString *lang = readMPVStringProp(_mpv, keyBuf);
+        snprintf(keyBuf, sizeof(keyBuf), "track-list/%lld/codec", (long long)i);
+        NSString *codec = readMPVStringProp(_mpv, keyBuf);
+
+        MPVMediaTrackInfo *info = [[MPVMediaTrackInfo alloc] init];
+        info.trackID = (NSInteger)tid;
+        info.type = type;
+        info.title = title;
+        info.lang = lang;
+        info.codec = codec;
+        info.selected = selected != 0;
+        info.external = external != 0;
+        [result addObject:info];
+    }
+    return result;
 }
 
 - (MPVPlaybackSnapshot *)captureSnapshot {

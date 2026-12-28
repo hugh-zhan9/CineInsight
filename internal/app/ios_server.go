@@ -789,6 +789,10 @@ func (s *iosHTTPServer) dispatch(w http.ResponseWriter, r *http.Request) {
 		s.handleThumbPerson(w, r, strings.TrimPrefix(route, "thumb/person/"))
 	case strings.HasPrefix(route, "thumb/collection/"):
 		s.handleThumbCollection(w, r, strings.TrimPrefix(route, "thumb/collection/"))
+	case strings.HasPrefix(route, "thumb/chart/"):
+		s.handleThumbChart(w, r, strings.TrimPrefix(route, "thumb/chart/"))
+	case strings.HasPrefix(route, "thumb/watchlist/"):
+		s.handleThumbWatchlist(w, r, strings.TrimPrefix(route, "thumb/watchlist/"))
 
 	// Console routes (ios_api_console.go)
 	case route == "tasks":

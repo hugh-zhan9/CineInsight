@@ -2,8 +2,56 @@ import AppKit
 import AVFoundation
 import AVKit
 import SwiftUI
+import UniformTypeIdentifiers
 
-// MARK: - Native libmpv NSViewRepresentable & Controller
+// MARK: - Swift Track Descriptor & Native libmpv Controller
+
+struct PlayerTrackOption: Identifiable, Equatable {
+    let id: Int
+    let type: String // "sub" | "audio"
+    let title: String
+    let lang: String
+    let codec: String
+    let selected: Bool
+    let external: Bool
+
+    var displayLabel: String {
+        var parts: [String] = []
+        let trimmedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedLang = lang.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedCodec = codec.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+
+        if !trimmedTitle.isEmpty {
+            parts.append(trimmedTitle)
+        } else if !trimmedLang.isEmpty {
+            parts.append(Self.friendlyLang(trimmedLang))
+        } else {
+            parts.append(type == "sub" ? "字幕 \(id)" : "音轨 \(id)")
+        }
+
+        if !trimmedTitle.isEmpty && !trimmedLang.isEmpty && !trimmedTitle.localizedCaseInsensitiveContains(trimmedLang) {
+            parts.append(Self.friendlyLang(trimmedLang))
+        }
+        if !trimmedCodec.isEmpty {
+            parts.append(trimmedCodec)
+        }
+        if external {
+            parts.append("外挂")
+        }
+        return parts.joined(separator: " · ")
+    }
+
+    private static func friendlyLang(_ raw: String) -> String {
+        switch raw.lowercased() {
+        case "zh", "chi", "zho", "chs", "zh-cn", "zh-hans": return "中文"
+        case "cht", "zh-tw", "zh-hk", "zh-hant": return "繁体中文"
+        case "en", "eng": return "English"
+        case "ja", "jpn": return "日本語"
+        case "ko", "kor": return "한국어"
+        default: return raw
+        }
+    }
+}
 
 @MainActor
 final class MPVPlayerHandle {
@@ -35,8 +83,25 @@ final class MPVPlayerHandle {
     func setVolume(_ vol: Double) { view?.setVolume(vol) }
     func setMuted(_ muted: Bool) { view?.setMuted(muted) }
     func setSpeed(_ speed: Double) { view?.setSpeed(speed) }
-    func cycleSubtitle() { view?.cycleSubtitleTrack() }
-    func cycleAudio() { view?.cycleAudioTrack() }
+    func selectSubtitle(_ trackID: Int) { view?.selectSubtitleTrack(trackID) }
+    func selectAudio(_ trackID: Int) { view?.selectAudioTrack(trackID) }
+    func loadExternalSubtitle(_ path: String) { view?.loadExternalSubtitle(path) }
+
+    func tracks() -> [PlayerTrackOption] {
+        guard let rawList = view?.mediaTracks() else { return [] }
+        return rawList.map { item in
+            PlayerTrackOption(
+                id: item.trackID,
+                type: item.type,
+                title: item.title,
+                lang: item.lang,
+                codec: item.codec,
+                selected: item.selected,
+                external: item.external
+            )
+        }
+    }
+
     func snapshot() -> MPVPlaybackSnapshot? { view?.captureSnapshot() }
     func shutdown() { view?.shutdown() }
 }
@@ -114,6 +179,7 @@ struct CinemaPlayerOverlayView: View {
     @State private var resolvedLocalPath: String?
     @State private var resolvedMediaTarget: String?
     @State private var mediaRelay: LocalMediaRelay?
+    @State private var tempRemoteSRTURL: URL?
     @State private var isPrepared: Bool = false
 
     // Live playback telemetry
@@ -124,20 +190,48 @@ struct CinemaPlayerOverlayView: View {
     @State private var volume: Double = 100
     @State private var isMuted: Bool = false
     @State private var speed: Double = 1.0
+    @State private var activeSubtitleID: Int = 0
+    @State private var activeAudioID: Int = 0
+    @State private var subtitleTracks: [PlayerTrackOption] = []
+    @State private var audioTracks: [PlayerTrackOption] = []
     @State private var isScrubbing: Bool = false
     @State private var scrubDraft: Double = 0
     @State private var playbackError: String?
 
-    // HUD & Quick Bookmark
+    // HUD, Bookmarks, Track Popovers & 1-Click Quick Subtitle Generation
     @State private var hudVisible: Bool = true
     @State private var lastInteractionAt: Date = Date()
     @State private var showBookmarkPopover: Bool = false
+    @State private var showSubtitlePopover: Bool = false
+    @State private var showAudioPopover: Bool = false
     @State private var bookmarkTitle: String = ""
+
+    @State private var subGenLang: String = "auto"
+    @State private var subGenQueueStatus: String = ""
+    @State private var subGenSupported: Bool = true
+    @State private var subGenLastError: String = ""
+    @State private var didHotLoadGeneratedSRT: Bool = false
+
     @State private var lastReportedPos: Double = -1
     @State private var lastReportedAt: Date = .distantPast
     @State private var keyMonitor: Any?
 
     private let speeds: [Double] = [0.75, 1.0, 1.25, 1.5, 2.0]
+    private let asrLangs: [(code: String, label: String)] = [
+        ("auto", "自动"),
+        ("zh", "中文"),
+        ("en", "英语"),
+        ("ja", "日语"),
+        ("ko", "韩语"),
+    ]
+
+    private var isPopoverOpen: Bool {
+        showBookmarkPopover || showSubtitlePopover || showAudioPopover
+    }
+
+    private var isGeneratingSubtitle: Bool {
+        subGenQueueStatus == "running" || subGenQueueStatus == "queued"
+    }
 
     var body: some View {
         ZStack {
@@ -155,9 +249,8 @@ struct CinemaPlayerOverlayView: View {
                 AVKitFallbackPlayerView(player: avPlayer)
                     .ignoresSafeArea()
             } else {
-                ProgressView("正在准备播放…")
-                    .tint(CinemaTheme.amber)
-                    .foregroundStyle(CinemaTheme.inkSecondary)
+                ProgressView()
+                    .tint(CinemaTheme.coral)
             }
 
             // Click surface to toggle play / reveal HUD (for MPV mode)
@@ -180,7 +273,7 @@ struct CinemaPlayerOverlayView: View {
             if isBuffering {
                 ProgressView()
                     .controlSize(.large)
-                    .tint(CinemaTheme.amberBright)
+                    .tint(CinemaTheme.coralBright)
                     .padding(18)
                     .background(Color.black.opacity(0.62))
                     .clipShape(Circle())
@@ -191,7 +284,7 @@ struct CinemaPlayerOverlayView: View {
                 VStack(spacing: 12) {
                     Image(systemName: "exclamationmark.triangle")
                         .font(.system(size: 28))
-                        .foregroundStyle(CinemaTheme.amberBright)
+                        .foregroundStyle(CinemaTheme.coralBright)
                     Text(playbackError)
                         .font(.system(size: 13.5))
                         .foregroundStyle(CinemaTheme.inkPrimary)
@@ -200,7 +293,7 @@ struct CinemaPlayerOverlayView: View {
                             Task { await appState.openVideoInIINA(videoID: request.videoID) }
                         }
                         .buttonStyle(.borderedProminent)
-                        .tint(CinemaTheme.amber)
+                        .tint(CinemaTheme.coral)
 
                         Button("关闭") { closePlayer() }
                     }
@@ -217,16 +310,26 @@ struct CinemaPlayerOverlayView: View {
                     bottomTransportBar
                 }
             }
-            .opacity(hudVisible || isPaused || isScrubbing ? 1 : 0)
+            .opacity(hudVisible || isPaused || isScrubbing || isPopoverOpen ? 1 : 0)
             .animation(.easeInOut(duration: 0.22), value: hudVisible)
         }
         .task(id: request.id) {
             duration = request.duration
             position = request.startSeconds
             await prepareAndLoadMedia()
+            await syncSubtitleGenStatus(hotLoadIfReady: true)
         }
         .task(id: "\(request.id)_poll") {
             await runTelemetryAndProgressLoop()
+        }
+        .task(id: "\(request.id)_subgen_\(isGeneratingSubtitle)") {
+            guard isGeneratingSubtitle else { return }
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(2500))
+                guard !Task.isCancelled else { break }
+                await syncSubtitleGenStatus(hotLoadIfReady: true)
+                if !isGeneratingSubtitle { break }
+            }
         }
         .onAppear { installKeyMonitor() }
         .onDisappear {
@@ -238,104 +341,108 @@ struct CinemaPlayerOverlayView: View {
             avPlayer = nil
             mediaRelay?.stop()
             mediaRelay = nil
+            if let tmp = tempRemoteSRTURL {
+                try? FileManager.default.removeItem(at: tmp)
+                tempRemoteSRTURL = nil
+            }
         }
     }
 
-    // MARK: - HUD Chrome
+    // MARK: - HUD Chrome (with exact macOS Red/Yellow/Green Traffic Light Clearance!)
 
     private var topBar: some View {
-        HStack(spacing: 12) {
-            Button {
-                closePlayer()
-            } label: {
-                HStack(spacing: 6) {
-                    Image(systemName: "chevron.left")
-                        .font(.system(size: 13, weight: .bold))
-                    Text("返回")
-                        .font(.system(size: 13, weight: .semibold))
-                }
-                .foregroundStyle(CinemaTheme.inkPrimary)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 7)
-                .background(Color.black.opacity(0.56))
-                .clipShape(Capsule())
-                .overlay(Capsule().stroke(CinemaTheme.hairlineBright, lineWidth: 1))
-            }
-            .buttonStyle(.plain)
-
-            VStack(alignment: .leading, spacing: 2) {
-                Text(request.title)
-                    .font(.system(size: 14.5, weight: .semibold))
-                    .foregroundStyle(CinemaTheme.inkPrimary)
-                    .lineLimit(1)
-                HStack(spacing: 6) {
-                    Text(useAVKitFallback ? "AVKit" : "libmpv 原生")
-                        .font(CinemaTheme.caption(10.5))
-                        .foregroundStyle(CinemaTheme.amberBright)
-                    if resolvedLocalPath != nil {
-                        Text("· 本地直读")
-                            .font(CinemaTheme.caption(10.5))
-                            .foregroundStyle(CinemaTheme.emerald)
-                    }
-                }
-            }
-
-            Spacer()
-
-            HStack(spacing: 8) {
-                hudChipButton(icon: "bookmark", label: "书签") {
-                    bookmarkTitle = "精彩片段 \(MediaFormatting.durationString(seconds: position))"
-                    showBookmarkPopover = true
-                }
-                .popover(isPresented: $showBookmarkPopover, arrowEdge: .bottom) {
-                    VStack(alignment: .leading, spacing: 10) {
-                        Text("在 \(MediaFormatting.durationString(seconds: position)) 添加书签")
-                            .font(CinemaTheme.cardTitle(13))
-                        TextField("书签标题", text: $bookmarkTitle)
-                            .textFieldStyle(.roundedBorder)
-                            .frame(width: 240)
-                            .onSubmit { saveQuickBookmark() }
-                        HStack {
-                            Spacer()
-                            Button("取消") { showBookmarkPopover = false }
-                            Button("保存") { saveQuickBookmark() }
-                                .buttonStyle(.borderedProminent)
-                                .tint(CinemaTheme.amber)
-                        }
-                    }
-                    .padding(14)
-                    .background(CinemaTheme.surface)
-                }
-
-                hudChipButton(icon: "play.rectangle.on.rectangle", label: "IINA") {
-                    Task {
-                        mpvHandle.pause()
-                        await reportProgressNow(force: true)
-                        await appState.openVideoInIINA(videoID: request.videoID)
-                    }
-                }
-
-                if resolvedLocalPath != nil {
-                    hudChipButton(icon: "folder", label: "访达") {
-                        Task { await appState.revealVideoInFinder(videoID: request.videoID) }
-                    }
-                }
-
-                hudChipButton(icon: "arrow.up.left.and.arrow.down.right", label: "全屏") {
-                    toggleWindowFullscreen()
-                }
-            }
-        }
-        .padding(.horizontal, 20)
-        .padding(.top, 18)
-        .padding(.bottom, 28)
-        .background(
+        ZStack(alignment: .top) {
             LinearGradient(
-                colors: [Color.black.opacity(0.82), Color.black.opacity(0.32), .clear],
+                colors: [Color.black.opacity(0.82), Color.black.opacity(0.36), .clear],
                 startPoint: .top,
                 endPoint: .bottom
             )
-        )
+            .frame(height: 82)
+            .allowsHitTesting(false)
+
+            ZStack {
+                WindowDragStrip()
+
+                HStack(spacing: 12) {
+                    // Exact clearance so macOS ● ● ● traffic lights NEVER overlap < 返回
+                    Color.clear
+                        .frame(width: appState.isWindowFullScreen ? 8 : 76, height: 1)
+                        .allowsHitTesting(false)
+
+                    Button {
+                        closePlayer()
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: "chevron.left")
+                                .font(.system(size: 13, weight: .bold))
+                            Text("返回")
+                                .font(.system(size: 13, weight: .semibold))
+                        }
+                        .foregroundStyle(Color.white)
+                        .padding(.horizontal, 13)
+                        .padding(.vertical, 6.5)
+                        .background(Color.black.opacity(0.56))
+                        .clipShape(Capsule())
+                        .overlay(Capsule().stroke(Color.white.opacity(0.16), lineWidth: 1))
+                    }
+                    .buttonStyle(.plain)
+
+                    Text(MediaFormatting.cleanTitle(request.title))
+                        .font(.system(size: 14.5, weight: .semibold))
+                        .foregroundStyle(Color.white)
+                        .lineLimit(1)
+                        .shadow(color: Color.black.opacity(0.45), radius: 4, y: 1)
+
+                    Spacer(minLength: 16)
+
+                    HStack(spacing: 8) {
+                        hudChipButton(icon: "bookmark", label: "书签") {
+                            bookmarkTitle = "片段 \(MediaFormatting.durationString(seconds: position))"
+                            showBookmarkPopover = true
+                        }
+                        .popover(isPresented: $showBookmarkPopover, arrowEdge: .bottom) {
+                            VStack(alignment: .leading, spacing: 10) {
+                                Text("在 \(MediaFormatting.durationString(seconds: position)) 添加书签")
+                                    .font(CinemaTheme.cardTitle(13))
+                                TextField("书签标题", text: $bookmarkTitle)
+                                    .textFieldStyle(.roundedBorder)
+                                    .frame(width: 240)
+                                    .onSubmit { saveQuickBookmark() }
+                                HStack {
+                                    Spacer()
+                                    Button("取消") { showBookmarkPopover = false }
+                                    Button("保存") { saveQuickBookmark() }
+                                        .buttonStyle(.borderedProminent)
+                                        .tint(CinemaTheme.coral)
+                                }
+                            }
+                            .padding(14)
+                            .background(CinemaTheme.surface)
+                        }
+
+                        hudChipButton(icon: "play.rectangle.on.rectangle", label: "IINA") {
+                            Task {
+                                mpvHandle.pause()
+                                await reportProgressNow(force: true)
+                                await appState.openVideoInIINA(videoID: request.videoID)
+                            }
+                        }
+
+                        if resolvedLocalPath != nil {
+                            hudChipButton(icon: "folder", label: "访达") {
+                                Task { await appState.revealVideoInFinder(videoID: request.videoID) }
+                            }
+                        }
+
+                        hudChipButton(icon: "arrow.up.left.and.arrow.down.right", label: "全屏") {
+                            toggleWindowFullscreen()
+                        }
+                    }
+                    .padding(.trailing, 20)
+                }
+            }
+            .frame(height: 54)
+        }
     }
 
     private var bottomTransportBar: some View {
@@ -344,7 +451,7 @@ struct CinemaPlayerOverlayView: View {
             HStack(spacing: 12) {
                 Text(MediaFormatting.durationString(seconds: isScrubbing ? scrubDraft : position))
                     .font(CinemaTheme.metadata(12))
-                    .foregroundStyle(CinemaTheme.inkPrimary)
+                    .foregroundStyle(Color.white)
                     .frame(width: 62, alignment: .trailing)
 
                 Slider(
@@ -364,11 +471,11 @@ struct CinemaPlayerOverlayView: View {
                         Task { await reportProgressNow(force: true) }
                     }
                 }
-                .tint(CinemaTheme.amber)
+                .tint(CinemaTheme.coral)
 
                 Text(MediaFormatting.durationString(seconds: duration))
                     .font(CinemaTheme.metadata(12))
-                    .foregroundStyle(CinemaTheme.inkSecondary)
+                    .foregroundStyle(Color.white.opacity(0.76))
                     .frame(width: 62, alignment: .leading)
             }
 
@@ -384,10 +491,10 @@ struct CinemaPlayerOverlayView: View {
                         bumpHUD()
                     } label: {
                         Image(systemName: isPaused ? "play.fill" : "pause.fill")
-                            .font(.system(size: 16, weight: .bold))
-                            .foregroundStyle(CinemaTheme.canvas)
+                            .font(.system(size: 15, weight: .bold))
+                            .foregroundStyle(Color.black)
                             .frame(width: 38, height: 38)
-                            .background(CinemaTheme.amberGradient)
+                            .background(Color.white)
                             .clipShape(Circle())
                     }
                     .buttonStyle(.plain)
@@ -406,7 +513,7 @@ struct CinemaPlayerOverlayView: View {
                     } label: {
                         Image(systemName: isMuted || volume <= 0.1 ? "speaker.slash.fill" : "speaker.wave.2.fill")
                             .font(.system(size: 13))
-                            .foregroundStyle(CinemaTheme.inkPrimary)
+                            .foregroundStyle(Color.white)
                     }
                     .buttonStyle(.plain)
 
@@ -423,21 +530,40 @@ struct CinemaPlayerOverlayView: View {
                         in: 0...100
                     )
                     .frame(width: 90)
-                    .tint(CinemaTheme.amberBright)
+                    .tint(Color.white)
                 }
 
                 Spacer()
 
-                // Track & Speed controls
+                // Interactive Multi-Track Popovers & Speed Selector
                 HStack(spacing: 8) {
-                    hudChipButton(icon: "captions.bubble", label: "字幕") {
-                        mpvHandle.cycleSubtitle()
-                        appState.showToast("已切换字幕轨")
+                    // 1. Subtitle Popover (Track Selection + Local Load + 1-Click Quick Generation)
+                    hudChipButton(
+                        icon: isGeneratingSubtitle ? "sparkles" : "captions.bubble",
+                        label: subtitleButtonLabel,
+                        highlighted: activeSubtitleID > 0 || isGeneratingSubtitle
+                    ) {
+                        refreshTracksNow()
+                        Task { await syncSubtitleGenStatus(hotLoadIfReady: false) }
+                        showSubtitlePopover.toggle()
                     }
-                    hudChipButton(icon: "waveform", label: "音轨") {
-                        mpvHandle.cycleAudio()
-                        appState.showToast("已切换音轨")
+                    .popover(isPresented: $showSubtitlePopover, arrowEdge: .top) {
+                        subtitleTrackPopoverContent
                     }
+
+                    // 2. Audio Track Popover
+                    hudChipButton(
+                        icon: "waveform",
+                        label: audioTracks.count > 1 ? "音轨 \(audioTracks.count)" : "音轨"
+                    ) {
+                        refreshTracksNow()
+                        showAudioPopover.toggle()
+                    }
+                    .popover(isPresented: $showAudioPopover, arrowEdge: .top) {
+                        audioTrackPopoverContent
+                    }
+
+                    // 3. Speed Menu
                     Menu {
                         ForEach(speeds, id: \.self) { s in
                             Button(String(format: "%.2gx", s)) {
@@ -448,12 +574,12 @@ struct CinemaPlayerOverlayView: View {
                     } label: {
                         Text(String(format: "%.2gx", speed))
                             .font(CinemaTheme.metadata(12))
-                            .foregroundStyle(CinemaTheme.inkPrimary)
-                            .padding(.horizontal, 10)
+                            .foregroundStyle(Color.white)
+                            .padding(.horizontal, 11)
                             .padding(.vertical, 6)
-                            .background(Color.black.opacity(0.52))
+                            .background(Color.black.opacity(0.54))
                             .clipShape(Capsule())
-                            .overlay(Capsule().stroke(CinemaTheme.hairlineBright, lineWidth: 1))
+                            .overlay(Capsule().stroke(Color.white.opacity(0.16), lineWidth: 1))
                     }
                     .menuStyle(.borderlessButton)
                     .fixedSize()
@@ -472,17 +598,201 @@ struct CinemaPlayerOverlayView: View {
         )
     }
 
+    // MARK: - Subtitle & Audio Track Popovers
+
+    private var subtitleButtonLabel: String {
+        if isGeneratingSubtitle { return "字幕生成中…" }
+        if subtitleTracks.count > 1 { return "字幕 \(subtitleTracks.count)" }
+        return "字幕"
+    }
+
+    private var subtitleTrackPopoverContent: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("字幕")
+                    .font(.system(size: 13, weight: .bold))
+                    .foregroundStyle(CinemaTheme.inkPrimary)
+                Spacer()
+                Button {
+                    promptLoadExternalSubtitleFile()
+                } label: {
+                    Label("加载文件…", systemImage: "folder")
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(CinemaTheme.coralBright)
+                }
+                .buttonStyle(.plain)
+            }
+
+            if subtitleTracks.isEmpty {
+                Text("当前暂无字幕轨")
+                    .font(.system(size: 12))
+                    .foregroundStyle(CinemaTheme.inkMuted)
+                    .padding(.vertical, 4)
+            } else {
+                VStack(spacing: 4) {
+                    trackOptionRow(
+                        title: "关闭字幕",
+                        isSelected: activeSubtitleID <= 0
+                    ) {
+                        mpvHandle.selectSubtitle(0)
+                        activeSubtitleID = 0
+                        refreshTracksNow()
+                    }
+
+                    ForEach(subtitleTracks) { track in
+                        trackOptionRow(
+                            title: track.displayLabel,
+                            isSelected: track.selected || activeSubtitleID == track.id
+                        ) {
+                            mpvHandle.selectSubtitle(track.id)
+                            activeSubtitleID = track.id
+                            refreshTracksNow()
+                        }
+                    }
+                }
+            }
+
+            if subGenSupported {
+                Divider().overlay(CinemaTheme.hairline)
+
+                if isGeneratingSubtitle {
+                    HStack(spacing: 8) {
+                        ProgressView()
+                            .controlSize(.small)
+                        Text(subGenQueueStatus == "queued" ? "排队等待识别…" : "正在识别语音生成字幕…")
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(CinemaTheme.inkPrimary)
+                        Spacer()
+                        Button("取消") {
+                            Task { await cancelQuickSubtitleGeneration() }
+                        }
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(CinemaTheme.crimson)
+                        .buttonStyle(.plain)
+                    }
+                    .padding(.vertical, 4)
+                } else {
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack(spacing: 4) {
+                            ForEach(asrLangs, id: \.code) { item in
+                                let active = subGenLang == item.code
+                                Button {
+                                    subGenLang = item.code
+                                } label: {
+                                    Text(item.label)
+                                        .font(.system(size: 11, weight: active ? .semibold : .regular))
+                                        .foregroundStyle(active ? Color.white : CinemaTheme.inkSecondary)
+                                        .padding(.horizontal, 8)
+                                        .padding(.vertical, 3.5)
+                                        .background(active ? CinemaTheme.coral : CinemaTheme.surfaceElevated)
+                                        .clipShape(Capsule())
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+
+                        Button {
+                            Task { await startQuickSubtitleGeneration() }
+                        } label: {
+                            HStack(spacing: 6) {
+                                Image(systemName: "sparkles")
+                                    .font(.system(size: 12, weight: .semibold))
+                                Text(subtitleTracks.isEmpty ? "快速生成字幕" : "重新生成字幕")
+                                    .font(.system(size: 12.5, weight: .semibold))
+                            }
+                            .foregroundStyle(Color.white)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 7)
+                            .background(CinemaTheme.coral)
+                            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
+
+                        if !subGenLastError.isEmpty {
+                            Text(subGenLastError)
+                                .font(.system(size: 11))
+                                .foregroundStyle(CinemaTheme.crimson)
+                                .lineLimit(2)
+                        }
+                    }
+                }
+            }
+        }
+        .padding(14)
+        .frame(width: 268)
+        .background(CinemaTheme.surface)
+    }
+
+    private var audioTrackPopoverContent: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("音轨")
+                .font(.system(size: 13, weight: .bold))
+                .foregroundStyle(CinemaTheme.inkPrimary)
+
+            if audioTracks.isEmpty {
+                Text("未检测到音轨")
+                    .font(.system(size: 12))
+                    .foregroundStyle(CinemaTheme.inkMuted)
+                    .padding(.vertical, 4)
+            } else {
+                VStack(spacing: 4) {
+                    ForEach(audioTracks) { track in
+                        trackOptionRow(
+                            title: track.displayLabel,
+                            isSelected: track.selected || activeAudioID == track.id
+                        ) {
+                            mpvHandle.selectAudio(track.id)
+                            activeAudioID = track.id
+                            refreshTracksNow()
+                        }
+                    }
+                }
+            }
+        }
+        .padding(14)
+        .frame(width: 244)
+        .background(CinemaTheme.surface)
+    }
+
+    private func trackOptionRow(title: String, isSelected: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 8) {
+                Image(systemName: "checkmark")
+                    .font(.system(size: 11, weight: .bold))
+                    .foregroundStyle(isSelected ? CinemaTheme.coralBright : Color.clear)
+                    .frame(width: 14)
+
+                Text(title)
+                    .font(.system(size: 12.5, weight: isSelected ? .semibold : .regular))
+                    .foregroundStyle(isSelected ? CinemaTheme.inkPrimary : CinemaTheme.inkSecondary)
+                    .lineLimit(1)
+
+                Spacer()
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 6)
+            .background(isSelected ? CinemaTheme.coral.opacity(0.14) : CinemaTheme.surfaceElevated.opacity(0.6))
+            .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+        }
+        .buttonStyle(.plain)
+    }
+
     private func iconControl(_ systemName: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: systemName)
                 .font(.system(size: 16, weight: .semibold))
-                .foregroundStyle(CinemaTheme.inkPrimary)
+                .foregroundStyle(Color.white)
                 .frame(width: 32, height: 32)
         }
         .buttonStyle(.plain)
     }
 
-    private func hudChipButton(icon: String, label: String, action: @escaping () -> Void) -> some View {
+    private func hudChipButton(
+        icon: String,
+        label: String,
+        highlighted: Bool = false,
+        action: @escaping () -> Void
+    ) -> some View {
         Button(action: action) {
             HStack(spacing: 5) {
                 Image(systemName: icon)
@@ -490,23 +800,27 @@ struct CinemaPlayerOverlayView: View {
                 Text(label)
                     .font(.system(size: 12, weight: .medium))
             }
-            .foregroundStyle(CinemaTheme.inkPrimary)
-            .padding(.horizontal, 10)
+            .foregroundStyle(highlighted ? CinemaTheme.coralBright : Color.white)
+            .padding(.horizontal, 11)
             .padding(.vertical, 6)
-            .background(Color.black.opacity(0.54))
+            .background(Color.black.opacity(0.56))
             .clipShape(Capsule())
-            .overlay(Capsule().stroke(CinemaTheme.hairlineBright, lineWidth: 1))
+            .overlay(
+                Capsule().stroke(
+                    highlighted ? CinemaTheme.coralBright.opacity(0.55) : Color.white.opacity(0.16),
+                    lineWidth: 1
+                )
+            )
         }
         .buttonStyle(.plain)
     }
 
-    // MARK: - Loading & Telemetry
+    // MARK: - Loading, Subtitle Hot-Loading & Telemetry
 
     private func prepareAndLoadMedia() async {
         mediaRelay?.stop()
         mediaRelay = nil
 
-        // 1. On localhost, try zero-copy local file path via /local-info
         if appState.activeProfile.isLocal,
            let local = try? await appState.api.fetchVideoLocalInfo(id: request.videoID),
            local.exists,
@@ -516,8 +830,6 @@ struct CinemaPlayerOverlayView: View {
             resolvedMediaTarget = local.path
         } else if let streamURL = appState.api.endpointURL(path: "/api/ios/v1/media/video/\(request.videoID)") {
             resolvedLocalPath = nil
-            // Relay remote or auth-protected streams through loopback using APIClient's pinned URLSession,
-            // preserving strict SHA-256 certificate pinning and never exposing pairing tokens to libmpv/AVKit.
             let headers = appState.api.authHeaders()
             if appState.activeProfile.useTLS || !headers.isEmpty {
                 let relay = LocalMediaRelay(
@@ -554,6 +866,104 @@ struct CinemaPlayerOverlayView: View {
             playbackError = message
         }
         mpvHandle.load(target: target, start: request.startSeconds)
+
+        // If streaming remotely and server has an external .srt, pull and attach it automatically
+        if resolvedLocalPath == nil {
+            await tryAttachRemoteSRT()
+        }
+    }
+
+    private func tryAttachRemoteSRT() async {
+        guard let data = try? await appState.api.downloadRawSRT(videoID: request.videoID), !data.isEmpty else {
+            return
+        }
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("cineinsight_sub_\(request.videoID).srt")
+        if (try? data.write(to: tmp, options: .atomic)) != nil {
+            tempRemoteSRTURL = tmp
+            mpvHandle.loadExternalSubtitle(tmp.path)
+            refreshTracksNow()
+        }
+    }
+
+    private func syncSubtitleGenStatus(hotLoadIfReady: Bool) async {
+        guard let st = try? await appState.api.fetchSubtitleGenerationStatus(videoID: request.videoID) else {
+            return
+        }
+        let wasRunning = isGeneratingSubtitle
+        subGenQueueStatus = st.queueStatus
+        subGenSupported = st.supported
+        if st.lastJobStatus == "failed" || st.lastJobStatus == "needs_confirmation" {
+            subGenLastError = st.lastJobMsg
+        } else {
+            subGenLastError = ""
+        }
+
+        if hotLoadIfReady && st.hasSubtitle && (wasRunning || !didHotLoadGeneratedSRT) {
+            didHotLoadGeneratedSRT = true
+            if !st.srtPath.isEmpty && FileManager.default.fileExists(atPath: st.srtPath) {
+                mpvHandle.loadExternalSubtitle(st.srtPath)
+                refreshTracksNow()
+                if wasRunning {
+                    appState.showToast("字幕已生成并自动挂载")
+                }
+            } else if resolvedLocalPath == nil {
+                await tryAttachRemoteSRT()
+                if wasRunning {
+                    appState.showToast("字幕已生成并自动挂载")
+                }
+            }
+        }
+    }
+
+    private func startQuickSubtitleGeneration() async {
+        didHotLoadGeneratedSRT = false
+        subGenLastError = ""
+        do {
+            try await appState.api.triggerSubtitleGeneration(
+                videoID: request.videoID,
+                action: "start",
+                sourceLang: subGenLang
+            )
+            subGenQueueStatus = "queued"
+            await syncSubtitleGenStatus(hotLoadIfReady: false)
+        } catch {
+            subGenLastError = error.localizedDescription
+        }
+    }
+
+    private func cancelQuickSubtitleGeneration() async {
+        try? await appState.api.triggerSubtitleGeneration(videoID: request.videoID, action: "cancel")
+        subGenQueueStatus = ""
+        await syncSubtitleGenStatus(hotLoadIfReady: false)
+    }
+
+    private func promptLoadExternalSubtitleFile() {
+        showSubtitlePopover = false
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        panel.prompt = "加载字幕"
+        var types: [UTType] = []
+        for ext in ["srt", "ass", "ssa", "vtt", "sub"] {
+            if let t = UTType(filenameExtension: ext) { types.append(t) }
+        }
+        if !types.isEmpty { panel.allowedContentTypes = types }
+        if panel.runModal() == .OK, let url = panel.url {
+            mpvHandle.loadExternalSubtitle(url.path)
+            refreshTracksNow()
+            appState.showToast("已加载字幕：\(url.lastPathComponent)")
+        }
+    }
+
+    private func refreshTracksNow() {
+        let all = mpvHandle.tracks()
+        subtitleTracks = all.filter { $0.type == "sub" }
+        audioTracks = all.filter { $0.type == "audio" }
+        if let snap = mpvHandle.snapshot() {
+            activeSubtitleID = snap.subtitleTrackID
+            activeAudioID = snap.audioTrackID
+        }
     }
 
     private func setupAVKitFallback() {
@@ -576,9 +986,11 @@ struct CinemaPlayerOverlayView: View {
     }
 
     private func runTelemetryAndProgressLoop() async {
+        var tick = 0
         while !Task.isCancelled {
             try? await Task.sleep(for: .milliseconds(350))
             guard !Task.isCancelled else { break }
+            tick += 1
 
             if !useAVKitFallback, let snap = mpvHandle.snapshot() {
                 if !isScrubbing { position = snap.position }
@@ -589,8 +1001,15 @@ struct CinemaPlayerOverlayView: View {
                 volume = snap.volume
                 isMuted = snap.muted
                 speed = snap.speed
+                activeSubtitleID = snap.subtitleTrackID
+                activeAudioID = snap.audioTrackID
                 if !snap.errorMessage.isEmpty {
                     playbackError = snap.errorMessage
+                }
+                if tick == 3 || tick % 8 == 0 {
+                    let all = mpvHandle.tracks()
+                    subtitleTracks = all.filter { $0.type == "sub" }
+                    audioTracks = all.filter { $0.type == "audio" }
                 }
                 if snap.eofReached || justPaused {
                     await reportProgressNow(force: true, completed: snap.eofReached)
@@ -609,7 +1028,7 @@ struct CinemaPlayerOverlayView: View {
                 }
             }
 
-            if hudVisible && !isPaused && !isScrubbing && !showBookmarkPopover && Date().timeIntervalSince(lastInteractionAt) > 3.2 {
+            if hudVisible && !isPaused && !isScrubbing && !isPopoverOpen && Date().timeIntervalSince(lastInteractionAt) > 3.2 {
                 hudVisible = false
             }
         }
@@ -700,12 +1119,17 @@ struct CinemaPlayerOverlayView: View {
     private func installKeyMonitor() {
         removeKeyMonitor()
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
-            // Do not hijack typing inside popovers / text fields
             if let responder = NSApp.keyWindow?.firstResponder, responder is NSTextView {
                 return event
             }
             switch event.keyCode {
             case 53: // Esc
+                if isPopoverOpen {
+                    showBookmarkPopover = false
+                    showSubtitlePopover = false
+                    showAudioPopover = false
+                    return nil
+                }
                 closePlayer()
                 return nil
             case 49: // Space

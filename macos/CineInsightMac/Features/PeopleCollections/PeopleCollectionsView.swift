@@ -226,8 +226,7 @@ struct PeopleCollectionsView: View {
                     if detail.videos.isEmpty {
                         CinemaEmptyState(
                             icon: "film",
-                            title: "该人物下暂无关联视频",
-                            message: "可在影片详情中关联人物。"
+                            title: "暂无关联视频"
                         )
                     } else {
                         CinemaSectionHeader(title: "相关影片", subtitle: "\(detail.videos.count) 部")
@@ -252,8 +251,7 @@ struct PeopleCollectionsView: View {
                     if detail.videos.isEmpty {
                         CinemaEmptyState(
                             icon: "rectangle.stack",
-                            title: "该合集尚无影片",
-                            message: "可在影片详情中添加影片至此合集。"
+                            title: "暂无影片"
                         )
                     } else {
                         CinemaSectionHeader(title: "合集影片", subtitle: "\(detail.videos.count) 部")
@@ -273,8 +271,7 @@ struct PeopleCollectionsView: View {
         } else {
             CinemaEmptyState(
                 icon: tab == .people ? "person.2" : "rectangle.stack",
-                title: tab == .people ? "选择一位人物" : "选择一个合集",
-                message: "在左侧列表中浏览，或点击右上角「+」新建并随时内联编辑。"
+                title: tab == .people ? "选择一位人物" : "选择一个合集"
             )
         }
     }

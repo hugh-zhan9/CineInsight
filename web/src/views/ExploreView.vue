@@ -1,8 +1,7 @@
 <template>
   <div class="explore-view">
-    <header class="page-header">
+    <header class="exp-toolbar">
       <div class="exp-left">
-        <h1 class="page-title">探索</h1>
         <div class="segmented">
           <button
             type="button"
@@ -10,7 +9,7 @@
             :class="{ active: mode === 'gallery' }"
             @click="switchMode('gallery')"
           >
-            随机画廊
+            画廊发现
           </button>
           <button
             type="button"
@@ -18,7 +17,7 @@
             :class="{ active: mode === 'short' }"
             @click="switchMode('short')"
           >
-            沉浸短片流
+            随心连播
           </button>
         </div>
       </div>
@@ -58,25 +57,27 @@
 
     <!-- Random Gallery Mode -->
     <template v-if="mode === 'gallery'">
-      <div v-if="loading && galleryItems.length === 0" class="empty-state">正在准备随机画廊…</div>
+      <div v-if="loading && galleryItems.length === 0" class="empty-state">加载中…</div>
       <div v-else-if="galleryItems.length === 0" class="empty-state">
-        <strong>当前范围暂无可探索内容</strong>
-        试试切换到「全部」或点击「新一轮」。
+        <strong>暂无可探索内容</strong>
       </div>
       <div v-else class="gallery-grid">
         <article
           v-for="item in galleryItems"
           :key="item.id || item.item_key"
-          class="gallery-card"
+          class="gallery-tile"
           @click="openGalleryItem(item)"
         >
-          <img :src="item.thumb_path" :alt="item.title" loading="lazy" class="gallery-img" />
-          <div class="gallery-scrim"></div>
-          <div class="gallery-meta">
-            <span class="gallery-kind">{{ item.kind === 'image' ? '照片' : '视频' }}</span>
-            <span v-if="item.duration > 0" class="tabular">{{ formatDuration(item.duration) }}</span>
+          <div class="gallery-thumb">
+            <img :src="item.thumb_path" :alt="cleanMediaTitle(item.title)" loading="lazy" class="gallery-img" />
+            <div class="gallery-scrim"></div>
+            <div class="gallery-badges">
+              <span v-if="item.kind === 'image'" class="gallery-kind">照片</span>
+              <span v-else></span>
+              <span v-if="item.duration > 0" class="gallery-duration tabular">{{ formatDuration(item.duration) }}</span>
+            </div>
           </div>
-          <div class="gallery-title">{{ item.title }}</div>
+          <div class="gallery-title">{{ cleanMediaTitle(item.title) }}</div>
         </article>
       </div>
     </template>
@@ -111,7 +112,7 @@
             <span class="status-badge amber">{{ shortItem.media_kind === 'video' ? '短片' : '照片' }}</span>
             <span v-if="shortItem.duration > 0" class="tabular">{{ formatDuration(shortItem.duration) }}</span>
           </div>
-          <h2 class="short-title">{{ shortItem.name }}</h2>
+          <h2 class="short-title">{{ cleanMediaTitle(shortItem.name) }}</h2>
           <p v-if="shortItem.description" class="short-desc">{{ shortItem.description }}</p>
 
           <div v-if="shortItem.tags?.length" class="short-tags">
@@ -159,7 +160,7 @@
 <script setup>
 import { onMounted, ref } from 'vue'
 import { api, mediaUrl } from '../api/client'
-import { formatDuration } from '../utils/format'
+import { cleanMediaTitle, formatDuration } from '../utils/format'
 import Icon from '../components/Icon.vue'
 
 const emit = defineEmits(['open-video', 'toast'])
@@ -291,6 +292,15 @@ onMounted(loadGallery)
 </script>
 
 <style scoped>
+.exp-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  flex-wrap: wrap;
+  margin-bottom: 20px;
+}
+
 .exp-left,
 .exp-right {
   display: flex;
@@ -306,62 +316,73 @@ onMounted(loadGallery)
 .gallery-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(236px, 1fr));
-  gap: 16px;
+  gap: 20px 18px;
 }
 
-.gallery-card {
+.gallery-tile {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  cursor: pointer;
+}
+
+.gallery-thumb {
   position: relative;
-  aspect-ratio: 4 / 3;
-  border-radius: 14px;
+  aspect-ratio: 16 / 9;
+  border-radius: 11px;
   overflow: hidden;
   background: var(--bg-surface);
   border: 1px solid var(--border-hairline);
-  cursor: pointer;
-  transition: transform 0.2s ease, border-color 0.2s ease;
+  transition: transform 0.2s ease, border-color 0.2s ease, box-shadow 0.2s ease;
 }
 
-.gallery-card:hover {
-  transform: translateY(-3px);
-  border-color: var(--amber-border);
+.gallery-tile:hover .gallery-thumb {
+  transform: translateY(-2px);
+  border-color: rgba(255, 255, 255, 0.24);
+  box-shadow: 0 10px 24px rgba(0, 0, 0, 0.42);
 }
 
 .gallery-img {
   width: 100%;
   height: 100%;
   object-fit: cover;
+  display: block;
 }
 
 .gallery-scrim {
   position: absolute;
   inset: 0;
-  background: linear-gradient(0deg, rgba(11, 12, 16, 0.86) 0%, transparent 55%);
+  background: linear-gradient(0deg, rgba(8, 9, 12, 0.72) 0%, transparent 45%);
+  pointer-events: none;
 }
 
-.gallery-meta {
+.gallery-badges {
   position: absolute;
-  top: 9px;
-  left: 9px;
-  right: 9px;
+  left: 8px;
+  right: 8px;
+  bottom: 8px;
   display: flex;
+  align-items: center;
   justify-content: space-between;
   font-size: 11px;
-  color: var(--text-primary);
+  color: #fff;
+  pointer-events: none;
 }
 
-.gallery-kind {
+.gallery-kind,
+.gallery-duration {
   padding: 2px 7px;
   border-radius: 5px;
-  background: rgba(11, 12, 16, 0.72);
-  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(0, 0, 0, 0.68);
+  font-weight: 550;
+  color: rgba(255, 255, 255, 0.94);
 }
 
 .gallery-title {
-  position: absolute;
-  left: 11px;
-  right: 11px;
-  bottom: 10px;
   font-size: 13px;
   font-weight: 560;
+  color: var(--text-primary);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;

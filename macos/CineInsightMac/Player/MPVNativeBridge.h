@@ -2,6 +2,16 @@
 
 NS_ASSUME_NONNULL_BEGIN
 
+@interface MPVMediaTrackInfo : NSObject
+@property (nonatomic, assign) NSInteger trackID;
+@property (nonatomic, copy) NSString *type; // "sub" | "audio" | "video"
+@property (nonatomic, copy) NSString *title;
+@property (nonatomic, copy) NSString *lang;
+@property (nonatomic, copy) NSString *codec;
+@property (nonatomic, assign) BOOL selected;
+@property (nonatomic, assign) BOOL external;
+@end
+
 @interface MPVPlaybackSnapshot : NSObject
 @property (nonatomic, assign) double position;
 @property (nonatomic, assign) double duration;
@@ -45,7 +55,10 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)setSpeed:(double)speed;
 - (void)cycleSubtitleTrack;
 - (void)cycleAudioTrack;
+- (void)selectSubtitleTrack:(NSInteger)trackID;
+- (void)selectAudioTrack:(NSInteger)trackID;
 - (void)loadExternalSubtitle:(NSString *)path;
+- (NSArray<MPVMediaTrackInfo *> *)mediaTracks;
 
 - (MPVPlaybackSnapshot *)captureSnapshot;
 

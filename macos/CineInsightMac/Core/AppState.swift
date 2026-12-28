@@ -125,6 +125,7 @@ final class AppState {
     var activePlayer: PlayerLaunchRequest?
     var toast: ToastMessage?
     var showAuthSheet: Bool = false
+    var isWindowFullScreen: Bool = false
 
     // User preferences
     var preferredPlayer: PreferredPlayerMode {
@@ -184,6 +185,21 @@ final class AppState {
             case .heartbeat:
                 break
             }
+        }
+
+        NotificationCenter.default.addObserver(
+            forName: NSWindow.didEnterFullScreenNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in self?.isWindowFullScreen = true }
+        }
+        NotificationCenter.default.addObserver(
+            forName: NSWindow.didExitFullScreenNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in self?.isWindowFullScreen = false }
         }
     }
 

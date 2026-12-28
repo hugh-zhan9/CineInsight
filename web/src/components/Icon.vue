@@ -105,6 +105,28 @@
       <path d="M2.5 12s3.5-6 9.5-6 9.5 6 9.5 6-3.5 6-9.5 6-9.5-6-9.5-6z" />
       <circle cx="12" cy="12" r="2.7" />
     </template>
+    <template v-else-if="name === 'photo'">
+      <rect x="3" y="4" width="18" height="16" rx="2.5" />
+      <circle cx="8.5" cy="9.5" r="1.6" />
+      <path d="M21 15.5l-4.8-4.8a1.5 1.5 0 0 0-2.1 0L6 19" />
+    </template>
+    <template v-else-if="name === 'sun'">
+      <circle cx="12" cy="12" r="4" />
+      <path d="M12 2.5v2.2M12 19.3v2.2M4.9 4.9l1.6 1.6M17.5 17.5l1.6 1.6M2.5 12h2.2M19.3 12h2.2M4.9 19.1l1.6-1.6M17.5 6.5l1.6-1.6" />
+    </template>
+    <template v-else-if="name === 'moon'">
+      <path d="M20.5 14.5A8.5 8.5 0 0 1 9.5 3.5a8.5 8.5 0 1 0 11 11z" />
+    </template>
+    <template v-else-if="name === 'bell'">
+      <path d="M18 8a6 6 0 1 0-12 0c0 7-3 8.5-3 8.5h18S18 15 18 8" />
+      <path d="M13.7 20.5a2 2 0 0 1-3.4 0" />
+    </template>
+    <template v-else-if="name === 'chevron-left'">
+      <path d="M15 18l-6-6 6-6" />
+    </template>
+    <template v-else-if="name === 'arrow-up-right'">
+      <path d="M7 17L17 7M9 7h8v8" />
+    </template>
   </svg>
 </template>
 

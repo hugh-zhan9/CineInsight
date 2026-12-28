@@ -232,6 +232,66 @@ func (s *iosHTTPServer) handleThumbCollection(w http.ResponseWriter, r *http.Req
 	s.serveIOSManagedAsset(w, r, asset.Path, asset.DisplayName, asset.ModTime, asset.MIME, "private, max-age=300")
 }
 
+func (s *iosHTTPServer) handleThumbChart(w http.ResponseWriter, r *http.Request, rawID string) {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		writeIOSError(w, http.StatusMethodNotAllowed, "method_not_allowed", "不支持的请求方法")
+		return
+	}
+	doubanID := strings.TrimSpace(rawID)
+	if doubanID == "" || len(doubanID) > 16 {
+		writeIOSError(w, http.StatusBadRequest, "invalid_id", "无效的榜单条目 ID")
+		return
+	}
+	for i := 0; i < len(doubanID); i++ {
+		if doubanID[i] < '0' || doubanID[i] > '9' {
+			writeIOSError(w, http.StatusBadRequest, "invalid_id", "无效的榜单条目 ID")
+			return
+		}
+	}
+	svc := s.app.movieChartService()
+	if svc == nil {
+		writeIOSError(w, http.StatusServiceUnavailable, "chart_unavailable", "榜单服务不可用")
+		return
+	}
+	asset, err := svc.ResolveChartPoster(doubanID)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			writeIOSError(w, http.StatusNotFound, "poster_not_found", "海报尚未缓存")
+			return
+		}
+		writeIOSError(w, http.StatusInternalServerError, "poster_unavailable", "读取海报失败")
+		return
+	}
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	s.serveIOSManagedAsset(w, r, asset.Path, asset.DisplayName, asset.ModTime, asset.MIME, "no-store")
+}
+
+func (s *iosHTTPServer) handleThumbWatchlist(w http.ResponseWriter, r *http.Request, rawID string) {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		writeIOSError(w, http.StatusMethodNotAllowed, "method_not_allowed", "不支持的请求方法")
+		return
+	}
+	entryID, ok := parseIOSUintParam(rawID)
+	if !ok {
+		writeIOSError(w, http.StatusBadRequest, "invalid_id", "无效的想看条目 ID")
+		return
+	}
+	if s.app.watchlistService == nil {
+		writeIOSError(w, http.StatusServiceUnavailable, "watchlist_unavailable", "片单服务不可用")
+		return
+	}
+	asset, err := s.app.watchlistService.ResolveWatchlistPoster(entryID)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			writeIOSError(w, http.StatusNotFound, "poster_not_found", "海报不存在")
+			return
+		}
+		writeIOSError(w, http.StatusInternalServerError, "poster_unavailable", "读取海报失败")
+		return
+	}
+	s.serveIOSManagedAsset(w, r, asset.Path, asset.DisplayName, asset.ModTime, asset.MIME, "private, max-age=300")
+}
+
 func (s *iosHTTPServer) serveIOSManagedAsset(w http.ResponseWriter, r *http.Request, filePath, displayName string, modTime time.Time, mimeType, cacheControl string) {
 	if s.app != nil && s.app.hotAssetCache != nil {
 		if modTime.IsZero() {

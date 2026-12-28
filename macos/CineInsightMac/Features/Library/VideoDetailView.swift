@@ -80,7 +80,7 @@ struct VideoDetailView: View {
                 CinemaEmptyState(
                     icon: "film",
                     title: "未能加载影片详情",
-                    message: errorMessage ?? "视频可能已被移出片库。",
+                    message: errorMessage ?? "",
                     actionTitle: "重试"
                 ) {
                     Task { await loadAll(silent: false) }
@@ -307,10 +307,6 @@ struct VideoDetailView: View {
                         .font(.system(size: 11.5))
                         .foregroundStyle(CinemaTheme.inkMuted)
                         .buttonStyle(.plain)
-                } else {
-                    Text("点击星标评分")
-                        .font(CinemaTheme.caption(11.5))
-                        .foregroundStyle(CinemaTheme.inkMuted)
                 }
             }
             .padding(.horizontal, 14)
@@ -710,16 +706,16 @@ struct VideoDetailView: View {
                     }
                 }
             } else if !hasActiveJob {
-                HStack(spacing: 12) {
+                HStack(spacing: 10) {
                     Image(systemName: "sparkles.rectangle.stack")
-                        .font(.system(size: 20))
-                        .foregroundStyle(CinemaTheme.amber.opacity(0.75))
-                    Text("尚未生成观影导览，点击右上角「分析内容」即可生成剧情导览、高能看点与时间线。")
+                        .font(.system(size: 16))
+                        .foregroundStyle(CinemaTheme.inkMuted)
+                    Text("暂无内容分析")
                         .font(.system(size: 13))
-                        .foregroundStyle(CinemaTheme.inkSecondary)
+                        .foregroundStyle(CinemaTheme.inkMuted)
                     Spacer()
                 }
-                .padding(16)
+                .padding(14)
                 .cinemaCard(cornerRadius: CinemaTheme.radiusMD)
             }
         }
@@ -738,22 +734,25 @@ struct VideoDetailView: View {
         } label: {
             VStack(alignment: .leading, spacing: 8) {
                 ZStack(alignment: .bottomLeading) {
-                    RemoteAsyncImage(
-                        path: "/api/ios/v1/videos/\(detail.video.id)/frame",
-                        queryItems: [
-                            URLQueryItem(name: "ms", value: String(item.frameMs)),
-                            URLQueryItem(name: "w", value: "320"),
-                        ],
-                        contentMode: .fill
-                    ) {
-                        ZStack {
-                            CinemaTheme.surfaceElevated
-                            Image(systemName: "sparkles")
-                                .foregroundStyle(CinemaTheme.inkMuted)
+                    Color.clear
+                        .aspectRatio(16.0 / 9.0, contentMode: .fit)
+                        .overlay {
+                            RemoteAsyncImage(
+                                path: "/api/ios/v1/videos/\(detail.video.id)/frame",
+                                queryItems: [
+                                    URLQueryItem(name: "ms", value: String(item.frameMs)),
+                                    URLQueryItem(name: "w", value: "320"),
+                                ],
+                                contentMode: .fill
+                            ) {
+                                ZStack {
+                                    CinemaTheme.surfaceElevated
+                                    Image(systemName: "sparkles")
+                                        .foregroundStyle(CinemaTheme.inkMuted)
+                                }
+                            }
                         }
-                    }
-                    .aspectRatio(16.0 / 9.0, contentMode: .fill)
-                    .clipped()
+                        .clipped()
 
                     LinearGradient(
                         colors: [.clear, Color.black.opacity(0.75)],

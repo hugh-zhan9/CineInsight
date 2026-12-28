@@ -20,12 +20,27 @@ struct RemoteAsyncImage<Placeholder: View>: View {
 
     var body: some View {
         Group {
-            if let image {
-                Image(nsImage: image)
-                    .resizable()
-                    .aspectRatio(contentMode: contentMode)
+            if contentMode == .fill {
+                GeometryReader { geo in
+                    if let image {
+                        Image(nsImage: image)
+                            .resizable()
+                            .scaledToFill()
+                            .frame(width: geo.size.width, height: geo.size.height)
+                            .clipped()
+                    } else {
+                        placeholder()
+                            .frame(width: geo.size.width, height: geo.size.height)
+                    }
+                }
             } else {
-                placeholder()
+                if let image {
+                    Image(nsImage: image)
+                        .resizable()
+                        .scaledToFit()
+                } else {
+                    placeholder()
+                }
             }
         }
         .task(id: requestKey) {
@@ -49,15 +64,15 @@ struct CinemaSectionHeader: View {
     var action: (() -> Void)? = nil
 
     var body: some View {
-        HStack(alignment: .bottom, spacing: 12) {
-            VStack(alignment: .leading, spacing: 4) {
+        HStack(alignment: .center, spacing: 10) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Text(title)
-                    .font(CinemaTheme.sectionTitle(21))
+                    .font(CinemaTheme.sectionTitle(20))
                     .foregroundStyle(CinemaTheme.inkPrimary)
                 if let subtitle, !subtitle.isEmpty {
                     Text(subtitle)
-                        .font(.system(size: 12.5, weight: .regular))
-                        .foregroundStyle(CinemaTheme.inkSecondary)
+                        .font(CinemaTheme.metadata(12.5))
+                        .foregroundStyle(CinemaTheme.inkMuted)
                 }
             }
             Spacer()
@@ -86,29 +101,31 @@ struct CinemaSectionHeader: View {
 struct CinemaEmptyState: View {
     let icon: String
     let title: String
-    let message: String
+    var message: String = ""
     var actionTitle: String? = nil
     var action: (() -> Void)? = nil
 
     var body: some View {
         VStack(spacing: 14) {
             Image(systemName: icon)
-                .font(.system(size: 34, weight: .light))
+                .font(.system(size: 32, weight: .light))
                 .foregroundStyle(CinemaTheme.amber.opacity(0.8))
-                .padding(18)
+                .padding(16)
                 .background(CinemaTheme.surfaceElevated)
                 .clipShape(Circle())
                 .overlay(Circle().stroke(CinemaTheme.hairline, lineWidth: 1))
 
             VStack(spacing: 6) {
                 Text(title)
-                    .font(CinemaTheme.sectionTitle(18))
+                    .font(CinemaTheme.sectionTitle(17))
                     .foregroundStyle(CinemaTheme.inkPrimary)
-                Text(message)
-                    .font(.system(size: 13))
-                    .foregroundStyle(CinemaTheme.inkSecondary)
-                    .multilineTextAlignment(.center)
-                    .frame(maxWidth: 380)
+                if !message.isEmpty {
+                    Text(message)
+                        .font(.system(size: 13))
+                        .foregroundStyle(CinemaTheme.inkSecondary)
+                        .multilineTextAlignment(.center)
+                        .frame(maxWidth: 380)
+                }
             }
 
             if let actionTitle, let action {

@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -17,6 +18,7 @@ import (
 	"video-master/internal/mobile"
 	"video-master/models"
 	"video-master/services"
+	"video-master/services/subtitleparser"
 
 	"github.com/google/uuid"
 	"gorm.io/gorm"
@@ -30,7 +32,7 @@ func (s *iosHTTPServer) tryHandleDesktopVideoRoute(w http.ResponseWriter, r *htt
 		return false
 	}
 	sub := parts[1]
-	if sub != "local-info" && sub != "content-analysis" && sub != "frame" && sub != "open-iina" {
+	if sub != "local-info" && sub != "content-analysis" && sub != "frame" && sub != "open-iina" && sub != "subtitle-generate" {
 		return false
 	}
 	videoID, ok := parseIOSUintParam(parts[0])
@@ -47,6 +49,8 @@ func (s *iosHTTPServer) tryHandleDesktopVideoRoute(w http.ResponseWriter, r *htt
 		s.handleDesktopVideoFrame(w, r, videoID)
 	case "open-iina":
 		s.handleDesktopVideoOpenIINA(w, r, videoID)
+	case "subtitle-generate":
+		s.handleDesktopVideoSubtitleGenerate(w, r, videoID)
 	}
 	return true
 }
@@ -100,6 +104,135 @@ func (s *iosHTTPServer) handleDesktopVideoOpenIINA(w http.ResponseWriter, r *htt
 		return
 	}
 	writeIOSJSON(w, http.StatusOK, map[string]any{"ok": true, "video_id": videoID, "mode": "iina_controlled"})
+}
+
+func (s *iosHTTPServer) handleDesktopVideoSubtitleGenerate(w http.ResponseWriter, r *http.Request, videoID uint) {
+	if database.DB == nil || s.app == nil {
+		writeIOSError(w, http.StatusServiceUnavailable, "service_unavailable", "服务未就绪")
+		return
+	}
+	var video models.Video
+	if err := database.DB.WithContext(r.Context()).First(&video, videoID).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			writeIOSError(w, http.StatusNotFound, "video_not_found", "视频不存在")
+			return
+		}
+		writeIOSError(w, http.StatusInternalServerError, "video_lookup_failed", err.Error())
+		return
+	}
+
+	findActiveTask := func() (string, uint) {
+		snap := s.app.GetSubtitleQueueState()
+		if snap.ActiveTask != nil && snap.ActiveTask.VideoID == videoID {
+			return string(snap.ActiveTask.Status), snap.ActiveTask.TaskID
+		}
+		for _, qt := range snap.QueuedTasks {
+			if qt.VideoID == videoID {
+				return string(qt.Status), qt.TaskID
+			}
+		}
+		return "", 0
+	}
+
+	switch r.Method {
+	case http.MethodGet:
+		srtPath := subtitleparser.SRTPathForVideo(video.Path)
+		srtInfo, srtErr := os.Stat(srtPath)
+		hasSRT := srtErr == nil && srtInfo.Mode().IsRegular() && srtInfo.Size() > 0
+
+		queueStatus, taskID := findActiveTask()
+		var lastJob models.SubtitleJob
+		lastJobStatus := ""
+		lastJobMsg := ""
+		if err := database.DB.WithContext(r.Context()).Where("video_id = ?", videoID).Order("id DESC").First(&lastJob).Error; err == nil {
+			lastJobStatus = lastJob.Status
+			lastJobMsg = lastJob.Message
+		}
+
+		appleSupported := runtime.GOOS == "darwin"
+		if appleSupported {
+			if statuses, err := s.app.GetSubtitleEngineStatuses(); err == nil {
+				for _, st := range statuses {
+					if st.Engine == services.SubtitleEngineApple {
+						appleSupported = st.Available
+						break
+					}
+				}
+			}
+		}
+
+		resp := map[string]any{
+			"video_id":        videoID,
+			"has_subtitle":    hasSRT,
+			"queue_status":    queueStatus,
+			"task_id":         taskID,
+			"last_job_status": lastJobStatus,
+			"last_job_msg":    lastJobMsg,
+			"supported":       runtime.GOOS == "darwin",
+			"engine_ready":    appleSupported,
+		}
+		if isDirectLoopbackRequest(r) && hasSRT {
+			resp["srt_path"] = srtPath
+		}
+		writeIOSJSON(w, http.StatusOK, resp)
+
+	case http.MethodPost:
+		var body struct {
+			Action     string `json:"action"`
+			SourceLang string `json:"source_lang"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		action := strings.TrimSpace(body.Action)
+		if action == "" {
+			action = "start"
+		}
+
+		if action == "cancel" {
+			_, taskID := findActiveTask()
+			if taskID > 0 {
+				_ = s.app.CancelSubtitleTask(taskID)
+			}
+			writeIOSJSON(w, http.StatusOK, map[string]any{"ok": true, "cancelled": taskID > 0})
+			return
+		}
+
+		if runtime.GOOS != "darwin" {
+			writeIOSError(w, http.StatusBadRequest, "subtitle_engine_unsupported", "语音转写字幕仅在 macOS 本机引擎可用")
+			return
+		}
+
+		if st, tid := findActiveTask(); st != "" {
+			writeIOSJSON(w, http.StatusOK, map[string]any{"ok": true, "queue_status": st, "task_id": tid})
+			return
+		}
+
+		lang := strings.TrimSpace(body.SourceLang)
+		if lang == "" {
+			lang = "auto"
+		}
+		force := action == "force"
+		go func(vid uint, srcLang string, forceGen bool) {
+			req := services.SubtitleGenerateRequest{
+				VideoID:    vid,
+				Engine:     services.SubtitleEngineApple,
+				SourceLang: srcLang,
+			}
+			var err error
+			if forceGen {
+				_, err = s.app.ForceGenerateSubtitle(req)
+			} else {
+				_, err = s.app.GenerateSubtitle(req)
+			}
+			if err == nil {
+				services.PublishMediaStateChange(services.MediaStateKindVideo, services.MediaStateActionMetadata, services.MediaStateSourceDesktop, []uint{vid}, nil)
+			}
+		}(videoID, lang, force)
+
+		writeIOSJSON(w, http.StatusOK, map[string]any{"ok": true, "queue_status": "queued"})
+
+	default:
+		writeIOSError(w, http.StatusMethodNotAllowed, "method_not_allowed", "不支持的请求方法")
+	}
 }
 
 func (s *iosHTTPServer) handleDesktopVideoContentAnalysis(w http.ResponseWriter, r *http.Request, videoID uint) {

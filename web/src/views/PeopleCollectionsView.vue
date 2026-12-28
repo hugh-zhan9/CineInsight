@@ -124,10 +124,9 @@
 
     <!-- People Grid -->
     <template v-else-if="tab === 'people'">
-      <div v-if="loading && people.length === 0" class="empty-state">加载人物列表中…</div>
+      <div v-if="loading && people.length === 0" class="empty-state">加载中…</div>
       <div v-else-if="people.length === 0" class="empty-state">
         <strong>暂无人物记录</strong>
-        可在影片信息或人脸整理中添加人物。
       </div>
       <div v-else class="people-grid">
         <article
@@ -157,10 +156,9 @@
 
     <!-- Collections Grid -->
     <template v-else>
-      <div v-if="loading && collections.length === 0" class="empty-state">加载合集列表中…</div>
+      <div v-if="loading && collections.length === 0" class="empty-state">加载中…</div>
       <div v-else-if="collections.length === 0" class="empty-state">
         <strong>暂无合集</strong>
-        合集用于将系列电影或同主题影片聚合在一起。
       </div>
       <div v-else class="poster-grid">
         <article

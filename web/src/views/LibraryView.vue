@@ -2,27 +2,20 @@
   <div class="library-view">
     <header class="page-header">
       <div class="lib-head-left">
-        <h1 class="page-title">片库</h1>
-        <div class="segmented">
+        <div class="pill-bar">
           <button
+            v-for="pill in currentStatusPills"
+            :key="pill.value"
             type="button"
-            class="seg-btn"
-            :class="{ active: mediaKind === 'video' }"
-            @click="switchKind('video')"
+            class="pill"
+            :class="{ active: statusFilter === pill.value }"
+            @click="selectStatus(pill.value)"
           >
-            视频
-          </button>
-          <button
-            type="button"
-            class="seg-btn"
-            :class="{ active: mediaKind === 'image' }"
-            @click="switchKind('image')"
-          >
-            照片
+            {{ pill.label }}
           </button>
         </div>
         <span v-if="mediaKind === 'video' && totalCount > 0" class="section-count tabular">
-          共 {{ totalCount }} 部
+          {{ totalCount }} 部
         </span>
       </div>
 
@@ -61,20 +54,6 @@
       </div>
     </header>
 
-    <!-- Status Filter Pills -->
-    <div class="pill-bar lib-pills">
-      <button
-        v-for="pill in currentStatusPills"
-        :key="pill.value"
-        type="button"
-        class="pill"
-        :class="{ active: statusFilter === pill.value }"
-        @click="selectStatus(pill.value)"
-      >
-        {{ pill.label }}
-      </button>
-    </div>
-
     <div v-if="errorMsg" class="error-banner lib-err">
       <span>{{ errorMsg }}</span>
       <button type="button" class="btn btn-secondary btn-sm" @click="reload">重试</button>
@@ -82,10 +61,9 @@
 
     <!-- Video Poster Wall -->
     <template v-if="mediaKind === 'video'">
-      <div v-if="loading && videos.length === 0" class="empty-state">加载影片中…</div>
+      <div v-if="loading && videos.length === 0" class="empty-state">加载中…</div>
       <div v-else-if="videos.length === 0" class="empty-state">
-        <strong>没有找到匹配的影片</strong>
-        试试切换筛选条件或清除关键词。
+        <strong>暂无匹配的影片</strong>
       </div>
       <div v-else class="poster-grid">
         <VideoCard
@@ -99,10 +77,9 @@
 
     <!-- Photo Wall -->
     <template v-else>
-      <div v-if="loading && images.length === 0" class="empty-state">加载照片中…</div>
+      <div v-if="loading && images.length === 0" class="empty-state">加载中…</div>
       <div v-else-if="images.length === 0" class="empty-state">
-        <strong>没有找到匹配的照片</strong>
-        试试切换筛选条件或添加图片扫描目录。
+        <strong>暂无匹配的图片</strong>
       </div>
       <div v-else class="photo-grid">
         <article
@@ -193,18 +170,23 @@
 </template>
 
 <script setup>
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { api, mediaUrl } from '../api/client'
 import { formatBytes } from '../utils/format'
 import Icon from '../components/Icon.vue'
 import VideoCard from '../components/VideoCard.vue'
 
+const props = defineProps({
+  lockedKind: { type: String, default: 'video' },
+  initialFilter: { type: String, default: 'all' },
+})
+
 const emit = defineEmits(['open-video', 'toast'])
 
-const mediaKind = ref('video')
-const statusFilter = ref('all')
+const mediaKind = ref(props.lockedKind === 'image' ? 'image' : 'video')
+const statusFilter = ref(props.initialFilter || 'all')
 const selectedTagId = ref('')
-const sortMode = ref('added_desc')
+const sortMode = ref(props.lockedKind === 'image' ? 'taken_desc' : 'added_desc')
 const keyword = ref('')
 
 const tags = ref([])
@@ -223,7 +205,7 @@ let debounceTimer = null
 const videoStatusPills = [
   { value: 'all', label: '全部' },
   { value: 'unwatched', label: '未看' },
-  { value: 'in_progress', label: '继续观看' },
+  { value: 'continue_watching', label: '继续观看' },
   { value: 'watched', label: '已看' },
   { value: 'favorites', label: '收藏' },
 ]
@@ -281,10 +263,8 @@ async function fetchPage(append = false) {
         limit: 48,
         cursor: append ? nextCursor.value : null,
       }
-      if (statusFilter.value === 'favorites') {
-        payload.favorites_only = true
-      } else if (statusFilter.value === 'unwatched' || statusFilter.value === 'watched' || statusFilter.value === 'in_progress') {
-        payload.watch_state = statusFilter.value
+      if (statusFilter.value && statusFilter.value !== 'all') {
+        payload.smart_view = statusFilter.value
       }
       const res = await api.queryVideos(payload)
       const list = Array.isArray(res?.videos) ? res.videos : []
@@ -385,6 +365,16 @@ function removeVideoFromList(videoId) {
 }
 
 defineExpose({ reload, updateVideoInList, removeVideoFromList })
+
+watch(
+  () => props.initialFilter,
+  (val) => {
+    if (val && val !== statusFilter.value) {
+      statusFilter.value = val
+      reload()
+    }
+  },
+)
 
 onMounted(() => {
   loadTags()

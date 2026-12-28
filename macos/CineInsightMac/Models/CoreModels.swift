@@ -188,6 +188,20 @@ enum MediaFormatting {
         guard trimmed.count >= 10 else { return trimmed }
         return String(trimmed.prefix(10))
     }
+
+    private static let mediaExtensions: Set<String> = [
+        "mp4", "mkv", "mov", "avi", "webm", "m4v", "ts", "flv", "wmv", "mpg", "mpeg", "rmvb", "rm", "3gp",
+        "jpg", "jpeg", "png", "webp", "heic", "heif", "gif", "bmp", "tiff"
+    ]
+
+    static func cleanTitle(_ text: String) -> String {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let dot = trimmed.lastIndex(of: "."), dot > trimmed.startIndex else { return trimmed }
+        let ext = trimmed[trimmed.index(after: dot)...].lowercased()
+        guard mediaExtensions.contains(ext) else { return trimmed }
+        let base = String(trimmed[..<dot]).trimmingCharacters(in: .whitespacesAndNewlines)
+        return base.isEmpty ? trimmed : base
+    }
 }
 
 // MARK: - Server Profile
@@ -636,20 +650,7 @@ struct VideoCard: Identifiable, Hashable, Sendable, Decodable {
 
     var effectiveTitle: String {
         let raw = !title.isEmpty ? title : (name.isEmpty ? "视频 #\(id)" : name)
-        return Self.stripMediaExtension(raw)
-    }
-
-    private static let mediaExtensions: Set<String> = [
-        "mp4", "mkv", "mov", "avi", "webm", "m4v", "ts", "flv", "wmv", "mpg", "mpeg", "rmvb", "rm", "3gp"
-    ]
-
-    private static func stripMediaExtension(_ text: String) -> String {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let dot = trimmed.lastIndex(of: "."), dot > trimmed.startIndex else { return trimmed }
-        let ext = trimmed[trimmed.index(after: dot)...].lowercased()
-        guard mediaExtensions.contains(ext) else { return trimmed }
-        let base = String(trimmed[..<dot]).trimmingCharacters(in: .whitespacesAndNewlines)
-        return base.isEmpty ? trimmed : base
+        return MediaFormatting.cleanTitle(raw)
     }
 
     /// Filters out noisy automatic negative tags ("低清") from display subtitles.

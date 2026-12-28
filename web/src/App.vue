@@ -20,62 +20,95 @@
   />
 
   <div v-else class="app-shell">
-    <aside class="sidebar">
-      <div class="brand">
-        <div class="brand-mark">
-          <Icon name="play" :size="16" />
-        </div>
-        <div class="brand-text">
-          <div class="brand-title">析微影策</div>
-          <div class="brand-sub">CineInsight</div>
-        </div>
-      </div>
-
-      <nav class="nav-list">
-        <button
-          v-for="item in navItems"
-          :key="item.key"
-          type="button"
-          class="nav-item"
-          :class="{ active: currentView === item.key }"
-          @click="currentView = item.key"
-        >
-          <Icon :name="item.icon" :size="17" />
-          <span class="nav-label">{{ item.label }}</span>
-          <span v-if="item.key === 'inbox' && activeTaskCount > 0" class="nav-badge">
-            {{ activeTaskCount }}
+    <!-- STARVEIL Frameless Seamless Top Navigation Bar -->
+    <header class="top-nav" :class="{ 'on-hero': currentView === 'home' }">
+      <div class="top-nav-left">
+        <button type="button" class="brand-btn" @click="navigate('home')">
+          <span class="brand-emblem">
+            <Icon name="play" :size="12" />
           </span>
+          <span class="brand-name">析微影策</span>
         </button>
-      </nav>
 
-      <div class="sidebar-footer">
+        <nav class="top-tabs">
+          <button
+            v-for="tab in primaryTabs"
+            :key="tab.key"
+            type="button"
+            class="top-tab"
+            :class="{ active: currentView === tab.key }"
+            @click="navigate(tab.key)"
+          >
+            {{ tab.label }}
+          </button>
+        </nav>
+      </div>
+
+      <div class="top-actions">
+        <button type="button" class="top-icon-btn" title="快速搜索" @click="openQuickSearch">
+          <Icon name="search" :size="16" />
+        </button>
+
         <button
           type="button"
-          class="nav-item"
-          :class="{ active: currentView === 'settings' }"
-          @click="currentView = 'settings'"
+          class="top-icon-btn"
+          :class="{ active: currentView === 'inbox' }"
+          title="整理台"
+          @click="navigate('inbox')"
         >
-          <Icon name="settings" :size="17" />
-          <span class="nav-label">设置</span>
+          <Icon name="sparkles" :size="16" />
+          <span v-if="activeTaskCount > 0" class="icon-dot"></span>
         </button>
 
-        <div class="server-pill">
-          <span class="pulse-dot" :class="{ busy: activeTaskCount > 0 }"></span>
-          <span class="server-name-text">{{ authState.server_name || '本机引擎' }}</span>
-        </div>
-      </div>
-    </aside>
+        <button
+          type="button"
+          class="top-icon-btn"
+          :title="theme === 'dark' ? '切换浅色外观' : '切换深色外观'"
+          @click="toggleTheme"
+        >
+          <Icon :name="theme === 'dark' ? 'sun' : 'moon'" :size="16" />
+        </button>
 
-    <main class="main-stage">
+        <button type="button" class="top-icon-btn" title="立即扫描片库与图库" @click="triggerQuickScan">
+          <Icon name="bell" :size="16" />
+          <span v-if="activeTaskCount > 0" class="icon-dot"></span>
+        </button>
+
+        <button
+          type="button"
+          class="top-icon-btn"
+          :class="{ active: currentView === 'settings' }"
+          :title="authState.server_name ? `设置 · ${authState.server_name}` : '设置'"
+          @click="navigate('settings')"
+        >
+          <Icon name="settings" :size="16" />
+          <span class="status-dot"></span>
+        </button>
+      </div>
+    </header>
+
+    <main class="main-stage" :class="{ 'is-home': currentView === 'home' }">
       <HomeView
         v-if="currentView === 'home'"
         ref="homeRef"
         @open-video="openVideo"
+        @navigate="onHomeNavigate"
         @toast="pushToast"
       />
       <LibraryView
         v-else-if="currentView === 'library'"
+        key="lib-video"
         ref="libraryRef"
+        locked-kind="video"
+        :initial-filter="pendingLibraryFilter"
+        @open-video="openVideo"
+        @toast="pushToast"
+      />
+      <LibraryView
+        v-else-if="currentView === 'photos'"
+        key="lib-photo"
+        ref="libraryRef"
+        locked-kind="image"
         @open-video="openVideo"
         @toast="pushToast"
       />
@@ -105,10 +138,46 @@
       />
     </main>
 
+    <!-- Spotlight Quick Search Modal -->
+    <div v-if="searchOpen" class="modal-backdrop" @click.self="searchOpen = false">
+      <div class="modal-card quick-search-card">
+        <div class="qs-head">
+          <Icon name="search" :size="17" class="qs-icon" />
+          <input
+            ref="searchInputRef"
+            v-model="searchQuery"
+            class="qs-input"
+            placeholder="搜索影片标题或标签…"
+            @input="onSearchInput"
+          />
+          <button type="button" class="btn btn-ghost btn-sm" @click="searchOpen = false">关闭</button>
+        </div>
+        <div class="qs-body">
+          <div v-if="searching" class="qs-empty">检索中…</div>
+          <div v-else-if="!searchQuery.trim()" class="qs-empty">输入关键词即时检索片库</div>
+          <div v-else-if="searchResults.length === 0" class="qs-empty">未找到匹配影片</div>
+          <button
+            v-for="v in searchResults"
+            :key="v.id"
+            type="button"
+            class="qs-row"
+            @click="selectSearchResult(v.id)"
+          >
+            <img :src="mediaUrl.videoPoster(v.id, 'thumb')" alt="" class="qs-thumb" />
+            <div class="qs-meta">
+              <div class="qs-title">{{ videoDisplayTitle(v) }}</div>
+              <div class="qs-sub tabular">{{ formatDuration(v.duration) }}</div>
+            </div>
+            <Icon name="play" :size="15" class="qs-play" />
+          </button>
+        </div>
+      </div>
+    </div>
+
     <VideoDetailModal
       v-if="activeVideoId"
       :video-id="activeVideoId"
-      @close="activeVideoId = 0"
+      @close="onDetailClosed"
       @updated="onVideoUpdated"
       @trashed="onVideoTrashed"
       @toast="pushToast"
@@ -123,8 +192,9 @@
 </template>
 
 <script setup>
-import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
-import { api, connectEvents } from './api/client'
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
+import { api, connectEvents, mediaUrl } from './api/client'
+import { formatDuration, videoDisplayTitle } from './utils/format'
 import Icon from './components/Icon.vue'
 import LoginGate from './components/LoginGate.vue'
 import VideoDetailModal from './components/VideoDetailModal.vue'
@@ -136,13 +206,13 @@ import DiscoverDownloadsView from './views/DiscoverDownloadsView.vue'
 import InboxTasksView from './views/InboxTasksView.vue'
 import SettingsView from './views/SettingsView.vue'
 
-const navItems = [
-  { key: 'home', label: '首页', icon: 'home' },
-  { key: 'library', label: '片库', icon: 'film' },
-  { key: 'explore', label: '探索', icon: 'compass' },
-  { key: 'people', label: '人物与合集', icon: 'users' },
-  { key: 'discover', label: '找片与下载', icon: 'download' },
-  { key: 'inbox', label: '整理台', icon: 'inbox' },
+const primaryTabs = [
+  { key: 'home', label: '首页' },
+  { key: 'library', label: '片库' },
+  { key: 'photos', label: '图库' },
+  { key: 'explore', label: '探索' },
+  { key: 'people', label: '专题' },
+  { key: 'discover', label: '榜单' },
 ]
 
 const authChecking = ref(true)
@@ -155,9 +225,18 @@ const authState = reactive({
 })
 
 const currentView = ref('home')
+const pendingLibraryFilter = ref('all')
 const activeVideoId = ref(0)
 const activeTaskCount = ref(0)
 const toasts = ref([])
+const theme = ref(localStorage.getItem('cineinsight.web.theme') === 'light' ? 'light' : 'dark')
+
+const searchOpen = ref(false)
+const searchQuery = ref('')
+const searchResults = ref([])
+const searching = ref(false)
+const searchInputRef = ref(null)
+let searchTimer = null
 
 const homeRef = ref(null)
 const libraryRef = ref(null)
@@ -170,6 +249,25 @@ const needsLogin = computed(
   () => (authState.pin_required || authState.token_required) && !authState.authenticated,
 )
 
+function applyTheme(val) {
+  theme.value = val
+  document.documentElement.setAttribute('data-theme', val)
+  localStorage.setItem('cineinsight.web.theme', val)
+}
+
+function toggleTheme() {
+  applyTheme(theme.value === 'dark' ? 'light' : 'dark')
+}
+
+function navigate(view, filter = 'all') {
+  pendingLibraryFilter.value = filter
+  currentView.value = view
+}
+
+function onHomeNavigate({ view, filter }) {
+  navigate(view, filter || 'all')
+}
+
 function pushToast({ text, type = 'info' }) {
   if (!text) return
   const id = ++toastSeq
@@ -177,6 +275,46 @@ function pushToast({ text, type = 'info' }) {
   window.setTimeout(() => {
     toasts.value = toasts.value.filter((t) => t.id !== id)
   }, 3200)
+}
+
+async function triggerQuickScan() {
+  try {
+    await api.triggerTaskAction({ action: 'scan_videos' })
+    await api.triggerTaskAction({ action: 'scan_images' }).catch(() => {})
+    pushToast({ text: '已触发片库与图库增量扫描', type: 'success' })
+  } catch (err) {
+    pushToast({ text: err?.message || '扫描触发失败', type: 'error' })
+  }
+}
+
+function openQuickSearch() {
+  searchOpen.value = true
+  nextTick(() => searchInputRef.value?.focus())
+}
+
+function onSearchInput() {
+  if (searchTimer) window.clearTimeout(searchTimer)
+  const q = searchQuery.value.trim()
+  if (!q) {
+    searchResults.value = []
+    return
+  }
+  searchTimer = window.setTimeout(async () => {
+    searching.value = true
+    try {
+      const res = await api.queryVideos({ keyword: q, limit: 20 })
+      searchResults.value = Array.isArray(res?.videos) ? res.videos : []
+    } catch {
+      searchResults.value = []
+    } finally {
+      searching.value = false
+    }
+  }, 220)
+}
+
+function selectSearchResult(videoId) {
+  searchOpen.value = false
+  openVideo(videoId)
 }
 
 function startEvents() {
@@ -188,6 +326,7 @@ function startEvents() {
       }
     },
     onMediaState: () => {
+      if (currentView.value === 'home') homeRef.value?.refresh?.()
       if (currentView.value === 'inbox') inboxRef.value?.refresh?.()
     },
   })
@@ -207,7 +346,7 @@ async function checkAuth() {
     }
   } catch (err) {
     authState.authenticated = false
-    authError.value = err?.message || '无法连接到析微影策服务端，请确认服务已启动'
+    authError.value = err?.message || '无法连接到析微影策服务端'
   } finally {
     authChecking.value = false
   }
@@ -230,8 +369,14 @@ function openVideo(id) {
   activeVideoId.value = Number(id) || 0
 }
 
+function onDetailClosed() {
+  activeVideoId.value = 0
+  if (currentView.value === 'home') homeRef.value?.refresh?.()
+}
+
 function onVideoUpdated(updated) {
   libraryRef.value?.updateVideoInList?.(updated)
+  if (currentView.value === 'home') homeRef.value?.refresh?.()
 }
 
 function onVideoTrashed(videoId) {
@@ -239,12 +384,24 @@ function onVideoTrashed(videoId) {
   if (currentView.value === 'home') homeRef.value?.refresh?.()
 }
 
+function onGlobalKeyDown(e) {
+  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+    e.preventDefault()
+    openQuickSearch()
+  } else if (e.key === 'Escape' && searchOpen.value) {
+    searchOpen.value = false
+  }
+}
+
 onMounted(() => {
+  applyTheme(theme.value)
   window.addEventListener('cineinsight:unauthorized', onUnauthorized)
+  window.addEventListener('keydown', onGlobalKeyDown)
   checkAuth()
 })
 onBeforeUnmount(() => {
   window.removeEventListener('cineinsight:unauthorized', onUnauthorized)
+  window.removeEventListener('keydown', onGlobalKeyDown)
   disconnectSSE?.()
 })
 </script>
@@ -259,9 +416,9 @@ onBeforeUnmount(() => {
 
 .boot-mark {
   font-size: 16px;
-  font-weight: 600;
+  font-weight: 700;
   letter-spacing: 0.14em;
-  color: var(--amber);
+  color: var(--coral);
 }
 
 .boot-error-card {
@@ -282,5 +439,92 @@ onBeforeUnmount(() => {
   margin: 0;
   font-size: 13px;
   color: var(--text-secondary);
+}
+
+.quick-search-card {
+  max-width: 560px;
+}
+
+.qs-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 14px 18px;
+  border-bottom: 1px solid var(--border-hairline);
+}
+
+.qs-icon {
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
+
+.qs-input {
+  flex: 1;
+  border: none;
+  background: transparent;
+  font-size: 15.5px;
+  outline: none;
+  color: var(--text-primary);
+}
+
+.qs-body {
+  max-height: 360px;
+  overflow-y: auto;
+  padding: 8px;
+}
+
+.qs-empty {
+  padding: 44px 16px;
+  text-align: center;
+  color: var(--text-muted);
+  font-size: 13px;
+}
+
+.qs-row {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  text-align: left;
+  transition: background 0.14s ease;
+}
+
+.qs-row:hover {
+  background: var(--bg-surface-hover);
+}
+
+.qs-thumb {
+  width: 84px;
+  height: 48px;
+  border-radius: 6px;
+  object-fit: cover;
+  background: var(--bg-surface);
+  flex-shrink: 0;
+}
+
+.qs-meta {
+  flex: 1;
+  min-width: 0;
+}
+
+.qs-title {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.qs-sub {
+  font-size: 11.5px;
+  color: var(--text-muted);
+  margin-top: 2px;
+}
+
+.qs-play {
+  color: var(--text-muted);
 }
 </style>

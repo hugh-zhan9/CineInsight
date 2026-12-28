@@ -95,7 +95,7 @@ struct SettingsView: View {
                         .font(CinemaTheme.cardTitle(14))
                         .foregroundStyle(CinemaTheme.inkPrimary)
 
-                    Toggle("实时监听目录变化（FSEvents）", isOn: Binding(
+                    Toggle("实时监听目录变化", isOn: Binding(
                         get: { libraryWatchEnabled },
                         set: { val in
                             libraryWatchEnabled = val
@@ -194,10 +194,10 @@ struct SettingsView: View {
                     Text("内置 libmpv 状态")
                     Spacer()
                     if MPVNativePlayerView.resolveLibraryPath() != nil {
-                        Label("已就绪（arm64 原生硬件解码）", systemImage: "checkmark.circle.fill")
+                        Label("已就绪", systemImage: "checkmark.circle.fill")
                             .foregroundStyle(CinemaTheme.emerald)
                     } else {
-                        Label("未检测到 libmpv（将回退 AVKit）", systemImage: "exclamationmark.triangle")
+                        Label("未检测到", systemImage: "exclamationmark.triangle")
                             .foregroundStyle(CinemaTheme.amberBright)
                     }
                 }
@@ -314,9 +314,9 @@ struct SettingsView: View {
                         GridRow {
                             Text("分析精度档位").foregroundStyle(CinemaTheme.inkSecondary)
                             Picker("", selection: $contentAnalysisTier) {
-                                Text("省流（economy）").tag("economy")
-                                Text("均衡（balanced）").tag("balanced")
-                                Text("精细（detailed）").tag("detailed")
+                                Text("省流").tag("economy")
+                                Text("均衡").tag("balanced")
+                                Text("精细").tag("detailed")
                             }
                             .labelsHidden()
                             .frame(width: 180)
@@ -420,7 +420,7 @@ struct SettingsView: View {
                 // Multi-Server Switcher
                 VStack(alignment: .leading, spacing: 10) {
                     HStack {
-                        Text("已保存服务器（本机 / 远程 Mac / fnOS）")
+                        Text("服务器列表")
                             .font(CinemaTheme.cardTitle(14))
                             .foregroundStyle(CinemaTheme.inkPrimary)
                         Spacer()

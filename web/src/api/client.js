@@ -66,6 +66,8 @@ export const mediaUrl = {
   imageThumb: (id) => `${API_BASE}/thumb/image/${id}`,
   personThumb: (id) => `${API_BASE}/thumb/person/${id}`,
   collectionThumb: (id) => `${API_BASE}/thumb/collection/${id}`,
+  chartPoster: (doubanId) => `${API_BASE}/thumb/chart/${encodeURIComponent(doubanId)}`,
+  watchlistPoster: (id) => `${API_BASE}/thumb/watchlist/${id}`,
   btPoster: (token) => `${API_BASE}/bt/poster/${encodeURIComponent(token)}`,
 }
 
@@ -97,6 +99,12 @@ export const api = {
       body: { delete_file: deleteFile, source_version: sourceVersion },
     }),
   getVideoSubtitle: (id) => request(`/videos/${id}/subtitle`),
+  getSubtitleGenStatus: (id) => request(`/videos/${id}/subtitle-generate`),
+  triggerSubtitleGen: (id, action = 'start', sourceLang = 'auto') =>
+    request(`/videos/${id}/subtitle-generate`, {
+      method: 'POST',
+      body: { action, source_lang: sourceLang },
+    }),
   addVideoTag: (id, tagId) => request(`/videos/${id}/tags`, { method: 'POST', body: { tag_id: tagId } }),
   removeVideoTag: (id, tagId) => request(`/videos/${id}/tags/${tagId}`, { method: 'DELETE' }),
   actVideoAITags: (id, action, candidateId = 0) =>
@@ -160,9 +168,13 @@ export const api = {
   getWatchlist: (params = {}) => request('/watchlist', { params }),
   addWatchlist: (title, kind = 'movie') => request('/watchlist', { method: 'POST', body: { title, kind } }),
   deleteWatchlist: (id) => request(`/watchlist/${id}`, { method: 'DELETE' }),
+  retryWatchlist: (id) => request(`/watchlist/${id}/retry`, { method: 'POST' }),
   getCharts: (params = {}) => request('/charts', { params }),
+  refreshCharts: (year) => request('/charts/refresh', { method: 'POST', body: { year } }),
+  cancelChartsRefresh: () => request('/charts/cancel', { method: 'POST' }),
   markChart: (doubanId, mark) =>
     request(`/charts/${encodeURIComponent(doubanId)}/mark`, { method: 'POST', body: { mark } }),
+  getWatched: () => request('/watched'),
   getBTStatus: () => request('/bt/status'),
   searchBT: (q, indexerIds = []) =>
     request('/bt/search', {

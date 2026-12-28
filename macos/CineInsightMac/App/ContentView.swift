@@ -69,31 +69,30 @@ struct ContentView: View {
                 .zIndex(50)
             }
 
-            // Subtle bottom-right toast
+            // Top-center floating toast (never collides with traffic lights, top-right icons, or bottom-right player controls)
             if let toast = appState.toast {
                 VStack {
-                    Spacer()
-                    HStack {
-                        Spacer()
-                        HStack(spacing: 8) {
-                            Image(systemName: toast.isError ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
-                                .foregroundStyle(toast.isError ? CinemaTheme.crimson : CinemaTheme.emerald)
-                            Text(toast.text)
-                                .font(.system(size: 13, weight: .medium))
-                                .foregroundStyle(CinemaTheme.inkPrimary)
-                        }
-                        .padding(.horizontal, 16)
-                        .padding(.vertical, 10)
-                        .background(CinemaTheme.surfaceElevated.opacity(0.96))
-                        .clipShape(Capsule())
-                        .overlay(
-                            Capsule().stroke(toast.isError ? CinemaTheme.crimson.opacity(0.45) : CinemaTheme.hairlineBright, lineWidth: 1)
-                        )
-                        .shadow(color: Color.black.opacity(0.35), radius: 14, y: 6)
-                        .padding(24)
+                    HStack(spacing: 8) {
+                        Image(systemName: toast.isError ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
+                            .foregroundStyle(toast.isError ? CinemaTheme.crimson : CinemaTheme.emerald)
+                        Text(toast.text)
+                            .font(.system(size: 13, weight: .medium))
+                            .foregroundStyle(CinemaTheme.inkPrimary)
                     }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 9)
+                    .background(CinemaTheme.surfaceElevated.opacity(0.96))
+                    .clipShape(Capsule())
+                    .overlay(
+                        Capsule().stroke(toast.isError ? CinemaTheme.crimson.opacity(0.45) : CinemaTheme.hairlineBright, lineWidth: 1)
+                    )
+                    .shadow(color: Color.black.opacity(0.35), radius: 14, y: 6)
+                    .padding(.top, 64)
+
+                    Spacer()
                 }
-                .transition(.move(edge: .bottom).combined(with: .opacity))
+                .allowsHitTesting(false)
+                .transition(.move(edge: .top).combined(with: .opacity))
                 .zIndex(100)
             }
         }
@@ -146,9 +145,9 @@ struct ContentView: View {
                 }
 
                 HStack(spacing: 0) {
-                    // Exact clearance for unified-toolbar inset macOS Red/Yellow/Green traffic lights
+                    // Exact clearance for unified-toolbar inset macOS Red/Yellow/Green traffic lights (collapses in fullscreen)
                     Color.clear
-                        .frame(width: 86, height: 1)
+                        .frame(width: appState.isWindowFullScreen ? 20 : 86, height: 1)
                         .allowsHitTesting(false)
 
                 // Back button (when inside Video Detail) OR Brand Emblem + Title
@@ -477,11 +476,11 @@ private struct MobilePairingQuickPopover: View {
                     .buttonStyle(.plain)
                 }
             } else {
-                Text("开启右上角开关后，使用 iOS 客户端扫码即可在局域网直连播放。")
+                Text("手机访问未开启")
                     .font(.system(size: 12))
-                    .foregroundStyle(CinemaTheme.inkSecondary)
-                    .multilineTextAlignment(.center)
-                    .padding(.vertical, 20)
+                    .foregroundStyle(CinemaTheme.inkMuted)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 24)
             }
         }
         .padding(16)
@@ -580,7 +579,7 @@ private struct QuickTasksAndScanPopover: View {
 
             Button(action: openFullInbox) {
                 HStack {
-                    Text("打开整理台（AI 标签 / 任务 / 废纸篓）")
+                    Text("打开整理台")
                         .font(.system(size: 12, weight: .medium))
                         .foregroundStyle(CinemaTheme.inkSecondary)
                     Spacer()

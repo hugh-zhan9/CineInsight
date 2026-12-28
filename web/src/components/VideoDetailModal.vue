@@ -60,6 +60,17 @@
 
             <div class="action-bar">
               <button
+                v-if="subGenSupported"
+                type="button"
+                class="btn btn-secondary"
+                :disabled="subGenBusy"
+                @click="triggerQuickSubtitle"
+              >
+                <Icon name="sparkles" :size="15" />
+                {{ subGenBusy ? '字幕生成中…' : subtitleCount > 0 ? '重新生成字幕' : '快速生成字幕' }}
+              </button>
+
+              <button
                 type="button"
                 class="btn btn-secondary"
                 :class="{ 'is-fav': video.favorite }"
@@ -389,6 +400,9 @@ const trashing = ref(false)
 
 const subtitleVttUrl = ref('')
 const subtitleCount = ref(0)
+const subGenSupported = ref(false)
+const subGenBusy = ref(false)
+let subGenTimer = null
 
 // Content analysis state
 const analysis = ref(null)
@@ -474,7 +488,15 @@ async function loadSubtitle() {
   revokeSubtitleUrl()
   subtitleCount.value = 0
   try {
-    const res = await api.getVideoSubtitle(props.videoId)
+    const [res, genSt] = await Promise.all([
+      api.getVideoSubtitle(props.videoId).catch(() => null),
+      api.getSubtitleGenStatus(props.videoId).catch(() => null),
+    ])
+    if (genSt) {
+      subGenSupported.value = Boolean(genSt.supported)
+      subGenBusy.value = genSt.queue_status === 'running' || genSt.queue_status === 'queued'
+      if (subGenBusy.value) scheduleSubGenPoll()
+    }
     if (res?.status === 'ready' && Array.isArray(res.cues) && res.cues.length > 0) {
       const vtt = cuesToWebVTT(res.cues)
       if (vtt) {
@@ -484,6 +506,37 @@ async function loadSubtitle() {
     }
   } catch {
     // subtitle optional
+  }
+}
+
+function scheduleSubGenPoll() {
+  if (subGenTimer) window.clearTimeout(subGenTimer)
+  subGenTimer = window.setTimeout(async () => {
+    try {
+      const st = await api.getSubtitleGenStatus(props.videoId)
+      const busy = st?.queue_status === 'running' || st?.queue_status === 'queued'
+      subGenBusy.value = busy
+      if (busy) {
+        scheduleSubGenPoll()
+      } else if (st?.has_subtitle) {
+        await loadSubtitle()
+        emit('toast', { text: '字幕已生成并加载', type: 'success' })
+      }
+    } catch {
+      subGenBusy.value = false
+    }
+  }, 2500)
+}
+
+async function triggerQuickSubtitle() {
+  if (subGenBusy.value) return
+  try {
+    await api.triggerSubtitleGen(props.videoId, 'start', 'auto')
+    subGenBusy.value = true
+    emit('toast', { text: '已开始识别语音生成字幕', type: 'info' })
+    scheduleSubGenPoll()
+  } catch (err) {
+    emit('toast', { text: err?.message || '生成字幕失败', type: 'error' })
   }
 }
 
@@ -745,6 +798,7 @@ onMounted(() => {
 onBeforeUnmount(() => {
   flushProgress(false)
   if (pollTimer) window.clearTimeout(pollTimer)
+  if (subGenTimer) window.clearTimeout(subGenTimer)
   revokeSubtitleUrl()
   window.removeEventListener('keydown', onKeyDown)
 })

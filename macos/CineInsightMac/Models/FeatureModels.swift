@@ -22,6 +22,10 @@ struct ExploreCard: Identifiable, Hashable, Sendable, Decodable {
     var effectiveMediaPath: String {
         mediaPath.isEmpty ? "/api/ios/v1/media/\(kind)/\(itemID)" : mediaPath
     }
+    var cleanTitle: String {
+        let cleaned = MediaFormatting.cleanTitle(title)
+        return cleaned.isEmpty ? (kind == "image" ? "照片 #\(itemID)" : "视频 #\(itemID)") : cleaned
+    }
     var formattedDuration: String { MediaFormatting.durationString(seconds: duration) }
 
     enum CodingKeys: String, CodingKey {
@@ -115,6 +119,10 @@ struct ShortFeedItem: Identifiable, Hashable, Sendable, Decodable {
     var effectiveMediaPath: String {
         mediaPath.isEmpty ? "/api/ios/v1/media/\(kind)/\(itemID)" : mediaPath
     }
+    var cleanTitle: String {
+        let cleaned = MediaFormatting.cleanTitle(title)
+        return cleaned.isEmpty ? (kind == "image" ? "照片 #\(itemID)" : "视频 #\(itemID)") : cleaned
+    }
 
     enum CodingKeys: String, CodingKey {
         case id, kind, title, name, duration, favorite, favorited
@@ -147,23 +155,67 @@ struct ShortFeedItem: Identifiable, Hashable, Sendable, Decodable {
 
 // MARK: - Watchlist, Movie Charts, BT & Downloads
 
+enum WatchlistKindOption: String, CaseIterable, Identifiable, Sendable {
+    case movie = "movie"
+    case tv = "tv"
+    case anime = "anime"
+    case show = "show"
+    case av = "av"
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .movie: return "电影"
+        case .tv: return "剧集"
+        case .anime: return "动画"
+        case .show: return "综艺"
+        case .av: return "AV"
+        }
+    }
+
+    static func label(for raw: String) -> String {
+        WatchlistKindOption(rawValue: raw)?.label ?? "电影"
+    }
+
+    static func looksLikeAVCode(_ raw: String) -> Bool {
+        let s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !s.isEmpty else { return false }
+        if s.range(of: #"^[0-9]{0,4}[A-Za-z]{2,6}-[0-9]{3,5}$"#, options: .regularExpression) != nil {
+            return true
+        }
+        return s.range(of: #"^FC2-?(?:PPV-?)?[0-9]{6,10}$"#, options: [.regularExpression, .caseInsensitive]) != nil
+    }
+}
+
 struct WatchlistItem: Identifiable, Hashable, Sendable, Decodable {
     var id: Int
     var title: String
     var originalTitle: String
     var kind: String
+    var origin: String
     var year: Int
     var rating: Double
     var genres: String
-    var status: String
+    var credits: String
+    var overview: String
+    var enrichmentStatus: String
+    var enrichmentError: String
+    var hasPoster: Bool
     var inLibrary: Bool
     var linkedVideoID: Int?
     var createdAt: String
 
+    var posterPath: String { "/api/ios/v1/thumb/watchlist/\(id)" }
+    var kindLabel: String { WatchlistKindOption.label(for: kind) }
+
     enum CodingKeys: String, CodingKey {
-        case id, title, kind, year, rating, genres, status
+        case id, title, kind, origin, year, rating, genres, credits, overview
         case originalTitle = "original_title"
         case sourceTitle = "source_title"
+        case enrichmentStatus = "enrichment_status"
+        case enrichmentError = "enrichment_error"
+        case hasPoster = "has_poster"
         case inLibrary = "in_library"
         case linkedVideoID = "linked_video_id"
         case createdAt = "created_at"
@@ -176,10 +228,15 @@ struct WatchlistItem: Identifiable, Hashable, Sendable, Decodable {
         let o = c.decodeString(.originalTitle)
         originalTitle = o.isEmpty ? c.decodeString(.sourceTitle) : o
         kind = c.decodeString(.kind, default: "movie")
+        origin = c.decodeString(.origin)
         year = c.decodeInt(.year)
         rating = c.decodeDouble(.rating)
         genres = c.decodeString(.genres)
-        status = c.decodeString(.status, default: "want")
+        credits = c.decodeString(.credits)
+        overview = c.decodeString(.overview)
+        enrichmentStatus = c.decodeString(.enrichmentStatus, default: "pending")
+        enrichmentError = c.decodeString(.enrichmentError)
+        hasPoster = c.decodeBool(.hasPoster)
         inLibrary = c.decodeBool(.inLibrary)
         linkedVideoID = c.decodeOptionalInt(.linkedVideoID)
         createdAt = c.decodeString(.createdAt)
@@ -203,46 +260,92 @@ struct WatchlistResponse: Decodable, Sendable {
 }
 
 struct MovieChartItem: Identifiable, Hashable, Sendable, Decodable {
-    var id: String { doubanID.isEmpty ? "\(rank)_\(title)" : doubanID }
+    var id: String { doubanID.isEmpty ? title : doubanID }
     var doubanID: String
-    var rank: Int
     var title: String
     var originalTitle: String
-    var year: Int
+    var cardSubtitle: String
+    var releaseDate: String
+    var releaseScope: String
     var rating: Double
-    var genres: String
-    var countries: String
-    var directors: String
+    var ratingCount: Int
+    var hasPoster: Bool
     var mark: String
-    var inLibrary: Bool
-    var linkedVideoID: Int?
+    var detailStatus: String
+    var detailError: String
+
+    var posterPath: String { "/api/ios/v1/thumb/chart/\(doubanID)" }
 
     enum CodingKeys: String, CodingKey {
-        case rank, title, year, rating, genres, countries, directors, mark
+        case title, rating, mark
         case doubanID = "douban_id"
         case originalTitle = "original_title"
-        case releaseDate = "release_date"
         case cardSubtitle = "card_subtitle"
-        case inLibrary = "in_library"
-        case linkedVideoID = "linked_video_id"
+        case releaseDate = "release_date"
+        case releaseScope = "release_scope"
+        case ratingCount = "rating_count"
+        case hasPoster = "has_poster"
+        case detailStatus = "detail_status"
+        case detailError = "detail_error"
     }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         doubanID = c.decodeString(.doubanID)
-        rank = c.decodeInt(.rank)
         title = c.decodeString(.title)
         originalTitle = c.decodeString(.originalTitle)
-        let y = c.decodeInt(.year)
-        year = y > 0 ? y : (Int(c.decodeString(.releaseDate).prefix(4)) ?? 0)
+        cardSubtitle = c.decodeString(.cardSubtitle)
+        releaseDate = c.decodeString(.releaseDate)
+        releaseScope = c.decodeString(.releaseScope)
         rating = c.decodeDouble(.rating)
-        let g = c.decodeString(.genres)
-        genres = g.isEmpty ? c.decodeString(.cardSubtitle) : g
-        countries = c.decodeString(.countries)
-        directors = c.decodeString(.directors)
+        ratingCount = c.decodeInt(.ratingCount)
+        hasPoster = c.decodeBool(.hasPoster)
         mark = c.decodeString(.mark)
-        inLibrary = c.decodeBool(.inLibrary)
-        linkedVideoID = c.decodeOptionalInt(.linkedVideoID)
+        detailStatus = c.decodeString(.detailStatus)
+        detailError = c.decodeString(.detailError)
+    }
+}
+
+struct MovieChartCacheInfo: Decodable, Sendable, Equatable {
+    var lastRefreshedAt: String
+    var lastFailure: String
+    var refreshing: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case lastRefreshedAt = "last_refreshed_at"
+        case lastFailure = "last_failure"
+        case refreshing
+    }
+
+    init(lastRefreshedAt: String = "", lastFailure: String = "", refreshing: Bool = false) {
+        self.lastRefreshedAt = lastRefreshedAt
+        self.lastFailure = lastFailure
+        self.refreshing = refreshing
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        lastRefreshedAt = c.decodeString(.lastRefreshedAt)
+        lastFailure = c.decodeString(.lastFailure)
+        refreshing = c.decodeBool(.refreshing)
+    }
+}
+
+struct MovieChartBackfillInfo: Decodable, Sendable, Equatable {
+    var pending: Int
+    var total: Int
+
+    enum CodingKeys: String, CodingKey { case pending, total }
+
+    init(pending: Int = 0, total: Int = 0) {
+        self.pending = pending
+        self.total = total
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        pending = c.decodeInt(.pending)
+        total = c.decodeInt(.total)
     }
 }
 
@@ -251,12 +354,19 @@ struct MovieChartsResponse: Decodable, Sendable {
     var availableYears: [Int]
     var sort: String
     var page: Int
+    var pageSize: Int
     var hasMore: Bool
     var total: Int
     var items: [MovieChartItem]
+    var cache: MovieChartCacheInfo
+    var backfill: MovieChartBackfillInfo
+
+    var totalPages: Int {
+        max(1, Int(ceil(Double(total) / Double(max(1, pageSize)))))
+    }
 
     enum CodingKeys: String, CodingKey {
-        case year, sort, page, total, items
+        case year, sort, page, total, items, cache, backfill
         case availableYears = "available_years"
         case pageSize = "page_size"
         case hasMore = "has_more"
@@ -270,8 +380,59 @@ struct MovieChartsResponse: Decodable, Sendable {
         page = c.decodeInt(.page, default: 1)
         items = c.decodeArray(MovieChartItem.self, forKey: .items)
         total = c.decodeInt(.total, default: items.count)
-        let pageSize = c.decodeInt(.pageSize)
-        hasMore = c.decodeBool(.hasMore, default: pageSize > 0 ? page * pageSize < total : false)
+        let ps = c.decodeInt(.pageSize, default: 20)
+        pageSize = ps > 0 ? ps : 20
+        hasMore = c.decodeBool(.hasMore, default: page * pageSize < total)
+        cache = (try? c.decodeIfPresent(MovieChartCacheInfo.self, forKey: .cache)) ?? MovieChartCacheInfo()
+        backfill = (try? c.decodeIfPresent(MovieChartBackfillInfo.self, forKey: .backfill)) ?? MovieChartBackfillInfo()
+    }
+}
+
+struct WatchedMovieCard: Identifiable, Hashable, Sendable, Decodable {
+    var id: String { doubanID }
+    var doubanID: String
+    var title: String
+    var hasPoster: Bool
+    var markedAt: String
+
+    var posterPath: String { "/api/ios/v1/thumb/chart/\(doubanID)" }
+
+    enum CodingKeys: String, CodingKey {
+        case doubanID = "douban_id"
+        case title
+        case hasPoster = "has_poster"
+        case markedAt = "marked_at"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        doubanID = c.decodeString(.doubanID)
+        title = c.decodeString(.title)
+        hasPoster = c.decodeBool(.hasPoster)
+        markedAt = c.decodeString(.markedAt)
+    }
+}
+
+struct WatchedMovieYearGroupItem: Identifiable, Sendable, Decodable {
+    var id: Int { year }
+    var year: Int
+    var items: [WatchedMovieCard]
+
+    enum CodingKeys: String, CodingKey { case year, items }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        year = c.decodeInt(.year)
+        items = c.decodeArray(WatchedMovieCard.self, forKey: .items)
+    }
+}
+
+struct WatchedMoviesResponse: Decodable, Sendable {
+    var movies: [WatchedMovieYearGroupItem]
+    enum CodingKeys: String, CodingKey { case movies }
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        movies = c.decodeArray(WatchedMovieYearGroupItem.self, forKey: .movies)
     }
 }
 

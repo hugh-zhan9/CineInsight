@@ -1,6 +1,7 @@
 package app
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -824,19 +825,55 @@ func (s *iosHTTPServer) handleShortFeedNext(w http.ResponseWriter, r *http.Reque
 	writeIOSJSON(w, http.StatusOK, dto)
 }
 
+type iosWatchlistEntryView struct {
+	models.WatchlistEntry
+	HasPoster     bool   `json:"has_poster"`
+	Origin        string `json:"origin"`
+	InLibrary     bool   `json:"in_library"`
+	LinkedVideoID *uint  `json:"linked_video_id,omitempty"`
+}
+
 func (s *iosHTTPServer) handleWatchlist(w http.ResponseWriter, r *http.Request, route string) {
 	if route == "watchlist" {
 		switch r.Method {
 		case http.MethodGet:
 			q := r.URL.Query().Get("q")
 			cursor := parseIOSUintQuery(r, "cursor", 0)
-			limit := parseIOSIntQuery(r, "limit", 50)
+			limit := parseIOSIntQuery(r, "limit", 80)
 			page, err := s.app.ListWatchlist(q, cursor, limit)
 			if err != nil {
 				writeIOSError(w, http.StatusInternalServerError, "watchlist_failed", err.Error())
 				return
 			}
-			writeIOSJSON(w, http.StatusOK, page)
+			ids := make([]uint, 0, len(page.Entries))
+			for _, e := range page.Entries {
+				ids = append(ids, e.ID)
+			}
+			var libStates map[uint]services.WatchlistLibraryState
+			if len(ids) > 0 && len(ids) <= 200 {
+				libStates, _ = s.app.ListWatchlistLibraryState(ids)
+			}
+			views := make([]iosWatchlistEntryView, 0, len(page.Entries))
+			for _, e := range page.Entries {
+				v := iosWatchlistEntryView{
+					WatchlistEntry: e,
+					HasPoster:      strings.TrimSpace(e.PosterPath) != "",
+					Origin:         page.Origins[e.ID],
+				}
+				if st, ok := libStates[e.ID]; ok && len(st.Linked) > 0 {
+					v.InLibrary = true
+					vid := st.Linked[0].VideoID
+					v.LinkedVideoID = &vid
+				}
+				views = append(views, v)
+			}
+			writeIOSJSON(w, http.StatusOK, map[string]any{
+				"entries": views,
+				"items":   views,
+				"next_id": page.NextID,
+				"origins": page.Origins,
+				"total":   len(views),
+			})
 		case http.MethodPost:
 			var body struct {
 				Title string `json:"title"`
@@ -857,11 +894,26 @@ func (s *iosHTTPServer) handleWatchlist(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 
+	restWL := strings.TrimPrefix(route, "watchlist/")
+	if strings.HasSuffix(restWL, "/retry") && r.Method == http.MethodPost {
+		id, ok := parseIOSUintParam(strings.TrimSuffix(restWL, "/retry"))
+		if !ok {
+			writeIOSError(w, http.StatusBadRequest, "invalid_id", "无效的想看条目 ID")
+			return
+		}
+		if err := s.app.RetryWatchlistEnrichment(id); err != nil {
+			writeIOSError(w, http.StatusBadRequest, "watchlist_retry_failed", err.Error())
+			return
+		}
+		writeIOSJSON(w, http.StatusOK, map[string]bool{"ok": true})
+		return
+	}
+
 	if r.Method != http.MethodDelete {
 		writeIOSError(w, http.StatusMethodNotAllowed, "method_not_allowed", "不支持的请求方法")
 		return
 	}
-	id, ok := parseIOSUintParam(strings.TrimPrefix(route, "watchlist/"))
+	id, ok := parseIOSUintParam(restWL)
 	if !ok {
 		writeIOSError(w, http.StatusBadRequest, "invalid_id", "无效的想看条目 ID")
 		return
@@ -896,12 +948,66 @@ func (s *iosHTTPServer) handleCharts(w http.ResponseWriter, r *http.Request, rou
 			pageNum = 1
 		}
 		showMarked := r.URL.Query().Get("show_marked") == "true" || r.URL.Query().Get("show_marked") == "1"
+		if openParam := r.URL.Query().Get("open"); openParam == "1" || openParam == "true" {
+			_, _ = s.app.OpenMovieChartYear(year)
+		}
 		page, err := s.app.ListMovieChart(year, sortMode, pageNum, showMarked)
 		if err != nil {
 			writeIOSError(w, http.StatusBadRequest, "charts_failed", err.Error())
 			return
 		}
-		writeIOSJSON(w, http.StatusOK, page)
+		years, _ := s.app.ListMovieChartYears()
+		if len(years) == 0 {
+			cur := time.Now().Year()
+			for y := cur + 1; y >= cur-5; y-- {
+				years = append(years, y)
+			}
+		}
+		writeIOSJSON(w, http.StatusOK, map[string]any{
+			"year":            page.Year,
+			"available_years": years,
+			"sort":            page.Sort,
+			"page":            page.Page,
+			"page_size":       page.PageSize,
+			"total":           page.Total,
+			"has_more":        int64(page.Page*page.PageSize) < page.Total,
+			"items":           page.Items,
+			"cache":           page.Cache,
+			"backfill":        page.Backfill,
+		})
+		return
+	}
+
+	if route == "charts/refresh" {
+		if r.Method != http.MethodPost {
+			writeIOSError(w, http.StatusMethodNotAllowed, "method_not_allowed", "不支持的请求方法")
+			return
+		}
+		var body struct {
+			Year int `json:"year"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		if body.Year == 0 {
+			body.Year = time.Now().Year()
+		}
+		if err := s.app.RefreshMovieChart(body.Year); err != nil {
+			writeIOSError(w, http.StatusBadRequest, "charts_refresh_failed", err.Error())
+			return
+		}
+		writeIOSJSON(w, http.StatusOK, map[string]any{"ok": true, "year": body.Year})
+		return
+	}
+
+	if route == "charts/cancel" {
+		if r.Method != http.MethodPost {
+			writeIOSError(w, http.StatusMethodNotAllowed, "method_not_allowed", "不支持的请求方法")
+			return
+		}
+		if err := s.app.CancelMovieChartRefresh(); err != nil {
+			writeIOSError(w, http.StatusBadRequest, "charts_cancel_failed", err.Error())
+			return
+		}
+		writeIOSJSON(w, http.StatusOK, map[string]bool{"ok": true})
 		return
 	}
 

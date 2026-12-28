@@ -534,6 +534,71 @@ final class APIClient {
         )
     }
 
+    struct SubtitleGenerationStatus: Decodable, Sendable {
+        let videoID: Int
+        let hasSubtitle: Bool
+        let queueStatus: String
+        let taskID: Int
+        let lastJobStatus: String
+        let lastJobMsg: String
+        let supported: Bool
+        let engineReady: Bool
+        let srtPath: String
+
+        enum CodingKeys: String, CodingKey {
+            case videoID = "video_id"
+            case hasSubtitle = "has_subtitle"
+            case queueStatus = "queue_status"
+            case taskID = "task_id"
+            case lastJobStatus = "last_job_status"
+            case lastJobMsg = "last_job_msg"
+            case supported
+            case engineReady = "engine_ready"
+            case srtPath = "srt_path"
+        }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            videoID = c.decodeInt(.videoID)
+            hasSubtitle = c.decodeBool(.hasSubtitle)
+            queueStatus = c.decodeString(.queueStatus)
+            taskID = c.decodeInt(.taskID)
+            lastJobStatus = c.decodeString(.lastJobStatus)
+            lastJobMsg = c.decodeString(.lastJobMsg)
+            supported = c.decodeBool(.supported)
+            engineReady = c.decodeBool(.engineReady)
+            srtPath = c.decodeString(.srtPath)
+        }
+    }
+
+    func fetchSubtitleGenerationStatus(videoID: Int) async throws -> SubtitleGenerationStatus {
+        try await requestJSON(path: "/api/ios/v1/videos/\(videoID)/subtitle-generate")
+    }
+
+    func triggerSubtitleGeneration(videoID: Int, action: String = "start", sourceLang: String = "auto") async throws {
+        struct Body: Encodable {
+            let action: String
+            let sourceLang: String
+            enum CodingKeys: String, CodingKey {
+                case action
+                case sourceLang = "source_lang"
+            }
+        }
+        try await requestVoid(
+            method: "POST",
+            path: "/api/ios/v1/videos/\(videoID)/subtitle-generate",
+            body: AnyEncodableBody(Body(action: action, sourceLang: sourceLang))
+        )
+    }
+
+    func downloadRawSRT(videoID: Int) async throws -> Data {
+        let (data, _) = try await performRaw(
+            path: "/api/ios/v1/videos/\(videoID)/subtitle",
+            queryItems: [URLQueryItem(name: "format", value: "srt")]
+        )
+        return data
+    }
+
     func addVideoTag(videoID: Int, tagID: Int) async throws {
         struct Body: Encodable {
             let tagID: Int
@@ -881,21 +946,39 @@ final class APIClient {
         try await requestVoid(method: "DELETE", path: "/api/ios/v1/watchlist/\(id)")
     }
 
-    func fetchCharts(year: Int, sort: String, page: Int = 1) async throws -> MovieChartsResponse {
-        try await requestJSON(
-            path: "/api/ios/v1/charts",
-            queryItems: [
-                URLQueryItem(name: "year", value: String(year)),
-                URLQueryItem(name: "sort", value: sort),
-                URLQueryItem(name: "page", value: String(page)),
-            ]
-        )
+    func retryWatchlistEnrichment(id: Int) async throws {
+        try await requestVoid(method: "POST", path: "/api/ios/v1/watchlist/\(id)/retry")
+    }
+
+    func fetchCharts(year: Int, sort: String, page: Int = 1, showMarked: Bool = false, openYear: Bool = false) async throws -> MovieChartsResponse {
+        var items = [
+            URLQueryItem(name: "year", value: String(year)),
+            URLQueryItem(name: "sort", value: sort),
+            URLQueryItem(name: "page", value: String(page)),
+        ]
+        if showMarked { items.append(URLQueryItem(name: "show_marked", value: "true")) }
+        if openYear { items.append(URLQueryItem(name: "open", value: "1")) }
+        return try await requestJSON(path: "/api/ios/v1/charts", queryItems: items)
+    }
+
+    func refreshCharts(year: Int) async throws {
+        struct Body: Encodable { let year: Int }
+        try await requestVoid(method: "POST", path: "/api/ios/v1/charts/refresh", body: AnyEncodableBody(Body(year: year)))
+    }
+
+    func cancelChartsRefresh() async throws {
+        try await requestVoid(method: "POST", path: "/api/ios/v1/charts/cancel")
     }
 
     func markChart(doubanID: String, mark: String) async throws {
         struct Body: Encodable { let mark: String }
         let encoded = doubanID.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? doubanID
         try await requestVoid(method: "POST", path: "/api/ios/v1/charts/\(encoded)/mark", body: AnyEncodableBody(Body(mark: mark)))
+    }
+
+    func fetchWatchedMovies() async throws -> [WatchedMovieYearGroupItem] {
+        let resp: WatchedMoviesResponse = try await requestJSON(path: "/api/ios/v1/watched")
+        return resp.movies
     }
 
     func fetchBTStatus() async throws -> BTStatusResponse {
