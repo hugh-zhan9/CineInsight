@@ -38,6 +38,7 @@ struct ListsView: View {
 
     // MARK: - Watchlist
     @State private var watchlistQuery: String = ""
+    @State private var watchlistKindFilter: String = "all"
     @State private var watchlistItems: [WatchlistItem] = []
     @State private var isLoadingWatchlist: Bool = false
     @State private var showAddWatchlistSheet: Bool = false
@@ -117,8 +118,12 @@ struct ListsView: View {
             else { return }
             let oldQuery = merged.snapshot?.scope.query
             let debounce: Bool
-            if case .watchlist(let query) = trigger.scope.query {
-                debounce = oldQuery.map { $0 != .watchlist(query) } ?? !query.isEmpty
+            if case .watchlist(let query, let kind) = trigger.scope.query {
+                let prevQuery: String? = {
+                    if case .watchlist(let pq, let pk) = oldQuery, pk == kind { return pq }
+                    return nil
+                }()
+                debounce = prevQuery.map { $0 != query } ?? !query.isEmpty
             } else {
                 debounce = false
             }
@@ -139,10 +144,10 @@ struct ListsView: View {
             if fleet.mode == .single { Task { await loadActiveTab() } }
         }
         .sheet(isPresented: $showAddWatchlistSheet) {
-            AddWatchlistSheet { title, kind in
+            AddWatchlistSheet(initialKind: watchlistKindFilter == "all" ? "movie" : watchlistKindFilter) { title, kind in
                 Task { await createWatchlist(title: title, kind: kind) }
             }
-            .presentationDetents(fleet.mode == .merged && fleet.isMainMacUnavailable ? [.medium, .large] : [.height(280)])
+            .presentationDetents(fleet.mode == .merged && fleet.isMainMacUnavailable ? [.medium, .large] : [.height(310)])
             .presentationDragIndicator(.visible)
         }
         .sheet(isPresented: $showDiaryEditor) {
@@ -159,7 +164,7 @@ struct ListsView: View {
         guard fleet.mode == .merged else { return nil }
         let query: MergedListsState.Query
         switch tab {
-        case .watchlist: query = .watchlist(watchlistQuery)
+        case .watchlist: query = .watchlist(query: watchlistQuery, kind: watchlistKindFilter)
         case .charts: query = .charts(year: chartYear, sort: chartSort, mainMacID: fleet.mainMacID)
         case .watched: query = .watched
         case .queue: query = .queue
@@ -267,7 +272,20 @@ struct ListsView: View {
                 .buttonStyle(.plain)
             }
             .padding(.horizontal, 16)
-            .padding(.vertical, 10)
+            .padding(.top, 10)
+            .padding(.bottom, 6)
+
+            // 5-Category Filter Bar (全部 / 电影 / 剧集 / 动画 / 综艺 / AV)
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    watchlistFilterChip(id: "all", label: "全部")
+                    ForEach(WatchlistKindOption.allCases) { opt in
+                        watchlistFilterChip(id: opt.rawValue, label: opt.label)
+                    }
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 4)
+            }
 
             List {
                 if fleet.mode == .merged {
@@ -284,7 +302,7 @@ struct ListsView: View {
                     CinemaEmptyState(
                         icon: "bookmark",
                         title: "想看片单为空",
-                        message: "点击右上角「添加想看」记录想看的电影或剧集。",
+                        message: "",
                         actionTitle: "添加想看"
                     ) {
                         showAddWatchlistSheet = true
@@ -297,6 +315,16 @@ struct ListsView: View {
                             .listRowBackground(Color.clear)
                             .listRowSeparator(.hidden)
                             .listRowInsets(EdgeInsets(top: 5, leading: 16, bottom: 5, trailing: 16))
+                            .swipeActions(edge: .leading, allowsFullSwipe: false) {
+                                if item.enrichmentStatus == "failed" {
+                                    Button {
+                                        Task { await retryWatchlistItem(item.id) }
+                                    } label: {
+                                        Label("重试补全", systemImage: "arrow.clockwise")
+                                    }
+                                    .tint(CinemaTheme.amber)
+                                }
+                            }
                             .swipeActions(edge: .trailing, allowsFullSwipe: true) {
                                 Button(role: .destructive) {
                                     Task { await deleteWatchlistItem(item.id) }
@@ -334,6 +362,16 @@ struct ListsView: View {
                     .listRowBackground(Color.clear)
                     .listRowSeparator(.hidden)
                     .listRowInsets(EdgeInsets(top: 5, leading: 16, bottom: 5, trailing: 16))
+                    .swipeActions(edge: .leading, allowsFullSwipe: false) {
+                        if owned.item.enrichmentStatus == "failed" {
+                            Button {
+                                Task { await retryWatchlistItem(owned.item.id, macID: owned.macID) }
+                            } label: {
+                                Label("重试补全", systemImage: "arrow.clockwise")
+                            }
+                            .tint(CinemaTheme.amber)
+                        }
+                    }
                     .swipeActions(edge: .trailing, allowsFullSwipe: true) {
                         Button(role: .destructive) {
                             Task { await deleteWatchlistItem(owned.item.id, macID: owned.macID) }
@@ -361,7 +399,7 @@ struct ListsView: View {
             CinemaEmptyState(
                 icon: "bookmark",
                 title: watchlistQuery.isEmpty ? "想看片单为空" : "没有匹配的想看片单条目",
-                message: "可点击「添加想看」记录想看的电影或剧集。"
+                message: ""
             )
             .listRowBackground(Color.clear)
             .listRowSeparator(.hidden)
@@ -417,7 +455,7 @@ struct ListsView: View {
                     }
 
                     HStack(spacing: 8) {
-                        Text(item.kind == "tv" ? "剧集" : "电影")
+                        Text(item.kindLabel)
                             .font(CinemaTheme.caption(10.5))
                             .foregroundStyle(CinemaTheme.amberBright)
                         if item.year > 0 {
@@ -428,10 +466,10 @@ struct ListsView: View {
                         if item.rating > 0 {
                             CinemaRatingBadge(rating: item.rating)
                         }
-                        if !item.status.isEmpty {
-                            Text(item.status)
+                        if item.enrichmentStatus == "failed" {
+                            Text("待重试")
                                 .font(CinemaTheme.caption(10.5))
-                                .foregroundStyle(CinemaTheme.inkMuted)
+                                .foregroundStyle(CinemaTheme.crimson)
                         }
                         if let macID { MacOriginBadge(macID: macID) }
                     }
@@ -549,6 +587,21 @@ struct ListsView: View {
                 }
 
                 Spacer()
+
+                Button {
+                    Task { await triggerChartRefresh() }
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "arrow.triangle.2.circlepath")
+                            .font(.system(size: 11, weight: .semibold))
+                        Text("同步")
+                            .font(.system(size: 12.5, weight: .semibold))
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    .cinemaPill(active: false)
+                }
+                .buttonStyle(.plain)
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 10)
@@ -561,9 +614,12 @@ struct ListsView: View {
                 } else if items.isEmpty {
                     CinemaEmptyState(
                         icon: "trophy",
-                        title: "暂无榜单数据",
-                        message: "该年份暂无电影榜单记录，可在 Mac 端刷新豆瓣榜单。"
-                    )
+                        title: "暂无榜单记录",
+                        message: "",
+                        actionTitle: "立即同步"
+                    ) {
+                        Task { await triggerChartRefresh() }
+                    }
                 } else {
                     LazyVStack(spacing: 10) {
                         ForEach(items) { item in
@@ -1370,6 +1426,23 @@ struct ListsView: View {
         }
     }
 
+    private func watchlistFilterChip(id: String, label: String) -> some View {
+        let active = watchlistKindFilter == id
+        return Button {
+            watchlistKindFilter = id
+            if fleet.mode == .single {
+                Task { await loadWatchlist() }
+            }
+        } label: {
+            Text(label)
+                .font(.system(size: 12.5, weight: active ? .bold : .medium))
+                .padding(.horizontal, 13)
+                .padding(.vertical, 6)
+                .cinemaPill(active: active)
+        }
+        .buttonStyle(.plain)
+    }
+
     private func loadWatchlist() async {
         if fleet.mode == .merged {
             await reloadMerged()
@@ -1378,8 +1451,36 @@ struct ListsView: View {
         isLoadingWatchlist = true
         defer { isLoadingWatchlist = false }
         do {
-            let res = try await api.fetchWatchlist(query: watchlistQuery, cursor: 0, limit: 80)
+            let res = try await api.fetchWatchlist(query: watchlistQuery, kind: watchlistKindFilter, cursor: 0, limit: 80)
             watchlistItems = res.items
+        } catch {
+            router.showToast(error.localizedDescription, isError: true)
+        }
+    }
+
+    private func retryWatchlistItem(_ id: Int, macID: String? = nil) async {
+        guard let api = writeAPI(macID: macID) else { return }
+        do {
+            try await api.retryWatchlist(id: id)
+            router.showToast("已重新排队补全信息")
+            await loadWatchlist()
+        } catch {
+            router.showToast(error.localizedDescription, isError: true)
+        }
+    }
+
+    private func triggerChartRefresh() async {
+        guard let targetAPI = writeAPI(macID: fleet.mainSession?.macID) else { return }
+        do {
+            try await targetAPI.refreshCharts(year: chartYear)
+            router.showToast("已开始同步 \(chartYear) 年度榜单")
+            try? await Task.sleep(for: .seconds(2))
+            if fleet.mode == .merged {
+                await reloadMerged()
+            } else {
+                chartPage = 1
+                await loadCharts(reset: true)
+            }
         } catch {
             router.showToast(error.localizedDescription, isError: true)
         }
@@ -1591,18 +1692,20 @@ struct ListsView: View {
 // MARK: - Supporting Sheets
 
 private struct AddWatchlistSheet: View {
+    var initialKind: String = "movie"
     let onSave: (String, String) -> Void
 
     @Environment(MacFleet.self) private var fleet
     @Environment(\.dismiss) private var dismiss
     @State private var title: String = ""
     @State private var kind: String = "movie"
+    @State private var didAppear = false
 
     var body: some View {
         NavigationStack {
             VStack(alignment: .leading, spacing: 16) {
                 MainMacUnavailableBanner(actionTitle: "添加想看")
-                TextField("输入电影或剧集名称…", text: $title)
+                TextField("输入片名或番号…", text: $title)
                     .font(.system(size: 15))
                     .foregroundStyle(CinemaTheme.inkPrimary)
                     .padding(12)
@@ -1612,23 +1715,34 @@ private struct AddWatchlistSheet: View {
                         RoundedRectangle(cornerRadius: CinemaTheme.radiusSM + 2, style: .continuous)
                             .stroke(CinemaTheme.hairlineBright, lineWidth: 1)
                     )
+                    .onChange(of: title) { _, newValue in
+                        if WatchlistKindOption.looksLikeAVCode(newValue) && kind != "av" {
+                            kind = "av"
+                        }
+                    }
 
-                HStack(spacing: 10) {
-                    ForEach([("movie", "电影"), ("tv", "剧集")], id: \.0) { pair in
+                HStack(spacing: 8) {
+                    ForEach(WatchlistKindOption.allCases) { opt in
                         Button {
-                            kind = pair.0
+                            kind = opt.rawValue
                         } label: {
-                            Text(pair.1)
+                            Text(opt.label)
                                 .font(.system(size: 13, weight: .semibold))
                                 .frame(maxWidth: .infinity)
                                 .padding(.vertical, 9)
-                                .cinemaPill(active: kind == pair.0)
+                                .cinemaPill(active: kind == opt.rawValue)
                         }
                         .buttonStyle(.plain)
                     }
                 }
 
                 Spacer()
+            }
+            .onAppear {
+                if !didAppear {
+                    didAppear = true
+                    kind = initialKind
+                }
             }
             .padding(18)
             .background(CinemaTheme.canvas.ignoresSafeArea())

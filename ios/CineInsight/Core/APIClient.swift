@@ -1379,12 +1379,13 @@ public final class APIClient {
 
     // MARK: - Watchlist, Charts, Diary, Recap, Insights
 
-    public func fetchWatchlist(query: String = "", cursor: Int = 0, limit: Int = 40) async throws -> WatchlistResponse {
+    public func fetchWatchlist(query: String = "", kind: String = "", cursor: Int = 0, limit: Int = 40) async throws -> WatchlistResponse {
         var items: [URLQueryItem] = [
             URLQueryItem(name: "cursor", value: String(cursor)),
             URLQueryItem(name: "limit", value: String(limit))
         ]
         if !query.isEmpty { items.append(URLQueryItem(name: "q", value: query)) }
+        if !kind.isEmpty && kind != "all" { items.append(URLQueryItem(name: "kind", value: kind)) }
         return try await requestJSON(path: "/api/ios/v1/watchlist", queryItems: items)
     }
 
@@ -1400,18 +1401,37 @@ public final class APIClient {
         )
     }
 
+    public func retryWatchlist(id: Int) async throws {
+        try await requestVoid(method: "POST", path: "/api/ios/v1/watchlist/\(id)/retry")
+    }
+
     public func deleteWatchlist(id: Int) async throws {
         try await requestVoid(method: "DELETE", path: "/api/ios/v1/watchlist/\(id)")
     }
 
     public func fetchCharts(year: Int, sort: String, page: Int) async throws -> MovieChartsResponse {
-        try await requestJSON(
+        var items: [URLQueryItem] = [
+            URLQueryItem(name: "year", value: String(year)),
+            URLQueryItem(name: "sort", value: sort),
+            URLQueryItem(name: "page", value: String(page))
+        ]
+        if page <= 1 {
+            items.append(URLQueryItem(name: "open", value: "1"))
+        }
+        return try await requestJSON(
             path: "/api/ios/v1/charts",
-            queryItems: [
-                URLQueryItem(name: "year", value: String(year)),
-                URLQueryItem(name: "sort", value: sort),
-                URLQueryItem(name: "page", value: String(page))
-            ]
+            queryItems: items
+        )
+    }
+
+    public func refreshCharts(year: Int) async throws {
+        struct Body: Encodable {
+            let year: Int
+        }
+        try await requestVoid(
+            method: "POST",
+            path: "/api/ios/v1/charts/refresh",
+            body: AnyEncodableBody(Body(year: year))
         )
     }
 

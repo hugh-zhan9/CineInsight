@@ -5,7 +5,7 @@ import Observation
 @Observable
 final class MergedListsState {
     enum Query: Equatable {
-        case watchlist(String)
+        case watchlist(query: String, kind: String)
         case charts(year: Int, sort: String, mainMacID: String?)
         case watched
         case queue
@@ -111,7 +111,7 @@ final class MergedListsState {
         reuseInsights: Bool
     ) async -> (content: Content?, failedMacIDs: [String], pager: MergedPager<WatchlistItem>?) {
         switch scope.query {
-        case .watchlist(let query):
+        case .watchlist(let query, let kind):
             let pager: MergedPager<WatchlistItem>
             let existing: [Owned<WatchlistItem>]
             if more, let currentPager = self.pager, case .watchlist(let items, true) = previous {
@@ -121,7 +121,7 @@ final class MergedListsState {
                 pager = MergedPager(sources: sessions.map { session in
                     let api = session.api
                     return MergedPager.Source(macID: session.macID) { cursor in
-                        let response = try await api.fetchWatchlist(query: query, cursor: cursor.flatMap(Int.init) ?? 0)
+                        let response = try await api.fetchWatchlist(query: query, kind: kind, cursor: cursor.flatMap(Int.init) ?? 0)
                         return MergedListsData.watchlistPage(response)
                     }
                 })

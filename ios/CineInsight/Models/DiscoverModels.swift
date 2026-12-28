@@ -698,6 +698,39 @@ public struct ShortFeedItem: Codable, Identifiable, Hashable, Sendable {
 
 // MARK: - Watchlist, Movie Charts, Diary, Recap, Insights
 
+public enum WatchlistKindOption: String, CaseIterable, Identifiable, Sendable {
+    case movie = "movie"
+    case tv = "tv"
+    case anime = "anime"
+    case show = "show"
+    case av = "av"
+
+    public var id: String { rawValue }
+
+    public var label: String {
+        switch self {
+        case .movie: return "电影"
+        case .tv: return "剧集"
+        case .anime: return "动画"
+        case .show: return "综艺"
+        case .av: return "AV"
+        }
+    }
+
+    public static func label(for raw: String) -> String {
+        WatchlistKindOption(rawValue: raw)?.label ?? "电影"
+    }
+
+    public static func looksLikeAVCode(_ raw: String) -> Bool {
+        let s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !s.isEmpty else { return false }
+        if s.range(of: #"^[0-9]{0,4}[A-Za-z]{2,6}-[0-9]{3,5}$"#, options: .regularExpression) != nil {
+            return true
+        }
+        return s.range(of: #"^FC2-?(?:PPV-?)?[0-9]{6,10}$"#, options: [.regularExpression, .caseInsensitive]) != nil
+    }
+}
+
 public struct WatchlistItem: Codable, Identifiable, Hashable, Sendable {
     public var id: Int
     public var title: String
@@ -709,6 +742,9 @@ public struct WatchlistItem: Codable, Identifiable, Hashable, Sendable {
     public var genres: String
     public var credits: String
     public var status: String
+    public var enrichmentStatus: String
+    public var enrichmentError: String
+    public var hasPoster: Bool
     public var inLibrary: Bool
     public var linkedVideoID: Int?
     public var doubanID: String
@@ -726,6 +762,9 @@ public struct WatchlistItem: Codable, Identifiable, Hashable, Sendable {
         genres: String = "",
         credits: String = "",
         status: String = "want",
+        enrichmentStatus: String = "",
+        enrichmentError: String = "",
+        hasPoster: Bool = false,
         inLibrary: Bool = false,
         linkedVideoID: Int? = nil,
         doubanID: String = "",
@@ -742,6 +781,9 @@ public struct WatchlistItem: Codable, Identifiable, Hashable, Sendable {
         self.genres = genres
         self.credits = credits
         self.status = status
+        self.enrichmentStatus = enrichmentStatus
+        self.enrichmentError = enrichmentError
+        self.hasPoster = hasPoster
         self.inLibrary = inLibrary
         self.linkedVideoID = linkedVideoID
         self.doubanID = doubanID
@@ -750,6 +792,7 @@ public struct WatchlistItem: Codable, Identifiable, Hashable, Sendable {
     }
 
     public var formattedRating: String { MediaFormatting.ratingString(rating) }
+    public var kindLabel: String { WatchlistKindOption.label(for: kind) }
 
     enum CodingKeys: String, CodingKey {
         case id
@@ -763,6 +806,9 @@ public struct WatchlistItem: Codable, Identifiable, Hashable, Sendable {
         case genres
         case credits
         case status
+        case enrichmentStatus = "enrichment_status"
+        case enrichmentError = "enrichment_error"
+        case hasPoster = "has_poster"
         case inLibrary = "in_library"
         case linkedVideoID = "linked_video_id"
         case doubanID = "douban_id"
@@ -773,7 +819,8 @@ public struct WatchlistItem: Codable, Identifiable, Hashable, Sendable {
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        id = c.decodeInt(.id)
+        let decodedID = c.decodeInt(.id)
+        id = decodedID
         title = c.decodeString(.title)
         let orig = c.decodeString(.originalTitle)
         originalTitle = orig.isEmpty ? c.decodeString(.sourceTitle) : orig
@@ -784,11 +831,16 @@ public struct WatchlistItem: Codable, Identifiable, Hashable, Sendable {
         genres = c.decodeString(.genres)
         credits = c.decodeString(.credits)
         status = c.decodeString(.status, default: "want")
+        enrichmentStatus = c.decodeString(.enrichmentStatus)
+        enrichmentError = c.decodeString(.enrichmentError)
+        let hp = c.decodeBool(.hasPoster)
+        hasPoster = hp
         inLibrary = c.decodeBool(.inLibrary)
         linkedVideoID = c.decodeOptionalInt(.linkedVideoID)
         let dbid = c.decodeString(.doubanID)
         doubanID = dbid.isEmpty ? c.decodeString(.sourceItemID) : dbid
-        posterPath = c.decodeString(.posterPath)
+        let rawPoster = c.decodeString(.posterPath)
+        posterPath = (!rawPoster.isEmpty || !hp || decodedID <= 0) ? rawPoster : "/api/ios/v1/thumb/watchlist/\(decodedID)"
         createdAt = c.decodeString(.createdAt)
     }
 
@@ -804,6 +856,9 @@ public struct WatchlistItem: Codable, Identifiable, Hashable, Sendable {
         try c.encode(genres, forKey: .genres)
         try c.encode(credits, forKey: .credits)
         try c.encode(status, forKey: .status)
+        try c.encode(enrichmentStatus, forKey: .enrichmentStatus)
+        try c.encode(enrichmentError, forKey: .enrichmentError)
+        try c.encode(hasPoster, forKey: .hasPoster)
         try c.encode(inLibrary, forKey: .inLibrary)
         try c.encodeIfPresent(linkedVideoID, forKey: .linkedVideoID)
         try c.encode(doubanID, forKey: .doubanID)
@@ -921,6 +976,7 @@ public struct MovieChartItem: Codable, Identifiable, Hashable, Sendable {
         case directors
         case actors
         case posterPath = "poster_path"
+        case hasPoster = "has_poster"
         case mark
         case inLibrary = "in_library"
         case linkedVideoID = "linked_video_id"
@@ -947,7 +1003,10 @@ public struct MovieChartItem: Codable, Identifiable, Hashable, Sendable {
         countries = c.decodeString(.countries)
         directors = c.decodeString(.directors)
         actors = c.decodeString(.actors)
-        posterPath = c.decodeString(.posterPath)
+        let rawPoster = c.decodeString(.posterPath)
+        let hp = c.decodeBool(.hasPoster)
+        let dbid = c.decodeString(.doubanID)
+        posterPath = (!rawPoster.isEmpty || !hp || dbid.isEmpty) ? rawPoster : "/api/ios/v1/thumb/chart/\(dbid)"
         mark = c.decodeString(.mark)
         inLibrary = c.decodeBool(.inLibrary)
         linkedVideoID = c.decodeOptionalInt(.linkedVideoID)
