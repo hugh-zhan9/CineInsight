@@ -704,6 +704,7 @@ func runImageThumbnailFFmpegCLI(ctx context.Context, binary, sourcePath, destina
 		"-q:v", "4",
 		"-y", destinationPath,
 	)
+	hideSubprocessWindow(cmd)
 	if output, err := cmd.CombinedOutput(); err != nil {
 		return fmt.Errorf("ffmpeg: %w: %s", err, truncateLogSnippet(string(output), 400))
 	}
@@ -728,6 +729,7 @@ func probeImageDimensionsFFprobe(ctx context.Context, sourcePath string) (int, i
 		"-of", "csv=p=0",
 		sourcePath,
 	)
+	hideSubprocessWindow(cmd)
 	output, err := cmd.CombinedOutput()
 	if err != nil {
 		return 0, 0, fmt.Errorf("ffprobe: %w: %s", err, truncateLogSnippet(string(output), 400))

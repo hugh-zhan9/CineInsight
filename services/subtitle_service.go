@@ -378,36 +378,11 @@ func (s *SubtitleService) CheckDependencies() (map[string]bool, error) {
 	return result, nil
 }
 
-// findBinary searches for a binary in: local bin dir, Homebrew paths, system PATH
+// findBinary searches for a binary in: local bin dir, executable-adjacent dirs, system PATH, Homebrew paths
 func (s *SubtitleService) findBinary(name string) string {
-	if runtime.GOOS == "windows" {
-		name += ".exe"
+	if path, ok := resolveMediaBinary(name, s.BinDir); ok {
+		return path
 	}
-
-	// 1. Local bin dir
-	localPath := filepath.Join(s.BinDir, name)
-	if _, err := os.Stat(localPath); err == nil {
-		return localPath
-	}
-
-	// 2. Common Homebrew paths (macOS .app bundles have minimal PATH)
-	if runtime.GOOS == "darwin" {
-		brewPaths := []string{
-			"/opt/homebrew/bin/" + name, // Apple Silicon
-			"/usr/local/bin/" + name,    // Intel Mac
-		}
-		for _, p := range brewPaths {
-			if _, err := os.Stat(p); err == nil {
-				return p
-			}
-		}
-	}
-
-	// 3. System PATH
-	if p, err := exec.LookPath(name); err == nil {
-		return p
-	}
-
 	return ""
 }
 
@@ -874,6 +849,7 @@ func (s *SubtitleService) extractAudio(ctx context.Context, videoPath, outputPat
 
 	log.Printf("[Subtitle] extractAudio: ffmpeg=%s input=%s output=%s\n", ffmpegBin, videoPath, outputPath)
 	cmd := exec.CommandContext(ctx, ffmpegBin, "-i", videoPath, "-ar", "16000", "-ac", "1", "-c:a", "pcm_s16le", outputPath, "-y")
+	hideSubprocessWindow(cmd)
 	output, err := cmd.CombinedOutput()
 	if err != nil {
 		if ctx.Err() != nil {

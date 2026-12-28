@@ -72,6 +72,7 @@ func scrubEditMessage(message string) string {
 
 func runVideoEditOutput(ctx context.Context, name string, args []string) (string, string, error) {
 	command := exec.CommandContext(ctx, name, args...)
+	hideSubprocessWindow(command)
 	command.WaitDelay = 5 * time.Second
 	stdout := &boundedBuffer{limit: mediaProbeMaxOutputBytes}
 	stderr := &tailBuffer{limit: videoEditStderrTailBytes}
@@ -88,6 +89,7 @@ func runVideoEditOutput(ctx context.Context, name string, args []string) (string
 // runVideoEditProgress 运行带 -progress pipe:1 的 ffmpeg，逐行解析 out_time_us 回调毫秒进度。
 func runVideoEditProgress(ctx context.Context, name string, args []string, onProgress func(outMS int64)) (string, error) {
 	command := exec.CommandContext(ctx, name, args...)
+	hideSubprocessWindow(command)
 	command.WaitDelay = 5 * time.Second
 	stderr := &tailBuffer{limit: videoEditStderrTailBytes}
 	command.Stderr = stderr

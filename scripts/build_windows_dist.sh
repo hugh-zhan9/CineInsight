@@ -46,7 +46,7 @@ if [[ -f "${ROOT_DIR}/build/windows/icon.ico" ]]; then
   python3 "${ROOT_DIR}/scripts/embed_windows_icon.py" \
     "${ROOT_DIR}/build/windows/icon.ico" \
     "${SYSO_FILE}" \
-    "${ROOT_DIR}/build/windows/wails.exe.manifest"
+    "${ROOT_DIR}/build/windows/cineinsightd.exe.manifest"
   cp "${ROOT_DIR}/build/windows/icon.ico" "${OUT_DIR}/appicon.ico"
 fi
 (

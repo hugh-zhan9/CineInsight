@@ -505,6 +505,7 @@ func ffmpegFrameHashRawFrames(ctx context.Context, path string, crop videoConten
 		"-f", "rawvideo",
 		"pipe:1",
 	)
+	hideSubprocessWindow(command)
 	stdout, err := command.StdoutPipe()
 	if err != nil {
 		return err

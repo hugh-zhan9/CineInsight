@@ -206,6 +206,7 @@ func detectVideoContentCrop(ctx context.Context, path string, duration float64) 
 		return crop, false
 	}
 	cmd := exec.CommandContext(ctx, ffprobe, "-v", "error", "-show_streams", "-show_format", "-of", "json", path)
+	hideSubprocessWindow(cmd)
 	stdout := &boundedCapture{limit: mediaProbeMaxOutputBytes}
 	cmd.Stdout = stdout
 	if err := cmd.Run(); err != nil || stdout.overflow {
@@ -234,9 +235,11 @@ func detectVideoContentCrop(ctx context.Context, path string, duration float64) 
 	samplesRead := 0
 	for _, percent := range [...]int{12, 31, 50, 69, 88} {
 		second := strconv.FormatFloat(duration*float64(percent)/100, 'f', 6, 64)
-		raw, err := exec.CommandContext(ctx, ffmpeg, "-nostdin", "-hide_banner", "-v", "error", "-ss", second, "-i", path,
+		sampleCmd := exec.CommandContext(ctx, ffmpeg, "-nostdin", "-hide_banner", "-v", "error", "-ss", second, "-i", path,
 			"-map", fmt.Sprintf("0:%d", probe.Video.Index), "-an", "-sn", "-vf", filter,
-			"-frames:v", "1", "-threads:v", "1", "-f", "rawvideo", "pipe:1").Output()
+			"-frames:v", "1", "-threads:v", "1", "-f", "rawvideo", "pipe:1")
+		hideSubprocessWindow(sampleCmd)
+		raw, err := sampleCmd.Output()
 		if err != nil {
 			if ctx.Err() != nil {
 				return crop, false

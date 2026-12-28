@@ -138,6 +138,7 @@ func (w *tailWriter) Write(p []byte) (int, error) {
 
 func (execPostgresToolRunner) Run(ctx context.Context, name string, args []string, env []string) error {
 	command := exec.CommandContext(ctx, name, args...)
+	hideSubprocessWindow(command)
 	command.Env = append(os.Environ(), env...)
 	// 口令只经 PGPASSWORD 环境变量传递，pg 工具的 stderr 不会回显口令。
 	stderr := &tailWriter{}

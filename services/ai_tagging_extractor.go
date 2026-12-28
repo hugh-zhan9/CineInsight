@@ -11,7 +11,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -319,6 +318,7 @@ func sampleAITaggingFramesWithWidth(ctx context.Context, videoPath string, posit
 			"-q:v", strconv.Itoa(aiTaggingFrameQuality),
 			outPath,
 		)
+		hideSubprocessWindow(cmd)
 		if output, err := cmd.CombinedOutput(); err != nil {
 			warnings = append(warnings, fmt.Sprintf("frame sample %d failed: %v %s", offset+1, err, truncateLogSnippet(string(output), 160)))
 			continue
@@ -511,15 +511,8 @@ func tagLibraryHash(tags []models.Tag) string {
 }
 
 func findMediaBinary(name string) string {
-	if path, err := exec.LookPath(name); err == nil {
+	if path, ok := resolveMediaBinary(name); ok {
 		return path
-	}
-	if runtime.GOOS == "darwin" {
-		for _, path := range []string{filepath.Join("/opt/homebrew/bin", name), filepath.Join("/usr/local/bin", name)} {
-			if _, err := os.Stat(path); err == nil {
-				return path
-			}
-		}
 	}
 	return ""
 }

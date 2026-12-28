@@ -15,7 +15,14 @@ import (
 // 超分能力本身仅面向 macOS（见 docs/loopx/design/2026-08-04-video-super-resolution），
 // 本文件只保证 Windows 可编译，未在 Windows 上实测。
 func applyEnhancementProcessGroup(command *exec.Cmd) {
-	command.SysProcAttr = &syscall.SysProcAttr{CreationFlags: syscall.CREATE_NEW_PROCESS_GROUP}
+	if command == nil {
+		return
+	}
+	if command.SysProcAttr == nil {
+		command.SysProcAttr = &syscall.SysProcAttr{}
+	}
+	command.SysProcAttr.CreationFlags |= syscall.CREATE_NEW_PROCESS_GROUP
+	command.SysProcAttr.HideWindow = true
 }
 
 // killEnhancementProcessGroup 终止 sidecar 进程。Windows 无法用信号终止整个进程组，

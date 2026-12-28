@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 )
 
 const (
@@ -17,16 +18,40 @@ const (
 	DirName = ".CineInsight"
 	// LegacyDirName 是 2026-09 之前使用的目录名。
 	LegacyDirName = ".video-master"
+	// EnvDataDir 允许通过环境变量显式指定数据目录（例如 Windows Service 模式下指向用户目录）。
+	EnvDataDir = "CINEINSIGHT_DATA_DIR"
 )
 
-// Resolve 返回数据目录的绝对路径，必要时先把旧目录改名过来。
+// Resolve 返回数据目录的绝对路径，优先采用 CINEINSIGHT_DATA_DIR 覆盖；
+// 未指定时解析家目录下的 .CineInsight（必要时先把旧目录 .video-master 改名过来）。
 // 幂等：新目录已经存在时直接返回，不再碰旧目录。
 func Resolve() (string, error) {
+	if raw := strings.TrimSpace(os.Getenv(EnvDataDir)); raw != "" {
+		return resolveExplicitDir(raw)
+	}
 	homeDir, err := os.UserHomeDir()
 	if err != nil {
 		return "", fmt.Errorf("获取用户目录失败: %w", err)
 	}
 	return ResolveIn(homeDir)
+}
+
+func resolveExplicitDir(raw string) (string, error) {
+	target, err := filepath.Abs(filepath.Clean(raw))
+	if err != nil {
+		return "", fmt.Errorf("解析数据目录失败: %w", err)
+	}
+	info, err := os.Lstat(target)
+	if err == nil {
+		if !info.IsDir() {
+			return "", fmt.Errorf("数据目录被同名文件占用: %s", target)
+		}
+		return target, nil
+	}
+	if !os.IsNotExist(err) {
+		return "", fmt.Errorf("检查数据目录失败: %w", err)
+	}
+	return target, nil
 }
 
 // ResolveIn 是 Resolve 的可测形式，家目录由调用方给出。

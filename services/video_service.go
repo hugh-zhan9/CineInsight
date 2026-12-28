@@ -11,7 +11,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -307,21 +306,8 @@ func truncateLogSnippet(text string, limit int) string {
 
 // getVideoMetadata 使用 ffprobe 获取视频时长、分辨率、宽、高
 func (s *VideoService) getVideoMetadata(path string) (duration float64, resolution string, width, height int) {
-	ffprobeBin, err := exec.LookPath("ffprobe")
-	if err != nil {
-		// 尝试常见安装路径 (Homebrew)
-		if runtime.GOOS == "darwin" {
-			paths := []string{"/opt/homebrew/bin/ffprobe", "/usr/local/bin/ffprobe"}
-			for _, p := range paths {
-				if _, err := os.Stat(p); err == nil {
-					ffprobeBin = p
-					break
-				}
-			}
-		}
-	}
-
-	if ffprobeBin == "" {
+	ffprobeBin, err := findFFProbeBinary()
+	if err != nil || ffprobeBin == "" {
 		log.Printf("[VideoService] ffprobe not found, skipping metadata extraction")
 		return 0, "", 0, 0
 	}
@@ -329,6 +315,7 @@ func (s *VideoService) getVideoMetadata(path string) (duration float64, resoluti
 	// 获取时长和分辨率 (JSON 格式)
 	cmd := exec.Command(ffprobeBin, "-v", "error", "-select_streams", "v:0",
 		"-show_entries", "stream=width,height,duration:format=duration", "-of", "json", path)
+	hideSubprocessWindow(cmd)
 	var stdout bytes.Buffer
 	var stderr bytes.Buffer
 	cmd.Stdout = &stdout

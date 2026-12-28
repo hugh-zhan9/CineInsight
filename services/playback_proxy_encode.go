@@ -256,6 +256,7 @@ func runPlaybackProxyFFmpeg(ctx context.Context, args []string) (string, error) 
 		return "", err
 	}
 	command := exec.CommandContext(ctx, binary, args...)
+	hideSubprocessWindow(command)
 	var stderr bytes.Buffer
 	command.Stderr = &stderr
 	if err := command.Run(); err != nil {

@@ -8,3 +8,8 @@ import "syscall"
 func revealSysProcAttr(cmdLine string) *syscall.SysProcAttr {
 	return &syscall.SysProcAttr{CmdLine: "explorer " + cmdLine}
 }
+
+// isIgnorableRevealExitError 放行 Windows explorer.exe /select 常见但表示已成功打开的退出码 1。
+func isIgnorableRevealExitError(err error) bool {
+	return isIgnorableRevealExitErrorForOS("windows", err)
+}

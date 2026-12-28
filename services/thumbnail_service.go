@@ -584,15 +584,8 @@ func (s *ThumbnailService) pruneSeekSpriteCacheLocked(keepPath string) {
 }
 
 func findThumbnailFFmpeg() (string, error) {
-	if binary, err := exec.LookPath("ffmpeg"); err == nil {
+	if binary, ok := resolveMediaBinary("ffmpeg"); ok {
 		return binary, nil
-	}
-	if runtime.GOOS == "darwin" {
-		for _, path := range []string{"/opt/homebrew/bin/ffmpeg", "/usr/local/bin/ffmpeg"} {
-			if info, err := os.Stat(path); err == nil && !info.IsDir() {
-				return path, nil
-			}
-		}
 	}
 	return "", fmt.Errorf("未找到 FFmpeg，无法生成缩略图")
 }
@@ -607,6 +600,7 @@ func runThumbnailFFmpeg(ctx context.Context, binary, sourcePath, destinationPath
 		"-q:v", "4",
 		"-y", destinationPath,
 	)
+	hideSubprocessWindow(cmd)
 	cmd.WaitDelay = 2 * time.Second
 	if output, err := cmd.CombinedOutput(); err != nil {
 		if ctx.Err() != nil {
@@ -646,6 +640,7 @@ func seekSpriteFFmpegArgs(sourcePath, destinationPath string, descriptor SeekSpr
 
 func runSeekSpriteFFmpeg(ctx context.Context, binary, sourcePath, destinationPath string, descriptor SeekSpriteDescriptor) error {
 	cmd := exec.CommandContext(ctx, binary, seekSpriteFFmpegArgs(sourcePath, destinationPath, descriptor)...)
+	hideSubprocessWindow(cmd)
 	if output, err := cmd.CombinedOutput(); err != nil {
 		return fmt.Errorf("ffmpeg: %w: %s", err, truncateLogSnippet(string(output), 400))
 	}
