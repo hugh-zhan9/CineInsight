@@ -1,0 +1,1341 @@
+<template>
+  <div class="theater-backdrop" @click.self="$emit('close')">
+    <div class="theater-shell">
+      <button type="button" class="theater-close" title="关闭 (Esc)" @click="$emit('close')">
+        <Icon name="x" :size="19" />
+      </button>
+
+      <div v-if="loading" class="theater-loading">正在载入影片…</div>
+
+      <div v-else-if="loadError" class="theater-loading">
+        <div class="error-banner">
+          <span>{{ loadError }}</span>
+          <button type="button" class="btn btn-secondary btn-sm" @click="loadAll">重试</button>
+        </div>
+      </div>
+
+      <div v-else-if="video" class="theater-scroll">
+        <!-- Player Stage -->
+        <div class="player-stage">
+          <video
+            ref="videoEl"
+            class="player-video"
+            controls
+            playsinline
+            preload="metadata"
+            crossorigin="use-credentials"
+            :src="mediaUrl.video(video.id)"
+            :poster="mediaUrl.videoPoster(video.id, 'poster')"
+            @loadedmetadata="onVideoLoaded"
+            @timeupdate="onTimeUpdate"
+            @pause="flushProgress(false)"
+            @ended="flushProgress(true)"
+          >
+            <track
+              v-if="subtitleVttUrl"
+              kind="subtitles"
+              label="字幕"
+              srclang="zh"
+              :src="subtitleVttUrl"
+              default
+            />
+          </video>
+        </div>
+
+        <!-- Content Body -->
+        <div class="theater-body">
+          <!-- Title & Primary Actions -->
+          <div class="meta-header">
+            <div class="meta-main">
+              <h1 class="detail-title">{{ videoDisplayTitle(video) }}</h1>
+              <div class="detail-sub tabular">
+                <span v-if="video.year">{{ video.year }}</span>
+                <span v-if="video.duration">{{ formatDuration(video.duration) }}</span>
+                <span v-if="resBadge">{{ resBadge }}</span>
+                <span v-if="video.size">{{ formatBytes(video.size) }}</span>
+                <span v-if="subtitleCount > 0" class="status-badge amber">字幕已加载</span>
+              </div>
+              <p v-if="description" class="detail-desc">{{ description }}</p>
+            </div>
+
+            <div class="action-bar">
+              <button
+                type="button"
+                class="btn btn-secondary"
+                :class="{ 'is-fav': video.favorite }"
+                @click="toggleFavorite"
+              >
+                <Icon name="heart" :size="15" :filled="video.favorite" />
+                {{ video.favorite ? '已收藏' : '收藏' }}
+              </button>
+
+              <button
+                type="button"
+                class="btn btn-secondary"
+                :class="{ 'is-watched': video.watched }"
+                @click="toggleWatched"
+              >
+                <Icon name="eye" :size="15" />
+                {{ video.watched ? '已看' : '标为已看' }}
+              </button>
+
+              <div class="star-picker" title="评分">
+                <button
+                  v-for="n in 5"
+                  :key="n"
+                  type="button"
+                  class="star-btn"
+                  :class="{ active: (video.rating || 0) >= n }"
+                  @click="setRating(n)"
+                >
+                  <Icon name="star" :size="16" :filled="(video.rating || 0) >= n" />
+                </button>
+              </div>
+
+              <button
+                type="button"
+                class="btn btn-danger"
+                :disabled="trashing"
+                @click="confirmTrash"
+              >
+                <Icon name="trash" :size="15" />
+                {{ trashArmed ? '再次点击移入废纸篓' : '移入废纸篓' }}
+              </button>
+            </div>
+          </div>
+
+          <!-- Tags & Inline Pending AI Tag Candidates -->
+          <section class="detail-section">
+            <div class="section-row">
+              <span class="mini-label">标签</span>
+              <div class="tag-list">
+                <span v-for="tag in video.tags || []" :key="tag.id" class="tag-chip">
+                  {{ tag.name }}
+                  <button type="button" class="chip-x" title="移除标签" @click="removeTag(tag.id)">×</button>
+                </span>
+                <select v-model="selectedTagToAdd" class="select tag-select" @change="addSelectedTag">
+                  <option value="">+ 添加标签</option>
+                  <option v-for="t in availableTags" :key="t.id" :value="String(t.id)">{{ t.name }}</option>
+                </select>
+              </div>
+            </div>
+
+            <div v-if="aiTagCandidates.length > 0" class="pending-tags-box">
+              <div class="pending-tags-head">
+                <span class="pending-title">
+                  <Icon name="sparkles" :size="14" />
+                  待确认 AI 标签 ({{ aiTagCandidates.length }})
+                </span>
+                <div class="pending-batch">
+                  <button
+                    type="button"
+                    class="btn btn-primary btn-sm"
+                    :disabled="tagBusy"
+                    @click="actAITag('approve_all')"
+                  >
+                    全部采纳
+                  </button>
+                  <button
+                    type="button"
+                    class="btn btn-ghost btn-sm"
+                    :disabled="tagBusy"
+                    @click="actAITag('reject_all')"
+                  >
+                    全部忽略
+                  </button>
+                </div>
+              </div>
+              <div class="candidate-list">
+                <div v-for="cand in aiTagCandidates" :key="cand.id" class="candidate-pill">
+                  <span class="cand-name">{{ cand.suggested_name }}</span>
+                  <span v-if="cand.reasoning" class="cand-reason">{{ cand.reasoning }}</span>
+                  <button
+                    type="button"
+                    class="cand-act approve"
+                    title="采纳"
+                    :disabled="tagBusy"
+                    @click="actAITag('approve', cand.id)"
+                  >
+                    <Icon name="check" :size="13" />
+                    采纳
+                  </button>
+                  <button
+                    type="button"
+                    class="cand-act reject"
+                    title="忽略"
+                    :disabled="tagBusy"
+                    @click="actAITag('reject', cand.id)"
+                  >
+                    忽略
+                  </button>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <!-- 人文观影导览 (Content Analysis) -->
+          <section class="guide-section">
+            <div class="guide-header">
+              <div class="guide-title-group">
+                <Icon name="sparkles" :size="17" class="amber-icon" />
+                <h2 class="guide-heading">人文观影导览</h2>
+                <span v-if="analysis" class="status-badge ok">{{ tierLabel(analysis.quality_tier) }}</span>
+                <span v-if="analysis?.is_partial" class="status-badge amber">部分汇总</span>
+              </div>
+
+              <div class="guide-controls">
+                <div class="segmented">
+                  <button
+                    v-for="tier in tiers"
+                    :key="tier.value"
+                    type="button"
+                    class="seg-btn"
+                    :class="{ active: selectedTier === tier.value }"
+                    @click="selectedTier = tier.value"
+                  >
+                    {{ tier.label }}
+                  </button>
+                </div>
+
+                <button
+                  type="button"
+                  class="btn btn-primary btn-sm"
+                  :disabled="analysisBusy || isJobActive"
+                  @click="startAnalysis"
+                >
+                  <Icon name="sparkles" :size="14" />
+                  {{ analysis ? '重新分析' : '分析内容' }}
+                </button>
+              </div>
+            </div>
+
+            <!-- Live Job Progress -->
+            <div v-if="activeJob" class="job-banner">
+              <div class="job-top">
+                <div class="job-status-line">
+                  <span class="pulse-dot busy"></span>
+                  <strong>{{ phaseLabel(activeJob.phase, activeJob.status) }}</strong>
+                  <span class="tabular job-win">
+                    {{ activeJob.completed_windows || 0 }} / {{ activeJob.total_windows || '?' }} 窗口
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  class="btn btn-secondary btn-sm"
+                  :disabled="analysisBusy"
+                  @click="cancelAnalysis"
+                >
+                  取消
+                </button>
+              </div>
+              <div class="progress-track">
+                <div class="progress-fill" :style="{ width: jobProgressPercent + '%' }"></div>
+              </div>
+            </div>
+
+            <!-- Failed / Interrupted Job Recovery -->
+            <div v-else-if="recoverableJob" class="error-banner guide-err">
+              <div>
+                <strong>内容分析未完成</strong>
+                <span v-if="recoverableJob.error_message"> · {{ recoverableJob.error_message }}</span>
+              </div>
+              <div class="err-actions">
+                <button
+                  type="button"
+                  class="btn btn-secondary btn-sm"
+                  :disabled="analysisBusy"
+                  @click="resumeAnalysis(false)"
+                >
+                  续跑
+                </button>
+                <button
+                  v-if="recoverableJob.completed_windows > 0"
+                  type="button"
+                  class="btn btn-primary btn-sm"
+                  :disabled="analysisBusy"
+                  @click="resumeAnalysis(true)"
+                >
+                  重新汇总
+                </button>
+              </div>
+            </div>
+
+            <div v-if="analysisError" class="error-banner guide-err">
+              <span>{{ analysisError }}</span>
+            </div>
+
+            <!-- Analysis Editorial View -->
+            <div v-if="analysis" class="guide-content">
+              <blockquote v-if="analysis.one_line_summary" class="one-line-quote">
+                {{ analysis.one_line_summary }}
+              </blockquote>
+
+              <p v-if="analysis.full_summary" class="full-summary">
+                {{ analysis.full_summary }}
+              </p>
+
+              <div v-if="analysis.key_takeaways?.length" class="takeaways-block">
+                <div class="sub-label">核心看点</div>
+                <ul class="takeaways-list">
+                  <li v-for="(item, idx) in analysis.key_takeaways" :key="idx">{{ item }}</li>
+                </ul>
+              </div>
+
+              <div v-if="analysis.facets?.length" class="facets-row">
+                <span v-for="(f, idx) in analysis.facets" :key="idx" class="facet-pill">
+                  <span class="facet-key">{{ facetLabel(f.facet_key) }}</span>
+                  <span class="facet-val">{{ f.value }}</span>
+                </span>
+              </div>
+
+              <!-- 高能看点 (Highlights with frame thumbnails that seek video) -->
+              <div v-if="analysis.highlights?.length" class="highlights-block">
+                <div class="sub-label">高能看点 · 点击跳转播放</div>
+                <div class="highlights-grid">
+                  <button
+                    v-for="hl in analysis.highlights"
+                    :key="hl.event_seq + '-' + hl.start_ms"
+                    type="button"
+                    class="hl-card"
+                    @click="seekToMs(hl.start_ms)"
+                  >
+                    <div class="hl-thumb-wrap">
+                      <img
+                        :src="mediaUrl.videoFrame(video.id, hl.representative_ms || hl.start_ms, 320)"
+                        :alt="hl.title"
+                        loading="lazy"
+                        class="hl-thumb"
+                      />
+                      <span class="hl-time tabular">{{ formatTimestampMs(hl.start_ms) }}</span>
+                    </div>
+                    <div class="hl-info">
+                      <div class="hl-title">{{ hl.title }}</div>
+                      <div v-if="hl.highlight_reason || hl.description" class="hl-reason">
+                        {{ hl.highlight_reason || hl.description }}
+                      </div>
+                    </div>
+                  </button>
+                </div>
+              </div>
+
+              <!-- Collapsible 时间线 (Events) -->
+              <div v-if="analysis.events?.length" class="timeline-block">
+                <button type="button" class="timeline-toggle" @click="timelineOpen = !timelineOpen">
+                  <span>时间线 ({{ analysis.events.length }})</span>
+                  <Icon :name="timelineOpen ? 'chevron-down' : 'chevron-right'" :size="16" />
+                </button>
+                <div v-if="timelineOpen" class="timeline-list">
+                  <button
+                    v-for="ev in analysis.events"
+                    :key="ev.event_seq"
+                    type="button"
+                    class="timeline-row"
+                    @click="seekToMs(ev.start_ms)"
+                  >
+                    <span class="tl-time tabular">{{ formatTimestampMs(ev.start_ms) }}</span>
+                    <div class="tl-body">
+                      <div class="tl-title">
+                        {{ ev.title }}
+                        <span v-if="ev.mood" class="tl-mood">{{ ev.mood }}</span>
+                      </div>
+                      <div v-if="ev.description" class="tl-desc">{{ ev.description }}</div>
+                    </div>
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <div v-else-if="!activeJob && !recoverableJob" class="guide-empty">
+              点击上方「分析内容」生成这部影片的观影导览、高能片段与时间线。
+            </div>
+          </section>
+        </div>
+      </div>
+    </div>
+  </div>
+</template>
+
+<script setup>
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { api, mediaUrl } from '../api/client'
+import {
+  cuesToWebVTT,
+  formatBytes,
+  formatDuration,
+  formatTimestampMs,
+  resolutionBadge,
+  videoDisplayTitle,
+} from '../utils/format'
+import Icon from './Icon.vue'
+
+const props = defineProps({
+  videoId: { type: Number, required: true },
+})
+
+const emit = defineEmits(['close', 'updated', 'trashed', 'toast'])
+
+const videoEl = ref(null)
+const loading = ref(true)
+const loadError = ref('')
+const video = ref(null)
+const description = ref('')
+const sourceVersion = ref('')
+const aiTagCandidates = ref([])
+const allTags = ref([])
+const selectedTagToAdd = ref('')
+const tagBusy = ref(false)
+const trashArmed = ref(false)
+const trashing = ref(false)
+
+const subtitleVttUrl = ref('')
+const subtitleCount = ref(0)
+
+// Content analysis state
+const analysis = ref(null)
+const analysisJobs = ref([])
+const selectedTier = ref('balanced')
+const analysisBusy = ref(false)
+const analysisError = ref('')
+const timelineOpen = ref(false)
+
+let pollTimer = null
+let lastProgressSentAt = 0
+let restoredPosition = false
+
+const tiers = [
+  { value: 'economy', label: '省流' },
+  { value: 'balanced', label: '均衡' },
+  { value: 'detailed', label: '精细' },
+]
+
+const resBadge = computed(() => resolutionBadge(video.value?.width, video.value?.height))
+
+const availableTags = computed(() => {
+  const existing = new Set((video.value?.tags || []).map((t) => t.id))
+  return allTags.value.filter((t) => !existing.has(t.id))
+})
+
+const activeJob = computed(() =>
+  analysisJobs.value.find((j) => j.status === 'queued' || j.status === 'running') || null,
+)
+const isJobActive = computed(() => Boolean(activeJob.value))
+
+const recoverableJob = computed(() => {
+  if (activeJob.value) return null
+  const latest = analysisJobs.value[0]
+  if (!latest) return null
+  if (latest.status === 'failed' || latest.status === 'interrupted') return latest
+  return null
+})
+
+const jobProgressPercent = computed(() => {
+  const job = activeJob.value
+  if (!job || !job.total_windows) return 12
+  return Math.min(98, Math.max(6, Math.round(((job.completed_windows || 0) / job.total_windows) * 100)))
+})
+
+function tierLabel(tier) {
+  return tiers.find((t) => t.value === tier)?.label || '均衡'
+}
+
+function phaseLabel(phase, status) {
+  if (status === 'queued') return '排队等待分析…'
+  const map = {
+    planning: '规划采样窗口…',
+    extracting: '提取关键画面…',
+    mapping: '逐段理解剧情与画面…',
+    zooming: '精看关键细节…',
+    reducing: '汇总生成导览…',
+    committing: '保存分析结果…',
+  }
+  return map[phase] || '正在分析影片内容…'
+}
+
+function facetLabel(key) {
+  const map = {
+    genre: '题材',
+    setting: '场景',
+    mood: '氛围',
+    subject_traits: '特征',
+    visual_style: '风格',
+    content_highlight: '亮点',
+  }
+  return map[key] || key
+}
+
+function revokeSubtitleUrl() {
+  if (subtitleVttUrl.value) {
+    URL.revokeObjectURL(subtitleVttUrl.value)
+    subtitleVttUrl.value = ''
+  }
+}
+
+async function loadSubtitle() {
+  revokeSubtitleUrl()
+  subtitleCount.value = 0
+  try {
+    const res = await api.getVideoSubtitle(props.videoId)
+    if (res?.status === 'ready' && Array.isArray(res.cues) && res.cues.length > 0) {
+      const vtt = cuesToWebVTT(res.cues)
+      if (vtt) {
+        subtitleVttUrl.value = URL.createObjectURL(new Blob([vtt], { type: 'text/vtt;charset=utf-8' }))
+        subtitleCount.value = res.cues.length
+      }
+    }
+  } catch {
+    // subtitle optional
+  }
+}
+
+async function refreshContentAnalysis() {
+  try {
+    const res = await api.getContentAnalysis(props.videoId)
+    analysis.value = res?.analysis || null
+    analysisJobs.value = Array.isArray(res?.jobs) ? res.jobs : []
+    if (analysis.value?.quality_tier) {
+      selectedTier.value = analysis.value.quality_tier
+    }
+    schedulePoll()
+  } catch {
+    // keep existing state from detail
+  }
+}
+
+function schedulePoll() {
+  if (pollTimer) {
+    window.clearTimeout(pollTimer)
+    pollTimer = null
+  }
+  if (isJobActive.value) {
+    pollTimer = window.setTimeout(refreshContentAnalysis, 2500)
+  }
+}
+
+async function loadAll() {
+  loading.value = true
+  loadError.value = ''
+  restoredPosition = false
+  trashArmed.value = false
+  try {
+    const [detail, tagsRes] = await Promise.all([
+      api.getVideoDetail(props.videoId),
+      api.getTags().catch(() => ({ tags: [] })),
+    ])
+    video.value = detail.video
+    description.value = detail.description || ''
+    sourceVersion.value = detail.source_version || ''
+    aiTagCandidates.value = Array.isArray(detail.ai_tag_candidates) ? detail.ai_tag_candidates : []
+    analysis.value = detail.content_analysis || null
+    allTags.value = Array.isArray(tagsRes?.tags) ? tagsRes.tags : []
+    loadSubtitle()
+    refreshContentAnalysis()
+  } catch (err) {
+    loadError.value = err?.message || '无法加载影片详情'
+  } finally {
+    loading.value = false
+  }
+}
+
+function onVideoLoaded() {
+  const el = videoEl.value
+  if (!el || restoredPosition || !video.value) return
+  restoredPosition = true
+  const pos = Number(video.value.watch_position) || 0
+  if (pos > 3 && !video.value.watched && (!el.duration || pos < el.duration - 5)) {
+    el.currentTime = pos
+  }
+}
+
+function onTimeUpdate() {
+  const now = Date.now()
+  if (now - lastProgressSentAt < 8000) return
+  flushProgress(false)
+}
+
+async function flushProgress(completed) {
+  const el = videoEl.value
+  if (!el || !video.value) return
+  const position = Number(el.currentTime) || 0
+  const duration = Number(el.duration) || Number(video.value.duration) || 0
+  if (!completed && position <= 0) return
+  lastProgressSentAt = Date.now()
+  try {
+    const res = await api.reportProgress(video.value.id, {
+      position: completed && duration > 0 ? duration : position,
+      duration,
+      completed: Boolean(completed),
+      origin: 'web',
+    })
+    if (res?.video) {
+      video.value = res.video
+      emit('updated', res.video)
+    }
+  } catch {
+    // non-blocking
+  }
+}
+
+function seekToMs(ms) {
+  const el = videoEl.value
+  if (!el) return
+  el.currentTime = Math.max(0, (Number(ms) || 0) / 1000)
+  el.play?.().catch(() => {})
+  el.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
+}
+
+async function toggleFavorite() {
+  if (!video.value) return
+  try {
+    const res = await api.patchVideo(video.value.id, { favorite: !video.value.favorite })
+    if (res?.video) {
+      video.value = res.video
+      emit('updated', res.video)
+    }
+  } catch (err) {
+    emit('toast', { text: err?.message || '操作失败', type: 'error' })
+  }
+}
+
+async function toggleWatched() {
+  if (!video.value) return
+  try {
+    const res = await api.patchVideo(video.value.id, { watched: !video.value.watched })
+    if (res?.video) {
+      video.value = res.video
+      emit('updated', res.video)
+    }
+  } catch (err) {
+    emit('toast', { text: err?.message || '操作失败', type: 'error' })
+  }
+}
+
+async function setRating(stars) {
+  if (!video.value) return
+  const same = Math.round(video.value.rating || 0) === stars
+  try {
+    const payload = same ? { clear_rating: true } : { personal_rating: stars }
+    const res = await api.patchVideo(video.value.id, payload)
+    if (res?.video) {
+      video.value = res.video
+      emit('updated', res.video)
+    }
+  } catch (err) {
+    emit('toast', { text: err?.message || '评分失败', type: 'error' })
+  }
+}
+
+async function confirmTrash() {
+  if (!video.value) return
+  if (!trashArmed.value) {
+    trashArmed.value = true
+    return
+  }
+  trashing.value = true
+  try {
+    await api.trashVideo(video.value.id, false, sourceVersion.value)
+    emit('toast', { text: '已移入废纸篓', type: 'success' })
+    emit('trashed', video.value.id)
+    emit('close')
+  } catch (err) {
+    emit('toast', { text: err?.message || '移入废纸篓失败', type: 'error' })
+  } finally {
+    trashing.value = false
+    trashArmed.value = false
+  }
+}
+
+async function addSelectedTag() {
+  const tagId = Number(selectedTagToAdd.value)
+  if (!tagId || !video.value) return
+  selectedTagToAdd.value = ''
+  try {
+    const res = await api.addVideoTag(video.value.id, tagId)
+    if (res?.video) {
+      video.value = res.video
+      emit('updated', res.video)
+    }
+  } catch (err) {
+    emit('toast', { text: err?.message || '添加标签失败', type: 'error' })
+  }
+}
+
+async function removeTag(tagId) {
+  if (!video.value) return
+  try {
+    const res = await api.removeVideoTag(video.value.id, tagId)
+    if (res?.video) {
+      video.value = res.video
+      emit('updated', res.video)
+    }
+  } catch (err) {
+    emit('toast', { text: err?.message || '移除标签失败', type: 'error' })
+  }
+}
+
+async function actAITag(action, candidateId = 0) {
+  if (!video.value || tagBusy.value) return
+  tagBusy.value = true
+  try {
+    const res = await api.actVideoAITags(video.value.id, action, candidateId)
+    if (Array.isArray(res?.tags)) {
+      video.value = { ...video.value, tags: res.tags }
+      emit('updated', video.value)
+    }
+    aiTagCandidates.value = Array.isArray(res?.ai_tag_candidates) ? res.ai_tag_candidates : []
+  } catch (err) {
+    emit('toast', { text: err?.message || '标签处理失败', type: 'error' })
+  } finally {
+    tagBusy.value = false
+  }
+}
+
+async function startAnalysis() {
+  if (!video.value || analysisBusy.value) return
+  analysisBusy.value = true
+  analysisError.value = ''
+  try {
+    await api.startContentAnalysis(video.value.id, selectedTier.value)
+    emit('toast', { text: '已启动内容分析', type: 'success' })
+    await refreshContentAnalysis()
+  } catch (err) {
+    analysisError.value = err?.message || '启动内容分析失败'
+  } finally {
+    analysisBusy.value = false
+  }
+}
+
+async function resumeAnalysis(allowPartial) {
+  if (!video.value || !recoverableJob.value || analysisBusy.value) return
+  analysisBusy.value = true
+  analysisError.value = ''
+  try {
+    await api.resumeContentAnalysis(video.value.id, recoverableJob.value.id, allowPartial)
+    await refreshContentAnalysis()
+  } catch (err) {
+    analysisError.value = err?.message || '续跑失败'
+  } finally {
+    analysisBusy.value = false
+  }
+}
+
+async function cancelAnalysis() {
+  if (!video.value || !activeJob.value || analysisBusy.value) return
+  analysisBusy.value = true
+  try {
+    await api.cancelContentAnalysis(video.value.id, activeJob.value.id, activeJob.value.revision || 1)
+    await refreshContentAnalysis()
+  } catch (err) {
+    analysisError.value = err?.message || '取消失败'
+  } finally {
+    analysisBusy.value = false
+  }
+}
+
+function onKeyDown(e) {
+  if (e.key === 'Escape') emit('close')
+}
+
+watch(() => props.videoId, loadAll)
+
+onMounted(() => {
+  loadAll()
+  window.addEventListener('keydown', onKeyDown)
+})
+
+onBeforeUnmount(() => {
+  flushProgress(false)
+  if (pollTimer) window.clearTimeout(pollTimer)
+  revokeSubtitleUrl()
+  window.removeEventListener('keydown', onKeyDown)
+})
+</script>
+
+<style scoped>
+.theater-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(5, 6, 9, 0.86);
+  backdrop-filter: blur(18px);
+  display: flex;
+  justify-content: center;
+  padding: 20px;
+  z-index: 120;
+}
+
+.theater-shell {
+  position: relative;
+  width: 100%;
+  max-width: 1120px;
+  height: calc(100vh - 40px);
+  background: #101219;
+  border: 1px solid var(--border-strong);
+  border-radius: 22px;
+  box-shadow: var(--shadow-modal);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+.theater-close {
+  position: absolute;
+  top: 14px;
+  right: 14px;
+  width: 36px;
+  height: 36px;
+  border-radius: 999px;
+  background: rgba(11, 12, 16, 0.72);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  color: var(--text-primary);
+  display: grid;
+  place-items: center;
+  z-index: 10;
+  backdrop-filter: blur(10px);
+}
+
+.theater-close:hover {
+  background: rgba(255, 255, 255, 0.14);
+}
+
+.theater-loading {
+  flex: 1;
+  display: grid;
+  place-items: center;
+  color: var(--text-secondary);
+  padding: 32px;
+}
+
+.theater-scroll {
+  flex: 1;
+  overflow-y: auto;
+}
+
+.player-stage {
+  background: #000;
+  aspect-ratio: 16 / 9;
+  max-height: 460px;
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-bottom: 1px solid var(--border-hairline);
+}
+
+.player-video {
+  width: 100%;
+  height: 100%;
+  background: #000;
+  outline: none;
+}
+
+.theater-body {
+  padding: 26px 32px 42px;
+  display: flex;
+  flex-direction: column;
+  gap: 26px;
+}
+
+.meta-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 20px;
+  flex-wrap: wrap;
+}
+
+.meta-main {
+  flex: 1;
+  min-width: 260px;
+}
+
+.detail-title {
+  margin: 0;
+  font-size: 23px;
+  font-weight: 680;
+  letter-spacing: -0.02em;
+  line-height: 1.25;
+}
+
+.detail-sub {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-top: 8px;
+  font-size: 13px;
+  color: var(--text-secondary);
+  flex-wrap: wrap;
+}
+
+.detail-desc {
+  margin: 12px 0 0;
+  color: var(--text-secondary);
+  font-size: 13.5px;
+  line-height: 1.65;
+  max-width: 68ch;
+}
+
+.action-bar {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  flex-wrap: wrap;
+}
+
+.is-fav,
+.is-watched {
+  border-color: var(--amber-border);
+  color: var(--amber-bright);
+  background: var(--amber-soft);
+}
+
+.star-picker {
+  display: inline-flex;
+  align-items: center;
+  height: 36px;
+  padding: 0 8px;
+  border-radius: 10px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-strong);
+  gap: 2px;
+}
+
+.star-btn {
+  padding: 3px;
+  color: var(--text-muted);
+  transition: color 0.14s ease, transform 0.14s ease;
+}
+
+.star-btn:hover,
+.star-btn.active {
+  color: var(--amber);
+}
+
+.star-btn:hover {
+  transform: scale(1.12);
+}
+
+.detail-section {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.section-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.mini-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+}
+
+.tag-list {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.chip-x {
+  color: var(--text-muted);
+  font-size: 14px;
+  line-height: 1;
+  padding: 0 2px;
+}
+
+.chip-x:hover {
+  color: var(--text-primary);
+}
+
+.tag-select {
+  height: 27px;
+  font-size: 12px;
+  padding: 0 10px;
+  border-radius: 999px;
+}
+
+.pending-tags-box {
+  padding: 14px 16px;
+  border-radius: 14px;
+  background: rgba(229, 169, 60, 0.06);
+  border: 1px solid var(--amber-border);
+}
+
+.pending-tags-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 10px;
+}
+
+.pending-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--amber-bright);
+}
+
+.pending-batch {
+  display: flex;
+  gap: 6px;
+}
+
+.candidate-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.candidate-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border-radius: 10px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-strong);
+  font-size: 12.5px;
+}
+
+.cand-name {
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.cand-reason {
+  color: var(--text-muted);
+  max-width: 240px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cand-act {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px 7px;
+  border-radius: 6px;
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
+.cand-act.approve {
+  background: var(--amber-soft);
+  color: var(--amber-bright);
+}
+
+.cand-act.reject {
+  color: var(--text-muted);
+}
+
+.cand-act.reject:hover {
+  color: var(--text-primary);
+}
+
+/* 人文观影导览 */
+.guide-section {
+  padding: 22px 24px;
+  border-radius: 18px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-hairline);
+}
+
+.guide-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  flex-wrap: wrap;
+  margin-bottom: 18px;
+}
+
+.guide-title-group {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+
+.amber-icon {
+  color: var(--amber);
+}
+
+.guide-heading {
+  margin: 0;
+  font-size: 16.5px;
+  font-weight: 650;
+}
+
+.guide-controls {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.job-banner {
+  padding: 14px 16px;
+  border-radius: 12px;
+  background: var(--bg-surface);
+  border: 1px solid var(--amber-border);
+  margin-bottom: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.job-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.job-status-line {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  font-size: 13px;
+}
+
+.job-win {
+  color: var(--text-secondary);
+  font-size: 12.5px;
+}
+
+.guide-err {
+  margin-bottom: 16px;
+}
+
+.err-actions {
+  display: flex;
+  gap: 8px;
+}
+
+.guide-content {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+.one-line-quote {
+  margin: 0;
+  padding: 12px 16px;
+  border-left: 3px solid var(--amber);
+  background: rgba(229, 169, 60, 0.06);
+  border-radius: 0 12px 12px 0;
+  font-size: 15px;
+  font-weight: 560;
+  color: var(--text-primary);
+  line-height: 1.55;
+}
+
+.full-summary {
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.75;
+  color: var(--text-secondary);
+}
+
+.sub-label {
+  font-size: 12px;
+  font-weight: 650;
+  letter-spacing: 0.04em;
+  color: var(--text-muted);
+  margin-bottom: 10px;
+}
+
+.takeaways-list {
+  margin: 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  color: var(--text-primary);
+  font-size: 13.5px;
+}
+
+.facets-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.facet-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 11px;
+  border-radius: 999px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-hairline);
+  font-size: 12.5px;
+}
+
+.facet-key {
+  color: var(--amber);
+  font-weight: 600;
+}
+
+.facet-val {
+  color: var(--text-primary);
+}
+
+.highlights-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: 12px;
+}
+
+.hl-card {
+  display: flex;
+  flex-direction: column;
+  text-align: left;
+  border-radius: 12px;
+  overflow: hidden;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-hairline);
+  transition: transform 0.16s ease, border-color 0.16s ease;
+}
+
+.hl-card:hover {
+  transform: translateY(-2px);
+  border-color: var(--amber-border);
+}
+
+.hl-thumb-wrap {
+  position: relative;
+  aspect-ratio: 16 / 9;
+  background: #0d0f15;
+  overflow: hidden;
+}
+
+.hl-thumb {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.hl-time {
+  position: absolute;
+  right: 7px;
+  bottom: 7px;
+  padding: 2px 7px;
+  border-radius: 5px;
+  background: rgba(11, 12, 16, 0.82);
+  color: var(--amber-bright);
+  font-size: 11px;
+  font-weight: 650;
+}
+
+.hl-info {
+  padding: 10px 12px;
+}
+
+.hl-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.hl-reason {
+  margin-top: 4px;
+  font-size: 12px;
+  color: var(--text-secondary);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.timeline-block {
+  border-top: 1px solid var(--border-hairline);
+  padding-top: 12px;
+}
+
+.timeline-toggle {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 6px 2px;
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.timeline-toggle:hover {
+  color: var(--text-primary);
+}
+
+.timeline-list {
+  margin-top: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.timeline-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 9px 11px;
+  border-radius: 10px;
+  text-align: left;
+  background: rgba(255, 255, 255, 0.025);
+  border: 1px solid transparent;
+  transition: background 0.14s ease, border-color 0.14s ease;
+}
+
+.timeline-row:hover {
+  background: rgba(255, 255, 255, 0.055);
+  border-color: var(--amber-border);
+}
+
+.tl-time {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--amber-bright);
+  padding-top: 2px;
+  min-width: 52px;
+}
+
+.tl-body {
+  flex: 1;
+}
+
+.tl-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-primary);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.tl-mood {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--text-muted);
+}
+
+.tl-desc {
+  margin-top: 3px;
+  font-size: 12.5px;
+  color: var(--text-secondary);
+}
+
+.guide-empty {
+  padding: 20px 0 6px;
+  color: var(--text-muted);
+  font-size: 13px;
+}
+</style>
