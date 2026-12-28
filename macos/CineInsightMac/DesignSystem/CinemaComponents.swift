@@ -49,17 +49,14 @@ struct CinemaSectionHeader: View {
     var action: (() -> Void)? = nil
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 10) {
-            HStack(spacing: 9) {
-                RoundedRectangle(cornerRadius: 2)
-                    .fill(CinemaTheme.amber)
-                    .frame(width: 3, height: 18)
+        HStack(alignment: .bottom, spacing: 12) {
+            VStack(alignment: .leading, spacing: 4) {
                 Text(title)
-                    .font(CinemaTheme.sectionTitle(20))
+                    .font(CinemaTheme.sectionTitle(21))
                     .foregroundStyle(CinemaTheme.inkPrimary)
                 if let subtitle, !subtitle.isEmpty {
                     Text(subtitle)
-                        .font(CinemaTheme.caption(12))
+                        .font(.system(size: 12.5, weight: .regular))
                         .foregroundStyle(CinemaTheme.inkSecondary)
                 }
             }
@@ -72,14 +69,13 @@ struct CinemaSectionHeader: View {
                                 .font(.system(size: 11, weight: .semibold))
                         }
                         Text(actionTitle)
-                            .font(.system(size: 12.5, weight: .semibold))
+                            .font(.system(size: 12.5, weight: .medium))
                     }
-                    .foregroundStyle(CinemaTheme.amberBright)
+                    .foregroundStyle(CinemaTheme.inkSecondary)
                     .padding(.horizontal, 12)
                     .padding(.vertical, 6)
-                    .background(CinemaTheme.amber.opacity(0.14))
+                    .background(CinemaTheme.surfaceElevated)
                     .clipShape(Capsule())
-                    .overlay(Capsule().stroke(CinemaTheme.amber.opacity(0.28), lineWidth: 1))
                 }
                 .buttonStyle(.plain)
             }
@@ -283,20 +279,22 @@ struct VideoPosterCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             ZStack(alignment: .bottomLeading) {
-                RemoteAsyncImage(
-                    path: landscape ? video.landscapeThumbPath : video.posterThumbPath,
-                    contentMode: .fill
-                ) {
-                    ZStack {
-                        CinemaTheme.surfaceElevated
-                        Image(systemName: "film")
-                            .font(.system(size: 24, weight: .light))
-                            .foregroundStyle(CinemaTheme.inkMuted)
+                Color.clear
+                    .aspectRatio(landscape ? 16.0 / 9.0 : 2.0 / 3.0, contentMode: .fit)
+                    .overlay {
+                        RemoteAsyncImage(
+                            path: landscape ? video.landscapeThumbPath : video.posterThumbPath,
+                            contentMode: .fill
+                        ) {
+                            ZStack {
+                                CinemaTheme.surfaceElevated
+                                Image(systemName: "film")
+                                    .font(.system(size: 24, weight: .light))
+                                    .foregroundStyle(CinemaTheme.inkMuted)
+                            }
+                        }
                     }
-                }
-                .aspectRatio(landscape ? 16.0 / 9.0 : 2.0 / 3.0, contentMode: .fill)
-                .frame(maxWidth: .infinity)
-                .clipped()
+                    .clipped()
 
                 // Subtle bottom readability scrim
                 LinearGradient(
@@ -305,10 +303,10 @@ struct VideoPosterCard: View {
                     endPoint: .bottom
                 )
 
-                // Top badges
+                // Top badges (only highlight 1080p/2K/4K/8K, never spam 720p/SD stamps)
                 VStack {
                     HStack(spacing: 5) {
-                        if !video.resolutionBadge.isEmpty {
+                        if video.isHighDefBadgeWorthShowing {
                             CinemaMetaBadge(text: video.resolutionBadge, highlighted: video.resolutionBadge == "4K" || video.resolutionBadge == "8K")
                         }
                         if video.isFavorite {
@@ -328,10 +326,10 @@ struct VideoPosterCard: View {
                     Spacer()
                 }
 
-                // Hover Play overlay
+                // Hover Play overlay (clean pure-white cinema button)
                 if isHovered {
                     ZStack {
-                        Color.black.opacity(0.28)
+                        Color.black.opacity(0.24)
                         Button {
                             appState.playVideo(
                                 id: video.id,
@@ -341,19 +339,19 @@ struct VideoPosterCard: View {
                             )
                         } label: {
                             Image(systemName: "play.fill")
-                                .font(.system(size: 16, weight: .bold))
-                                .foregroundStyle(CinemaTheme.canvas)
+                                .font(.system(size: 15, weight: .bold))
+                                .foregroundStyle(Color.black)
                                 .frame(width: 42, height: 42)
-                                .background(CinemaTheme.amberGradient)
+                                .background(Color.white)
                                 .clipShape(Circle())
-                                .shadow(color: CinemaTheme.amber.opacity(0.45), radius: 12, y: 2)
+                                .shadow(color: Color.black.opacity(0.35), radius: 12, y: 3)
                         }
                         .buttonStyle(.plain)
                     }
                     .transition(.opacity)
                 }
 
-                // Bottom duration + progress bar
+                // Bottom duration + sleek full-bleed progress bar
                 VStack(spacing: 5) {
                     HStack {
                         if video.isWatched {
@@ -365,27 +363,23 @@ struct VideoPosterCard: View {
                         if video.duration > 0 {
                             Text(video.formattedDuration)
                                 .font(CinemaTheme.metadata(10.5))
-                                .foregroundStyle(CinemaTheme.inkPrimary)
+                                .foregroundStyle(Color.white.opacity(0.92))
                                 .padding(.horizontal, 6)
                                 .padding(.vertical, 2)
-                                .background(Color.black.opacity(0.68))
+                                .background(Color.black.opacity(0.62))
                                 .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
                         }
                     }
                     .padding(.horizontal, 8)
+                    .padding(.bottom, (video.progressRatio > 0.01 && !video.isWatched) ? 2 : 6)
 
                     if video.progressRatio > 0.01 && !video.isWatched {
                         CinemaProgressBar(progress: video.progressRatio, height: 3)
-                            .padding(.horizontal, 6)
                     }
                 }
-                .padding(.bottom, 6)
             }
             .clipShape(RoundedRectangle(cornerRadius: CinemaTheme.radiusMD, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: CinemaTheme.radiusMD, style: .continuous)
-                    .stroke(isHovered ? CinemaTheme.amberBorder : CinemaTheme.hairline, lineWidth: isHovered ? 1.3 : 1)
-            )
+            .shadow(color: Color.black.opacity(isHovered ? 0.26 : 0.12), radius: isHovered ? 14 : 6, y: isHovered ? 6 : 3)
 
             VStack(alignment: .leading, spacing: 3) {
                 Text(video.effectiveTitle)
@@ -403,15 +397,14 @@ struct VideoPosterCard: View {
                         if video.year > 0 {
                             Text(String(video.year))
                         }
-                        if video.size > 0 {
+                        if !video.cleanDisplayTags.isEmpty {
+                            Text(video.cleanDisplayTags.prefix(2).map(\.name).joined(separator: " · "))
+                                .lineLimit(1)
+                        } else if video.size > 0 {
                             Text(video.formattedSize)
                         }
-                        if !video.tags.isEmpty {
-                            Text(video.tags.prefix(2).map(\.name).joined(separator: " · "))
-                                .lineLimit(1)
-                        }
                     }
-                    .font(CinemaTheme.caption(11))
+                    .font(CinemaTheme.caption(11.5))
                     .foregroundStyle(CinemaTheme.inkSecondary)
                 }
             }

@@ -41,8 +41,6 @@
 	<false/>
 	<key>NSSupportsSuddenTermination</key>
 	<false/>
-	<key>NSAppearanceName</key>
-	<string>NSAppearanceNameDarkAqua</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>析微影策需要访问局域网中的数据库、NAS 或远程影库服务。</string>
 	<key>NSSpeechRecognitionUsageDescription</key>

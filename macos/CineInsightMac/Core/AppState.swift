@@ -1,10 +1,12 @@
 import AppKit
 import Foundation
 import Observation
+import SwiftUI
 
 enum SidebarSection: String, CaseIterable, Identifiable, Hashable {
     case home
     case library
+    case photos
     case explore
     case peopleCollections
     case discoverDownloads
@@ -12,26 +14,48 @@ enum SidebarSection: String, CaseIterable, Identifiable, Hashable {
 
     var id: String { rawValue }
 
+    /// Primary 2-character tabs displayed in the STARVEIL top navigation bar.
+    static var primaryTopTabs: [SidebarSection] {
+        [.home, .library, .photos, .explore, .peopleCollections, .discoverDownloads]
+    }
+
     var title: String {
         switch self {
         case .home: return "首页"
         case .library: return "片库"
+        case .photos: return "图库"
         case .explore: return "探索"
-        case .peopleCollections: return "人物与合集"
-        case .discoverDownloads: return "找片与下载"
+        case .peopleCollections: return "专题"
+        case .discoverDownloads: return "榜单"
         case .inboxTasks: return "整理台"
         }
     }
 
     var systemImage: String {
         switch self {
-        case .home: return "house.fill"
-        case .library: return "film.stack"
+        case .home: return "house"
+        case .library: return "film"
+        case .photos: return "photo.on.rectangle.angled"
         case .explore: return "sparkles.tv"
-        case .peopleCollections: return "person.2.crop.square.stack"
-        case .discoverDownloads: return "safari"
-        case .inboxTasks: return "tray.full"
+        case .peopleCollections: return "rectangle.stack.person.crop"
+        case .discoverDownloads: return "chart.bar.xaxis"
+        case .inboxTasks: return "tray"
         }
+    }
+}
+
+enum AppAppearanceMode: String, CaseIterable, Identifiable {
+    case dark
+    case light
+
+    var id: String { rawValue }
+
+    var colorScheme: ColorScheme {
+        self == .dark ? .dark : .light
+    }
+
+    var nsAppearance: NSAppearance? {
+        NSAppearance(named: self == .dark ? .darkAqua : .aqua)
     }
 }
 
@@ -73,14 +97,24 @@ final class AppState {
     let api: APIClient
     let sse: SSEService
 
-    var selectedSection: SidebarSection = .home
+    var selectedSection: SidebarSection = .home {
+        didSet {
+            // Leaving or switching top tabs closes any open detail overlay cleanly
+            if activeDetailVideoID != nil {
+                activeDetailVideoID = nil
+            }
+        }
+    }
     var savedProfiles: [ServerProfile] = []
     var activeProfile: ServerProfile = .localDefault
 
-    // Cross-view navigation & refresh triggers
+    // Global video detail stage & cross-view navigation
+    var activeDetailVideoID: Int?
     var pendingVideoDetailID: Int?
     var pendingLibraryTagID: Int?
     var pendingSearchQueryForBT: String?
+    var showQuickSearchSheet: Bool = false
+    var inboxInitialTab: String?
     var libraryRefreshToken: Int = 0
     var tasksRefreshToken: Int = 0
     var activeTaskCount: Int = 0
@@ -98,16 +132,28 @@ final class AppState {
         }
     }
 
+    var appearanceMode: AppAppearanceMode {
+        didSet {
+            UserDefaults.standard.set(appearanceMode.rawValue, forKey: Self.appearancePrefKey)
+            NSApp.appearance = appearanceMode.nsAppearance
+        }
+    }
+
     @ObservationIgnored private var toastDismissTask: Task<Void, Never>?
     @ObservationIgnored private var hasBootstrapped = false
 
     private static let profilesStorageKey = "cineinsight.macos.server_profiles.v1"
     private static let activeProfileIDKey = "cineinsight.macos.active_profile_id.v1"
     private static let playerPrefKey = "cineinsight.macos.preferred_player.v1"
+    private static let appearancePrefKey = "cineinsight.macos.appearance_mode.v1"
 
     private init() {
         let savedPref = UserDefaults.standard.string(forKey: Self.playerPrefKey) ?? ""
         self.preferredPlayer = PreferredPlayerMode(rawValue: savedPref) ?? .embeddedMPV
+
+        let savedAppearance = UserDefaults.standard.string(forKey: Self.appearancePrefKey) ?? ""
+        let initialAppearance = AppAppearanceMode(rawValue: savedAppearance) ?? .dark
+        self.appearanceMode = initialAppearance
 
         let loadedProfiles = Self.loadSavedProfiles()
         self.savedProfiles = loadedProfiles
@@ -140,11 +186,16 @@ final class AppState {
         }
     }
 
+    func toggleAppearance() {
+        appearanceMode = (appearanceMode == .dark) ? .light : .dark
+    }
+
     var allProfiles: [ServerProfile] {
         [ServerProfile.localDefault] + savedProfiles
     }
 
     func bootstrapIfNeeded() async {
+        NSApp.appearance = appearanceMode.nsAppearance
         guard !hasBootstrapped else { return }
         hasBootstrapped = true
         await connectToActiveServer()
@@ -168,13 +219,13 @@ final class AppState {
         } catch APIError.pinRequired, APIError.tokenRequired {
             showAuthSheet = true
         } catch {
-            // Try fallback ping so error banner reflects connection status clearly.
             _ = try? await api.ping()
         }
     }
 
     func selectProfile(_ profile: ServerProfile, tokenOverride: String? = nil) {
         activeProfile = profile
+        activeDetailVideoID = nil
         UserDefaults.standard.set(profile.id, forKey: Self.activeProfileIDKey)
         api.switchProfile(profile, tokenOverride: tokenOverride)
         Task {
@@ -210,6 +261,35 @@ final class AppState {
         }
         if let inbox = try? await api.fetchInbox() {
             pendingInboxCount = inbox.pendingTotal
+        }
+    }
+
+    // MARK: - Quick 1-Click Local Folder Picker & Scan
+
+    func promptAndAddLocalDirectory(kind: String) {
+        guard activeProfile.isLocal else {
+            showToast("当前连接远程服务器，请在「设置 → 片库」浏览服务端目录", isError: true)
+            return
+        }
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.allowsMultipleSelection = false
+        panel.prompt = kind == "image" ? "添加图片目录" : "添加影片目录"
+        panel.message = kind == "image" ? "选择要纳入图库扫描的本地文件夹" : "选择要纳入片库扫描的本地影片文件夹"
+        if panel.runModal() == .OK, let url = panel.url {
+            Task {
+                do {
+                    _ = try await api.addDirectory(kind: kind, path: url.path)
+                    showToast("已添加目录，正在扫描入库…")
+                    try? await api.triggerTaskAction(action: kind == "image" ? "scan_images" : "scan_videos")
+                    tasksRefreshToken += 1
+                    try? await Task.sleep(for: .seconds(1.2))
+                    libraryRefreshToken += 1
+                } catch {
+                    showToast(error.localizedDescription, isError: true)
+                }
+            }
         }
     }
 
@@ -275,7 +355,8 @@ final class AppState {
     func triggerQuickScan() async {
         do {
             try await api.triggerTaskAction(action: "scan_videos")
-            showToast("已开始扫描片库")
+            try? await api.triggerTaskAction(action: "scan_images")
+            showToast("已开始增量扫描片库与图库")
             tasksRefreshToken += 1
         } catch {
             showToast(error.localizedDescription, isError: true)
@@ -283,11 +364,11 @@ final class AppState {
     }
 
     func openVideoDetail(videoID: Int) {
-        selectedSection = .library
-        pendingVideoDetailID = videoID
+        activeDetailVideoID = videoID
     }
 
     func openBTSearch(query: String) {
+        activeDetailVideoID = nil
         pendingSearchQueryForBT = query
         selectedSection = .discoverDownloads
     }

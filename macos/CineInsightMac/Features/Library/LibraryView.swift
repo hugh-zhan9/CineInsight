@@ -47,9 +47,10 @@ enum VideoSortOption: String, CaseIterable, Identifiable {
 }
 
 struct LibraryView: View {
+    var lockedMediaTab: LibraryMediaTab = .videos
+
     @Environment(AppState.self) private var appState
 
-    @State private var mediaTab: LibraryMediaTab = .videos
     @State private var videoFilter: VideoFilterPill = .all
     @State private var photoFavoritesOnly: Bool = false
     @State private var selectedTagID: Int? = nil
@@ -70,100 +71,37 @@ struct LibraryView: View {
     @State private var isLoadingMore = false
     @State private var errorMessage: String?
 
-    @State private var navPath: [Int] = []
     @State private var tagEditVideo: VideoCard?
     @State private var trashVideoCandidate: VideoCard?
     @State private var trashImageCandidate: ImageCard?
     @State private var activePhotoIndex: Int?
     @State private var searchDebounceTask: Task<Void, Never>?
 
-    private let videoColumns = [GridItem(.adaptive(minimum: 224, maximum: 280), spacing: 18)]
-    private let photoColumns = [GridItem(.adaptive(minimum: 180, maximum: 230), spacing: 14)]
+    private var mediaTab: LibraryMediaTab { lockedMediaTab }
+
+    private let videoColumns = [GridItem(.adaptive(minimum: 224, maximum: 290), spacing: 20)]
+    private let photoColumns = [GridItem(.adaptive(minimum: 184, maximum: 240), spacing: 14)]
 
     var body: some View {
-        NavigationStack(path: $navPath) {
-            ZStack {
-                CinemaTheme.canvas.ignoresSafeArea()
+        ZStack {
+            CinemaTheme.canvas.ignoresSafeArea()
 
-                VStack(spacing: 0) {
-                    filterBar
-                    Divider().overlay(CinemaTheme.hairline)
+            VStack(spacing: 0) {
+                filterBar
+                Divider().overlay(CinemaTheme.hairline)
 
-                    if mediaTab == .videos {
-                        videosContent
-                    } else {
-                        photosContent
-                    }
-                }
-            }
-            .navigationTitle("片库")
-            .searchable(text: $searchText, placement: .toolbar, prompt: mediaTab == .videos ? "搜索影片、标签…" : "搜索照片…")
-            .navigationDestination(for: Int.self) { videoID in
-                VideoDetailView(videoID: videoID)
-            }
-            .toolbar {
-                ToolbarItem(placement: .principal) {
-                    Picker("", selection: $mediaTab) {
-                        ForEach(LibraryMediaTab.allCases) { tab in
-                            Text(tab.rawValue).tag(tab)
-                        }
-                    }
-                    .pickerStyle(.segmented)
-                    .frame(width: 150)
-                }
-
-                ToolbarItemGroup(placement: .automatic) {
-                    // Tag filter menu
-                    Menu {
-                        Button {
-                            selectedTagID = nil
-                        } label: {
-                            Label("全部标签", systemImage: selectedTagID == nil ? "checkmark" : "")
-                        }
-                        if !allTags.isEmpty {
-                            Divider()
-                            ForEach(allTags) { tag in
-                                Button {
-                                    selectedTagID = tag.id
-                                } label: {
-                                    Label(tag.name, systemImage: selectedTagID == tag.id ? "checkmark" : "")
-                                }
-                            }
-                        }
-                    } label: {
-                        Label(
-                            selectedTagName ?? "标签",
-                            systemImage: selectedTagID == nil ? "tag" : "tag.fill"
-                        )
-                    }
-
-                    // Sort menu
-                    Menu {
-                        ForEach(VideoSortOption.allCases) { option in
-                            Button {
-                                sortOption = option
-                            } label: {
-                                Label(option.label, systemImage: sortOption == option ? "checkmark" : "")
-                            }
-                        }
-                    } label: {
-                        Label(sortOption.label, systemImage: "arrow.up.arrow.down")
-                    }
-
-                    Button {
-                        Task { await reloadCurrentTab() }
-                    } label: {
-                        Label("刷新", systemImage: "arrow.clockwise")
-                    }
+                if mediaTab == .videos {
+                    videosContent
+                } else {
+                    photosContent
                 }
             }
         }
-        .task {
+        .task(id: lockedMediaTab) {
             consumePendingNavigation()
             await loadTags()
             await reloadCurrentTab()
         }
-        .onChange(of: mediaTab) { _, _ in Task { await reloadCurrentTab() } }
         .onChange(of: videoFilter) { _, _ in Task { await reloadCurrentTab() } }
         .onChange(of: photoFavoritesOnly) { _, _ in Task { await reloadCurrentTab() } }
         .onChange(of: selectedTagID) { _, _ in Task { await reloadCurrentTab() } }
@@ -182,18 +120,16 @@ struct LibraryView: View {
         .onChange(of: appState.pendingVideoDetailID) { _, newID in
             if let newID {
                 appState.pendingVideoDetailID = nil
-                navPath.append(newID)
+                appState.openVideoDetail(videoID: newID)
             }
         }
         .onChange(of: appState.pendingLibraryTagID) { _, tagID in
             if let tagID {
                 appState.pendingLibraryTagID = nil
-                mediaTab = .videos
                 selectedTagID = tagID
             }
         }
         .onChange(of: appState.activeProfile.id) { _, _ in
-            navPath.removeAll()
             Task {
                 await loadTags()
                 await reloadCurrentTab()
@@ -249,7 +185,7 @@ struct LibraryView: View {
         return allTags.first(where: { $0.id == selectedTagID })?.name
     }
 
-    // MARK: - Filter Pill Bar
+    // MARK: - Filter & Inline Search Bar
 
     private var filterBar: some View {
         HStack(spacing: 10) {
@@ -259,8 +195,8 @@ struct LibraryView: View {
                         videoFilter = pill
                     } label: {
                         Text(pill.rawValue)
-                            .font(.system(size: 12.5, weight: videoFilter == pill ? .bold : .medium))
-                            .padding(.horizontal, 13)
+                            .font(.system(size: 12.5, weight: videoFilter == pill ? .semibold : .medium))
+                            .padding(.horizontal, 14)
                             .padding(.vertical, 6)
                             .cinemaPill(active: videoFilter == pill)
                     }
@@ -270,9 +206,9 @@ struct LibraryView: View {
                 Button {
                     photoFavoritesOnly = false
                 } label: {
-                    Text("全部照片")
-                        .font(.system(size: 12.5, weight: !photoFavoritesOnly ? .bold : .medium))
-                        .padding(.horizontal, 13)
+                    Text("全部图片")
+                        .font(.system(size: 12.5, weight: !photoFavoritesOnly ? .semibold : .medium))
+                        .padding(.horizontal, 14)
                         .padding(.vertical, 6)
                         .cinemaPill(active: !photoFavoritesOnly)
                 }
@@ -282,8 +218,8 @@ struct LibraryView: View {
                     photoFavoritesOnly = true
                 } label: {
                     Text("收藏")
-                        .font(.system(size: 12.5, weight: photoFavoritesOnly ? .bold : .medium))
-                        .padding(.horizontal, 13)
+                        .font(.system(size: 12.5, weight: photoFavoritesOnly ? .semibold : .medium))
+                        .padding(.horizontal, 14)
                         .padding(.vertical, 6)
                         .cinemaPill(active: photoFavoritesOnly)
                 }
@@ -294,7 +230,7 @@ struct LibraryView: View {
                 HStack(spacing: 4) {
                     Text("# \(name)")
                         .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(CinemaTheme.amberBright)
+                        .foregroundStyle(CinemaTheme.coralBright)
                     Button {
                         selectedTagID = nil
                     } label: {
@@ -306,23 +242,116 @@ struct LibraryView: View {
                 }
                 .padding(.horizontal, 10)
                 .padding(.vertical, 5)
-                .background(CinemaTheme.amber.opacity(0.14))
+                .background(CinemaTheme.coral.opacity(0.14))
                 .clipShape(Capsule())
             }
 
-            Spacer()
+            Spacer(minLength: 12)
 
-            if mediaTab == .videos {
-                Text("\(videoTotal) 部")
-                    .font(CinemaTheme.metadata(12))
-                    .foregroundStyle(CinemaTheme.inkSecondary)
-            } else {
-                Text("\(images.count) 张")
-                    .font(CinemaTheme.metadata(12))
-                    .foregroundStyle(CinemaTheme.inkSecondary)
+            // Inline Search Box
+            HStack(spacing: 6) {
+                Image(systemName: "magnifyingglass")
+                    .font(.system(size: 12))
+                    .foregroundStyle(CinemaTheme.inkMuted)
+                TextField(mediaTab == .videos ? "搜索影片、标签…" : "搜索图片名称…", text: $searchText)
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 12.5))
+                if !searchText.isEmpty {
+                    Button {
+                        searchText = ""
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.system(size: 11))
+                            .foregroundStyle(CinemaTheme.inkMuted)
+                    }
+                    .buttonStyle(.plain)
+                }
             }
+            .padding(.horizontal, 11)
+            .frame(width: 210, height: 30)
+            .background(CinemaTheme.surfaceElevated)
+            .clipShape(Capsule())
+
+            // Tag filter menu (Videos)
+            if mediaTab == .videos {
+                Menu {
+                    Button {
+                        selectedTagID = nil
+                    } label: {
+                        Label("全部标签", systemImage: selectedTagID == nil ? "checkmark" : "")
+                    }
+                    if !allTags.isEmpty {
+                        Divider()
+                        ForEach(allTags) { tag in
+                            Button {
+                                selectedTagID = tag.id
+                            } label: {
+                                Label(tag.name, systemImage: selectedTagID == tag.id ? "checkmark" : "")
+                            }
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: selectedTagID == nil ? "tag" : "tag.fill")
+                            .font(.system(size: 11))
+                        Text(selectedTagName ?? "标签")
+                            .font(.system(size: 12, weight: .medium))
+                    }
+                    .foregroundStyle(CinemaTheme.inkSecondary)
+                    .padding(.horizontal, 11)
+                    .frame(height: 30)
+                    .background(CinemaTheme.surfaceElevated)
+                    .clipShape(Capsule())
+                }
+                .menuStyle(.borderlessButton)
+                .fixedSize()
+            }
+
+            // Sort menu
+            Menu {
+                ForEach(VideoSortOption.allCases) { option in
+                    Button {
+                        sortOption = option
+                    } label: {
+                        Label(option.label, systemImage: sortOption == option ? "checkmark" : "")
+                    }
+                }
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: "arrow.up.arrow.down")
+                        .font(.system(size: 10.5))
+                    Text(sortOption.label)
+                        .font(.system(size: 12, weight: .medium))
+                }
+                .foregroundStyle(CinemaTheme.inkSecondary)
+                .padding(.horizontal, 11)
+                .frame(height: 30)
+                .background(CinemaTheme.surfaceElevated)
+                .clipShape(Capsule())
+            }
+            .menuStyle(.borderlessButton)
+            .fixedSize()
+
+            if appState.activeProfile.isLocal {
+                Button {
+                    appState.promptAndAddLocalDirectory(kind: mediaTab == .videos ? "video" : "image")
+                } label: {
+                    Image(systemName: "plus")
+                        .font(.system(size: 12, weight: .bold))
+                        .foregroundStyle(CinemaTheme.inkPrimary)
+                        .frame(width: 30, height: 30)
+                        .background(CinemaTheme.surfaceElevated)
+                        .clipShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .help(mediaTab == .videos ? "添加影片扫描目录" : "添加图片扫描目录")
+            }
+
+            Text(mediaTab == .videos ? "\(videoTotal) 部" : "\(images.count) 张")
+                .font(CinemaTheme.metadata(12))
+                .foregroundStyle(CinemaTheme.inkSecondary)
         }
-        .padding(.horizontal, 24)
+        .padding(.horizontal, 32)
         .padding(.vertical, 12)
         .background(CinemaTheme.canvas)
     }
@@ -333,14 +362,17 @@ struct LibraryView: View {
     private var videosContent: some View {
         if isLoading && videos.isEmpty {
             Spacer()
-            ProgressView("正在加载影片…").tint(CinemaTheme.amber)
+            ProgressView("正在加载影片…")
             Spacer()
         } else if videos.isEmpty {
             CinemaEmptyState(
                 icon: "film",
-                title: searchText.isEmpty ? "当前筛选下暂无影片" : "未找到匹配的影片",
-                message: errorMessage ?? "尝试切换筛选条件或在设置中添加扫描目录。"
-            )
+                title: searchText.isEmpty ? "片库暂无影片" : "未找到匹配的影片",
+                message: errorMessage ?? "点击下方按钮选择一个本地影片文件夹，即可自动入库生成海报。",
+                actionTitle: appState.activeProfile.isLocal ? "添加影片目录" : nil
+            ) {
+                appState.promptAndAddLocalDirectory(kind: "video")
+            }
             Spacer()
         } else {
             ScrollView {
@@ -349,7 +381,7 @@ struct LibraryView: View {
                         VideoPosterCard(
                             video: video,
                             landscape: true,
-                            onOpenDetail: { navPath.append(video.id) },
+                            onOpenDetail: { appState.openVideoDetail(videoID: video.id) },
                             onEditTags: { tagEditVideo = video },
                             onRequestTrash: { trashVideoCandidate = video }
                         )
@@ -382,9 +414,12 @@ struct LibraryView: View {
         } else if images.isEmpty {
             CinemaEmptyState(
                 icon: "photo.on.rectangle.angled",
-                title: "当前筛选下暂无照片",
-                message: errorMessage ?? "前往「设置 → 片库」添加照片目录后即可浏览。"
-            )
+                title: searchText.isEmpty ? "图库暂无图片" : "未找到匹配的图片",
+                message: errorMessage ?? "点击下方按钮添加本地照片或画册文件夹，支持无损看图与顺时针旋转。",
+                actionTitle: appState.activeProfile.isLocal ? "添加图片目录" : nil
+            ) {
+                appState.promptAndAddLocalDirectory(kind: "image")
+            }
             Spacer()
         } else {
             ScrollView {
@@ -441,7 +476,7 @@ struct LibraryView: View {
     private func consumePendingNavigation() {
         if let id = appState.pendingVideoDetailID {
             appState.pendingVideoDetailID = nil
-            navPath.append(id)
+            appState.openVideoDetail(videoID: id)
         }
         if let tagID = appState.pendingLibraryTagID {
             appState.pendingLibraryTagID = nil

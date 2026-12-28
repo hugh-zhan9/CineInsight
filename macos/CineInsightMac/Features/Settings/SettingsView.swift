@@ -52,7 +52,7 @@ struct SettingsView: View {
         }
         .frame(width: 680, height: 520)
         .background(CinemaTheme.canvas)
-        .preferredColorScheme(.dark)
+        .preferredColorScheme(appState.appearanceMode.colorScheme)
         .task { await loadAll() }
         .onChange(of: appState.activeProfile.id) { _, _ in
             Task { await loadAll() }

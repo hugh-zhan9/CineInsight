@@ -1,15 +1,60 @@
 import AppKit
 import SwiftUI
 
+/// Configures the macOS host NSWindow for STARVEIL-style edge-to-edge full-bleed content
+/// directly behind the transparent titlebar and traffic lights.
+struct SeamlessWindowConfigurator: NSViewRepresentable {
+    func makeNSView(context: Context) -> NSView {
+        let view = NSView()
+        DispatchQueue.main.async {
+            Self.configure(view.window)
+        }
+        return view
+    }
+
+    func updateNSView(_ nsView: NSView, context: Context) {
+        DispatchQueue.main.async {
+            Self.configure(nsView.window)
+        }
+    }
+
+    private static func configure(_ window: NSWindow?) {
+        guard let window else { return }
+        window.titleVisibility = .hidden
+        window.titlebarAppearsTransparent = true
+        window.styleMask.insert(.fullSizeContentView)
+        window.isMovableByWindowBackground = false
+        if window.toolbar == nil {
+            let tb = NSToolbar(identifier: "CineInsightUnifiedToolbar")
+            tb.showsBaselineSeparator = false
+            window.toolbar = tb
+        }
+        window.toolbarStyle = .unified
+    }
+}
+
+/// Allows dragging the frameless top header area to move the macOS window naturally.
+struct WindowDragStrip: NSViewRepresentable {
+    func makeNSView(context: Context) -> NSView {
+        DraggableHeaderNSView()
+    }
+    func updateNSView(_ nsView: NSView, context: Context) {}
+
+    private final class DraggableHeaderNSView: NSView {
+        override var mouseDownCanMoveWindow: Bool { true }
+        override func mouseDown(with event: NSEvent) {
+            window?.performDrag(with: event)
+        }
+    }
+}
+
 final class AppDelegate: NSObject, NSApplicationDelegate {
     @MainActor var openMainWindowHandler: (() -> Void)?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        NSApp.appearance = NSAppearance(named: .darkAqua)
+        NSApp.appearance = AppState.shared.appearanceMode.nsAppearance
     }
 
-    /// Closing the main window hides/closes it while keeping the lightweight MenuBarExtra
-    /// and the managed `cineinsightd` background daemon alive 24/7 for iPhone & remote Mac access.
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
         false
     }
@@ -22,7 +67,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
-        // Only terminates `cineinsightd` if our app spawned it; never kills external daemons.
         DaemonSupervisor.shared.terminateManagedDaemonSynchronously()
     }
 
@@ -50,15 +94,16 @@ struct CineInsightMacApp: App {
         WindowGroup("析微影策", id: "main") {
             ContentView()
                 .environment(appState)
-                .frame(minWidth: 1020, minHeight: 680)
+                .frame(minWidth: 1060, minHeight: 700)
+                .background(SeamlessWindowConfigurator())
                 .onAppear {
                     appDelegate.openMainWindowHandler = {
                         openWindow(id: "main")
                     }
                 }
         }
-        .windowStyle(.titleBar)
-        .defaultSize(width: 1360, height: 860)
+        .windowStyle(.hiddenTitleBar)
+        .defaultSize(width: 1400, height: 880)
         .commands {
             CommandGroup(replacing: .appTermination) {
                 Button("退出析微影策") {
@@ -67,17 +112,27 @@ struct CineInsightMacApp: App {
                 .keyboardShortcut("q", modifiers: .command)
             }
 
-            CommandMenu("片库") {
+            CommandMenu("导航与片库") {
+                Button("快速搜索…") {
+                    appState.showQuickSearchSheet = true
+                }
+                .keyboardShortcut("f", modifiers: .command)
+
                 Button("刷新当前视图") {
                     appState.libraryRefreshToken += 1
                     appState.tasksRefreshToken += 1
                 }
                 .keyboardShortcut("r", modifiers: .command)
 
-                Button("立即扫描视频片库") {
+                Button("立即扫描片库与图库") {
                     Task { await appState.triggerQuickScan() }
                 }
                 .keyboardShortcut("s", modifiers: [.command, .shift])
+
+                Button("切换深色 / 浅色外观") {
+                    appState.toggleAppearance()
+                }
+                .keyboardShortcut("l", modifiers: [.command, .shift])
 
                 Divider()
 
@@ -90,14 +145,12 @@ struct CineInsightMacApp: App {
             }
         }
 
-        // Native macOS Settings Scene (⌘,)
         Settings {
             SettingsView()
                 .environment(appState)
         }
 
-        // 24/7 Menu Bar Resident Icon
-        MenuBarExtra("析微影策", systemImage: "film.stack") {
+        MenuBarExtra("析微影策", systemImage: "play.square.stack") {
             MenuBarContentView(
                 openMain: {
                     NSApp.activate(ignoringOtherApps: true)
@@ -134,7 +187,7 @@ private struct MenuBarContentView: View {
                 openMain()
             }
 
-            Button("立即扫描片库") {
+            Button("立即扫描片库与图库") {
                 Task { await appState.triggerQuickScan() }
             }
 

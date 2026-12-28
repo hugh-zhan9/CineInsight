@@ -635,8 +635,48 @@ struct VideoCard: Identifiable, Hashable, Sendable, Decodable {
     var createdAt: String
 
     var effectiveTitle: String {
-        if !title.isEmpty { return title }
-        return name.isEmpty ? "视频 #\(id)" : name
+        let raw = !title.isEmpty ? title : (name.isEmpty ? "视频 #\(id)" : name)
+        return Self.stripMediaExtension(raw)
+    }
+
+    private static let mediaExtensions: Set<String> = [
+        "mp4", "mkv", "mov", "avi", "webm", "m4v", "ts", "flv", "wmv", "mpg", "mpeg", "rmvb", "rm", "3gp"
+    ]
+
+    private static func stripMediaExtension(_ text: String) -> String {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let dot = trimmed.lastIndex(of: "."), dot > trimmed.startIndex else { return trimmed }
+        let ext = trimmed[trimmed.index(after: dot)...].lowercased()
+        guard mediaExtensions.contains(ext) else { return trimmed }
+        let base = String(trimmed[..<dot]).trimmingCharacters(in: .whitespacesAndNewlines)
+        return base.isEmpty ? trimmed : base
+    }
+
+    /// Filters out noisy automatic negative tags ("低清") from display subtitles.
+    var cleanDisplayTags: [MediaTag] {
+        tags.filter { $0.name != "低清" }
+    }
+
+    var isHighDefBadgeWorthShowing: Bool {
+        let b = resolutionBadge
+        return b == "8K" || b == "4K" || b == "2K" || b == "1080p"
+    }
+
+    var hdFramePath: String { "/api/ios/v1/videos/\(id)/frame" }
+    var hdFrameQueryItems: [URLQueryItem] {
+        let targetSec: Double
+        if !isWatched && watchPosition > 3 {
+            targetSec = watchPosition
+        } else if duration > 12 {
+            targetSec = min(duration * 0.22, max(4.0, duration - 2.0))
+        } else {
+            targetSec = max(0.0, duration * 0.25)
+        }
+        let ms = max(0, Int(targetSec * 1000))
+        return [
+            URLQueryItem(name: "ms", value: String(ms)),
+            URLQueryItem(name: "w", value: "1280"),
+        ]
     }
 
     var posterThumbPath: String { "/api/ios/v1/thumb/video/\(id)" }

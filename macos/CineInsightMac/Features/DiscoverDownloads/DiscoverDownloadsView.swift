@@ -52,16 +52,6 @@ struct DiscoverDownloadsView: View {
                 }
             }
         }
-        .navigationTitle("找片与下载")
-        .toolbar {
-            ToolbarItem(placement: .automatic) {
-                Button {
-                    Task { await reloadActiveTab() }
-                } label: {
-                    Label("刷新", systemImage: "arrow.clockwise")
-                }
-            }
-        }
         .task {
             consumePendingBTSearch()
             await reloadActiveTab()

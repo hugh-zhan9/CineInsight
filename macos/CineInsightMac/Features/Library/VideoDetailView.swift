@@ -87,7 +87,6 @@ struct VideoDetailView: View {
                 }
             }
         }
-        .navigationTitle(detail?.video.effectiveTitle ?? "影片详情")
         .task(id: videoID) {
             await loadAll(silent: false)
         }
@@ -366,7 +365,8 @@ struct VideoDetailView: View {
                             removable: true,
                             onTap: {
                                 appState.pendingLibraryTagID = tag.id
-                                dismiss()
+                                appState.selectedSection = .library
+                                appState.activeDetailVideoID = nil
                             },
                             onRemove: {
                                 removeTag(tag.id)
@@ -980,11 +980,12 @@ struct VideoDetailView: View {
             ScrollView(.horizontal, showsIndicators: false) {
                 LazyHStack(spacing: 14) {
                     ForEach(similar) { item in
-                        NavigationLink(value: item.id) {
-                            VideoPosterCard(video: item, landscape: true)
-                                .frame(width: 224)
-                        }
-                        .buttonStyle(.plain)
+                        VideoPosterCard(
+                            video: item,
+                            landscape: true,
+                            onOpenDetail: { appState.openVideoDetail(videoID: item.id) }
+                        )
+                        .frame(width: 224)
                     }
                 }
             }
@@ -1267,6 +1268,7 @@ struct VideoDetailView: View {
                 try await appState.api.trashVideo(id: videoID, deleteFile: deleteFile, sourceVersion: detail?.sourceVersion ?? "")
                 appState.showToast(deleteFile ? "已移入废纸篓" : "已从片库移除记录")
                 appState.libraryRefreshToken += 1
+                appState.activeDetailVideoID = nil
                 dismiss()
             } catch {
                 appState.showToast(error.localizedDescription, isError: true)

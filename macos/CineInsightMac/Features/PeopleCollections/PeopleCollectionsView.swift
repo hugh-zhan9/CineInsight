@@ -25,12 +25,58 @@ struct PeopleCollectionsView: View {
     @State private var isEditingInline = false
     @State private var editPrimary = ""
     @State private var editSecondary = ""
-    @State private var navPath: [Int] = []
 
     var body: some View {
-        NavigationStack(path: $navPath) {
-            ZStack {
-                CinemaTheme.canvas.ignoresSafeArea()
+        ZStack {
+            CinemaTheme.canvas.ignoresSafeArea()
+
+            VStack(spacing: 0) {
+                HStack(spacing: 12) {
+                    ForEach(PeopleCollectionsTab.allCases) { item in
+                        Button {
+                            tab = item
+                        } label: {
+                            Text(item.rawValue)
+                                .font(.system(size: 12.5, weight: tab == item ? .semibold : .medium))
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 6)
+                                .cinemaPill(active: tab == item)
+                        }
+                        .buttonStyle(.plain)
+                    }
+
+                    Spacer()
+
+                    HStack(spacing: 6) {
+                        Image(systemName: "magnifyingglass")
+                            .font(.system(size: 12))
+                            .foregroundStyle(CinemaTheme.inkMuted)
+                        TextField(tab == .people ? "筛选人物…" : "筛选合集…", text: $searchText)
+                            .textFieldStyle(.plain)
+                            .font(.system(size: 12.5))
+                    }
+                    .padding(.horizontal, 11)
+                    .frame(width: 200, height: 30)
+                    .background(CinemaTheme.surfaceElevated)
+                    .clipShape(Capsule())
+
+                    Button {
+                        createName = ""
+                        createSecondary = ""
+                        showCreateSheet = true
+                    } label: {
+                        Label(tab == .people ? "新建人物" : "新建合集", systemImage: "plus")
+                            .font(.system(size: 12, weight: .semibold))
+                            .padding(.horizontal, 13)
+                            .frame(height: 30)
+                            .cinemaPill(active: true)
+                    }
+                    .buttonStyle(.plain)
+                }
+                .padding(.horizontal, 32)
+                .padding(.vertical, 12)
+
+                Divider().overlay(CinemaTheme.hairline)
 
                 HSplitView {
                     leftListPane
@@ -38,38 +84,6 @@ struct PeopleCollectionsView: View {
 
                     rightDetailPane
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
-                }
-            }
-            .navigationTitle("人物与合集")
-            .searchable(text: $searchText, placement: .toolbar, prompt: tab == .people ? "筛选人物…" : "筛选合集…")
-            .navigationDestination(for: Int.self) { videoID in
-                VideoDetailView(videoID: videoID)
-            }
-            .toolbar {
-                ToolbarItem(placement: .principal) {
-                    Picker("", selection: $tab) {
-                        ForEach(PeopleCollectionsTab.allCases) { item in
-                            Text(item.rawValue).tag(item)
-                        }
-                    }
-                    .pickerStyle(.segmented)
-                    .frame(width: 150)
-                }
-
-                ToolbarItemGroup(placement: .automatic) {
-                    Button {
-                        createName = ""
-                        createSecondary = ""
-                        showCreateSheet = true
-                    } label: {
-                        Label(tab == .people ? "新建人物" : "新建合集", systemImage: "plus")
-                    }
-
-                    Button {
-                        Task { await loadList() }
-                    } label: {
-                        Label("刷新", systemImage: "arrow.clockwise")
-                    }
                 }
             }
         }
@@ -222,7 +236,7 @@ struct PeopleCollectionsView: View {
                                 VideoPosterCard(
                                     video: video,
                                     landscape: true,
-                                    onOpenDetail: { navPath.append(video.id) }
+                                    onOpenDetail: { appState.openVideoDetail(videoID: video.id) }
                                 )
                             }
                         }
@@ -248,7 +262,7 @@ struct PeopleCollectionsView: View {
                                 VideoPosterCard(
                                     video: video,
                                     landscape: true,
-                                    onOpenDetail: { navPath.append(video.id) }
+                                    onOpenDetail: { appState.openVideoDetail(videoID: video.id) }
                                 )
                             }
                         }

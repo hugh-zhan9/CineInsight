@@ -42,16 +42,6 @@ struct InboxTasksView: View {
                 }
             }
         }
-        .navigationTitle("整理台")
-        .toolbar {
-            ToolbarItem(placement: .automatic) {
-                Button {
-                    Task { await reloadAll() }
-                } label: {
-                    Label("刷新", systemImage: "arrow.clockwise")
-                }
-            }
-        }
         .task { await reloadAll() }
         .onChange(of: appState.tasksRefreshToken) { _, _ in
             Task { await loadTasks() }

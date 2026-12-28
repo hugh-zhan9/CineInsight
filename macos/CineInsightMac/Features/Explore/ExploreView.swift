@@ -40,60 +40,20 @@ struct ExploreView: View {
     @State private var seenFeedKeys: [String] = []
     @State private var isLoadingFeed = false
 
-    @State private var navPath: [Int] = []
-
-    private let columns = [GridItem(.adaptive(minimum: 220, maximum: 280), spacing: 16)]
+    private let columns = [GridItem(.adaptive(minimum: 224, maximum: 290), spacing: 18)]
 
     var body: some View {
-        NavigationStack(path: $navPath) {
-            ZStack {
-                CinemaTheme.canvas.ignoresSafeArea()
+        ZStack {
+            CinemaTheme.canvas.ignoresSafeArea()
 
-                VStack(spacing: 0) {
-                    topFilterBar
-                    Divider().overlay(CinemaTheme.hairline)
+            VStack(spacing: 0) {
+                topFilterBar
+                Divider().overlay(CinemaTheme.hairline)
 
-                    if mode == .gallery {
-                        galleryContent
-                    } else {
-                        shortFeedContent
-                    }
-                }
-            }
-            .navigationTitle("探索")
-            .navigationDestination(for: Int.self) { videoID in
-                VideoDetailView(videoID: videoID)
-            }
-            .toolbar {
-                ToolbarItem(placement: .principal) {
-                    Picker("", selection: $mode) {
-                        ForEach(ExploreModeTab.allCases) { tab in
-                            Text(tab.rawValue).tag(tab)
-                        }
-                    }
-                    .pickerStyle(.segmented)
-                    .frame(width: 190)
-                }
-
-                ToolbarItemGroup(placement: .automatic) {
-                    if mode == .gallery {
-                        Button {
-                            Task { await advanceGallery() }
-                        } label: {
-                            Label("换一批", systemImage: "shuffle")
-                        }
-                        Button {
-                            Task { await reshuffleGallery() }
-                        } label: {
-                            Label("新一轮", systemImage: "arrow.triangle.2.circlepath")
-                        }
-                    } else {
-                        Button {
-                            Task { await loadNextShortFeed() }
-                        } label: {
-                            Label("下一条", systemImage: "forward.end.fill")
-                        }
-                    }
+                if mode == .gallery {
+                    galleryContent
+                } else {
+                    shortFeedContent
                 }
             }
         }
@@ -112,17 +72,36 @@ struct ExploreView: View {
     }
 
     private var topFilterBar: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: 12) {
+            HStack(spacing: 4) {
+                ForEach(ExploreModeTab.allCases) { tab in
+                    Button {
+                        mode = tab
+                    } label: {
+                        Text(tab.rawValue)
+                            .font(.system(size: 12.5, weight: mode == tab ? .semibold : .medium))
+                            .padding(.horizontal, 13)
+                            .padding(.vertical, 6)
+                            .cinemaPill(active: mode == tab)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+
+            Divider().frame(height: 16).overlay(CinemaTheme.hairline)
+
             if mode == .gallery {
                 ForEach(ExploreScopeOption.allCases) { opt in
                     Button {
                         scope = opt
                     } label: {
                         Text(opt.label)
-                            .font(.system(size: 12.5, weight: scope == opt ? .bold : .medium))
-                            .padding(.horizontal, 13)
-                            .padding(.vertical, 6)
-                            .cinemaPill(active: scope == opt)
+                            .font(.system(size: 12.5, weight: scope == opt ? .semibold : .medium))
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 5.5)
+                            .foregroundStyle(scope == opt ? CinemaTheme.coralBright : CinemaTheme.inkSecondary)
+                            .background(scope == opt ? CinemaTheme.coral.opacity(0.14) : Color.clear)
+                            .clipShape(Capsule())
                     }
                     .buttonStyle(.plain)
                 }
@@ -134,6 +113,30 @@ struct ExploreView: View {
                         .font(CinemaTheme.metadata(12))
                         .foregroundStyle(CinemaTheme.inkSecondary)
                 }
+
+                Button {
+                    Task { await advanceGallery() }
+                } label: {
+                    Label("换一批", systemImage: "shuffle")
+                        .font(.system(size: 12, weight: .medium))
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .background(CinemaTheme.surfaceElevated)
+                        .clipShape(Capsule())
+                }
+                .buttonStyle(.plain)
+
+                Button {
+                    Task { await reshuffleGallery() }
+                } label: {
+                    Label("新一轮", systemImage: "arrow.triangle.2.circlepath")
+                        .font(.system(size: 12, weight: .medium))
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .background(CinemaTheme.surfaceElevated)
+                        .clipShape(Capsule())
+                }
+                .buttonStyle(.plain)
             } else {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 8) {
@@ -143,7 +146,7 @@ struct ExploreView: View {
                             Task { await loadNextShortFeed() }
                         } label: {
                             Text("全库随机")
-                                .font(.system(size: 12.5, weight: selectedFeedScope.isEmpty ? .bold : .medium))
+                                .font(.system(size: 12.5, weight: selectedFeedScope.isEmpty ? .semibold : .medium))
                                 .padding(.horizontal, 12)
                                 .padding(.vertical, 6)
                                 .cinemaPill(active: selectedFeedScope.isEmpty)
@@ -158,7 +161,7 @@ struct ExploreView: View {
                                 Task { await loadNextShortFeed() }
                             } label: {
                                 Text("\(sc.name) (\(sc.count))")
-                                    .font(.system(size: 12.5, weight: active ? .bold : .medium))
+                                    .font(.system(size: 12.5, weight: active ? .semibold : .medium))
                                     .padding(.horizontal, 12)
                                     .padding(.vertical, 6)
                                     .cinemaPill(active: active)
@@ -167,9 +170,23 @@ struct ExploreView: View {
                         }
                     }
                 }
+
+                Spacer()
+
+                Button {
+                    Task { await loadNextShortFeed() }
+                } label: {
+                    Label("下一条", systemImage: "forward.end.fill")
+                        .font(.system(size: 12, weight: .medium))
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .background(CinemaTheme.surfaceElevated)
+                        .clipShape(Capsule())
+                }
+                .buttonStyle(.plain)
             }
         }
-        .padding(.horizontal, 24)
+        .padding(.horizontal, 32)
         .padding(.vertical, 12)
     }
 
@@ -185,7 +202,7 @@ struct ExploreView: View {
                     ForEach(items) { item in
                         ExploreGalleryTile(item: item) {
                             if item.kind == "video" {
-                                navPath.append(item.itemID)
+                                appState.openVideoDetail(videoID: item.itemID)
                             }
                         } onPlay: {
                             if item.kind == "video" {
@@ -285,7 +302,7 @@ struct ExploreView: View {
                             .buttonStyle(.plain)
 
                             Button {
-                                navPath.append(item.itemID)
+                                appState.openVideoDetail(videoID: item.itemID)
                             } label: {
                                 Label("详情", systemImage: "info.circle")
                                     .font(.system(size: 13, weight: .medium))
