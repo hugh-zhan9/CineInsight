@@ -92,20 +92,16 @@ func StartHeadless(ctx context.Context, cfg HeadlessConfig) (*HeadlessDaemon, er
 	}
 
 	// Start TLS :18445 server unconditionally on daemon startup when IOSPort >= 0.
-	var apiServer *iosHTTPServer
 	if cfg.IOSPort >= 0 {
 		_ = a.withShortFeedLifecycle(func() error {
 			a.startIOSServerOnPortLocked(ctx, cfg.IOSPort, true)
 			return nil
 		})
-		if a.iosServer != nil {
-			apiServer = a.iosServer
-		}
 	}
-	if apiServer == nil {
-		apiServer = newIOSHTTPServer(a, identity, cfg.IOSPort)
-	}
-	apiServer.SetWebAccessToken(cfg.AccessToken)
+	// Dedicated iosHTTPServer instance for :18090 Web/Desktop listener so toggling
+	// mobile access (:18445) never closes :18090's SSE stop channel.
+	webAPI := newIOSHTTPServer(a, identity, cfg.IOSPort)
+	webAPI.SetWebAccessToken(cfg.AccessToken)
 
 	webFS := resolveWebFS(cfg.WebDir, cfg.EmbeddedWebFS)
 	ln, err := net.Listen("tcp", listenAddr)
@@ -115,14 +111,16 @@ func StartHeadless(ctx context.Context, cfg HeadlessConfig) (*HeadlessDaemon, er
 		return nil, fmt.Errorf("Web/Desktop 端口 %s 监听失败: %w", listenAddr, err)
 	}
 
+	actualAddr := ln.Addr().String()
+	webAPI.SetWebLoopbackBypass(isLoopbackListenAddr(actualAddr))
+
 	webSrv := &http.Server{
-		Handler:           apiServer.WebHandler(webFS),
+		Handler:           webAPI.WebHandler(webFS),
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       90 * time.Second,
 		MaxHeaderBytes:    32 << 10,
 	}
 
-	actualAddr := ln.Addr().String()
 	iosPort := 0
 	if a.iosServer != nil && a.iosServer.isRunning() {
 		iosPort = a.iosServer.Port()
@@ -130,7 +128,7 @@ func StartHeadless(ctx context.Context, cfg HeadlessConfig) (*HeadlessDaemon, er
 
 	fmt.Fprintf(out, "CineInsight daemon listening on http://%s (iOS TLS port: %d)\n", actualAddr, iosPort)
 	if !isLoopbackListenAddr(actualAddr) && (a.shortFeedService == nil || !a.shortFeedService.HasPIN()) {
-		if tok := apiServer.effectiveWebAccessToken(); tok != "" {
+		if tok := webAPI.effectiveWebAccessToken(); tok != "" {
 			fmt.Fprintf(out, "CineInsight LAN Access Token (no PIN configured): %s\n", tok)
 		}
 	}
@@ -149,7 +147,7 @@ func StartHeadless(ctx context.Context, cfg HeadlessConfig) (*HeadlessDaemon, er
 
 	return &HeadlessDaemon{
 		App:         a,
-		API:         apiServer,
+		API:         webAPI,
 		ListenAddr:  actualAddr,
 		IOSPort:     iosPort,
 		webServer:   webSrv,
@@ -168,6 +166,9 @@ func (d *HeadlessDaemon) Shutdown(ctx context.Context) error {
 			var cancel context.CancelFunc
 			ctx, cancel = context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
+		}
+		if d.API != nil {
+			d.API.CloseSSE()
 		}
 		if d.webServer != nil {
 			if err := d.webServer.Shutdown(ctx); err != nil {

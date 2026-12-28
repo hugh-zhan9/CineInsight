@@ -47,7 +47,7 @@ func moderncSQLiteDSN(path string) string {
 	if strings.Contains(path, "?") {
 		sep = "&"
 	}
-	return fmt.Sprintf("%s%s_txlock=%s", path, sep, sqliteTxLock)
+	return fmt.Sprintf("%s%s_txlock=%s&_time_format=sqlite", path, sep, sqliteTxLock)
 }
 
 // OpenSQLiteDialector returns a GORM dialector for a read-write CineInsight SQLite database

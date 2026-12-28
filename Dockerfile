@@ -23,6 +23,7 @@ COPY cmd ./cmd
 COPY database ./database
 COPY internal ./internal
 COPY models ./models
+COPY native ./native
 COPY services ./services
 COPY --from=web-builder /out/webdist ./cmd/cineinsightd/webdist
 ARG TARGETOS=linux

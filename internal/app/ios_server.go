@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"mime"
 	"net"
 	"net/http"
 	"net/netip"
@@ -57,14 +58,15 @@ type iosHTTPServer struct {
 	identity *lan.IOSIdentity
 	port     int
 
-	mu             sync.RWMutex
-	server         *http.Server
-	listener       net.Listener
-	running        bool
-	lastErr        string
-	sseStop        chan struct{}
-	sseOnce        sync.Once
-	webAccessToken string
+	mu                sync.RWMutex
+	server            *http.Server
+	listener          net.Listener
+	running           bool
+	lastErr           string
+	sseStop           chan struct{}
+	sseOnce           sync.Once
+	webAccessToken    string
+	webLoopbackBypass bool
 
 	webAuthMu   sync.Mutex
 	webSessions map[string]webTokenSession
@@ -76,12 +78,13 @@ func newIOSHTTPServer(app *App, identity *lan.IOSIdentity, port int) *iosHTTPSer
 		port = lan.IOSViewerPort
 	}
 	return &iosHTTPServer{
-		app:         app,
-		identity:    identity,
-		port:        port,
-		sseStop:     make(chan struct{}),
-		webSessions: map[string]webTokenSession{},
-		webFailures: map[string]*webAuthFailure{},
+		app:               app,
+		identity:          identity,
+		port:              port,
+		sseStop:           make(chan struct{}),
+		webLoopbackBypass: true,
+		webSessions:       map[string]webTokenSession{},
+		webFailures:       map[string]*webAuthFailure{},
 	}
 }
 
@@ -91,6 +94,39 @@ func (s *iosHTTPServer) SetWebAccessToken(token string) {
 	}
 	s.mu.Lock()
 	s.webAccessToken = strings.TrimSpace(token)
+	s.mu.Unlock()
+}
+
+func (s *iosHTTPServer) SetWebLoopbackBypass(enabled bool) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.webLoopbackBypass = enabled
+	s.mu.Unlock()
+}
+
+func (s *iosHTTPServer) webLoopbackBypassEnabled() bool {
+	if s == nil {
+		return false
+	}
+	s.mu.RLock()
+	enabled := s.webLoopbackBypass
+	s.mu.RUnlock()
+	return enabled
+}
+
+// CloseSSE terminates any active /api/ios/v1/events streams owned by this server instance.
+func (s *iosHTTPServer) CloseSSE() {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.sseOnce.Do(func() {
+		if s.sseStop != nil {
+			close(s.sseStop)
+		}
+	})
 	s.mu.Unlock()
 }
 
@@ -253,6 +289,26 @@ func (s *iosHTTPServer) clearWebAuthFailure(remoteAddr string) {
 	s.webAuthMu.Unlock()
 }
 
+func isLoopbackHostHeader(hostHeader string) bool {
+	h := strings.TrimSpace(hostHeader)
+	if h == "" {
+		return false
+	}
+	if parsedHost, _, err := net.SplitHostPort(h); err == nil {
+		h = parsedHost
+	} else {
+		h = strings.TrimPrefix(strings.TrimSuffix(h, "]"), "[")
+	}
+	if strings.EqualFold(h, "localhost") {
+		return true
+	}
+	addr, err := netip.ParseAddr(h)
+	if err != nil {
+		return false
+	}
+	return addr.Unmap().IsLoopback()
+}
+
 func isDirectLoopbackRequest(r *http.Request) bool {
 	if r == nil {
 		return false
@@ -260,6 +316,9 @@ func isDirectLoopbackRequest(r *http.Request) bool {
 	if strings.TrimSpace(r.Header.Get("X-Forwarded-For")) != "" ||
 		strings.TrimSpace(r.Header.Get("Forwarded")) != "" ||
 		strings.TrimSpace(r.Header.Get("X-Real-IP")) != "" {
+		return false
+	}
+	if !isLoopbackHostHeader(r.Host) {
 		return false
 	}
 	host := r.RemoteAddr
@@ -271,6 +330,36 @@ func isDirectLoopbackRequest(r *http.Request) bool {
 		return false
 	}
 	return addr.Unmap().IsLoopback()
+}
+
+// validateWebMutationGuards blocks browser CSRF / cross-origin simple POSTs on :18090.
+// Native clients (URLSession) omit Sec-Fetch-Site/Origin and send application/json.
+func validateWebMutationGuards(w http.ResponseWriter, r *http.Request) bool {
+	if r.Method == http.MethodGet || r.Method == http.MethodHead || r.Method == http.MethodOptions {
+		return true
+	}
+	if sfs := strings.ToLower(strings.TrimSpace(r.Header.Get("Sec-Fetch-Site"))); sfs != "" {
+		if sfs != "same-origin" && sfs != "none" {
+			writeIOSError(w, http.StatusForbidden, "forbidden_origin", "拒绝跨站修改请求")
+			return false
+		}
+	}
+	if strings.TrimSpace(r.Header.Get("Origin")) != "" || strings.TrimSpace(r.Header.Get("Referer")) != "" {
+		if !lan.SameOriginMutation(r) {
+			writeIOSError(w, http.StatusForbidden, "forbidden_origin", "请求来源与当前服务地址不匹配")
+			return false
+		}
+	}
+	hasBody := r.ContentLength > 0 || len(r.TransferEncoding) > 0
+	if hasBody && r.URL.Path != "/api/ios/v1/search/by-image" {
+		ct := strings.TrimSpace(r.Header.Get("Content-Type"))
+		mediaType, _, err := mime.ParseMediaType(ct)
+		if err != nil || !strings.EqualFold(mediaType, "application/json") {
+			writeIOSError(w, http.StatusUnsupportedMediaType, "unsupported_media_type", "请求体 Content-Type 必须为 application/json")
+			return false
+		}
+	}
+	return true
 }
 
 func isWebListenerRequest(r *http.Request) bool {
@@ -431,11 +520,14 @@ func (s *iosHTTPServer) WebHandler(webFS fs.FS) http.Handler {
 			return
 		}
 		r = r.WithContext(context.WithValue(r.Context(), iosListenerModeKey{}, "web"))
+		if !validateWebMutationGuards(w, r) {
+			return
+		}
 		if iosPINExemptPath(r.URL) {
 			s.dispatch(w, r)
 			return
 		}
-		if isDirectLoopbackRequest(r) {
+		if s.webLoopbackBypassEnabled() && isDirectLoopbackRequest(r) {
 			if !s.authorizeWebLoopback(w, r) {
 				return
 			}
@@ -804,7 +896,7 @@ func (s *iosHTTPServer) handleAuthStatus(w http.ResponseWriter, r *http.Request)
 	w.Header().Set("Cache-Control", "no-store")
 	tok := iosSessionTokenFromRequest(r)
 	isWeb := isWebListenerRequest(r)
-	directLoopback := isDirectLoopbackRequest(r)
+	directLoopback := s.webLoopbackBypassEnabled() && isDirectLoopbackRequest(r)
 
 	pinRequired := false
 	pinAuth := true
@@ -901,7 +993,7 @@ func (s *iosHTTPServer) handleAuth(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if isWebListenerRequest(r) && !isDirectLoopbackRequest(r) {
+	if isWebListenerRequest(r) && !(s.webLoopbackBypassEnabled() && isDirectLoopbackRequest(r)) {
 		hasPIN := s.app != nil && s.app.shortFeedService != nil && s.app.shortFeedService.HasPIN()
 		if !hasPIN {
 			writeIOSError(w, http.StatusUnauthorized, "token_required", "需要输入访问令牌")

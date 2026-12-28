@@ -41,11 +41,20 @@ func doWebReq(t *testing.T, handler http.Handler, method, target, remoteAddr str
 	}
 	req := httptest.NewRequest(method, target, reader)
 	req.RemoteAddr = remoteAddr
+	req.Host = "127.0.0.1:18090"
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
 	for k, v := range headers {
-		req.Header.Set(k, v)
+		if strings.EqualFold(k, "Host") {
+			req.Host = v
+			continue
+		}
+		if v == "" {
+			req.Header.Del(k)
+		} else {
+			req.Header.Set(k, v)
+		}
 	}
 	for _, c := range cookies {
 		req.AddCookie(c)
@@ -100,6 +109,55 @@ func TestWebHandlerSPAAndAuthBoundaries(t *testing.T) {
 			t.Fatalf("proxied loopback with %s status=%d, want 401", hdr, rec.Code)
 		}
 	}
+
+	// 3b. DNS rebinding guard: loopback RemoteAddr with non-loopback Host MUST NOT bypass auth or access local-info!
+	rec = doWebReq(t, webHandler, http.MethodGet, "/api/ios/v1/settings", "127.0.0.1:51234", nil, map[string]string{"Host": "evil.example:18090"}, nil)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("DNS rebinding Host=evil.example /settings status=%d, want 401", rec.Code)
+	}
+	rec = doWebReq(t, webHandler, http.MethodGet, fmt.Sprintf("/api/ios/v1/videos/%d/local-info", h.video.ID), "127.0.0.1:51234", nil, map[string]string{
+		"Host":              "evil.example:18090",
+		"X-CineInsight-iOS": h.identity.Key,
+	}, nil)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("DNS rebinding Host=evil.example /local-info status=%d, want 403", rec.Code)
+	}
+
+	// 3c. CSRF guards on loopback mutations: text/plain, cross-site Sec-Fetch-Site, and mismatched Origin must be rejected.
+	rec = doWebReq(t, webHandler, http.MethodPost, "/api/ios/v1/mobile-access", "127.0.0.1:51234", map[string]any{"enabled": true}, map[string]string{
+		"Content-Type": "text/plain",
+	}, nil)
+	if rec.Code != http.StatusUnsupportedMediaType {
+		t.Fatalf("text/plain POST status=%d, want 415", rec.Code)
+	}
+	rec = doWebReq(t, webHandler, http.MethodPost, "/api/ios/v1/mobile-access", "127.0.0.1:51234", map[string]any{"enabled": true}, map[string]string{
+		"Sec-Fetch-Site": "cross-site",
+	}, nil)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("cross-site Sec-Fetch-Site POST status=%d, want 403", rec.Code)
+	}
+	rec = doWebReq(t, webHandler, http.MethodPost, "/api/ios/v1/mobile-access", "127.0.0.1:51234", map[string]any{"enabled": true}, map[string]string{
+		"Origin": "https://attacker.invalid",
+	}, nil)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("mismatched Origin POST status=%d, want 403", rec.Code)
+	}
+	// Same-origin browser mutation succeeds.
+	rec = doWebReq(t, webHandler, http.MethodPost, "/api/ios/v1/mobile-access", "127.0.0.1:51234", map[string]any{"enabled": true}, map[string]string{
+		"Origin":         "http://127.0.0.1:18090",
+		"Sec-Fetch-Site": "same-origin",
+	}, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("same-origin POST status=%d body=%s", rec.Code, rec.Body.String())
+	}
+
+	// 3d. When listening on non-loopback (e.g. Docker 0.0.0.0), loopback bypass is disabled so same-host proxies cannot bypass auth.
+	h.server.SetWebLoopbackBypass(false)
+	rec = doWebReq(t, webHandler, http.MethodGet, "/api/ios/v1/settings", "127.0.0.1:51234", nil, nil, nil)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("non-loopback listen addr with 127.0.0.1 client status=%d, want 401", rec.Code)
+	}
+	h.server.SetWebLoopbackBypass(true)
 
 	// 4. Non-loopback LAN without PIN: auth/status reports token_required=true, authenticated=false; /settings blocked.
 	rec = doWebReq(t, webHandler, http.MethodGet, "/api/ios/v1/auth/status", "192.168.1.50:50001", nil, nil, nil)
@@ -632,5 +690,47 @@ func TestHeadlessDaemonStartAndGracefulShutdown(t *testing.T) {
 	resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("HTTPS ping status=%d", resp.StatusCode)
+	}
+
+	// Disabling mobile access (:18445) MUST NOT kill :18090 SSE stream!
+	disableReq, _ := http.NewRequest(http.MethodPost, "http://"+daemon.ListenAddr+"/api/ios/v1/mobile-access", strings.NewReader(`{"enabled":false}`))
+	disableReq.Header.Set("Content-Type", "application/json")
+	disableResp, err := http.DefaultClient.Do(disableReq)
+	if err != nil {
+		t.Fatalf("disable mobile-access: %v", err)
+	}
+	disableResp.Body.Close()
+	if disableResp.StatusCode != http.StatusOK {
+		t.Fatalf("disable mobile-access status=%d", disableResp.StatusCode)
+	}
+
+	sseCtx, sseCancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer sseCancel()
+	sseReq, _ := http.NewRequestWithContext(sseCtx, http.MethodGet, "http://"+daemon.ListenAddr+"/api/ios/v1/events", nil)
+	sseResp, err := http.DefaultClient.Do(sseReq)
+	if err != nil {
+		t.Fatalf("GET /events after disabling mobile access: %v", err)
+	}
+	defer sseResp.Body.Close()
+	if sseResp.StatusCode != http.StatusOK {
+		t.Fatalf("SSE status=%d, want 200", sseResp.StatusCode)
+	}
+	buf := make([]byte, 512)
+	n, readErr := sseResp.Body.Read(buf)
+	if readErr != nil || !strings.Contains(string(buf[:n]), "event:") {
+		t.Fatalf("expected initial SSE frame, got n=%d err=%v body=%q", n, readErr, string(buf[:n]))
+	}
+	// Verify stream stays open (second read blocks until we cancel, rather than immediate EOF from closed sseStop).
+	eofCh := make(chan error, 1)
+	go func() {
+		_, err := sseResp.Body.Read(make([]byte, 64))
+		eofCh <- err
+	}()
+	select {
+	case err := <-eofCh:
+		t.Fatalf("SSE stream closed prematurely after disabling mobile access: %v", err)
+	case <-time.After(150 * time.Millisecond):
+		// Stream remained open as expected!
+		sseCancel()
 	}
 }
