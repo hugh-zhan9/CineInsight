@@ -911,19 +911,42 @@ type desktopInboxAITagItem struct {
 	ThumbPath  string `json:"thumb_path"`
 }
 
+type desktopInboxImageAITagItem struct {
+	ID             uint   `json:"id"`
+	ImageID        uint   `json:"image_id"`
+	ImageName      string `json:"image_name"`
+	ThumbPath      string `json:"thumb_path"`
+	SuggestedName  string `json:"suggested_name"`
+	NormalizedName string `json:"normalized_name"`
+	MatchedTagID   *uint  `json:"matched_tag_id,omitempty"`
+	Confidence     string `json:"confidence"`
+	Reasoning      string `json:"reasoning"`
+	SourceSummary  string `json:"source_summary"`
+	Status         string `json:"status"`
+	CreatedAt      string `json:"created_at"`
+}
+
 func (s *iosHTTPServer) handleDesktopInbox(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		writeIOSError(w, http.StatusMethodNotAllowed, "method_not_allowed", "不支持的请求方法")
 		return
 	}
 	items := []desktopInboxAITagItem{}
-	var pendingTotal int64
+	var videoPendingTotal, imagePendingTotal int64
 	if database.DB != nil {
 		_ = database.DB.WithContext(r.Context()).
 			Table("ai_tag_candidates").
 			Joins("JOIN videos ON videos.id = ai_tag_candidates.video_id AND videos.deleted_at IS NULL").
 			Where("ai_tag_candidates.status = ?", models.AITagCandidateStatusPending).
-			Count(&pendingTotal).Error
+			Count(&videoPendingTotal).Error
+		if err := database.DB.WithContext(r.Context()).
+			Table("image_ai_tag_candidates").
+			Joins("JOIN images ON images.id = image_ai_tag_candidates.image_id AND images.deleted_at IS NULL").
+			Where("image_ai_tag_candidates.status = ?", models.AITagCandidateStatusPending).
+			Count(&imagePendingTotal).Error; err != nil {
+			writeIOSError(w, http.StatusInternalServerError, "inbox_failed", err.Error())
+			return
+		}
 	}
 	if s.app != nil && s.app.aiTaggingService != nil {
 		page, err := s.app.aiTaggingService.ListCandidatePage(0, "", models.AITagCandidateStatusPending, 0, 100)
@@ -949,12 +972,39 @@ func (s *iosHTTPServer) handleDesktopInbox(w http.ResponseWriter, r *http.Reques
 			}
 		}
 	}
-	if pendingTotal < int64(len(items)) {
-		pendingTotal = int64(len(items))
+	if videoPendingTotal < int64(len(items)) {
+		videoPendingTotal = int64(len(items))
+	}
+	imageItems := []desktopInboxImageAITagItem{}
+	if imagePendingTotal > 0 {
+		page, err := s.app.ListImageAITagCandidatePage(0, "", models.AITagCandidateStatusPending, 0, 100)
+		if err != nil {
+			writeIOSError(w, http.StatusInternalServerError, "inbox_failed", err.Error())
+			return
+		}
+		for _, item := range page.Items {
+			if item.ImageDeleted {
+				continue
+			}
+			var name string
+			if item.Image != nil {
+				name = item.Image.Name
+			}
+			imageItems = append(imageItems, desktopInboxImageAITagItem{
+				ID: item.ID, ImageID: item.ImageID, ImageName: name,
+				ThumbPath:     fmt.Sprintf("/api/ios/v1/thumb/image/%d", item.ImageID),
+				SuggestedName: item.SuggestedName, NormalizedName: item.NormalizedName, MatchedTagID: item.MatchedTagID,
+				Confidence: item.Confidence, Reasoning: item.Reasoning, SourceSummary: item.SourceSummary,
+				Status: item.Status, CreatedAt: item.CreatedAt,
+			})
+		}
 	}
 	writeIOSJSON(w, http.StatusOK, map[string]any{
-		"pending_ai_tags": items,
-		"pending_total":   pendingTotal,
+		"pending_ai_tags":       items,
+		"pending_image_ai_tags": imageItems,
+		"video_pending_total":   videoPendingTotal,
+		"image_pending_total":   imagePendingTotal,
+		"pending_total":         videoPendingTotal + imagePendingTotal,
 	})
 }
 
@@ -984,11 +1034,8 @@ func (s *iosHTTPServer) handleDesktopInboxAITags(w http.ResponseWriter, r *http.
 		writeIOSError(w, http.StatusMethodNotAllowed, "method_not_allowed", "不支持的请求方法")
 		return
 	}
-	if s.app == nil || s.app.aiTaggingService == nil {
-		writeIOSError(w, http.StatusServiceUnavailable, "ai_review_unavailable", "AI 审阅服务未初始化")
-		return
-	}
 	var body struct {
+		Kind         string `json:"kind"`
 		Action       string `json:"action"`
 		CandidateID  uint   `json:"candidate_id"`
 		CandidateIDs []uint `json:"candidate_ids"`
@@ -996,7 +1043,18 @@ func (s *iosHTTPServer) handleDesktopInboxAITags(w http.ResponseWriter, r *http.
 	if !decodeIOSJSON(w, r, &body) {
 		return
 	}
-	ctx := r.Context()
+	if body.Kind == "" {
+		body.Kind = services.MediaStateKindVideo
+	}
+	if body.Kind != services.MediaStateKindVideo && body.Kind != services.MediaStateKindImage {
+		writeIOSError(w, http.StatusBadRequest, "invalid_kind", "不支持的媒体类型")
+		return
+	}
+	image := body.Kind == services.MediaStateKindImage
+	if s.app == nil || (image && s.app.imageAITaggingService() == nil) || (!image && s.app.aiTaggingService == nil) {
+		writeIOSError(w, http.StatusServiceUnavailable, "ai_review_unavailable", "AI 审阅服务未初始化")
+		return
+	}
 	action := strings.TrimSpace(body.Action)
 
 	var ids []uint
@@ -1019,28 +1077,36 @@ func (s *iosHTTPServer) handleDesktopInboxAITags(w http.ResponseWriter, r *http.
 	}
 
 	processed := 0
-	affectedVideos := map[uint]struct{}{}
+	affected := map[uint]struct{}{}
+	approve := action == "approve" || action == "approve_batch"
 	var lastErr error
 	for _, cid := range ids {
 		if cid == 0 {
 			continue
 		}
-		if action == "approve" || action == "approve_batch" {
-			vid, err := s.approveDesktopCandidateByID(ctx, cid)
-			if err != nil {
-				lastErr = err
-				continue
+		var mediaID uint
+		var err error
+		switch {
+		case image && approve:
+			var item *services.ImageAITaggingReviewItem
+			item, err = s.app.ApproveImageAITagCandidate(cid)
+			if err == nil {
+				mediaID = item.ImageID
 			}
-			processed++
-			if vid > 0 {
-				affectedVideos[vid] = struct{}{}
-			}
-		} else {
-			if err := s.app.RejectAITagCandidate(cid); err != nil {
-				lastErr = err
-				continue
-			}
-			processed++
+		case image:
+			err = s.app.RejectImageAITagCandidate(cid)
+		case approve:
+			mediaID, err = s.approveDesktopCandidateByID(r.Context(), cid)
+		default:
+			err = s.app.RejectAITagCandidate(cid)
+		}
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		processed++
+		if mediaID > 0 {
+			affected[mediaID] = struct{}{}
 		}
 	}
 	if processed == 0 && lastErr != nil {
@@ -1051,12 +1117,12 @@ func (s *iosHTTPServer) handleDesktopInboxAITags(w http.ResponseWriter, r *http.
 		writeIOSError(w, http.StatusBadRequest, "ai_tag_action_failed", lastErr.Error())
 		return
 	}
-	if len(affectedVideos) > 0 {
-		videoIDs := make([]uint, 0, len(affectedVideos))
-		for vid := range affectedVideos {
-			videoIDs = append(videoIDs, vid)
+	if len(affected) > 0 {
+		mediaIDs := make([]uint, 0, len(affected))
+		for id := range affected {
+			mediaIDs = append(mediaIDs, id)
 		}
-		services.PublishMediaStateChange(services.MediaStateKindVideo, services.MediaStateActionTag, services.MediaStateSourceIOS, videoIDs, nil)
+		services.PublishMediaStateChange(body.Kind, services.MediaStateActionTag, services.MediaStateSourceIOS, mediaIDs, nil)
 	}
 	writeIOSJSON(w, http.StatusOK, map[string]any{
 		"ok":        true,

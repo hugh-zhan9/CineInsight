@@ -131,7 +131,11 @@ bundle_daemon() {
     local build_rc=0
     (
       cd "${PROJECT_ROOT}"
-      CGO_ENABLED=1 GOOS=darwin GOARCH=arm64 go build -trimpath -o "${target}" ./cmd/cineinsightd
+      local min_macos="${MACOSX_DEPLOYMENT_TARGET:-15.0}"
+      export MACOSX_DEPLOYMENT_TARGET="${min_macos}"
+      export CGO_CFLAGS="${CGO_CFLAGS:+"${CGO_CFLAGS} "}-mmacosx-version-min=${min_macos}"
+      export CGO_LDFLAGS="${CGO_LDFLAGS:+"${CGO_LDFLAGS} "}-mmacosx-version-min=${min_macos}"
+      CGO_ENABLED=1 GOOS=darwin GOARCH=arm64 go build -tags netcgo -trimpath -o "${target}" ./cmd/cineinsightd
     ) || build_rc=$?
     if [[ -n "${embed_backup}" && -d "${embed_backup}" ]]; then
       rm -rf "${embed_dir}"

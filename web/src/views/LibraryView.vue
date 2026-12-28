@@ -89,7 +89,7 @@
           @click="openLightbox(idx)"
         >
           <img
-            :src="mediaUrl.imageThumb(img.id)"
+            :src="mediaUrl.imageThumb(img.id) + (photoCacheBust[img.id] ? '?v=' + photoCacheBust[img.id] : '')"
             :alt="img.name"
             loading="lazy"
             class="photo-thumb"
@@ -131,12 +131,88 @@
               <Icon name="rotate" :size="14" />
               旋转 90°
             </button>
+
+            <!-- Single-Photo Lossless Actions -->
+            <template v-if="activePhotoFormat === 'jpg' || activePhotoFormat === 'jpeg'">
+              <button
+                type="button"
+                class="btn btn-secondary btn-sm"
+                :disabled="Boolean(losslessBusy)"
+                @click="runSingleLossless(activePhoto, 'to_jxl', false)"
+              >
+                <Icon name="sparkles" :size="14" />
+                {{ losslessBusy === 'to_jxl' || losslessBusy === 'repair_to_jxl' ? '处理中…' : '无损转 JXL' }}
+              </button>
+              <button
+                type="button"
+                class="btn btn-secondary btn-sm"
+                :disabled="Boolean(losslessBusy)"
+                @click="runSingleLossless(activePhoto, 'optimize_copy', false)"
+              >
+                <Icon name="copy" :size="13" />
+                {{ losslessBusy === 'optimize_copy' ? '另存中…' : '另存无损压缩副本' }}
+              </button>
+            </template>
+
+            <button
+              v-else-if="activePhotoFormat === 'jxl'"
+              type="button"
+              class="btn btn-secondary btn-sm"
+              :disabled="Boolean(losslessBusy)"
+              @click="runSingleLossless(activePhoto, 'restore_jpeg', false)"
+            >
+              <Icon name="refresh" :size="13" />
+              {{ losslessBusy === 'restore_jpeg' ? '还原中…' : '还原原图 JPG' }}
+            </button>
+
+            <button
+              v-else-if="activePhotoFormat === 'png'"
+              type="button"
+              class="btn btn-secondary btn-sm"
+              :disabled="Boolean(losslessBusy)"
+              @click="runSingleLossless(activePhoto, 'optimize_copy', false)"
+            >
+              <Icon name="sparkles" :size="14" />
+              {{ losslessBusy === 'optimize_copy' ? '优化中…' : '无损瘦身副本' }}
+            </button>
+
             <button type="button" class="btn btn-danger btn-sm" @click="trashPhoto(activePhoto)">
               <Icon name="trash" :size="14" />
               移入废纸篓
             </button>
             <button type="button" class="btn btn-ghost btn-icon" @click="closeLightbox">
               <Icon name="x" :size="18" />
+            </button>
+          </div>
+        </div>
+
+        <!-- Inline Repair Confirmation Banner inside Lightbox when corrupt JPEG tail bytes detected -->
+        <div v-if="repairPromptPhoto && repairPromptPhoto.id === activePhoto.id" class="lb-repair-banner">
+          <span>检测到该 JPG 尾部存在多余损坏字节，可先无损剥离损坏尾字节再经 djxl 逐字节校验转为 JXL。</span>
+          <div class="lb-repair-acts">
+            <button type="button" class="btn btn-secondary btn-sm" @click="repairPromptPhoto = null">取消</button>
+            <button
+              type="button"
+              class="btn btn-primary btn-sm"
+              :disabled="Boolean(losslessBusy)"
+              @click="confirmRepairToJxl(activePhoto)"
+            >
+              清理尾字节并无损转 JXL
+            </button>
+          </div>
+        </div>
+
+        <div v-if="trashUnsupportedPrompt && trashUnsupportedPrompt.photo.id === activePhoto.id" class="lb-repair-banner">
+          <span>当前磁盘不支持系统废纸篓，是否校验通过后直接替换原文件？</span>
+          <div class="lb-repair-acts">
+            <button type="button" class="btn btn-secondary btn-sm" @click="trashUnsupportedPrompt = null">取消</button>
+            <button
+              type="button"
+              class="btn btn-primary btn-sm"
+              :disabled="Boolean(losslessBusy)"
+              @click="confirmPermanentReplace"
+            >
+              校验通过后直接替换
             </button>
           </div>
         </div>
@@ -172,7 +248,7 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { api, mediaUrl } from '../api/client'
-import { formatBytes } from '../utils/format'
+import { detectPhotoFormat, formatBytes } from '../utils/format'
 import Icon from '../components/Icon.vue'
 import VideoCard from '../components/VideoCard.vue'
 
@@ -200,6 +276,9 @@ const errorMsg = ref('')
 
 const lightboxIndex = ref(-1)
 const photoCacheBust = ref({})
+const losslessBusy = ref('')
+const repairPromptPhoto = ref(null)
+const trashUnsupportedPrompt = ref(null)
 let debounceTimer = null
 
 const videoStatusPills = [
@@ -222,6 +301,8 @@ const activePhoto = computed(() =>
     ? images.value[lightboxIndex.value]
     : null,
 )
+
+const activePhotoFormat = computed(() => detectPhotoFormat(activePhoto.value))
 
 function switchKind(kind) {
   if (mediaKind.value === kind) return
@@ -305,10 +386,14 @@ function loadMore() {
 }
 
 function openLightbox(idx) {
+  repairPromptPhoto.value = null
+  trashUnsupportedPrompt.value = null
   lightboxIndex.value = idx
 }
 
 function closeLightbox() {
+  repairPromptPhoto.value = null
+  trashUnsupportedPrompt.value = null
   lightboxIndex.value = -1
 }
 
@@ -328,10 +413,82 @@ async function rotatePhoto(img) {
     const res = await api.rotateImage(img.id, 90)
     if (res?.image) {
       images.value = images.value.map((x) => (x.id === img.id ? res.image : x))
-      photoCacheBust.value = { ...photoCacheBust.value, [img.id]: Date.now() }
     }
+    photoCacheBust.value = { ...photoCacheBust.value, [img.id]: Date.now() }
   } catch (err) {
     emit('toast', { text: err?.message || '旋转失败', type: 'error' })
+  }
+}
+
+function formatSingleLosslessToast(res, action) {
+  const msg = String(res?.message || '').trim()
+  if (msg) return msg
+  if (action === 'optimize_copy') {
+    if (res?.not_smaller || res?.skipped || !(Number(res?.bytes_saved) > 0)) {
+      return '已达最优无损体积'
+    }
+    const saved = formatBytes(res.bytes_saved)
+    return res?.saved_name ? `已另存 ${res.saved_name}（节省 ${saved}）` : `已另存无损副本（节省 ${saved}）`
+  }
+  if (action === 'restore_jpeg') return '已无损还原为原图 JPG'
+  if (Number(res?.bytes_saved) > 0) return `已无损转为 JXL（节省 ${formatBytes(res.bytes_saved)}）`
+  return '无损处理已完成'
+}
+
+async function runSingleLossless(img, action, allowPermanentDelete = false) {
+  losslessBusy.value = action
+  repairPromptPhoto.value = null
+  trashUnsupportedPrompt.value = null
+  try {
+    const res = await api.singleImageLossless({
+      image_id: img.id,
+      action,
+      allow_permanent_delete: allowPermanentDelete,
+    })
+
+    if (res?.corrupt_jpeg_repairable && action === 'to_jxl') {
+      repairPromptPhoto.value = img
+      return
+    }
+
+    const now = Date.now()
+    if (res?.image && action !== 'optimize_copy') {
+      const updated = res.image
+      images.value = images.value.map((x) => (x.id === img.id ? { ...x, ...updated } : x))
+      photoCacheBust.value = {
+        ...photoCacheBust.value,
+        [img.id]: now,
+        [updated.id]: now,
+      }
+    } else {
+      photoCacheBust.value = { ...photoCacheBust.value, [img.id]: now }
+      if (action === 'optimize_copy' && !res?.not_smaller && !res?.skipped) {
+        fetchPage(false)
+      }
+    }
+
+    emit('toast', { text: formatSingleLosslessToast(res, action), type: 'success' })
+  } catch (err) {
+    if (!allowPermanentDelete && String(err?.code || '').includes('trash_unsupported')) {
+      trashUnsupportedPrompt.value = { photo: img, action }
+      return
+    }
+    emit('toast', { text: err?.message || '无损处理失败', type: 'error' })
+  } finally {
+    losslessBusy.value = ''
+  }
+}
+
+function confirmRepairToJxl(img) {
+  repairPromptPhoto.value = null
+  runSingleLossless(img, 'repair_to_jxl', false)
+}
+
+function confirmPermanentReplace() {
+  const prompt = trashUnsupportedPrompt.value
+  trashUnsupportedPrompt.value = null
+  if (prompt) {
+    runSingleLossless(prompt.photo, prompt.action, true)
   }
 }
 
@@ -364,7 +521,7 @@ function removeVideoFromList(videoId) {
   totalCount.value = Math.max(0, totalCount.value - 1)
 }
 
-defineExpose({ reload, updateVideoInList, removeVideoFromList })
+defineExpose({ switchKind, reload, updateVideoInList, removeVideoFromList })
 
 watch(
   () => props.initialFilter,
@@ -375,6 +532,11 @@ watch(
     }
   },
 )
+
+watch(lightboxIndex, () => {
+  repairPromptPhoto.value = null
+  trashUnsupportedPrompt.value = null
+})
 
 onMounted(() => {
   loadTags()
@@ -483,6 +645,7 @@ onBeforeUnmount(() => {
   justify-content: space-between;
   gap: 16px;
   padding-bottom: 14px;
+  flex-wrap: wrap;
 }
 
 .lb-title {
@@ -491,15 +654,38 @@ onBeforeUnmount(() => {
   gap: 12px;
   font-size: 15px;
   font-weight: 600;
+  color: #f5f6fa;
 }
 
 .lb-dim {
   font-size: 12px;
-  color: var(--text-muted);
+  color: #9ca3b4;
   font-weight: 400;
 }
 
 .lb-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.lb-repair-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 10px 16px;
+  margin-bottom: 12px;
+  border-radius: var(--radius-md);
+  background: var(--bg-elevated);
+  border: 1px solid var(--amber-border);
+  color: var(--text-primary);
+  font-size: 13px;
+  flex-wrap: wrap;
+}
+
+.lb-repair-acts {
   display: flex;
   align-items: center;
   gap: 8px;
@@ -529,7 +715,7 @@ onBeforeUnmount(() => {
   border-radius: 999px;
   background: rgba(18, 20, 27, 0.8);
   border: 1px solid var(--border-strong);
-  color: var(--text-primary);
+  color: #f5f6fa;
   font-size: 24px;
   display: grid;
   place-items: center;

@@ -191,7 +191,7 @@ enum MediaFormatting {
 
     private static let mediaExtensions: Set<String> = [
         "mp4", "mkv", "mov", "avi", "webm", "m4v", "ts", "flv", "wmv", "mpg", "mpeg", "rmvb", "rm", "3gp",
-        "jpg", "jpeg", "png", "webp", "heic", "heif", "gif", "bmp", "tiff"
+        "jpg", "jpeg", "png", "webp", "heic", "heif", "gif", "bmp", "tiff", "jxl"
     ]
 
     static func cleanTitle(_ text: String) -> String {
@@ -797,6 +797,7 @@ struct VideoCard: Identifiable, Hashable, Sendable, Decodable {
 struct ImageCard: Identifiable, Hashable, Sendable, Decodable {
     var id: Int
     var name: String
+    var format: String
     var width: Int
     var height: Int
     var size: Int64
@@ -809,9 +810,19 @@ struct ImageCard: Identifiable, Hashable, Sendable, Decodable {
     var mediaPath: String { "/api/ios/v1/media/image/\(id)" }
     var formattedSize: String { MediaFormatting.fileSizeString(bytes: size) }
 
+    var effectiveFormat: String {
+        let trimmed = format
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "."))
+            .lowercased()
+        if !trimmed.isEmpty { return trimmed }
+        return (name as NSString).pathExtension.lowercased()
+    }
+
     enum CodingKeys: String, CodingKey {
-        case id, name, width, height, size, favorite, rating, tags
+        case id, name, format, width, height, size, favorite, rating, tags
         case isFavorite = "is_favorite"
+        case personalRating = "personal_rating"
         case takenAt = "taken_at"
     }
 
@@ -819,11 +830,13 @@ struct ImageCard: Identifiable, Hashable, Sendable, Decodable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = c.decodeInt(.id)
         name = c.decodeString(.name)
+        format = c.decodeString(.format)
         width = c.decodeInt(.width)
         height = c.decodeInt(.height)
         size = c.decodeInt64(.size)
         isFavorite = c.decodeBool(.favorite) || c.decodeBool(.isFavorite)
-        rating = c.decodeDouble(.rating)
+        let pr = c.decodeDouble(.personalRating)
+        rating = pr > 0 ? pr : c.decodeDouble(.rating)
         takenAt = c.decodeOptionalString(.takenAt)
         tags = c.decodeArray(MediaTag.self, forKey: .tags)
     }
@@ -1281,6 +1294,60 @@ struct AITagCandidateItem: Identifiable, Hashable, Sendable, Decodable {
         reasoning = c.decodeString(.reasoning)
         videoTitle = c.decodeString(.videoTitle)
         thumbPath = c.decodeString(.thumbPath)
+    }
+}
+
+struct ImageAITagCandidateItem: Identifiable, Hashable, Sendable, Decodable {
+    var id: Int
+    var imageID: Int
+    var imageName: String
+    var thumbPath: String
+    var suggestedName: String
+    var normalizedName: String
+    var matchedTagID: Int?
+    var confidence: String
+    var reasoning: String
+    var sourceSummary: String
+    var status: String
+    var createdAt: String
+
+    var isNewTag: Bool { (matchedTagID ?? 0) == 0 }
+
+    var displayLabel: String {
+        let name = suggestedName.trimmingCharacters(in: .whitespacesAndNewlines)
+        return name.isEmpty ? normalizedName.trimmingCharacters(in: .whitespacesAndNewlines) : name
+    }
+
+    var effectiveThumbPath: String {
+        thumbPath.isEmpty ? "/api/ios/v1/thumb/image/\(imageID)" : thumbPath
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id, confidence, reasoning, status
+        case imageID = "image_id"
+        case imageName = "image_name"
+        case thumbPath = "thumb_path"
+        case suggestedName = "suggested_name"
+        case normalizedName = "normalized_name"
+        case matchedTagID = "matched_tag_id"
+        case sourceSummary = "source_summary"
+        case createdAt = "created_at"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = c.decodeInt(.id)
+        imageID = c.decodeInt(.imageID)
+        imageName = c.decodeString(.imageName)
+        thumbPath = c.decodeString(.thumbPath)
+        suggestedName = c.decodeString(.suggestedName)
+        normalizedName = c.decodeString(.normalizedName)
+        matchedTagID = c.decodeOptionalInt(.matchedTagID)
+        confidence = c.decodeString(.confidence)
+        reasoning = c.decodeString(.reasoning)
+        sourceSummary = c.decodeString(.sourceSummary)
+        status = c.decodeString(.status)
+        createdAt = c.decodeString(.createdAt)
     }
 }
 

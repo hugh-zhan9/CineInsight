@@ -1,4 +1,17 @@
-const MEDIA_EXT_RE = /\.(mp4|mkv|mov|avi|webm|m4v|ts|flv|wmv|mpg|mpeg|rmvb|rm|3gp|jpg|jpeg|png|webp|heic|heif|gif|bmp)$/i
+const MEDIA_EXT_RE = /\.(mp4|mkv|mov|avi|webm|m4v|ts|flv|wmv|mpg|mpeg|rmvb|rm|3gp|jpg|jpeg|png|webp|heic|heif|gif|bmp|tiff|jxl)$/i
+
+export function detectPhotoFormat(photo) {
+  if (!photo) return ''
+  const rawFmt = String(photo.format || '')
+    .trim()
+    .replace(/^\.+/, '')
+    .toLowerCase()
+  if (rawFmt) return rawFmt
+  const name = String(photo.name || '').trim()
+  const dot = name.lastIndexOf('.')
+  if (dot <= 0 || dot === name.length - 1) return ''
+  return name.slice(dot + 1).toLowerCase()
+}
 
 export function cleanMediaTitle(text) {
   const raw = String(text || '').trim()

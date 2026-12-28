@@ -161,6 +161,13 @@ export const api = {
   trashImage: (id, deleteFile = false) =>
     request(`/images/${id}/trash`, { method: 'POST', body: { delete_file: deleteFile } }),
 
+  // Lossless Image Compression & JXL
+  getLosslessStatus: () => request('/images/lossless/status'),
+  previewLossless: (payload) => request('/images/lossless/preview', { method: 'POST', body: payload }),
+  startLossless: (payload) => request('/images/lossless/start', { method: 'POST', body: payload }),
+  cancelLossless: () => request('/images/lossless/cancel', { method: 'POST', body: {} }),
+  singleImageLossless: (payload) => request('/images/lossless/single', { method: 'POST', body: payload }),
+
   // Explore & Short Feed
   openExplore: (scope = 'all') => request('/explore/open', { params: { scope } }),
   fetchExploreItems: (payload) => request('/explore/items', { method: 'POST', body: payload }),
@@ -198,11 +205,16 @@ export const api = {
   getDownloads: () => request('/downloads'),
   controlBT: (payload) => request('/bt/control', { method: 'POST', body: payload }),
 
-  // Inbox, Tasks & Trash
+  // Inbox, Cleanup, Tasks & Trash
   getTasks: () => request('/tasks'),
   triggerTaskAction: (payload) => request('/tasks/action', { method: 'POST', body: payload }),
   getInbox: () => request('/inbox'),
   actInboxAITags: (payload) => request('/inbox/ai-tags', { method: 'POST', body: payload }),
+  getCleanupStatus: () => request('/cleanup/status'),
+  startCleanup: (kind) => request('/cleanup/start', { method: 'POST', body: { kind } }),
+  cancelCleanup: (kind) => request('/cleanup/cancel', { method: 'POST', body: { kind } }),
+  dismissCleanup: (payload) => request('/cleanup/dismiss', { method: 'POST', body: payload }),
+  executeCleanup: (payload) => request('/cleanup/execute', { method: 'POST', body: payload }),
   getTrash: (kind = 'video') => request('/trash', { params: { kind, limit: 60 } }),
   restoreTrash: (kind, ids) => request('/trash/restore', { method: 'POST', body: { kind, ids } }),
 

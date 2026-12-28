@@ -1125,13 +1125,14 @@ final class APIClient {
         try await requestJSON(path: "/api/ios/v1/inbox")
     }
 
-    func mutateInboxAITags(action: String, candidateID: Int? = nil, candidateIDs: [Int]? = nil) async throws {
+    func mutateInboxAITags(kind: String = "video", action: String, candidateID: Int? = nil, candidateIDs: [Int]? = nil) async throws {
         struct Body: Encodable {
+            let kind: String
             let action: String
             let candidateID: Int?
             let candidateIDs: [Int]?
             enum CodingKeys: String, CodingKey {
-                case action
+                case kind, action
                 case candidateID = "candidate_id"
                 case candidateIDs = "candidate_ids"
             }
@@ -1139,7 +1140,174 @@ final class APIClient {
         try await requestVoid(
             method: "POST",
             path: "/api/ios/v1/inbox/ai-tags",
-            body: AnyEncodableBody(Body(action: action, candidateID: candidateID, candidateIDs: candidateIDs))
+            body: AnyEncodableBody(Body(kind: kind, action: action, candidateID: candidateID, candidateIDs: candidateIDs))
+        )
+    }
+
+    // MARK: - Duplicate & Redundancy Cleanup
+
+    func fetchCleanupStatus() async throws -> CleanupStatusResponse {
+        try await requestJSON(path: "/api/ios/v1/cleanup/status")
+    }
+
+    func startCleanupAnalysis(kind: String) async throws -> CleanupStatusResponse {
+        struct Body: Encodable { let kind: String }
+        return try await requestJSON(
+            method: "POST",
+            path: "/api/ios/v1/cleanup/start",
+            body: AnyEncodableBody(Body(kind: kind))
+        )
+    }
+
+    func cancelCleanupAnalysis(kind: String) async throws {
+        struct Body: Encodable { let kind: String }
+        try await requestVoid(
+            method: "POST",
+            path: "/api/ios/v1/cleanup/cancel",
+            body: AnyEncodableBody(Body(kind: kind))
+        )
+    }
+
+    func dismissCleanupGroup(dismissKind: String, ids: [Int], memberID: Int, category: String) async throws {
+        struct Body: Encodable {
+            let dismissKind: String
+            let ids: [Int]
+            let memberID: Int
+            let category: String
+            enum CodingKeys: String, CodingKey {
+                case dismissKind = "dismiss_kind"
+                case ids
+                case memberID = "member_id"
+                case category
+            }
+        }
+        try await requestVoid(
+            method: "POST",
+            path: "/api/ios/v1/cleanup/dismiss",
+            body: AnyEncodableBody(Body(dismissKind: dismissKind, ids: ids, memberID: memberID, category: category))
+        )
+    }
+
+    func executeCleanup(kind: String, deleteFile: Bool, merges: [CleanupMergeInput], deleteIDs: [Int]) async throws -> CleanupExecuteResponse {
+        struct Body: Encodable {
+            let kind: String
+            let deleteFile: Bool
+            let merges: [CleanupMergeInput]
+            let deleteIDs: [Int]
+            enum CodingKeys: String, CodingKey {
+                case kind
+                case deleteFile = "delete_file"
+                case merges
+                case deleteIDs = "delete_ids"
+            }
+        }
+        return try await requestJSON(
+            method: "POST",
+            path: "/api/ios/v1/cleanup/execute",
+            body: AnyEncodableBody(Body(kind: kind, deleteFile: deleteFile, merges: merges, deleteIDs: deleteIDs)),
+            timeout: 120
+        )
+    }
+
+    // MARK: - Lossless Image Compression & JXL
+
+    func fetchImageLosslessStatus() async throws -> ImageJXLStatus {
+        let env: ImageJXLStatusEnvelope = try await requestJSON(path: "/api/ios/v1/images/lossless/status")
+        return env.jxl
+    }
+
+    func previewImageLossless(
+        directory: String = "",
+        minSizeMB: Int = 0,
+        imageIDs: [Int] = [],
+        includeSubdirs: Bool = true
+    ) async throws -> ImageJXLPreview {
+        struct Body: Encodable {
+            let directory: String
+            let minSizeMB: Int
+            let imageIDs: [Int]
+            let includeSubdirs: Bool
+            enum CodingKeys: String, CodingKey {
+                case directory
+                case minSizeMB = "min_size_mb"
+                case imageIDs = "image_ids"
+                case includeSubdirs = "include_subdirs"
+            }
+        }
+        return try await requestJSON(
+            method: "POST",
+            path: "/api/ios/v1/images/lossless/preview",
+            body: AnyEncodableBody(Body(directory: directory, minSizeMB: minSizeMB, imageIDs: imageIDs, includeSubdirs: includeSubdirs))
+        )
+    }
+
+    func startImageLossless(
+        directory: String = "",
+        minSizeMB: Int = 0,
+        imageIDs: [Int] = [],
+        includeSubdirs: Bool = true,
+        allowPermanentDeleteWhenTrashUnavailable: Bool = false,
+        effort: Int = 7,
+        repairCorruptJPEG: Bool = false
+    ) async throws -> ImageJXLStatus {
+        struct Body: Encodable {
+            let directory: String
+            let minSizeMB: Int
+            let imageIDs: [Int]
+            let includeSubdirs: Bool
+            let allowPermanentDeleteWhenTrashUnavailable: Bool
+            let effort: Int
+            let repairCorruptJPEG: Bool
+            enum CodingKeys: String, CodingKey {
+                case directory, effort
+                case minSizeMB = "min_size_mb"
+                case imageIDs = "image_ids"
+                case includeSubdirs = "include_subdirs"
+                case allowPermanentDeleteWhenTrashUnavailable = "allow_permanent_delete_when_trash_unavailable"
+                case repairCorruptJPEG = "repair_corrupt_jpeg"
+            }
+        }
+        let env: ImageJXLStatusEnvelope = try await requestJSON(
+            method: "POST",
+            path: "/api/ios/v1/images/lossless/start",
+            body: AnyEncodableBody(Body(
+                directory: directory,
+                minSizeMB: minSizeMB,
+                imageIDs: imageIDs,
+                includeSubdirs: includeSubdirs,
+                allowPermanentDeleteWhenTrashUnavailable: allowPermanentDeleteWhenTrashUnavailable,
+                effort: effort,
+                repairCorruptJPEG: repairCorruptJPEG
+            ))
+        )
+        return env.jxl
+    }
+
+    func cancelImageLossless() async throws {
+        struct EmptyBody: Encodable {}
+        try await requestVoid(
+            method: "POST",
+            path: "/api/ios/v1/images/lossless/cancel",
+            body: AnyEncodableBody(EmptyBody())
+        )
+    }
+
+    func singleImageLossless(imageID: Int, action: String, allowPermanentDelete: Bool = false) async throws -> SingleImageLosslessResponse {
+        struct Body: Encodable {
+            let imageID: Int
+            let action: String
+            let allowPermanentDelete: Bool
+            enum CodingKeys: String, CodingKey {
+                case imageID = "image_id"
+                case action
+                case allowPermanentDelete = "allow_permanent_delete"
+            }
+        }
+        return try await requestJSON(
+            method: "POST",
+            path: "/api/ios/v1/images/lossless/single",
+            body: AnyEncodableBody(Body(imageID: imageID, action: action, allowPermanentDelete: allowPermanentDelete)),
+            timeout: 120
         )
     }
 

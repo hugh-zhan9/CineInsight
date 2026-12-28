@@ -156,6 +156,13 @@ func (s *iosHTTPServer) handleTasksAction(w http.ResponseWriter, r *http.Request
 			return
 		}
 		writeIOSJSON(w, http.StatusOK, res)
+	case string(services.BackgroundTaskImagePerceptualHash):
+		res, err := s.app.StartImagePerceptualHashBackfill()
+		if err != nil {
+			writeIOSError(w, http.StatusBadRequest, "task_action_failed", err.Error())
+			return
+		}
+		writeIOSJSON(w, http.StatusOK, res)
 	case "run_gated_now":
 		if strings.TrimSpace(body.TaskKey) == "" {
 			writeIOSError(w, http.StatusBadRequest, "task_key_required", "需要指定 task_key")
@@ -269,6 +276,12 @@ func (s *iosHTTPServer) handleCancelTaskAction(w http.ResponseWriter, taskKey st
 		err = s.app.CancelPlaybackProxyTask()
 	case string(services.BackgroundTaskImagePerceptualHash):
 		err = s.app.CancelImagePerceptualHashBackfill()
+	case string(services.BackgroundTaskImageJXL):
+		err = s.app.CancelImageJXLBatch()
+	case string(services.BackgroundTaskCleanup), "video_cleanup":
+		err = s.app.CancelCleanupAnalysis()
+	case "image_cleanup":
+		err = s.app.CancelImageCleanupAnalysis()
 	case string(services.BackgroundTaskSubtitle):
 		if taskID > 0 {
 			err = s.app.CancelSubtitleTask(taskID)

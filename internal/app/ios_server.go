@@ -753,6 +753,11 @@ func (s *iosHTTPServer) dispatch(w http.ResponseWriter, r *http.Request) {
 		s.handleImagesMap(w, r)
 	case route == "images/map/cluster":
 		s.handleImagesMapCluster(w, r)
+	case route == "cleanup/status", route == "cleanup/start", route == "cleanup/cancel", route == "cleanup/dismiss", route == "cleanup/execute":
+		s.handleDesktopCleanup(w, r, route)
+	case route == "images/lossless/status", route == "images/lossless/preview", route == "images/lossless/start",
+		route == "images/lossless/cancel", route == "images/lossless/single":
+		s.handleDesktopLossless(w, r, route)
 	case strings.HasPrefix(route, "images/"):
 		s.handleImageByID(w, r, strings.TrimPrefix(route, "images/"))
 	case route == "tags":

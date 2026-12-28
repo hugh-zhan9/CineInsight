@@ -748,13 +748,16 @@ struct BackgroundTaskItem: Identifiable, Hashable, Sendable, Decodable {
     static func displayName(for key: String) -> String {
         switch key {
         case "technical", "technical_backfill": return "技术信息探测"
-        case "phash": return "视频感知哈希"
-        case "image_phash": return "图片感知哈希"
+        case "phash": return "视频近重复指纹"
+        case "image_phash": return "照片近重复指纹"
         case "local_metadata": return "本地元数据补全"
         case "semantic", "semantic_index": return "视频语义索引"
         case "content_analysis": return "视频内容分析"
         case "ai_tagging": return "AI 视频打标"
         case "image_ai_tagging": return "AI 图片打标"
+        case "image_jxl": return "照片无损 JXL 瘦身"
+        case "cleanup": return "视频重复分析"
+        case "image_cleanup": return "照片重复分析"
         case "face", "face_analysis": return "人脸识别分析"
         case "scene_index": return "场景视觉索引"
         case "subtitle": return "字幕识别与翻译"
@@ -847,17 +850,30 @@ struct TasksResponse: Decodable, Sendable {
 
 struct InboxResponse: Decodable, Sendable {
     var pendingAITags: [AITagCandidateItem]
+    var pendingImageAITags: [ImageAITagCandidateItem]
+    var videoPendingTotal: Int
+    var imagePendingTotal: Int
     var pendingTotal: Int
 
     enum CodingKeys: String, CodingKey {
         case pendingAITags = "pending_ai_tags"
+        case pendingImageAITags = "pending_image_ai_tags"
+        case videoPendingTotal = "video_pending_total"
+        case imagePendingTotal = "image_pending_total"
         case pendingTotal = "pending_total"
     }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        pendingAITags = c.decodeArray(AITagCandidateItem.self, forKey: .pendingAITags)
-        pendingTotal = c.decodeInt(.pendingTotal, default: pendingAITags.count)
+        let videoItems = c.decodeArray(AITagCandidateItem.self, forKey: .pendingAITags)
+        let imageItems = c.decodeArray(ImageAITagCandidateItem.self, forKey: .pendingImageAITags)
+        pendingAITags = videoItems
+        pendingImageAITags = imageItems
+        let vTotal = c.decodeInt(.videoPendingTotal, default: videoItems.count)
+        let iTotal = c.decodeInt(.imagePendingTotal, default: imageItems.count)
+        videoPendingTotal = vTotal
+        imagePendingTotal = iTotal
+        pendingTotal = c.decodeInt(.pendingTotal, default: vTotal + iTotal)
     }
 }
 
@@ -1455,5 +1471,540 @@ struct VideoQAAnswer: Identifiable, Sendable, Decodable {
         visualFramesSent = c.decodeInt(.visualFramesSent)
         model = c.decodeString(.model)
         notices = c.decodeArray(String.self, forKey: .notices)
+    }
+}
+
+// MARK: - Duplicate & Redundancy Cleanup
+
+enum CleanupCategory: String, CaseIterable, Identifiable, Sendable {
+    case exact = "exact"
+    case near = "near"
+    case sameSource = "same_source"
+    case clip = "clip"
+    case short = "short"
+    case low = "low"
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .exact: return "精确重复"
+        case .near: return "近似重复"
+        case .sameSource: return "同源版本"
+        case .clip: return "截取片段"
+        case .short: return "极短片段"
+        case .low: return "极低分辨率"
+        }
+    }
+
+    static func label(for raw: String) -> String {
+        CleanupCategory(rawValue: raw)?.label ?? raw
+    }
+}
+
+struct CleanupProgress: Hashable, Sendable, Decodable {
+    var stage: String
+    var message: String
+    var current: Int
+    var total: Int
+
+    var ratio: Double {
+        guard total > 0 else { return 0 }
+        return min(1, max(0, Double(current) / Double(total)))
+    }
+
+    var displayMessage: String {
+        let trimmed = message.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty { return trimmed }
+        switch stage {
+        case "scanning": return "正在扫描媒体元数据…"
+        case "hashing": return "正在比对内容指纹…"
+        case "clip": return "正在比对截取片段序列…"
+        case "grouping": return "正在聚合重复与冗余分组…"
+        case "done": return "分析完成"
+        default: return "正在分析重复与冗余项…"
+        }
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case stage, message, current, total
+    }
+
+    init(stage: String = "", message: String = "", current: Int = 0, total: Int = 0) {
+        self.stage = stage
+        self.message = message
+        self.current = current
+        self.total = total
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        stage = c.decodeString(.stage)
+        message = c.decodeString(.message)
+        current = c.decodeInt(.current)
+        total = c.decodeInt(.total)
+    }
+}
+
+struct CleanupMember: Identifiable, Hashable, Sendable, Decodable {
+    var id: Int
+    var title: String
+    var name: String
+    var folderName: String
+    var size: Int64
+    var duration: Double
+    var width: Int
+    var height: Int
+    var format: String
+    var thumbPath: String
+    var curationScore: Int
+    var curationBadges: [String]
+
+    var displayTitle: String {
+        let raw = !title.isEmpty ? title : name
+        return raw.isEmpty ? "#\(id)" : raw
+    }
+
+    var formattedSize: String { MediaFormatting.fileSizeString(bytes: size) }
+    var formattedDuration: String { duration > 0 ? MediaFormatting.durationString(seconds: duration) : "" }
+    var resolutionText: String { (width > 0 && height > 0) ? "\(width)×\(height)" : "" }
+
+    func effectiveThumbPath(kind: String) -> String {
+        if !thumbPath.isEmpty { return thumbPath }
+        return kind == "image" ? "/api/ios/v1/thumb/image/\(id)" : "/api/ios/v1/thumb/video/\(id)"
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id, title, name, size, duration, width, height, format
+        case folderName = "folder_name"
+        case thumbPath = "thumb_path"
+        case curationScore = "curation_score"
+        case curationBadges = "curation_badges"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = c.decodeInt(.id)
+        title = c.decodeString(.title)
+        name = c.decodeString(.name)
+        folderName = c.decodeString(.folderName)
+        size = c.decodeInt64(.size)
+        duration = c.decodeDouble(.duration)
+        width = c.decodeInt(.width)
+        height = c.decodeInt(.height)
+        format = c.decodeString(.format)
+        thumbPath = c.decodeString(.thumbPath)
+        curationScore = c.decodeInt(.curationScore)
+        curationBadges = c.decodeArray(String.self, forKey: .curationBadges)
+    }
+}
+
+struct CleanupGroup: Identifiable, Hashable, Sendable, Decodable {
+    var id: String { groupKey }
+    var groupKey: String
+    var category: String
+    var reason: String
+    var defaultSelectCandidates: Bool
+    var canMergeMetadata: Bool
+    var skipPlaybackAndSubtitleOnMerge: Bool
+    var dismissKind: String
+    var dismissCategory: String
+    var estimatedSavings: Int64
+    var keeper: CleanupMember?
+    var candidates: [CleanupMember]
+
+    var categoryLabel: String { CleanupCategory.label(for: category) }
+
+    var allOriginalMemberIDs: [Int] {
+        var ids: [Int] = []
+        if let keeper { ids.append(keeper.id) }
+        ids.append(contentsOf: candidates.map(\.id))
+        return ids
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case category, reason, keeper, candidates
+        case groupKey = "group_key"
+        case defaultSelectCandidates = "default_select_candidates"
+        case canMergeMetadata = "can_merge_metadata"
+        case skipPlaybackAndSubtitleOnMerge = "skip_playback_and_subtitle_on_merge"
+        case dismissKind = "dismiss_kind"
+        case dismissCategory = "dismiss_category"
+        case estimatedSavings = "estimated_savings"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let cat = c.decodeString(.category)
+        category = cat
+        reason = c.decodeString(.reason)
+        let defaultSel = (cat != "clip" && cat != "short" && cat != "low")
+        defaultSelectCandidates = c.decodeBool(.defaultSelectCandidates, default: defaultSel)
+        canMergeMetadata = c.decodeBool(.canMergeMetadata)
+        skipPlaybackAndSubtitleOnMerge = c.decodeBool(.skipPlaybackAndSubtitleOnMerge)
+        dismissKind = c.decodeString(.dismissKind)
+        dismissCategory = c.decodeString(.dismissCategory)
+        estimatedSavings = c.decodeInt64(.estimatedSavings)
+        keeper = try? c.decodeIfPresent(CleanupMember.self, forKey: .keeper)
+        let cands = c.decodeArray(CleanupMember.self, forKey: .candidates)
+        candidates = cands
+        let rawKey = c.decodeString(.groupKey)
+        if !rawKey.isEmpty {
+            groupKey = rawKey
+        } else {
+            let firstID = keeper?.id ?? cands.first?.id ?? 0
+            groupKey = "\(cat):\(firstID)"
+        }
+    }
+}
+
+struct CleanupScopeStatus: Sendable, Decodable {
+    var running: Bool
+    var completed: Bool
+    var cancelled: Bool
+    var stale: Bool
+    var error: String
+    var progress: CleanupProgress
+    var staleHashCount: Int
+    var staleFrameHashCount: Int
+    var skippedUnavailable: Int
+    var totalGroups: Int
+    var totalSavingsBytes: Int64
+    var groups: [CleanupGroup]
+
+    enum CodingKeys: String, CodingKey {
+        case running, completed, cancelled, stale, error, progress, groups
+        case staleHashCount = "stale_hash_count"
+        case staleFrameHashCount = "stale_frame_hash_count"
+        case skippedUnavailable = "skipped_unavailable"
+        case totalGroups = "total_groups"
+        case totalSavingsBytes = "total_savings_bytes"
+    }
+
+    init() {
+        running = false
+        completed = false
+        cancelled = false
+        stale = false
+        error = ""
+        progress = CleanupProgress()
+        staleHashCount = 0
+        staleFrameHashCount = 0
+        skippedUnavailable = 0
+        totalGroups = 0
+        totalSavingsBytes = 0
+        groups = []
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        running = c.decodeBool(.running)
+        completed = c.decodeBool(.completed)
+        cancelled = c.decodeBool(.cancelled)
+        stale = c.decodeBool(.stale)
+        error = c.decodeString(.error)
+        progress = (try? c.decodeIfPresent(CleanupProgress.self, forKey: .progress)) ?? CleanupProgress()
+        staleHashCount = c.decodeInt(.staleHashCount)
+        staleFrameHashCount = c.decodeInt(.staleFrameHashCount)
+        skippedUnavailable = c.decodeInt(.skippedUnavailable)
+        let decodedGroups = c.decodeArray(CleanupGroup.self, forKey: .groups)
+        groups = decodedGroups
+        totalGroups = c.decodeInt(.totalGroups, default: decodedGroups.count)
+        totalSavingsBytes = c.decodeInt64(.totalSavingsBytes)
+    }
+}
+
+struct CleanupStatusResponse: Sendable, Decodable {
+    var ok: Bool
+    var video: CleanupScopeStatus?
+    var image: CleanupScopeStatus?
+
+    enum CodingKeys: String, CodingKey {
+        case ok, video, image
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        ok = c.decodeBool(.ok, default: true)
+        video = try? c.decodeIfPresent(CleanupScopeStatus.self, forKey: .video)
+        image = try? c.decodeIfPresent(CleanupScopeStatus.self, forKey: .image)
+    }
+}
+
+struct CleanupMergeInput: Encodable, Sendable {
+    let keeperID: Int
+    let sourceIDs: [Int]
+    let skipPlaybackState: Bool
+    let skipSubtitle: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case keeperID = "keeper_id"
+        case sourceIDs = "source_ids"
+        case skipPlaybackState = "skip_playback_state"
+        case skipSubtitle = "skip_subtitle"
+    }
+}
+
+struct CleanupExecuteResponse: Sendable, Decodable {
+    var ok: Bool
+    var mergedGroups: Int
+    var requested: Int
+    var succeeded: Int
+    var failed: Int
+    var removedIDs: [Int]
+    var trashUnsupportedIDs: [Int]
+    var batchID: String
+
+    enum CodingKeys: String, CodingKey {
+        case ok, requested, succeeded, failed
+        case mergedGroups = "merged_groups"
+        case removedIDs = "removed_ids"
+        case trashUnsupportedIDs = "trash_unsupported_ids"
+        case batchID = "batch_id"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        ok = c.decodeBool(.ok, default: true)
+        mergedGroups = c.decodeInt(.mergedGroups)
+        requested = c.decodeInt(.requested)
+        succeeded = c.decodeInt(.succeeded)
+        failed = c.decodeInt(.failed)
+        removedIDs = c.decodeArray(Int.self, forKey: .removedIDs)
+        trashUnsupportedIDs = c.decodeArray(Int.self, forKey: .trashUnsupportedIDs)
+        batchID = c.decodeString(.batchID)
+    }
+}
+
+// MARK: - Lossless Image Compression & JXL
+
+struct ImageJXLFailure: Identifiable, Hashable, Sendable, Decodable {
+    var id: String { "\(imageID)_\(code)_\(name)" }
+    var imageID: Int
+    var name: String
+    var code: String
+    var reason: String
+
+    enum CodingKeys: String, CodingKey {
+        case name, code, reason
+        case imageID = "image_id"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        imageID = c.decodeInt(.imageID)
+        name = c.decodeString(.name)
+        code = c.decodeString(.code)
+        reason = c.decodeString(.reason)
+    }
+}
+
+struct ImageJXLStatus: Sendable, Decodable {
+    var running: Bool
+    var preparing: Bool
+    var finished: Bool
+    var cancelled: Bool
+    var toolAvailable: Bool
+    var toolError: String
+    var total: Int
+    var processed: Int
+    var succeeded: Int
+    var skipped: Int
+    var failed: Int
+    var trashUnsupportedCount: Int
+    var bytesBefore: Int64
+    var bytesAfter: Int64
+    var bytesSaved: Int64
+    var currentName: String
+    var failures: [ImageJXLFailure]
+
+    var isActive: Bool { running || preparing }
+
+    var hasRunState: Bool { running || preparing || finished || cancelled }
+
+    var progressRatio: Double {
+        guard total > 0 else { return finished ? 1.0 : 0.0 }
+        return min(1, max(0, Double(processed) / Double(total)))
+    }
+
+    var corruptJPEGImageIDs: [Int] {
+        failures.filter { $0.code == "corrupt_jpeg" && $0.imageID > 0 }.map(\.imageID)
+    }
+
+    var hasCorruptJPEGFailures: Bool {
+        failures.contains { $0.code == "corrupt_jpeg" }
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case running, preparing, finished, cancelled, total, processed, succeeded, skipped, failed, failures
+        case toolAvailable = "tool_available"
+        case toolError = "tool_error"
+        case trashUnsupportedCount = "trash_unsupported_count"
+        case bytesBefore = "bytes_before"
+        case bytesAfter = "bytes_after"
+        case bytesSaved = "bytes_saved"
+        case currentName = "current_name"
+    }
+
+    init() {
+        running = false
+        preparing = false
+        finished = false
+        cancelled = false
+        toolAvailable = true
+        toolError = ""
+        total = 0
+        processed = 0
+        succeeded = 0
+        skipped = 0
+        failed = 0
+        trashUnsupportedCount = 0
+        bytesBefore = 0
+        bytesAfter = 0
+        bytesSaved = 0
+        currentName = ""
+        failures = []
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        running = c.decodeBool(.running)
+        preparing = c.decodeBool(.preparing)
+        finished = c.decodeBool(.finished)
+        cancelled = c.decodeBool(.cancelled)
+        toolAvailable = c.decodeBool(.toolAvailable, default: true)
+        toolError = c.decodeString(.toolError)
+        total = c.decodeInt(.total)
+        processed = c.decodeInt(.processed)
+        succeeded = c.decodeInt(.succeeded)
+        skipped = c.decodeInt(.skipped)
+        failed = c.decodeInt(.failed)
+        trashUnsupportedCount = c.decodeInt(.trashUnsupportedCount)
+        bytesBefore = c.decodeInt64(.bytesBefore)
+        bytesAfter = c.decodeInt64(.bytesAfter)
+        bytesSaved = c.decodeInt64(.bytesSaved)
+        currentName = c.decodeString(.currentName)
+        failures = c.decodeArray(ImageJXLFailure.self, forKey: .failures)
+    }
+}
+
+struct ImageJXLStatusEnvelope: Sendable, Decodable {
+    var jxl: ImageJXLStatus
+
+    enum CodingKeys: String, CodingKey { case jxl }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        jxl = (try? c.decodeIfPresent(ImageJXLStatus.self, forKey: .jxl)) ?? ImageJXLStatus()
+    }
+}
+
+struct ImageJXLDirectorySummary: Identifiable, Hashable, Sendable, Decodable {
+    var id: String { directory }
+    var directory: String
+    var name: String
+    var count: Int
+    var totalBytes: Int64
+
+    var displayLabel: String {
+        let label = name.isEmpty ? directory : name
+        return "\(label)（\(count) 张 · \(MediaFormatting.fileSizeString(bytes: totalBytes))）"
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case directory, name, count
+        case totalBytes = "total_bytes"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        directory = c.decodeString(.directory)
+        name = c.decodeString(.name)
+        count = c.decodeInt(.count)
+        totalBytes = c.decodeInt64(.totalBytes)
+    }
+}
+
+struct ImageJXLPreview: Sendable, Decodable {
+    var toolAvailable: Bool
+    var toolError: String
+    var candidateCount: Int
+    var totalBytes: Int64
+    var estimatedSavingsMinBytes: Int64
+    var estimatedSavingsMaxBytes: Int64
+    var directories: [ImageJXLDirectorySummary]
+    var sampleNames: [String]
+
+    enum CodingKeys: String, CodingKey {
+        case directories
+        case toolAvailable = "tool_available"
+        case toolError = "tool_error"
+        case candidateCount = "candidate_count"
+        case totalBytes = "total_bytes"
+        case estimatedSavingsMinBytes = "estimated_savings_min_bytes"
+        case estimatedSavingsMaxBytes = "estimated_savings_max_bytes"
+        case sampleNames = "sample_names"
+    }
+
+    init() {
+        toolAvailable = true
+        toolError = ""
+        candidateCount = 0
+        totalBytes = 0
+        estimatedSavingsMinBytes = 0
+        estimatedSavingsMaxBytes = 0
+        directories = []
+        sampleNames = []
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        toolAvailable = c.decodeBool(.toolAvailable, default: true)
+        toolError = c.decodeString(.toolError)
+        candidateCount = c.decodeInt(.candidateCount)
+        totalBytes = c.decodeInt64(.totalBytes)
+        estimatedSavingsMinBytes = c.decodeInt64(.estimatedSavingsMinBytes)
+        estimatedSavingsMaxBytes = c.decodeInt64(.estimatedSavingsMaxBytes)
+        directories = c.decodeArray(ImageJXLDirectorySummary.self, forKey: .directories)
+        sampleNames = c.decodeArray(String.self, forKey: .sampleNames)
+    }
+}
+
+struct SingleImageLosslessResponse: Sendable, Decodable {
+    var ok: Bool
+    var action: String
+    var skipped: Bool
+    var notSmaller: Bool
+    var corruptJPEGRepairable: Bool
+    var bytesBefore: Int64
+    var bytesAfter: Int64
+    var bytesSaved: Int64
+    var savedName: String
+    var message: String
+    var image: ImageCard?
+
+    enum CodingKeys: String, CodingKey {
+        case ok, action, skipped, message, image
+        case notSmaller = "not_smaller"
+        case corruptJPEGRepairable = "corrupt_jpeg_repairable"
+        case bytesBefore = "bytes_before"
+        case bytesAfter = "bytes_after"
+        case bytesSaved = "bytes_saved"
+        case savedName = "saved_name"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        ok = c.decodeBool(.ok, default: true)
+        action = c.decodeString(.action)
+        skipped = c.decodeBool(.skipped)
+        notSmaller = c.decodeBool(.notSmaller)
+        corruptJPEGRepairable = c.decodeBool(.corruptJPEGRepairable)
+        bytesBefore = c.decodeInt64(.bytesBefore)
+        bytesAfter = c.decodeInt64(.bytesAfter)
+        bytesSaved = c.decodeInt64(.bytesSaved)
+        savedName = c.decodeString(.savedName)
+        message = c.decodeString(.message)
+        image = try? c.decodeIfPresent(ImageCard.self, forKey: .image)
     }
 }
