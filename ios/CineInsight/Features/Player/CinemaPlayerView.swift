@@ -19,6 +19,8 @@ struct CinemaPlayerView: View {
     @State private var currentTitle: String
     @State private var currentSourceVersion: String
     @State private var currentDurationHint: Double
+    @State private var currentExternalSubtitleLang: String = ""
+    @State private var didUserSelectSubtitleForCurrentVideo: Bool = false
 
     @State private var isLoadingMedia: Bool = true
     @State private var showControls: Bool = true
@@ -61,6 +63,10 @@ struct CinemaPlayerView: View {
         _currentDurationHint = State(initialValue: request.duration)
     }
 
+    private var effectiveMacID: String {
+        request.macID.isEmpty ? api.macID : request.macID
+    }
+
     private var effectiveDuration: Double {
         if mpv.duration > 0 { return mpv.duration }
         if let d = detail?.duration, d > 0 { return d }
@@ -88,7 +94,8 @@ struct CinemaPlayerView: View {
             let centerY = (fullH / 2) - safe.top
             let dismissProgress = min(1, max(dismissDragOffset.width, dismissDragOffset.height) / 200)
             let dismissScale = max(0.88, 1.0 - dismissProgress * 0.12)
-            // libmpv rotates the video itself, so its surface needs the screen-space offset.
+            let isLandscapeStage = stageSize.width > stageSize.height
+            // libmpv rotates the video (and video-blended bitmap subs) itself, so its surface needs the screen-space offset.
             let videoOffset = CGPoint(x: dismissDragOffset.width, y: dismissDragOffset.height)
                 .applying(CGAffineTransform(rotationAngle: CGFloat(angle) * .pi / 180))
 
@@ -110,7 +117,7 @@ struct CinemaPlayerView: View {
                     gestureLayer(in: stageSize)
 
                     if let subtitle = mpv.activeSubtitleText, !subtitle.isEmpty {
-                        subtitleOverlay(text: subtitle)
+                        subtitleOverlay(text: subtitle, isLandscapeStage: isLandscapeStage)
                             .padding(.bottom, stageSafe.bottom)
                             .padding(.leading, stageSafe.leading)
                             .padding(.trailing, stageSafe.trailing)
@@ -173,9 +180,39 @@ struct CinemaPlayerView: View {
             }
         }
         .sheet(isPresented: $showTracksSheet) {
-            PlayerTracksSheet(mpv: mpv)
-                .presentationDetents([.medium, .large])
-                .presentationDragIndicator(.visible)
+            PlayerTracksSheet(
+                mpv: mpv,
+                onSelectExternalOverlay: {
+                    didUserSelectSubtitleForCurrentVideo = true
+                    mpv.toggleExternalSubtitle(true)
+                    SubtitlePreferenceStore.shared.saveSelection(
+                        .externalOverlay,
+                        macID: effectiveMacID,
+                        videoID: currentVideoID,
+                        externalLanguage: currentExternalSubtitleLang
+                    )
+                },
+                onSelectSubtitleOff: {
+                    didUserSelectSubtitleForCurrentVideo = true
+                    mpv.selectSubtitleTrack(0)
+                    SubtitlePreferenceStore.shared.saveSelection(
+                        .off,
+                        macID: effectiveMacID,
+                        videoID: currentVideoID
+                    )
+                },
+                onSelectSubtitleTrack: { track in
+                    didUserSelectSubtitleForCurrentVideo = true
+                    mpv.selectSubtitleTrack(track.id)
+                    SubtitlePreferenceStore.shared.saveSelection(
+                        .mpvTrack(MPVTrackSignature(track: track)),
+                        macID: effectiveMacID,
+                        videoID: currentVideoID
+                    )
+                }
+            )
+            .presentationDetents([.medium, .large])
+            .presentationDragIndicator(.visible)
         }
         .sheet(isPresented: $showChaptersSheet) {
             PlayerChaptersSheet(
@@ -369,13 +406,14 @@ struct CinemaPlayerView: View {
 
     // MARK: - Subtitles & Status & HUDs
 
-    private func subtitleOverlay(text: String) -> some View {
+    private func subtitleOverlay(text: String, isLandscapeStage: Bool) -> some View {
         VStack {
             Spacer()
             Text(text)
-                .font(.system(size: 17, weight: .semibold))
+                .font(.system(size: isLandscapeStage ? 18 : 17, weight: .semibold))
                 .foregroundStyle(CinemaTheme.inkPrimary)
                 .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
                 .lineSpacing(4)
                 .padding(.horizontal, 16)
                 .padding(.vertical, 8)
@@ -387,7 +425,7 @@ struct CinemaPlayerView: View {
                 )
                 .shadow(color: .black.opacity(0.7), radius: 6, y: 2)
                 .padding(.horizontal, 24)
-                .padding(.bottom, showControls ? 132 : 34)
+                .padding(.bottom, showControls ? 132 : (isLandscapeStage ? 22 : 34))
         }
         .animation(.easeInOut(duration: 0.2), value: showControls)
     }
@@ -848,7 +886,7 @@ struct CinemaPlayerView: View {
                     Label("音轨/字幕", systemImage: "captions.bubble")
                         .labelStyle(.iconOnly)
                         .font(.system(size: 16, weight: .semibold))
-                        .foregroundStyle(CinemaTheme.inkPrimary)
+                        .foregroundStyle(mpv.isSubtitleActive ? CinemaTheme.amberBright : CinemaTheme.inkPrimary)
                         .frame(width: 36, height: 36)
                         .background(Color.white.opacity(0.1))
                         .clipShape(Circle())
@@ -879,14 +917,21 @@ struct CinemaPlayerView: View {
 
     @MainActor
     private func loadCurrentVideo(useRequestStartPosition: Bool) async {
+        let targetVideoID = currentVideoID
         isLoadingMedia = true
-        defer { isLoadingMedia = false }
+        defer {
+            if currentVideoID == targetVideoID {
+                isLoadingMedia = false
+            }
+        }
 
         if !proxy.isRunning {
             proxy.start()
         }
 
-        let fetchedDetail = try? await api.fetchVideoDetail(id: currentVideoID)
+        let fetchedDetail = try? await api.fetchVideoDetail(id: targetVideoID)
+        guard !Task.isCancelled, currentVideoID == targetVideoID else { return }
+
         if let fetchedDetail {
             self.detail = fetchedDetail
             self.currentTitle = fetchedDetail.effectiveTitle
@@ -900,25 +945,53 @@ struct CinemaPlayerView: View {
 
         let version = fetchedDetail?.sourceVersion ?? currentSourceVersion
         if let fetchedDetail, fetchedDetail.size > 0,
-           proxy.isFullyCached(videoID: currentVideoID, version: version, totalSize: fetchedDetail.size) {
-            await proxy.primeMetadata(videoID: currentVideoID, version: version, totalSize: fetchedDetail.size)
+           proxy.isFullyCached(videoID: targetVideoID, version: version, totalSize: fetchedDetail.size) {
+            await proxy.primeMetadata(videoID: targetVideoID, version: version, totalSize: fetchedDetail.size)
+            guard !Task.isCancelled, currentVideoID == targetVideoID else { return }
         }
-        async let cuesTask = try? api.fetchSubtitleCues(videoID: currentVideoID, version: version)
-        async let rawSRTTask = try? api.downloadRawSRT(videoID: currentVideoID, version: version)
+        async let cuesTask = try? api.fetchSubtitleCues(videoID: targetVideoID, version: version)
+        async let rawSRTTask = try? api.downloadRawSRT(videoID: targetVideoID, version: version)
 
         let cuesResponse = await cuesTask
         let rawSRT = await rawSRTTask
-        let cues = cuesResponse?.cues ?? []
+        guard !Task.isCancelled, currentVideoID == targetVideoID else { return }
 
-        guard let streamURL = proxy.proxyURL(forVideoID: currentVideoID, sourceVersion: version) else {
-            let diag = proxy.diagnosticSummary(forVideoID: currentVideoID) ?? "listener_port=0"
+        let cues = cuesResponse?.cues ?? []
+        let externalLang = cuesResponse?.language ?? ""
+        currentExternalSubtitleLang = externalLang
+        didUserSelectSubtitleForCurrentVideo = false
+
+        guard let streamURL = proxy.proxyURL(forVideoID: targetVideoID, sourceVersion: version) else {
+            let diag = proxy.diagnosticSummary(forVideoID: targetVideoID) ?? "listener_port=0"
             mpv.errorMessage = "本地媒体代理启动失败，无法构建播放流地址（\(diag)）"
             return
         }
 
-        let targetVideoID = currentVideoID
+        let targetMacID = effectiveMacID
         mpv.proxyDiagnosticProvider = { [weak proxy] in
             proxy?.diagnosticSummary(forVideoID: targetVideoID)
+        }
+        mpv.onFileTracksReady = { [weak mpv] tracks in
+            guard let mpv, !didUserSelectSubtitleForCurrentVideo, currentVideoID == targetVideoID else {
+                return
+            }
+            let action = SubtitlePreferenceStore.shared.resolveSelection(
+                macID: targetMacID,
+                videoID: targetVideoID,
+                availableTracks: tracks,
+                hasExternalCues: !mpv.externalSubtitleCues.isEmpty,
+                externalCueLanguage: externalLang
+            )
+            switch action {
+            case .off:
+                mpv.selectSubtitleTrack(0)
+            case .externalOverlay:
+                mpv.toggleExternalSubtitle(true)
+            case .mpvTrack(let trackID):
+                mpv.selectSubtitleTrack(trackID)
+            case .keepCurrent:
+                break
+            }
         }
 
         let startPos: Double
@@ -937,11 +1010,12 @@ struct CinemaPlayerView: View {
         }
 
         lastSavedPos = startPos
-        mpv.load(url: streamURL, startPosition: startPos, externalCues: cues, rawSRTData: rawSRT)
-        if !cues.isEmpty {
-            // Prefer upright SwiftUI bilingual subtitle overlay so text stays horizontal on rotated clips
-            mpv.toggleExternalSubtitle(true)
-        }
+        mpv.load(
+            url: streamURL,
+            startPosition: startPos,
+            externalCues: cues,
+            rawSRTData: cues.isEmpty ? rawSRT : nil
+        )
     }
 
     private func switchToQueueVideo(_ nextID: Int) {
@@ -1125,6 +1199,9 @@ private struct PlayerScrubberBar: View {
 
 private struct PlayerTracksSheet: View {
     let mpv: MPVPlayerController
+    let onSelectExternalOverlay: () -> Void
+    let onSelectSubtitleOff: () -> Void
+    let onSelectSubtitleTrack: (MPVTrack) -> Void
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
@@ -1156,11 +1233,11 @@ private struct PlayerTracksSheet: View {
                 Section("字幕轨道") {
                     if !mpv.externalSubtitleCues.isEmpty {
                         Button {
-                            mpv.toggleExternalSubtitle(!mpv.useExternalOverlay)
+                            onSelectExternalOverlay()
                         } label: {
                             HStack {
                                 VStack(alignment: .leading, spacing: 2) {
-                                    Text("双语浮层字幕（旋转视频时保持正向）")
+                                    Text("外挂双语字幕")
                                         .foregroundStyle(CinemaTheme.inkPrimary)
                                     Text("共 \(mpv.externalSubtitleCues.count) 条外挂字幕时间轴")
                                         .font(.caption)
@@ -1176,8 +1253,7 @@ private struct PlayerTracksSheet: View {
                     }
 
                     Button {
-                        mpv.toggleExternalSubtitle(false)
-                        mpv.selectSubtitleTrack(0)
+                        onSelectSubtitleOff()
                     } label: {
                         HStack {
                             Text("关闭字幕")
@@ -1192,7 +1268,7 @@ private struct PlayerTracksSheet: View {
 
                     ForEach(mpv.subtitleTracks) { track in
                         Button {
-                            mpv.selectSubtitleTrack(track.id)
+                            onSelectSubtitleTrack(track)
                         } label: {
                             HStack {
                                 Text(track.displayName)

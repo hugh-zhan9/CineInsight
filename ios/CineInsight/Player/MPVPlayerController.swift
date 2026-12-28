@@ -15,6 +15,7 @@ public struct MPVTrack: Identifiable, Hashable, Sendable {
     public let lang: String
     public let codec: String
     public let isDefault: Bool
+    public let isForced: Bool
     public let isExternal: Bool
     public let isSelected: Bool
 
@@ -25,6 +26,7 @@ public struct MPVTrack: Identifiable, Hashable, Sendable {
         lang: String = "",
         codec: String = "",
         isDefault: Bool = false,
+        isForced: Bool = false,
         isExternal: Bool = false,
         isSelected: Bool = false
     ) {
@@ -34,6 +36,7 @@ public struct MPVTrack: Identifiable, Hashable, Sendable {
         self.lang = lang
         self.codec = codec
         self.isDefault = isDefault
+        self.isForced = isForced
         self.isExternal = isExternal
         self.isSelected = isSelected
     }
@@ -46,6 +49,11 @@ public struct MPVTrack: Identifiable, Hashable, Sendable {
         if !lang.isEmpty {
             parts.append(lang.uppercased())
         }
+        if isForced
+            && !title.localizedCaseInsensitiveContains("forced")
+            && !title.contains("强制") {
+            parts.append("Forced")
+        }
         if !codec.isEmpty {
             parts.append(codec.uppercased())
         }
@@ -54,6 +62,21 @@ public struct MPVTrack: Identifiable, Hashable, Sendable {
             return "\(prefix) #\(id)"
         }
         return parts.joined(separator: " · ")
+    }
+
+    /// Bitmap subtitle codecs (PGS/VobSub/DVB/XSUB) cannot be represented as plain `sub-text`
+    /// and must stay rendered by libmpv onto the rotated Metal surface.
+    public var isBitmapSubtitle: Bool {
+        guard type == "sub" else { return false }
+        let c = codec.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return c.contains("pgs")
+            || c.contains("dvd_subtitle")
+            || c.contains("dvb_subtitle")
+            || c.contains("vobsub")
+            || c.contains("xsub")
+            || c.contains("bitmap")
+            || c == "dvdsub"
+            || c == "dvbsub"
     }
 }
 
@@ -82,6 +105,7 @@ private struct MPVLoadRequest: Sendable {
     let startPosition: Double
     let externalCues: [SubtitleCue]
     let rawSRTData: Data?
+    let generation: UInt64
 }
 
 private enum MPVCoreEvent: Sendable {
@@ -94,7 +118,9 @@ private enum MPVCoreEvent: Sendable {
     case eofChanged(Bool)
     case selectedAudioChanged(Int)
     case selectedSubtitleChanged(Int)
+    case subtitleTextChanged(String?)
     case tracksUpdated(audio: [MPVTrack], subtitle: [MPVTrack], selectedAudio: Int, selectedSubtitle: Int)
+    case fileStarted
     case fileLoaded
     case logMessage(String)
     case errorOccurred(String)
@@ -107,10 +133,12 @@ private final class MPVCoreBox: @unchecked Sendable {
     private var isInitialized = false
     private var pendingStartPosition: Double = 0
     private var pendingTempSRTPath: String?
+    private var activeLoadGeneration: UInt64 = 0
+    private var awaitingStartFile: Bool = false
     private var recentErrorLogs: [String] = []
-    private var onEvents: @Sendable ([MPVCoreEvent]) -> Void
+    private var onEvents: @Sendable (UInt64, [MPVCoreEvent]) -> Void
 
-    init(onEvents: @escaping @Sendable ([MPVCoreEvent]) -> Void) {
+    init(onEvents: @escaping @Sendable (UInt64, [MPVCoreEvent]) -> Void) {
         self.onEvents = onEvents
     }
 
@@ -142,6 +170,8 @@ private final class MPVCoreBox: @unchecked Sendable {
                 ("subs-match-os-language", "yes"),
                 ("subs-fallback", "yes"),
                 ("sub-auto", "no"),
+                ("sub-visibility", "no"),
+                ("blend-subtitles", "video"),
                 ("keep-open", "yes"),
                 ("cache", "yes"),
                 ("demuxer-max-bytes", "64MiB"),
@@ -183,6 +213,7 @@ private final class MPVCoreBox: @unchecked Sendable {
             mpv_observe_property(mpv, 8, "aid", MPV_FORMAT_INT64)
             mpv_observe_property(mpv, 9, "sid", MPV_FORMAT_INT64)
             mpv_observe_property(mpv, 10, "track-list", MPV_FORMAT_NONE)
+            mpv_observe_property(mpv, 11, "sub-text", MPV_FORMAT_STRING)
 
             let ctx = Unmanaged.passUnretained(self).toOpaque()
             mpv_set_wakeup_callback(mpv, { rawCtx in
@@ -195,12 +226,22 @@ private final class MPVCoreBox: @unchecked Sendable {
         }
     }
 
-    func load(url: URL, startPosition: Double, tempSRTPath: String?) {
+    func load(url: URL, startPosition: Double, tempSRTPath: String?, generation: UInt64) {
         queue.async { [self] in
             guard !isDestroyed, let mpv = handle else { return }
+            self.activeLoadGeneration = generation
+            self.awaitingStartFile = true
             self.pendingStartPosition = max(0, startPosition)
             self.pendingTempSRTPath = tempSRTPath
             self.recentErrorLogs.removeAll()
+
+            // Flush any unread events from the previous file before issuing the new loadfile.
+            while let stale = mpv_wait_event(mpv, 0), stale.pointee.event_id != MPV_EVENT_NONE {
+                if stale.pointee.event_id == MPV_EVENT_SHUTDOWN { return }
+            }
+
+            // Reset track selection before replacing media so a previous video's `sid="no"` or high track ID never leaks.
+            mpv_set_property_string(mpv, "sid", "auto")
 
             var pauseFlag: Int32 = 0
             mpv_set_property(mpv, "pause", MPV_FORMAT_FLAG, &pauseFlag)
@@ -213,7 +254,8 @@ private final class MPVCoreBox: @unchecked Sendable {
 
             let status = runCommand(mpv, ["loadfile", url.absoluteString, "replace"])
             if status < 0 {
-                onEvents([.errorOccurred("加载视频失败：\(Self.errorString(status))")])
+                self.awaitingStartFile = false
+                onEvents(generation, [.errorOccurred("加载视频失败：\(Self.errorString(status))")])
             }
         }
     }
@@ -294,11 +336,23 @@ private final class MPVCoreBox: @unchecked Sendable {
             case MPV_EVENT_SHUTDOWN:
                 return
 
+            case MPV_EVENT_START_FILE:
+                awaitingStartFile = false
+                batch.append(.fileStarted)
+                continue
+
+            default:
+                if awaitingStartFile {
+                    continue
+                }
+            }
+
+            switch event.event_id {
             case MPV_EVENT_FILE_LOADED:
                 batch.append(.fileLoaded)
                 if let srtPath = pendingTempSRTPath {
                     pendingTempSRTPath = nil
-                    _ = runCommand(mpv, ["sub-add", srtPath, "select"])
+                    _ = runCommand(mpv, ["sub-add", srtPath, "auto", "外挂字幕"])
                 }
                 shouldReloadTracks = true
 
@@ -325,7 +379,10 @@ private final class MPVCoreBox: @unchecked Sendable {
                         let base = "播放出错：\(Self.errorString(endFile.error))"
                         let detail = recentErrorLogs.suffix(3).joined(separator: "\n")
                         let full = detail.isEmpty ? base : "\(base)\n\(detail)"
+                        batch.append(.subtitleTextChanged(nil))
                         batch.append(.errorOccurred(full))
+                    } else if endFile.reason == MPV_END_FILE_REASON_EOF || endFile.reason == MPV_END_FILE_REASON_STOP {
+                        batch.append(.subtitleTextChanged(nil))
                     }
                 }
 
@@ -388,6 +445,14 @@ private final class MPVCoreBox: @unchecked Sendable {
                     } else if prop.format == MPV_FORMAT_NONE {
                         batch.append(.selectedSubtitleChanged(0))
                     }
+                case "sub-text":
+                    if prop.format == MPV_FORMAT_STRING, let ptr = prop.data {
+                        let cStrPtr = ptr.assumingMemoryBound(to: UnsafePointer<CChar>?.self).pointee
+                        let text = cStrPtr.map { String(cString: $0) }
+                        batch.append(.subtitleTextChanged(text))
+                    } else {
+                        batch.append(.subtitleTextChanged(nil))
+                    }
                 case "track-list":
                     shouldReloadTracks = true
                 default:
@@ -405,7 +470,7 @@ private final class MPVCoreBox: @unchecked Sendable {
         }
 
         if !batch.isEmpty {
-            onEvents(batch)
+            onEvents(activeLoadGeneration, batch)
         }
     }
 
@@ -431,6 +496,7 @@ private final class MPVCoreBox: @unchecked Sendable {
             let lang = getStringProperty(mpv, "\(prefix)/lang")
             let codec = getStringProperty(mpv, "\(prefix)/codec")
             let isDefault = getFlagProperty(mpv, "\(prefix)/default")
+            let isForced = getFlagProperty(mpv, "\(prefix)/forced")
             let isExternal = getFlagProperty(mpv, "\(prefix)/external")
             let isSelected = getFlagProperty(mpv, "\(prefix)/selected")
 
@@ -441,6 +507,7 @@ private final class MPVCoreBox: @unchecked Sendable {
                 lang: lang,
                 codec: codec,
                 isDefault: isDefault,
+                isForced: isForced,
                 isExternal: isExternal,
                 isSelected: isSelected
             )
@@ -514,12 +581,21 @@ public final class MPVPlayerController {
     public private(set) var recentLogs: [String] = []
     public var errorMessage: String? = nil
     @ObservationIgnored public var proxyDiagnosticProvider: (() -> String?)?
+    @ObservationIgnored public var onFileTracksReady: (([MPVTrack]) -> Void)?
+
+    public var isSubtitleActive: Bool {
+        useExternalOverlay || selectedSubtitleID > 0
+    }
 
     @ObservationIgnored private nonisolated(unsafe) var core: MPVCoreBox?
     @ObservationIgnored private weak var attachedLayer: MetalLayer?
     @ObservationIgnored private var isCoreReady = false
     @ObservationIgnored private var pendingLoad: MPVLoadRequest?
     @ObservationIgnored private nonisolated(unsafe) var tempSRTFileURL: URL?
+    @ObservationIgnored private var mpvSubtitleText: String?
+    @ObservationIgnored private var currentLoadGeneration: UInt64 = 0
+    @ObservationIgnored private var hasLoadedCurrentFile = false
+    @ObservationIgnored private var didNotifyTracksReadyForCurrentLoad = false
     @ObservationIgnored private var wasPlayingBeforeBackground = false
     @ObservationIgnored private var isShutDown = false
     @ObservationIgnored private nonisolated(unsafe) var observers: [NSObjectProtocol] = []
@@ -540,9 +616,9 @@ public final class MPVPlayerController {
     }
 
     private func setupCoreBox() {
-        let box = MPVCoreBox { [weak self] events in
+        let box = MPVCoreBox { [weak self] generation, events in
             Task { @MainActor [weak self] in
-                self?.handleCoreEvents(events)
+                self?.handleCoreEvents(generation: generation, events: events)
             }
         }
         self.core = box
@@ -632,15 +708,24 @@ public final class MPVPlayerController {
             }
         }
 
+        currentLoadGeneration &+= 1
         let request = MPVLoadRequest(
             url: url,
             startPosition: max(0, startPosition),
             externalCues: externalCues,
-            rawSRTData: rawSRTData
+            rawSRTData: rawSRTData,
+            generation: currentLoadGeneration
         )
 
         self.externalSubtitleCues = externalCues.sorted { $0.startMs < $1.startMs }
+        self.useExternalOverlay = false
+        self.selectedSubtitleID = 0
+        self.audioTracks = []
+        self.subtitleTracks = []
+        self.mpvSubtitleText = nil
         self.activeSubtitleText = nil
+        self.hasLoadedCurrentFile = false
+        self.didNotifyTracksReadyForCurrentLoad = false
         self.eofReached = false
         self.recentLogs = []
         self.errorMessage = nil
@@ -662,7 +747,7 @@ public final class MPVPlayerController {
         cleanupTempSRT()
 
         var tempPath: String?
-        if let rawData = request.rawSRTData, !rawData.isEmpty {
+        if request.externalCues.isEmpty, let rawData = request.rawSRTData, !rawData.isEmpty {
             let fileURL = FileManager.default.temporaryDirectory
                 .appendingPathComponent("cineinsight_sub_\(UUID().uuidString).srt")
             if (try? rawData.write(to: fileURL, options: .atomic)) != nil {
@@ -671,16 +756,19 @@ public final class MPVPlayerController {
             }
         }
 
-        // If no raw SRT was supplied to mpv but cues exist, enable external overlay automatically.
-        if tempPath == nil && !request.externalCues.isEmpty {
-            useExternalOverlay = true
-            core?.setFlag("sub-visibility", value: false)
-        } else {
-            useExternalOverlay = false
-            core?.setFlag("sub-visibility", value: true)
-        }
+        // Text subtitles render via native SwiftUI CoreText (`sub-text` / `externalSubtitleCues`)
+        // to avoid iOS 18+ FreeType/hvgl PingFang tofu; bitmap tracks re-enable `sub-visibility`.
+        useExternalOverlay = false
+        mpvSubtitleText = nil
+        activeSubtitleText = nil
+        core?.setFlag("sub-visibility", value: false)
 
-        core?.load(url: request.url, startPosition: request.startPosition, tempSRTPath: tempPath)
+        core?.load(
+            url: request.url,
+            startPosition: request.startPosition,
+            tempSRTPath: tempPath,
+            generation: request.generation
+        )
         applyRotationAndAspectToCore()
         core?.setDouble("speed", value: speed)
     }
@@ -718,7 +806,11 @@ public final class MPVPlayerController {
         timePos = clamped
         eofReached = false
         core?.command(["seek", String(format: "%.3f", clamped), mode])
-        updateActiveSubtitle(for: clamped)
+        if useExternalOverlay {
+            updateActiveSubtitle(for: clamped)
+        } else {
+            syncSubtitleRenderingMode()
+        }
     }
 
     public func seekRelative(_ delta: Double) {
@@ -727,7 +819,11 @@ public final class MPVPlayerController {
         timePos = target
         eofReached = false
         core?.command(["seek", String(format: "%.3f", delta), "relative"])
-        updateActiveSubtitle(for: target)
+        if useExternalOverlay {
+            updateActiveSubtitle(for: target)
+        } else {
+            syncSubtitleRenderingMode()
+        }
     }
 
     public func setSpeed(_ newSpeed: Double) {
@@ -756,36 +852,52 @@ public final class MPVPlayerController {
     }
 
     public func selectSubtitleTrack(_ id: Int) {
-        selectedSubtitleID = max(0, id)
-        if id <= 0 {
+        let targetID = max(0, id)
+        let isSameActiveMPVTrack = !useExternalOverlay && selectedSubtitleID == targetID && targetID > 0
+        useExternalOverlay = false
+        selectedSubtitleID = targetID
+        if targetID <= 0 {
+            mpvSubtitleText = nil
+            activeSubtitleText = nil
+            core?.setFlag("sub-visibility", value: false)
             core?.setString("sid", value: "no")
         } else {
-            useExternalOverlay = false
-            activeSubtitleText = nil
-            core?.setFlag("sub-visibility", value: true)
-            core?.setInt64("sid", value: Int64(id))
+            if !isSameActiveMPVTrack {
+                mpvSubtitleText = nil
+                activeSubtitleText = nil
+            }
+            syncSubtitleRenderingMode()
+            if !isSameActiveMPVTrack {
+                core?.setInt64("sid", value: Int64(targetID))
+            }
         }
     }
 
     public func toggleExternalSubtitle(_ enabled: Bool) {
         useExternalOverlay = enabled
+        mpvSubtitleText = nil
         if enabled {
+            selectedSubtitleID = 0
             core?.setFlag("sub-visibility", value: false)
+            core?.setString("sid", value: "no")
             updateActiveSubtitle(for: timePos)
         } else {
             activeSubtitleText = nil
-            core?.setFlag("sub-visibility", value: true)
+            syncSubtitleRenderingMode()
         }
     }
 
     public func shutdown() {
         guard !isShutDown else { return }
         isShutDown = true
+        currentLoadGeneration &+= 1
         isCoreReady = false
         pendingLoad = nil
         isPlaying = false
         isBuffering = false
+        mpvSubtitleText = nil
         activeSubtitleText = nil
+        onFileTracksReady = nil
         updateIdleTimer()
 
         let box = core
@@ -797,6 +909,36 @@ public final class MPVPlayerController {
     }
 
     // MARK: - Core State Application
+
+    private func syncSubtitleRenderingMode() {
+        if useExternalOverlay {
+            core?.setFlag("sub-visibility", value: false)
+            return
+        }
+        guard !eofReached, selectedSubtitleID > 0 else {
+            core?.setFlag("sub-visibility", value: false)
+            if activeSubtitleText != nil { activeSubtitleText = nil }
+            return
+        }
+        let isBitmap = subtitleTracks.first(where: { $0.id == selectedSubtitleID })?.isBitmapSubtitle == true
+        core?.setFlag("sub-visibility", value: isBitmap)
+        if isBitmap {
+            if activeSubtitleText != nil { activeSubtitleText = nil }
+        } else {
+            if activeSubtitleText != mpvSubtitleText {
+                activeSubtitleText = mpvSubtitleText
+            }
+        }
+    }
+
+    public nonisolated static func normalizeSubtitleText(_ raw: String?) -> String? {
+        guard let raw, !raw.isEmpty else { return nil }
+        let normalized = raw
+            .replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return normalized.isEmpty ? nil : normalized
+    }
 
     private func applyRotationAndAspectToCore() {
         core?.setInt64("video-rotate", value: Int64(rotationDegrees))
@@ -820,8 +962,8 @@ public final class MPVPlayerController {
         }
     }
 
-    private func handleCoreEvents(_ events: [MPVCoreEvent]) {
-        guard !isShutDown else { return }
+    private func handleCoreEvents(generation: UInt64, events: [MPVCoreEvent]) {
+        guard !isShutDown, generation == currentLoadGeneration else { return }
         for event in events {
             switch event {
             case .pauseChanged(let paused):
@@ -831,7 +973,7 @@ public final class MPVPlayerController {
                 isBuffering = buffering
             case .timePosChanged(let pos):
                 timePos = pos
-                if useExternalOverlay {
+                if useExternalOverlay && !eofReached {
                     updateActiveSubtitle(for: pos)
                 }
             case .durationChanged(let dur):
@@ -844,18 +986,51 @@ public final class MPVPlayerController {
                 eofReached = reached
                 if reached {
                     isPlaying = false
+                    activeSubtitleText = nil
                     updateIdleTimer()
+                } else if useExternalOverlay {
+                    updateActiveSubtitle(for: timePos)
+                } else {
+                    syncSubtitleRenderingMode()
                 }
             case .selectedAudioChanged(let aid):
                 selectedAudioID = aid
             case .selectedSubtitleChanged(let sid):
-                selectedSubtitleID = sid
+                if !useExternalOverlay {
+                    selectedSubtitleID = sid
+                }
+                if sid <= 0 {
+                    mpvSubtitleText = nil
+                }
+                syncSubtitleRenderingMode()
+            case .subtitleTextChanged(let rawText):
+                mpvSubtitleText = Self.normalizeSubtitleText(rawText)
+                if !useExternalOverlay {
+                    syncSubtitleRenderingMode()
+                }
             case .tracksUpdated(let audio, let subs, let selAid, let selSid):
                 audioTracks = audio
                 subtitleTracks = subs
                 selectedAudioID = selAid
-                selectedSubtitleID = selSid
+                if !useExternalOverlay {
+                    selectedSubtitleID = selSid
+                }
+                if hasLoadedCurrentFile && !didNotifyTracksReadyForCurrentLoad {
+                    didNotifyTracksReadyForCurrentLoad = true
+                    onFileTracksReady?(subs)
+                }
+                syncSubtitleRenderingMode()
+            case .fileStarted:
+                hasLoadedCurrentFile = false
+                didNotifyTracksReadyForCurrentLoad = false
+                mpvSubtitleText = nil
+                activeSubtitleText = nil
+                useExternalOverlay = false
+                selectedSubtitleID = 0
+                audioTracks = []
+                subtitleTracks = []
             case .fileLoaded:
+                hasLoadedCurrentFile = true
                 isBuffering = false
                 errorMessage = nil
                 applyRotationAndAspectToCore()
@@ -867,6 +1042,8 @@ public final class MPVPlayerController {
             case .errorOccurred(let message):
                 isBuffering = false
                 isPlaying = false
+                mpvSubtitleText = nil
+                activeSubtitleText = nil
                 if let proxyDiag = proxyDiagnosticProvider?(), !proxyDiag.isEmpty {
                     errorMessage = "\(message)\n代理诊断：\(proxyDiag)"
                 } else {
@@ -880,7 +1057,8 @@ public final class MPVPlayerController {
     // MARK: - External Subtitle Overlay Lookup
 
     private func updateActiveSubtitle(for seconds: Double) {
-        guard useExternalOverlay, !externalSubtitleCues.isEmpty else {
+        guard useExternalOverlay else { return }
+        guard !eofReached, !externalSubtitleCues.isEmpty else {
             if activeSubtitleText != nil { activeSubtitleText = nil }
             return
         }
@@ -1037,16 +1215,22 @@ public final class MPVMetalViewController: UIViewController {
     }
 
     func syncDrawableSize() {
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
         let bounds = view.bounds
         let scale = view.window?.screen.scale ?? UIScreen.main.scale
-        metalLayer.frame = bounds
-        metalLayer.contentsScale = scale
         let pixelWidth = (bounds.width * scale).rounded()
         let pixelHeight = (bounds.height * scale).rounded()
+        let targetSize = CGSize(width: pixelWidth, height: pixelHeight)
+        if metalLayer.frame == bounds
+            && metalLayer.contentsScale == scale
+            && (pixelWidth <= 1 || pixelHeight <= 1 || metalLayer.drawableSize == targetSize) {
+            return
+        }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        metalLayer.frame = bounds
+        metalLayer.contentsScale = scale
         if pixelWidth > 1 && pixelHeight > 1 {
-            metalLayer.drawableSize = CGSize(width: pixelWidth, height: pixelHeight)
+            metalLayer.drawableSize = targetSize
         }
         CATransaction.commit()
     }

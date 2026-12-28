@@ -166,6 +166,7 @@ final class AppRouter {
         let defaults = UserDefaults.standard
         defaults.removeObject(forKey: imageRotationsKey(for: macID))
         defaults.removeObject(forKey: shortFeedSeenKey(for: macID))
+        SubtitlePreferenceStore.shared.clearSelections(forMacID: macID)
     }
 
     init(macID: String? = nil, mode: ViewMode = .single, allMacIDs: [String] = []) {
