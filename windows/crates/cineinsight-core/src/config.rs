@@ -1,4 +1,5 @@
-use std::fs;
+use std::fs::{self, File};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use directories::BaseDirs;
@@ -106,6 +107,7 @@ impl ServerProfile {
     }
 
     /// Parses a `cineinsight-ios://?host=...&port=...&token=...&fp=...&name=...` pairing URI.
+    /// Requires non-empty `host` and `token`, matching `CoreModels.swift`.
     pub fn parse_pairing_uri(raw: &str) -> Option<(Self, String)> {
         let parsed = Url::parse(raw.trim()).ok()?;
         if !parsed.scheme().eq_ignore_ascii_case("cineinsight-ios") {
@@ -135,7 +137,7 @@ impl ServerProfile {
                 _ => {}
             }
         }
-        if host.is_empty() {
+        if host.is_empty() || token.is_empty() {
             return None;
         }
         if name.is_empty() {
@@ -244,6 +246,19 @@ impl ClientConfig {
             .unwrap_or_else(ServerProfile::local_default)
     }
 
+    pub fn upsert_remote_profile(&mut self, mut profile: ServerProfile) {
+        profile.is_local = false;
+        self.saved_profiles.retain(|p| p.id != profile.id);
+        self.saved_profiles.push(profile);
+    }
+
+    pub fn remove_remote_profile(&mut self, id: &str) {
+        self.saved_profiles.retain(|p| p.id != id);
+        if self.active_profile_id == id {
+            self.active_profile_id = LOCAL_PROFILE_ID.to_string();
+        }
+    }
+
     pub fn default_config_dir() -> Result<PathBuf, ApiError> {
         let base = BaseDirs::new()
             .ok_or_else(|| ApiError::Config("无法定位系统本地配置目录".to_string()))?;
@@ -252,6 +267,16 @@ impl ClientConfig {
 
     pub fn default_config_path() -> Result<PathBuf, ApiError> {
         Ok(Self::default_config_dir()?.join("client.json"))
+    }
+
+    pub fn load_default() -> Result<Self, ApiError> {
+        let path = Self::default_config_path()?;
+        Self::load_from_path(&path)
+    }
+
+    pub fn save_default(&self) -> Result<(), ApiError> {
+        let path = Self::default_config_path()?;
+        self.save_to_path(&path)
     }
 
     pub fn load_from_path(path: &Path) -> Result<Self, ApiError> {
@@ -265,14 +290,20 @@ impl ClientConfig {
         Ok(cfg)
     }
 
+    /// Atomically persists configuration via a sibling `.tmp` file flushed to disk and renamed.
     pub fn save_to_path(&self, path: &Path) -> Result<(), ApiError> {
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent).map_err(|e| ApiError::Io(e.to_string()))?;
         }
-        let payload =
-            serde_json::to_string_pretty(self).map_err(|e| ApiError::Serialization(e.to_string()))?;
+        let payload = serde_json::to_string_pretty(self)
+            .map_err(|e| ApiError::Serialization(e.to_string()))?;
         let tmp = path.with_extension("json.tmp");
-        fs::write(&tmp, payload).map_err(|e| ApiError::Io(e.to_string()))?;
+        {
+            let mut f = File::create(&tmp).map_err(|e| ApiError::Io(e.to_string()))?;
+            f.write_all(payload.as_bytes())
+                .map_err(|e| ApiError::Io(e.to_string()))?;
+            f.sync_all().map_err(|e| ApiError::Io(e.to_string()))?;
+        }
         fs::rename(&tmp, path).map_err(|e| ApiError::Io(e.to_string()))?;
         Ok(())
     }
@@ -284,7 +315,8 @@ mod tests {
 
     #[test]
     fn parse_pairing_uri_extracts_profile_and_token() {
-        let uri = "cineinsight-ios://?host=192.168.0.161&port=18445&token=abcdef01&fp=AA:BB:CC&name=HomePC";
+        let uri =
+            "cineinsight-ios://?host=192.168.0.161&port=18445&token=abcdef01&fp=AA:BB:CC&name=HomePC";
         let (profile, token) = ServerProfile::parse_pairing_uri(uri).expect("valid pairing uri");
         assert_eq!(profile.host, "192.168.0.161");
         assert_eq!(profile.port, 18445);
@@ -293,6 +325,24 @@ mod tests {
         assert_eq!(profile.fingerprint, "aabbcc");
         assert_eq!(profile.name, "HomePC");
         assert_eq!(token, "abcdef01");
+        assert_eq!(profile.base_url(), "https://192.168.0.161:18445");
+    }
+
+    #[test]
+    fn parse_pairing_uri_rejects_missing_host_token_or_wrong_scheme() {
+        assert!(ServerProfile::parse_pairing_uri("https://192.168.0.161:18445").is_none());
+        assert!(ServerProfile::parse_pairing_uri("cineinsight-ios://?host=192.168.0.161").is_none());
+        assert!(ServerProfile::parse_pairing_uri("cineinsight-ios://?token=abc").is_none());
+    }
+
+    #[test]
+    fn parse_pairing_uri_defaults_port_and_name() {
+        let uri = "cineinsight-ios://?host=10.0.0.2&token=tok123&fingerprint=01:23";
+        let (profile, token) = ServerProfile::parse_pairing_uri(uri).expect("valid");
+        assert_eq!(profile.port, 18445);
+        assert_eq!(profile.name, "10.0.0.2");
+        assert_eq!(profile.fingerprint, "0123");
+        assert_eq!(token, "tok123");
     }
 
     #[test]
@@ -301,5 +351,37 @@ mod tests {
         let active = cfg.active_profile();
         assert!(active.is_local);
         assert_eq!(active.base_url(), "http://127.0.0.1:18090");
+    }
+
+    #[test]
+    fn atomic_save_and_load_roundtrip() {
+        let dir = std::env::temp_dir().join(format!(
+            "cineinsight-cfg-test-{}-{}",
+            std::process::id(),
+            rand::random::<u64>()
+        ));
+        let path = dir.join("client.json");
+        let mut cfg = ClientConfig {
+            appearance_mode: AppearanceMode::Light,
+            preferred_player: PreferredPlayer::PotPlayer,
+            launch_at_login: true,
+            ..Default::default()
+        };
+        let (remote, _) = ServerProfile::parse_pairing_uri(
+            "cineinsight-ios://?host=192.168.1.9&port=18445&token=xyz&fp=deadbeef&name=NAS",
+        )
+        .unwrap();
+        cfg.active_profile_id = remote.id.clone();
+        cfg.upsert_remote_profile(remote);
+
+        cfg.save_to_path(&path).unwrap();
+        assert!(path.exists());
+        assert!(!path.with_extension("json.tmp").exists());
+
+        let loaded = ClientConfig::load_from_path(&path).unwrap();
+        assert_eq!(loaded, cfg);
+        assert_eq!(loaded.active_profile().name, "NAS");
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

@@ -15,6 +15,12 @@ pub enum ApiError {
     #[error("设备配对令牌无效，请在连接设置中更新")]
     PairRequired,
 
+    #[error("{}", format_rate_limited(*.retry_after_secs, .message))]
+    RateLimited {
+        retry_after_secs: Option<u64>,
+        message: String,
+    },
+
     #[error("{}", format_http_status(*.status, .code, .message))]
     HttpStatus {
         status: u16,
@@ -36,6 +42,28 @@ pub enum ApiError {
 
     #[error("凭据存储失败：{0}")]
     Vault(String),
+}
+
+impl ApiError {
+    pub fn is_auth_required(&self) -> bool {
+        matches!(
+            self,
+            Self::PinRequired | Self::TokenRequired | Self::PairRequired
+        )
+    }
+}
+
+fn format_rate_limited(retry_after_secs: Option<u64>, message: &str) -> String {
+    if !message.is_empty() {
+        return match retry_after_secs {
+            Some(secs) if secs > 0 => format!("{message}（请 {secs} 秒后重试）"),
+            _ => message.to_string(),
+        };
+    }
+    match retry_after_secs {
+        Some(secs) if secs > 0 => format!("尝试次数过多，请 {secs} 秒后重试"),
+        _ => "尝试次数过多，请稍后重试".to_string(),
+    }
 }
 
 fn format_http_status(status: u16, code: &str, message: &str) -> String {

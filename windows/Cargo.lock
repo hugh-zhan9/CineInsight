@@ -506,6 +506,8 @@ dependencies = [
  "cineinsight-views-media",
  "cineinsight-win-sys",
  "iced",
+ "serde",
+ "serde_json",
  "tokio",
  "tracing",
  "tracing-subscriber",
@@ -566,10 +568,12 @@ dependencies = [
 name = "cineinsight-views-manage"
 version = "0.1.0"
 dependencies = [
+ "chrono",
  "cineinsight-core",
  "cineinsight-ui",
  "cineinsight-win-sys",
  "iced",
+ "serde_json",
  "tokio",
  "tracing",
 ]
@@ -581,6 +585,7 @@ dependencies = [
  "cineinsight-core",
  "cineinsight-ui",
  "iced",
+ "serde_json",
  "tokio",
  "tracing",
 ]
