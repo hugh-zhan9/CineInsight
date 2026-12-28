@@ -241,8 +241,8 @@
 
         <div v-if="pairing?.enabled" class="pairing-grid">
           <div class="qr-card">
-            <img v-if="pairing.qr_code" :src="pairing.qr_code" alt="iOS 配对二维码" class="qr-img" />
-            <div v-else class="qr-placeholder">暂无二维码</div>
+            <img v-if="pairingQR" :src="pairingQR" alt="iOS 配对二维码" class="qr-img" />
+            <div v-else class="qr-placeholder">{{ pairing.pairing_uri ? '请复制配对地址' : '暂无二维码' }}</div>
           </div>
           <div class="pairing-info">
             <div class="field-label">配对地址（Pairing URI）</div>
@@ -329,7 +329,8 @@
 </template>
 
 <script setup>
-import { onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref } from 'vue'
+import qrcode from 'qrcode-generator'
 import { api } from '../api/client'
 import { formatBytes, formatDateTime } from '../utils/format'
 import FolderBrowserModal from '../components/FolderBrowserModal.vue'
@@ -364,6 +365,22 @@ const imageDirs = ref([])
 const browserTargetKind = ref('')
 
 const pairing = ref(null)
+const pairingQR = computed(() => {
+  const info = pairing.value
+  if (!info?.enabled) return ''
+  if (info.qr_code) return info.qr_code
+  if (!info.pairing_uri) return ''
+
+  // Windows 仅提供配对地址。地址含访问令牌，必须在本机编码。
+  try {
+    const qr = qrcode(0, 'M')
+    qr.addData(info.pairing_uri)
+    qr.make()
+    return qr.createDataURL(6)
+  } catch {
+    return ''
+  }
+})
 const pinInput = ref('')
 const dbInfo = reactive({ backend: 'sqlite' })
 const backups = ref([])
@@ -738,6 +755,7 @@ onMounted(loadAll)
   width: 100%;
   height: 100%;
   object-fit: contain;
+  image-rendering: pixelated;
 }
 
 .qr-placeholder {
