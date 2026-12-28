@@ -133,7 +133,7 @@ final class APIClient {
 
         let cfg = URLSessionConfiguration.default
         cfg.timeoutIntervalForRequest = 25
-        cfg.timeoutIntervalForResource = 60
+        cfg.timeoutIntervalForResource = 150
         cfg.waitsForConnectivity = false
         cfg.requestCachePolicy = .reloadIgnoringLocalCacheData
         cfg.httpShouldSetCookies = true
@@ -758,6 +758,61 @@ final class APIClient {
             method: "POST",
             path: "/api/ios/v1/videos/\(videoID)/content-analysis",
             body: AnyEncodableBody(Body(action: "delete"))
+        )
+    }
+
+    // MARK: - Interactive Video QA
+
+    func fetchVideoQAPreparation(videoID: Int) async throws -> VideoQAPreparation {
+        try await requestJSON(path: "/api/ios/v1/videos/\(videoID)/qa")
+    }
+
+    func askVideoQA(
+        videoID: Int,
+        question: String,
+        sessionID: String? = nil,
+        requestID: String = UUID().uuidString,
+        autoVisualInspect: Bool = true
+    ) async throws -> VideoQAAnswer {
+        struct Body: Encodable {
+            let question: String
+            let sessionID: String?
+            let requestID: String
+            let autoVisualInspect: Bool
+
+            enum CodingKeys: String, CodingKey {
+                case question
+                case sessionID = "session_id"
+                case requestID = "request_id"
+                case autoVisualInspect = "auto_visual_inspect"
+            }
+        }
+        return try await requestJSON(
+            method: "POST",
+            path: "/api/ios/v1/videos/\(videoID)/qa",
+            body: AnyEncodableBody(Body(
+                question: question,
+                sessionID: (sessionID?.isEmpty == false) ? sessionID : nil,
+                requestID: requestID,
+                autoVisualInspect: autoVisualInspect
+            )),
+            timeout: 120
+        )
+    }
+
+    func cancelVideoQA(videoID: Int, requestID: String) async throws {
+        struct Body: Encodable {
+            let action: String
+            let requestID: String
+            enum CodingKeys: String, CodingKey {
+                case action
+                case requestID = "request_id"
+            }
+        }
+        try await requestVoid(
+            method: "POST",
+            path: "/api/ios/v1/videos/\(videoID)/qa",
+            body: AnyEncodableBody(Body(action: "cancel", requestID: requestID))
         )
     }
 

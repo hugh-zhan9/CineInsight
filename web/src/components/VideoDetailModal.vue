@@ -360,6 +360,103 @@
               点击上方「分析内容」生成这部影片的观影导览、高能片段与时间线。
             </div>
           </section>
+
+          <!-- 影片问答 (Interactive Agent Loop) -->
+          <section class="qa-section">
+            <div class="qa-header">
+              <div class="guide-title-group">
+                <Icon name="sparkles" :size="16" class="amber-icon" />
+                <h2 class="guide-heading">影片问答</h2>
+              </div>
+              <button
+                v-if="qaTurns.length > 0"
+                type="button"
+                class="btn btn-ghost btn-sm"
+                @click="clearQA"
+              >
+                清空
+              </button>
+            </div>
+
+            <div v-if="qaPrep && !qaPrep.can_ask" class="qa-unavailable">
+              <span>{{ qaUnavailableText }}</span>
+              <button
+                v-if="qaPrep.unavailable_reason === 'qa_disabled'"
+                type="button"
+                class="btn btn-primary btn-sm"
+                :disabled="qaEnabling"
+                @click="enableVideoQA"
+              >
+                {{ qaEnabling ? '开启中…' : '开启影片问答' }}
+              </button>
+            </div>
+
+            <template v-else>
+              <div v-if="qaTurns.length > 0" class="qa-turns">
+                <div v-for="turn in qaTurns" :key="turn.id" class="qa-turn">
+                  <div class="qa-q">{{ turn.question }}</div>
+
+                  <div v-if="turn.tool_steps?.length" class="qa-trace-row">
+                    <span
+                      v-for="(step, idx) in turn.tool_steps"
+                      :key="idx"
+                      class="qa-trace-chip"
+                    >
+                      {{ formatToolStep(step) }}
+                    </span>
+                  </div>
+
+                  <div class="qa-a">{{ turn.answer }}</div>
+
+                  <div v-if="turn.citations?.length" class="qa-cites-row">
+                    <button
+                      v-for="(cit, idx) in turn.citations"
+                      :key="`${cit.ref_type}-${cit.ref_id}-${idx}`"
+                      type="button"
+                      class="qa-cite-pill"
+                      @click="seekToMs(cit.start_ms)"
+                    >
+                      <Icon name="play" :size="10" />
+                      <span class="tabular qa-cite-time">{{ formatTimestampMs(cit.start_ms) }}</span>
+                      <span v-if="cit.label" class="qa-cite-label">{{ cit.label }}</span>
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              <div v-if="qaError" class="error-banner qa-err">
+                <span>{{ qaError }}</span>
+              </div>
+
+              <form class="qa-form" @submit.prevent="submitQA">
+                <input
+                  v-model="qaInput"
+                  type="text"
+                  class="qa-input"
+                  placeholder="提问本片内容、台词或画面细节…"
+                  :disabled="qaBusy"
+                />
+                <template v-if="qaBusy">
+                  <span class="pulse-dot busy"></span>
+                  <button
+                    type="button"
+                    class="btn btn-secondary btn-sm"
+                    @click="cancelQA"
+                  >
+                    停止
+                  </button>
+                </template>
+                <button
+                  v-else
+                  type="submit"
+                  class="btn btn-primary btn-sm"
+                  :disabled="!qaInput.trim()"
+                >
+                  发送
+                </button>
+              </form>
+            </template>
+          </section>
         </div>
       </div>
     </div>
@@ -412,6 +509,16 @@ const analysisBusy = ref(false)
 const analysisError = ref('')
 const timelineOpen = ref(false)
 
+// Video QA state
+const qaPrep = ref(null)
+const qaTurns = ref([])
+const qaSessionId = ref('')
+const qaInput = ref('')
+const qaBusy = ref(false)
+const qaEnabling = ref(false)
+const qaError = ref('')
+let qaActiveRequestId = ''
+
 let pollTimer = null
 let lastProgressSentAt = 0
 let restoredPosition = false
@@ -447,6 +554,40 @@ const jobProgressPercent = computed(() => {
   if (!job || !job.total_windows) return 12
   return Math.min(98, Math.max(6, Math.round(((job.completed_windows || 0) / job.total_windows) * 100)))
 })
+
+const qaUnavailableText = computed(() => {
+  const reason = qaPrep.value?.unavailable_reason
+  if (reason === 'qa_disabled') return '影片问答未开启'
+  if (reason === 'analysis_and_subtitle_missing') return '需先生成字幕或运行内容分析'
+  if (reason === 'source_unavailable') return '原片暂不可访问'
+  return '需先在设置中配置 AI 模型'
+})
+
+function formatToolStep(step) {
+  const count = Number(step?.count) || 0
+  switch (step?.tool) {
+    case 'search_subtitles':
+      return count > 0 ? `检索字幕 ${count} 条` : '检索字幕'
+    case 'list_timeline_events':
+      return count > 0 ? `时间线 ${count} 幕` : '时间线'
+    case 'inspect_video_frames':
+      return count > 0 ? `抽检画面 ${count} 帧` : '抽检画面'
+    case 'get_video_overview':
+      return '影片概览'
+    default:
+      return step?.summary || step?.tool || ''
+  }
+}
+
+function makeRequestId() {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID()
+  }
+  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (ch) => {
+    const r = (Math.random() * 16) | 0
+    return (ch === 'x' ? r : (r & 0x3) | 0x8).toString(16)
+  })
+}
 
 function tierLabel(tier) {
   return tiers.find((t) => t.value === tier)?.label || '均衡'
@@ -520,6 +661,7 @@ function scheduleSubGenPoll() {
         scheduleSubGenPoll()
       } else if (st?.has_subtitle) {
         await loadSubtitle()
+        refreshVideoQA()
         emit('toast', { text: '字幕已生成并加载', type: 'success' })
       }
     } catch {
@@ -548,6 +690,9 @@ async function refreshContentAnalysis() {
     if (analysis.value?.quality_tier) {
       selectedTier.value = analysis.value.quality_tier
     }
+    if (!isJobActive.value) {
+      refreshVideoQA()
+    }
     schedulePoll()
   } catch {
     // keep existing state from detail
@@ -564,11 +709,91 @@ function schedulePoll() {
   }
 }
 
+async function refreshVideoQA() {
+  try {
+    qaPrep.value = await api.getVideoQA(props.videoId)
+  } catch {
+    qaPrep.value = null
+  }
+}
+
+async function enableVideoQA() {
+  if (qaEnabling.value) return
+  qaEnabling.value = true
+  try {
+    await api.updateSettings({ video_qa_enabled: true })
+    await refreshVideoQA()
+  } catch (err) {
+    emit('toast', { text: err?.message || '开启失败', type: 'error' })
+  } finally {
+    qaEnabling.value = false
+  }
+}
+
+function clearQA() {
+  cancelQA()
+  qaTurns.value = []
+  qaSessionId.value = ''
+  qaError.value = ''
+}
+
+function cancelQA() {
+  if (!qaActiveRequestId) return
+  const reqId = qaActiveRequestId
+  qaActiveRequestId = ''
+  qaBusy.value = false
+  api.cancelVideoQA(props.videoId, reqId).catch(() => {})
+}
+
+async function submitQA() {
+  const q = qaInput.value.trim()
+  if (!q || qaBusy.value || !video.value) return
+  qaInput.value = ''
+  qaError.value = ''
+  qaBusy.value = true
+  const reqId = makeRequestId()
+  qaActiveRequestId = reqId
+  try {
+    const payload = {
+      question: q,
+      request_id: reqId,
+      auto_visual_inspect: true,
+    }
+    if (qaSessionId.value) {
+      payload.session_id = qaSessionId.value
+    }
+    const ans = await api.askVideoQA(video.value.id, payload)
+    if (qaActiveRequestId !== reqId) return
+    qaSessionId.value = ans.session_id || qaSessionId.value
+    qaTurns.value.push({
+      id: ans.turn_id || reqId,
+      question: q,
+      answer: ans.answer || '',
+      citations: Array.isArray(ans.citations) ? ans.citations : [],
+      tool_steps: Array.isArray(ans.tool_steps) ? ans.tool_steps : [],
+    })
+  } catch (err) {
+    if (qaActiveRequestId !== reqId) return
+    if (err?.code === 'video_qa_session_expired') {
+      qaSessionId.value = ''
+    }
+    qaError.value = err?.message || '问答请求失败'
+  } finally {
+    if (qaActiveRequestId === reqId) {
+      qaActiveRequestId = ''
+      qaBusy.value = false
+    }
+  }
+}
+
 async function loadAll() {
   loading.value = true
   loadError.value = ''
   restoredPosition = false
   trashArmed.value = false
+  clearQA()
+  qaPrep.value = null
+  qaInput.value = ''
   try {
     const [detail, tagsRes] = await Promise.all([
       api.getVideoDetail(props.videoId),
@@ -582,6 +807,7 @@ async function loadAll() {
     allTags.value = Array.isArray(tagsRes?.tags) ? tagsRes.tags : []
     loadSubtitle()
     refreshContentAnalysis()
+    refreshVideoQA()
   } catch (err) {
     loadError.value = err?.message || '无法加载影片详情'
   } finally {
@@ -796,6 +1022,7 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  cancelQA()
   flushProgress(false)
   if (pollTimer) window.clearTimeout(pollTimer)
   if (subGenTimer) window.clearTimeout(subGenTimer)
@@ -1391,5 +1618,145 @@ onBeforeUnmount(() => {
   padding: 20px 0 6px;
   color: var(--text-muted);
   font-size: 13px;
+}
+
+/* 影片问答 */
+.qa-section {
+  padding: 20px 22px;
+  border-radius: 18px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-hairline);
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.qa-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.qa-unavailable {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+
+.qa-turns {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.qa-turn {
+  padding: 13px 15px;
+  border-radius: 12px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-hairline);
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.qa-q {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.qa-trace-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.qa-trace-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.045);
+  border: 1px solid var(--border-hairline);
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+.qa-a {
+  font-size: 13.5px;
+  line-height: 1.65;
+  color: var(--text-primary);
+  white-space: pre-wrap;
+}
+
+.qa-cites-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.qa-cite-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: var(--amber-soft);
+  border: 1px solid var(--amber-border);
+  color: var(--amber-bright);
+  font-size: 11.5px;
+  transition: background 0.14s ease, transform 0.12s ease;
+}
+
+.qa-cite-pill:hover {
+  background: rgba(229, 169, 60, 0.22);
+  transform: translateY(-1px);
+}
+
+.qa-cite-time {
+  font-family: var(--font-mono);
+  font-weight: 650;
+}
+
+.qa-cite-label {
+  color: var(--text-secondary);
+  max-width: 180px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.qa-err {
+  margin: 0;
+}
+
+.qa-form {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.qa-input {
+  flex: 1;
+  height: 36px;
+  padding: 0 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  font-size: 13.5px;
+  outline: none;
+}
+
+.qa-input:focus {
+  border-color: var(--amber-border);
+}
+
+.qa-input::placeholder {
+  color: var(--text-muted);
 }
 </style>

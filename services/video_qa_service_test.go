@@ -3,6 +3,7 @@ package services
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -674,4 +675,320 @@ func TestVideoQAZoomRedactsDistinctVisionAPIKey(t *testing.T) {
 	if strings.Contains(zoom.lastVisionReq.TextPayload, "vision-only-secret-xyz") {
 		t.Fatalf("zoom vision payload leaked distinct vision API key")
 	}
+}
+
+func qaToolCallsReply(w http.ResponseWriter, calls []map[string]any) {
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"choices": []any{map[string]any{
+			"finish_reason": "tool_calls",
+			"message": map[string]any{
+				"role":       "assistant",
+				"content":    nil,
+				"tool_calls": calls,
+			},
+		}},
+	})
+}
+
+func TestVideoQAAgentLoopMultiToolFrameInspectionAndMemoryWipe(t *testing.T) {
+	var round atomic.Int64
+	var seenBodies []string
+	var mu sync.Mutex
+	var capturedPath atomic.Value
+
+	svc, _, video, source, _, zoom := videoQAFixture(t, true, func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		bodyStr := string(raw)
+		mu.Lock()
+		seenBodies = append(seenBodies, bodyStr)
+		mu.Unlock()
+		if strings.Contains(bodyStr, "qa-super-secret-token") {
+			t.Errorf("agent loop leaked API key")
+		}
+		if p, ok := capturedPath.Load().(string); ok && p != "" && strings.Contains(bodyStr, p) {
+			t.Errorf("agent loop leaked local path")
+		}
+		switch round.Add(1) {
+		case 1:
+			qaToolCallsReply(w, []map[string]any{
+				{
+					"id":   "call_overview",
+					"type": "function",
+					"function": map[string]any{
+						"name":      "get_video_overview",
+						"arguments": `{}`,
+					},
+				},
+				{
+					"id":   "call_sub",
+					"type": "function",
+					"function": map[string]any{
+						"name":      "search_subtitles",
+						"arguments": `{"query":"耶加雪菲"}`,
+					},
+				},
+			})
+		case 2:
+			qaToolCallsReply(w, []map[string]any{
+				{
+					"id":   "call_events",
+					"type": "function",
+					"function": map[string]any{
+						"name":      "list_timeline_events",
+						"arguments": `{"only_highlights":false}`,
+					},
+				},
+				{
+					"id":   "call_frames",
+					"type": "function",
+					"function": map[string]any{
+						"name":      "inspect_video_frames",
+						"arguments": `{"start_ms":2000,"end_ms":3800,"frame_count":2,"reason":"查看豆袋文字"}`,
+					},
+				},
+			})
+		default:
+			// Includes 1 valid cue, 1 valid event, 1 valid frame, and 1 fabricated frame ID 99 (must be dropped).
+			textAIReply(w, `{
+				"answer": "片中在 00:02 附近手冲的是水洗耶加雪菲，台词也提到香气很足。",
+				"grounded": true,
+				"citations": [
+					{"ref_type": "cue", "ref_id": 2, "start_ms": 2100, "end_ms": 3900, "label": "耶加雪菲台词"},
+					{"ref_type": "event", "ref_id": 3, "start_ms": 4000, "end_ms": 6000, "label": "天台日出"},
+					{"ref_type": "frame", "ref_id": 1, "start_ms": 2000, "end_ms": 3500, "label": "豆袋特写"},
+					{"ref_type": "frame", "ref_id": 99, "start_ms": 1000, "end_ms": 2000, "label": "捏造帧"}
+				],
+				"needs_visual_zoom": false,
+				"suggested_zoom_ranges": []
+			}`)
+		}
+	})
+	capturedPath.Store(video.Path)
+	zoom.visionReply = `{"observations":[{"frame_id":1,"at_ms":2900,"visual_summary":"白色豆袋写着水洗耶加雪菲","ocr_texts":["耶加雪菲"]}],"summary":"镜头特写展示水洗耶加雪菲豆袋"}`
+
+	ctx := context.Background()
+	prep, err := svc.PrepareVideoQA(ctx, PrepareVideoQARequest{VideoID: video.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ans, err := svc.AskVideo(ctx, AskVideoRequest{
+		RequestID:           uuid.NewString(),
+		VideoID:             video.ID,
+		SourceVersion:       source,
+		AnalysisFingerprint: prep.AnalysisFingerprint,
+		SubtitleFingerprint: prep.SubtitleFingerprint,
+		ProviderRevision:    prep.ProviderRevision,
+		Question:            "手冲的是什么豆子？画面上写着什么？",
+		ConfirmedDisclosure: true,
+		AutoToolLoop:        true,
+	})
+	if err != nil {
+		t.Fatalf("AskVideo agent loop failed: %v", err)
+	}
+	if !ans.Grounded || !ans.UsedVisualZoom || ans.VisualFramesSent != 2 {
+		t.Fatalf("unexpected agent loop answer flags: %+v", ans)
+	}
+	if len(ans.ToolSteps) != 4 {
+		t.Fatalf("expected 4 tool steps, got %+v", ans.ToolSteps)
+	}
+	wantTools := []string{"get_video_overview", "search_subtitles", "list_timeline_events", "inspect_video_frames"}
+	for i, name := range wantTools {
+		if ans.ToolSteps[i].Tool != name {
+			t.Fatalf("step %d tool=%q want %q", i, ans.ToolSteps[i].Tool, name)
+		}
+	}
+	if ans.DroppedCitations != 1 {
+		t.Fatalf("expected 1 dropped fabricated frame citation, got %d (citations=%+v)", ans.DroppedCitations, ans.Citations)
+	}
+	if len(ans.Citations) < 2 {
+		t.Fatalf("expected verified citations, got %+v", ans.Citations)
+	}
+	for _, buf := range zoom.returnedBuffers {
+		if !bytes.Equal(buf, make([]byte, len(buf))) {
+			t.Fatalf("agent loop did not wipe ZoomFrame JPEG buffer: %x", buf)
+		}
+	}
+}
+
+func TestVideoQAAgentLoopHardRoundCapAndFrameBudgetCap(t *testing.T) {
+	var llmCalls atomic.Int64
+	var finalSawTools atomic.Bool
+
+	svc, _, video, source, _, zoom := videoQAFixture(t, true, func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		var body map[string]any
+		_ = json.Unmarshal(raw, &body)
+		n := llmCalls.Add(1)
+		if n <= videoQAAgentMaxToolRounds {
+			// Hallucinate endless inspect_video_frames(frame_count=4) every round.
+			qaToolCallsReply(w, []map[string]any{{
+				"id":   fmt.Sprintf("call_loop_%d", n),
+				"type": "function",
+				"function": map[string]any{
+					"name":      "inspect_video_frames",
+					"arguments": `{"start_ms":1000,"end_ms":5000,"frame_count":4,"reason":"继续看帧"}`,
+				},
+			}})
+			return
+		}
+		if _, hasTools := body["tools"]; hasTools {
+			finalSawTools.Store(true)
+		}
+		textAIReply(w, `{"answer":"已达到预算后总结完毕。","grounded":true,"citations":[{"ref_type":"frame","ref_id":1,"start_ms":2000,"end_ms":4000,"label":"首帧"}],"needs_visual_zoom":false,"suggested_zoom_ranges":[]}`)
+	})
+	zoom.visionReply = `{"summary":"画面清晰"}`
+
+	ctx := context.Background()
+	prep, err := svc.PrepareVideoQA(ctx, PrepareVideoQARequest{VideoID: video.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ans, err := svc.AskVideo(ctx, AskVideoRequest{
+		RequestID:           uuid.NewString(),
+		VideoID:             video.ID,
+		SourceVersion:       source,
+		AnalysisFingerprint: prep.AnalysisFingerprint,
+		SubtitleFingerprint: prep.SubtitleFingerprint,
+		ProviderRevision:    prep.ProviderRevision,
+		Question:            "不断抽帧测试上限",
+		ConfirmedDisclosure: true,
+		AutoToolLoop:        true,
+	})
+	if err != nil {
+		t.Fatalf("AskVideo bounded loop failed: %v", err)
+	}
+	if llmCalls.Load() != videoQAAgentMaxToolRounds+1 {
+		t.Fatalf("expected %d LLM calls (4 tool rounds + 1 final synthesis), got %d", videoQAAgentMaxToolRounds+1, llmCalls.Load())
+	}
+	if finalSawTools.Load() {
+		t.Fatalf("final synthesis call must omit tools")
+	}
+	if ans.VisualFramesSent != videoQAAgentMaxTotalFrames {
+		t.Fatalf("expected VisualFramesSent capped at %d, got %d", videoQAAgentMaxTotalFrames, ans.VisualFramesSent)
+	}
+	if zoom.extractCalls != 2 {
+		t.Fatalf("expected 2 ExtractZoomFrames calls (4 + 2 = 6 frames) before budget exhaustion, got %d", zoom.extractCalls)
+	}
+}
+
+func TestVideoQAAgentLoopVisionUnavailableAndToolsFallback(t *testing.T) {
+	t.Run("vision_unavailable_graceful", func(t *testing.T) {
+		var calls atomic.Int64
+		var sawUnavailable atomic.Bool
+		svc, _, video, source, _, zoom := videoQAFixture(t, true, func(w http.ResponseWriter, r *http.Request) {
+			raw, _ := io.ReadAll(r.Body)
+			if strings.Contains(string(raw), "vision_unavailable") {
+				sawUnavailable.Store(true)
+			}
+			if calls.Add(1) == 1 {
+				qaToolCallsReply(w, []map[string]any{{
+					"id":   "call_v",
+					"type": "function",
+					"function": map[string]any{
+						"name":      "inspect_video_frames",
+						"arguments": `{"start_ms":0,"end_ms":2000,"frame_count":2}`,
+					},
+				}})
+				return
+			}
+			textAIReply(w, `{"answer":"当前没有视觉模型，基于已知信息作答。","grounded":true,"citations":[],"needs_visual_zoom":false,"suggested_zoom_ranges":[]}`)
+		})
+		zoom.status = &VisionRouteStatus{Available: false, Reason: "unconfigured"}
+
+		ctx := context.Background()
+		prep, err := svc.PrepareVideoQA(ctx, PrepareVideoQARequest{VideoID: video.ID})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ans, err := svc.AskVideo(ctx, AskVideoRequest{
+			RequestID:           uuid.NewString(),
+			VideoID:             video.ID,
+			SourceVersion:       source,
+			AnalysisFingerprint: prep.AnalysisFingerprint,
+			SubtitleFingerprint: prep.SubtitleFingerprint,
+			ProviderRevision:    prep.ProviderRevision,
+			Question:            "画面背景是什么颜色？",
+			ConfirmedDisclosure: true,
+			AutoToolLoop:        true,
+		})
+		if err != nil {
+			t.Fatalf("AskVideo vision_unavailable failed: %v", err)
+		}
+		if !sawUnavailable.Load() {
+			t.Fatalf("expected vision_unavailable tool observation to be delivered to agent")
+		}
+		if ans.UsedVisualZoom || ans.VisualFramesSent != 0 || zoom.extractCalls != 0 {
+			t.Fatalf("expected 0 zoom extraction when vision unavailable: ans=%+v extractCalls=%d", ans, zoom.extractCalls)
+		}
+	})
+
+	t.Run("tools_rejected_seamless_fallback", func(t *testing.T) {
+		var calls atomic.Int64
+		svc, _, video, source, _, _ := videoQAFixture(t, true, func(w http.ResponseWriter, r *http.Request) {
+			raw, _ := io.ReadAll(r.Body)
+			var body map[string]any
+			_ = json.Unmarshal(raw, &body)
+			calls.Add(1)
+			if _, hasTools := body["tools"]; hasTools {
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = io.WriteString(w, `{"error":{"message":"tools unsupported"}}`)
+				return
+			}
+			textAIReply(w, `{"answer":"通过单轮降级路径回答：今晚市中心航拍。","grounded":true,"citations":[{"ref_type":"cue","ref_id":1,"start_ms":0,"end_ms":1800,"label":"开场字幕"}],"needs_visual_zoom":false,"suggested_zoom_ranges":[]}`)
+		})
+
+		ctx := context.Background()
+		prep, err := svc.PrepareVideoQA(ctx, PrepareVideoQARequest{VideoID: video.ID})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ans, err := svc.AskVideo(ctx, AskVideoRequest{
+			RequestID:           uuid.NewString(),
+			VideoID:             video.ID,
+			SourceVersion:       source,
+			AnalysisFingerprint: prep.AnalysisFingerprint,
+			SubtitleFingerprint: prep.SubtitleFingerprint,
+			ProviderRevision:    prep.ProviderRevision,
+			Question:            "开场说了什么？",
+			ConfirmedDisclosure: true,
+			AutoToolLoop:        true,
+		})
+		if err != nil {
+			t.Fatalf("AskVideo tools fallback failed: %v", err)
+		}
+		if calls.Load() != 2 || len(ans.Citations) != 1 || ans.Citations[0].RefType != "cue" || !strings.Contains(ans.Answer, "降级") {
+			t.Fatalf("unexpected fallback result: calls=%d ans=%+v", calls.Load(), ans)
+		}
+	})
+
+	t.Run("round1_direct_json_answer", func(t *testing.T) {
+		var calls atomic.Int64
+		svc, _, video, source, _, _ := videoQAFixture(t, true, func(w http.ResponseWriter, r *http.Request) {
+			calls.Add(1)
+			textAIReply(w, `{"answer":"这是一段约 6 秒的夜景与手冲咖啡短片。","grounded":true,"citations":[],"needs_visual_zoom":false,"suggested_zoom_ranges":[]}`)
+		})
+
+		ctx := context.Background()
+		prep, err := svc.PrepareVideoQA(ctx, PrepareVideoQARequest{VideoID: video.ID})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ans, err := svc.AskVideo(ctx, AskVideoRequest{
+			RequestID:           uuid.NewString(),
+			VideoID:             video.ID,
+			SourceVersion:       source,
+			AnalysisFingerprint: prep.AnalysisFingerprint,
+			SubtitleFingerprint: prep.SubtitleFingerprint,
+			ProviderRevision:    prep.ProviderRevision,
+			Question:            "这部视频大概讲什么？",
+			ConfirmedDisclosure: true,
+			AutoToolLoop:        true,
+		})
+		if err != nil {
+			t.Fatalf("AskVideo direct round1 failed: %v", err)
+		}
+		if calls.Load() != 1 || !ans.Grounded || len(ans.ToolSteps) != 0 {
+			t.Fatalf("expected 1-call direct answer, got calls=%d ans=%+v", calls.Load(), ans)
+		}
+	})
 }

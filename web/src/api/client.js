@@ -142,6 +142,19 @@ export const api = {
       body: { action: 'delete' },
     }),
 
+  // Video QA
+  getVideoQA: (id) => request(`/videos/${id}/qa`),
+  askVideoQA: (id, payload) =>
+    request(`/videos/${id}/qa`, {
+      method: 'POST',
+      body: payload,
+    }),
+  cancelVideoQA: (id, requestId) =>
+    request(`/videos/${id}/qa`, {
+      method: 'POST',
+      body: { action: 'cancel', request_id: requestId },
+    }),
+
   // Images
   patchImage: (id, payload) => request(`/images/${id}`, { method: 'PATCH', body: payload }),
   rotateImage: (id, degrees = 90) => request(`/images/${id}/rotate`, { method: 'POST', body: { degrees } }),

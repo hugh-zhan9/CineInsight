@@ -994,6 +994,7 @@ struct AppSettingsModel: Decodable, Sendable {
     var contentAnalysisQualityTier: String
     var aiOutputLanguage: String
     var shortFeedEnabled: Bool
+    var videoQAEnabled: Bool
 
     enum CodingKeys: String, CodingKey {
         case desktopPlayer = "desktop_player"
@@ -1010,6 +1011,7 @@ struct AppSettingsModel: Decodable, Sendable {
         case contentAnalysisQualityTier = "content_analysis_quality_tier"
         case aiOutputLanguage = "ai_output_language"
         case shortFeedEnabled = "short_feed_enabled"
+        case videoQAEnabled = "video_qa_enabled"
     }
 
     init() {
@@ -1027,6 +1029,7 @@ struct AppSettingsModel: Decodable, Sendable {
         contentAnalysisQualityTier = "balanced"
         aiOutputLanguage = "zh-CN"
         shortFeedEnabled = false
+        videoQAEnabled = false
     }
 
     init(from decoder: Decoder) throws {
@@ -1047,6 +1050,7 @@ struct AppSettingsModel: Decodable, Sendable {
         let lang = c.decodeString(.aiOutputLanguage)
         aiOutputLanguage = lang.isEmpty ? "zh-CN" : lang
         shortFeedEnabled = c.decodeBool(.shortFeedEnabled)
+        videoQAEnabled = c.decodeBool(.videoQAEnabled)
     }
 }
 
@@ -1256,5 +1260,200 @@ struct TasksSSEEvent: Decodable, Sendable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         let running = c.decodeArray(String.self, forKey: .running)
         activeCount = c.decodeInt(.activeCount, default: running.count)
+    }
+}
+
+// MARK: - Interactive Video QA
+
+struct VideoQAPreparation: Decodable, Sendable, Equatable {
+    var videoID: Int
+    var title: String
+    var durationMs: Int64
+    var sourceVersion: String
+    var canAsk: Bool
+    var unavailableReason: String
+    var contextMode: String
+    var hasSavedAnalysis: Bool
+    var analysisStale: Bool
+    var analysisFingerprint: String
+    var subtitleFingerprint: String
+    var eventCount: Int
+    var subtitleSegmentCount: Int
+    var provider: String
+    var model: String
+    var providerRevision: String
+    var visionZoomAvailable: Bool
+    var visionModel: String
+    var visionRevision: String
+
+    enum CodingKeys: String, CodingKey {
+        case videoID = "video_id"
+        case title
+        case durationMs = "duration_ms"
+        case sourceVersion = "source_version"
+        case canAsk = "can_ask"
+        case unavailableReason = "unavailable_reason"
+        case contextMode = "context_mode"
+        case hasSavedAnalysis = "has_saved_analysis"
+        case analysisStale = "analysis_stale"
+        case analysisFingerprint = "analysis_fingerprint"
+        case subtitleFingerprint = "subtitle_fingerprint"
+        case eventCount = "event_count"
+        case subtitleSegmentCount = "subtitle_segment_count"
+        case provider, model
+        case providerRevision = "provider_revision"
+        case visionZoomAvailable = "vision_zoom_available"
+        case visionModel = "vision_model"
+        case visionRevision = "vision_revision"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        videoID = c.decodeInt(.videoID)
+        title = c.decodeString(.title)
+        durationMs = c.decodeInt64(.durationMs)
+        sourceVersion = c.decodeString(.sourceVersion)
+        canAsk = c.decodeBool(.canAsk)
+        unavailableReason = c.decodeString(.unavailableReason)
+        contextMode = c.decodeString(.contextMode)
+        hasSavedAnalysis = c.decodeBool(.hasSavedAnalysis)
+        analysisStale = c.decodeBool(.analysisStale)
+        analysisFingerprint = c.decodeString(.analysisFingerprint)
+        subtitleFingerprint = c.decodeString(.subtitleFingerprint)
+        eventCount = c.decodeInt(.eventCount)
+        subtitleSegmentCount = c.decodeInt(.subtitleSegmentCount)
+        provider = c.decodeString(.provider)
+        model = c.decodeString(.model)
+        providerRevision = c.decodeString(.providerRevision)
+        visionZoomAvailable = c.decodeBool(.visionZoomAvailable)
+        visionModel = c.decodeString(.visionModel)
+        visionRevision = c.decodeString(.visionRevision)
+    }
+}
+
+struct VideoQACitation: Identifiable, Hashable, Sendable, Decodable {
+    var id: String { "\(refType)-\(refID)-\(startMs)-\(endMs)" }
+    var refType: String
+    var refID: Int
+    var startMs: Int64
+    var endMs: Int64
+    var label: String
+    var clamped: Bool
+    var frameURL: String
+
+    var formattedStart: String { MediaFormatting.durationString(milliseconds: startMs) }
+    var jumpSeconds: Double { Double(max(0, startMs)) / 1000.0 }
+
+    enum CodingKeys: String, CodingKey {
+        case refType = "ref_type"
+        case refID = "ref_id"
+        case startMs = "start_ms"
+        case endMs = "end_ms"
+        case label, clamped
+        case frameURL = "frame_url"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        refType = c.decodeString(.refType)
+        refID = c.decodeInt(.refID)
+        startMs = c.decodeInt64(.startMs)
+        endMs = c.decodeInt64(.endMs)
+        label = c.decodeString(.label)
+        clamped = c.decodeBool(.clamped)
+        frameURL = c.decodeString(.frameURL)
+    }
+}
+
+struct VideoQAToolStep: Identifiable, Hashable, Sendable, Decodable {
+    var id: String { "\(tool)-\(summary)-\(count)-\(durationMs)" }
+    var tool: String
+    var summary: String
+    var count: Int
+    var durationMs: Int64
+
+    var chipLabel: String {
+        switch tool {
+        case "search_subtitles":
+            return count > 0 ? "检索字幕 \(count) 条" : "检索字幕"
+        case "list_timeline_events":
+            return count > 0 ? "时间线 \(count) 幕" : "时间线"
+        case "inspect_video_frames":
+            return count > 0 ? "抽检画面 \(count) 帧" : "抽检画面"
+        case "get_video_overview":
+            return "影片概览"
+        default:
+            return summary.isEmpty ? tool : summary
+        }
+    }
+
+    var systemIcon: String {
+        switch tool {
+        case "search_subtitles": return "text.magnifyingglass"
+        case "list_timeline_events": return "list.bullet.rectangle"
+        case "inspect_video_frames": return "eye"
+        case "get_video_overview": return "doc.text"
+        default: return "wrench"
+        }
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case tool, summary, count
+        case durationMs = "duration_ms"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        tool = c.decodeString(.tool)
+        summary = c.decodeString(.summary)
+        count = c.decodeInt(.count)
+        durationMs = c.decodeInt64(.durationMs)
+    }
+}
+
+struct VideoQAAnswer: Identifiable, Sendable, Decodable {
+    var id: String { turnID.isEmpty ? requestID : turnID }
+    var requestID: String
+    var sessionID: String
+    var turnID: String
+    var videoID: Int
+    var sourceVersion: String
+    var answer: String
+    var grounded: Bool
+    var citations: [VideoQACitation]
+    var toolSteps: [VideoQAToolStep]
+    var usedVisualZoom: Bool
+    var visualFramesSent: Int
+    var model: String
+    var notices: [String]
+
+    enum CodingKeys: String, CodingKey {
+        case requestID = "request_id"
+        case sessionID = "session_id"
+        case turnID = "turn_id"
+        case videoID = "video_id"
+        case sourceVersion = "source_version"
+        case answer, grounded, citations
+        case toolSteps = "tool_steps"
+        case usedVisualZoom = "used_visual_zoom"
+        case visualFramesSent = "visual_frames_sent"
+        case model, notices
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        requestID = c.decodeString(.requestID)
+        sessionID = c.decodeString(.sessionID)
+        turnID = c.decodeString(.turnID)
+        videoID = c.decodeInt(.videoID)
+        sourceVersion = c.decodeString(.sourceVersion)
+        answer = c.decodeString(.answer)
+        grounded = c.decodeBool(.grounded)
+        citations = c.decodeArray(VideoQACitation.self, forKey: .citations)
+        toolSteps = c.decodeArray(VideoQAToolStep.self, forKey: .toolSteps)
+        usedVisualZoom = c.decodeBool(.usedVisualZoom)
+        visualFramesSent = c.decodeInt(.visualFramesSent)
+        model = c.decodeString(.model)
+        notices = c.decodeArray(String.self, forKey: .notices)
     }
 }

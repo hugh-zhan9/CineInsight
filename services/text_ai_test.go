@@ -496,3 +496,150 @@ func TestTextAICompleteVisionJSONFallbackAndBillingSafeRetries(t *testing.T) {
 		t.Fatalf("content_analysis should retry 429 once and succeed: out=%q err=%v calls=%d", out, err, ca429Calls.Load())
 	}
 }
+
+func TestTextAICompleteAgentTurnToolsFallbackRedactionAndGuards(t *testing.T) {
+	var mode atomic.Value
+	mode.Store("tool_call")
+	var calls atomic.Int64
+	var lastBody atomic.Value
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		raw, _ := io.ReadAll(r.Body)
+		lastBody.Store(string(raw))
+		switch mode.Load().(string) {
+		case "tool_call":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"choices": []any{map[string]any{
+					"finish_reason": "tool_calls",
+					"message": map[string]any{
+						"role":    "assistant",
+						"content": nil,
+						"tool_calls": []any{map[string]any{
+							"id":   "",
+							"type": "function",
+							"function": map[string]any{
+								"name":      "search_subtitles",
+								"arguments": `{"query":"咖啡"}`,
+							},
+						}},
+					},
+				}},
+			})
+		case "reject_400":
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = io.WriteString(w, `{"error":{"message":"tools parameter not supported"}}`)
+		case "reject_422":
+			w.WriteHeader(http.StatusUnprocessableEntity)
+			_, _ = io.WriteString(w, `{"error":{"message":"unprocessable tools"}}`)
+		case "reject_501":
+			w.WriteHeader(http.StatusNotImplemented)
+			_, _ = io.WriteString(w, `{"error":{"message":"not implemented"}}`)
+		case "redirect":
+			http.Redirect(w, r, "http://127.0.0.1:1/never", http.StatusTemporaryRedirect)
+		case "too_large":
+			_, _ = io.WriteString(w, strings.Repeat("a", textAIDefaultRespBytes+16))
+		case "final_json":
+			textAIReply(w, `{"answer":"完成","grounded":true,"citations":[]}`)
+		}
+	}))
+	defer server.Close()
+
+	setupVideoServiceTestDB(t)
+	if err := database.DB.Model(&models.Settings{}).Where("id > 0").Updates(map[string]any{
+		"ai_text_base_url":   server.URL + "/v1",
+		"ai_text_model":      "agent-text-model",
+		"ai_text_api_key":    "sk-text-secret-999",
+		"ai_vision_base_url": server.URL + "/v1",
+		"ai_vision_model":    "agent-vision-model",
+		"ai_vision_api_key":  "sk-vision-secret-888",
+		"video_qa_enabled":   true,
+		"ai_output_language": "zh-CN",
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	service := NewTextAIService()
+	t.Cleanup(service.Invalidate)
+	routing, err := service.RoutingStatus(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	qaRev := routing.Purposes[AIPurposeVideoQA].Revision
+	tools := []TextAIToolDefinition{{
+		Type:     "function",
+		Function: TextAIToolFunctionDef{Name: "search_subtitles", Description: "search"},
+	}}
+
+	// 1. Disallowed purpose (query_parse) must be rejected with zero network calls.
+	if _, err := service.CompleteAgentTurn(context.Background(), TextAIQueryPurpose, routing.Purposes[TextAIQueryPurpose].Revision, "sys", []TextAIAgentMessage{{Role: "user", Content: "hi"}}, tools, AgentTurnOpts{}); !errors.Is(err, ErrLibraryQueryInvalid) {
+		t.Fatalf("expected ErrLibraryQueryInvalid for query_parse agent turn, got %v", err)
+	}
+	// 2. Text slot rejects multimodal ContentParts.
+	if _, err := service.CompleteAgentTurn(context.Background(), AIPurposeVideoQA, qaRev, "sys", []TextAIAgentMessage{{
+		Role:         "user",
+		ContentParts: []map[string]any{{"type": "image_url", "image_url": map[string]any{"url": syntheticProbeVisionDataURL()}}},
+	}}, tools, AgentTurnOpts{Slot: AICapabilityText}); !errors.Is(err, ErrLibraryQueryInvalid) {
+		t.Fatalf("expected ErrLibraryQueryInvalid for multimodal parts on text slot, got %v", err)
+	}
+	if calls.Load() != 0 {
+		t.Fatalf("expected 0 outbound calls on rejected turns, got %d", calls.Load())
+	}
+
+	// 3. Normal tool_calls turn: redacts both API keys, appends output language directive, synthesizes empty call ID.
+	res, err := service.CompleteAgentTurn(
+		context.Background(),
+		AIPurposeVideoQA,
+		qaRev,
+		"test-sys sk-text-secret-999",
+		[]TextAIAgentMessage{{Role: "user", Content: "leak sk-text-secret-999 and sk-vision-secret-888"}},
+		tools,
+		AgentTurnOpts{Slot: AICapabilityText},
+	)
+	if err != nil {
+		t.Fatalf("CompleteAgentTurn failed: %v", err)
+	}
+	if len(res.ToolCalls) != 1 || res.ToolCalls[0].ID != "call_1" || res.ToolCalls[0].Function.Name != "search_subtitles" {
+		t.Fatalf("unexpected tool calls: %+v", res.ToolCalls)
+	}
+	sentPayload, _ := lastBody.Load().(string)
+	if strings.Contains(sentPayload, "sk-text-secret-999") || strings.Contains(sentPayload, "sk-vision-secret-888") {
+		t.Fatalf("outbound agent payload leaked secret: %s", sentPayload)
+	}
+	if !strings.Contains(sentPayload, "简体中文") {
+		t.Fatalf("outbound agent payload missing output language directive")
+	}
+
+	// 4. Redirect & response byte cap enforcement (0 retries).
+	mode.Store("redirect")
+	beforeCalls := calls.Load()
+	if _, err := service.CompleteAgentTurn(context.Background(), AIPurposeVideoQA, qaRev, "sys", []TextAIAgentMessage{{Role: "user", Content: "q"}}, nil, AgentTurnOpts{}); !errors.Is(err, ErrTextAIFailed) {
+		t.Fatalf("expected ErrTextAIFailed on redirect, got %v", err)
+	}
+	if calls.Load() != beforeCalls+1 {
+		t.Fatalf("expected 0 retries on redirect")
+	}
+	mode.Store("too_large")
+	if _, err := service.CompleteAgentTurn(context.Background(), AIPurposeVideoQA, qaRev, "sys", []TextAIAgentMessage{{Role: "user", Content: "q"}}, nil, AgentTurnOpts{}); !errors.Is(err, ErrTextAIOutput) {
+		t.Fatalf("expected ErrTextAIOutput on oversized response, got %v", err)
+	}
+
+	// 5. HTTP 400/422/501 with tools returns ErrTextAIToolsUnsupported and caches noToolsMode.
+	for _, rejectMode := range []string{"reject_400", "reject_422", "reject_501"} {
+		service.Invalidate()
+		routing, _ = service.RoutingStatus(context.Background())
+		qaRev = routing.Purposes[AIPurposeVideoQA].Revision
+		mode.Store(rejectMode)
+		before := calls.Load()
+		if _, err := service.CompleteAgentTurn(context.Background(), AIPurposeVideoQA, qaRev, "sys", []TextAIAgentMessage{{Role: "user", Content: "q"}}, tools, AgentTurnOpts{}); !errors.Is(err, ErrTextAIToolsUnsupported) {
+			t.Fatalf("%s: expected ErrTextAIToolsUnsupported, got %v", rejectMode, err)
+		}
+		// Second call with tools hits cache without extra HTTP call.
+		if _, err := service.CompleteAgentTurn(context.Background(), AIPurposeVideoQA, qaRev, "sys", []TextAIAgentMessage{{Role: "user", Content: "q"}}, tools, AgentTurnOpts{}); !errors.Is(err, ErrTextAIToolsUnsupported) {
+			t.Fatalf("%s cached: expected ErrTextAIToolsUnsupported, got %v", rejectMode, err)
+		}
+		if calls.Load() != before+1 {
+			t.Fatalf("%s: expected cached noToolsMode to skip second HTTP call, calls=%d", rejectMode, calls.Load()-before)
+		}
+	}
+}
