@@ -357,7 +357,7 @@
             </div>
 
             <div v-else-if="!activeJob && !recoverableJob" class="guide-empty">
-              点击上方「分析内容」生成这部影片的观影导览、高能片段与时间线。
+              暂无内容分析
             </div>
           </section>
 
