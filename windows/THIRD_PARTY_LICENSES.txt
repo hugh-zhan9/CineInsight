@@ -1,0 +1,37 @@
+CineInsight (析微影策) — Third-Party Software & Licenses
+===============================================================================
+
+1. CineInsight Desktop Client & Daemon (`CineInsight.exe`, `cineinsightd.exe`)
+   License: MIT License
+   Source:  https://github.com/hugh-zhan9/CineInsight
+
+2. Rust GUI & Runtime Crates (statically linked into `CineInsight.exe`)
+   - iced 0.14 (MIT) — https://github.com/iced-rs/iced
+   - wgpu / winit / cosmic-text / tokio / hyper / reqwest / serde / image /
+     tray-icon / muda / rfd / windows-sys / rustls / ring / libloading
+     (MIT / Apache-2.0 / ISC / BSD-3-Clause)
+
+3. Go Runtime & Pure-Go Dependencies (statically linked into `cineinsightd.exe`)
+   - Go Standard Library & golang.org/x/* (BSD-3-Clause)
+   - GORM, modernc.org/sqlite, pgx, fsnotify (MIT / BSD-3-Clause)
+
+4. Embedded Media Playback Runtime (`libmpv-2.dll`, dynamically loaded at runtime)
+   Project: mpv / libmpv (Windows builds by shinchiro/mpv-winbuild-cmake)
+   License: GPLv2+ / LGPLv2.1+ (depending on build configuration; distributed as a
+            separate dynamically loaded shared library via `LoadLibraryW`)
+   Source:  https://github.com/mpv-player/mpv
+            https://github.com/shinchiro/mpv-winbuild-cmake
+
+   Note: `CineInsight.exe` dynamically loads `libmpv-2.dll` at runtime and runs
+   without it (gracefully offering external player handoff). Users may replace
+   `libmpv-2.dll` with any ABI-compatible build at any time.
+
+5. Media Probing & Thumbnailing Tools (`bin/ffmpeg.exe`, `bin/ffprobe.exe`)
+   Project: FFmpeg (Windows LGPL builds by BtbN/FFmpeg-Builds)
+   License: LGPLv2.1+ (invoked as external standalone subprocesses)
+   Source:  https://ffmpeg.org/
+            https://github.com/BtbN/FFmpeg-Builds
+
+   The full text of the LGPL v2.1 and GPL v2/v3 licenses is available at:
+   https://www.gnu.org/licenses/old-licenses/lgpl-2.1.html
+   https://www.gnu.org/licenses/old-licenses/gpl-2.0.html

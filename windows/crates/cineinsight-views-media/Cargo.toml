@@ -9,5 +9,6 @@ license.workspace = true
 cineinsight-core.workspace = true
 cineinsight-ui.workspace = true
 iced.workspace = true
+serde_json.workspace = true
 tokio.workspace = true
 tracing.workspace = true
