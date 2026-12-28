@@ -70,6 +70,11 @@
   box-sizing: border-box;
 }
 
+html {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(140, 148, 166, 0.22) transparent;
+}
+
 html,
 body,
 #app {
@@ -177,15 +182,12 @@ img {
   padding: 0;
 }
 
-.brand-emblem {
-  width: 28px;
-  height: 28px;
-  border-radius: 999px;
-  background: rgba(10, 12, 17, 0.78);
-  border: 1px solid rgba(255, 255, 255, 0.16);
-  display: grid;
-  place-items: center;
-  color: #fb5678;
+.brand-icon-img {
+  width: 27px;
+  height: 27px;
+  border-radius: 6.5px;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.35);
+  flex-shrink: 0;
 }
 
 .brand-name {
@@ -560,8 +562,16 @@ img {
   grid-auto-columns: 274px;
   gap: 18px;
   overflow-x: auto;
-  padding-bottom: 6px;
+  padding-bottom: 2px;
   scroll-snap-type: x proximity;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+.poster-rail::-webkit-scrollbar {
+  display: none;
+  width: 0;
+  height: 0;
 }
 
 .poster-rail > * {

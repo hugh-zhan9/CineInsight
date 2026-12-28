@@ -175,23 +175,11 @@ struct ContentView: View {
                     Button {
                         appState.selectedSection = .home
                     } label: {
-                        HStack(spacing: 9) {
-                            ZStack {
-                                Circle()
-                                    .fill(Color.black.opacity(onHero ? 0.55 : 0.85))
-                                    .frame(width: 28, height: 28)
-                                    .overlay(Circle().stroke(Color.white.opacity(0.14), lineWidth: 0.8))
-                                Image(systemName: "play.fill")
-                                    .font(.system(size: 11, weight: .black))
-                                    .foregroundStyle(
-                                        LinearGradient(
-                                            colors: [Color.white, CinemaTheme.coralBright],
-                                            startPoint: .topLeading,
-                                            endPoint: .bottomTrailing
-                                        )
-                                    )
-                                    .offset(x: 0.8)
-                            }
+                        HStack(spacing: 8) {
+                            Image(nsImage: NSApp.applicationIconImage)
+                                .resizable()
+                                .interpolation(.high)
+                                .frame(width: 30, height: 30)
                             Text("析微影策")
                                 .font(.system(size: 15.5, weight: .bold))
                                 .tracking(0.4)

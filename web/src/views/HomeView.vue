@@ -31,39 +31,41 @@
         <div class="hero-scrim-leading"></div>
         <div class="hero-scrim-bottom"></div>
 
-        <div v-if="heroSlides.length > 1" class="hero-arrows-pair">
-          <button type="button" class="hero-arrow" aria-label="上一部" @click="prevHero">
-            <Icon name="chevron-left" :size="16" />
-          </button>
-          <button type="button" class="hero-arrow" aria-label="下一部" @click="nextHero">
-            <Icon name="chevron-right" :size="16" />
-          </button>
-        </div>
+        <div class="hero-foreground">
+          <div class="hero-copy">
+            <span class="hero-eyebrow">{{ isVideoResumable(activeHero) ? '继续放映' : '精选推荐' }}</span>
+            <h1 class="hero-heading">{{ videoDisplayTitle(activeHero) }}</h1>
+            <p v-if="heroMetaLine" class="hero-meta tabular">{{ heroMetaLine }}</p>
 
-        <div class="hero-copy">
-          <span class="hero-eyebrow">{{ isVideoResumable(activeHero) ? '继续放映' : '精选推荐' }}</span>
-          <h1 class="hero-heading">{{ videoDisplayTitle(activeHero) }}</h1>
-          <p v-if="heroMetaLine" class="hero-meta tabular">{{ heroMetaLine }}</p>
+            <div class="hero-cta-row">
+              <button type="button" class="hero-btn-play" @click="$emit('open-video', activeHero.id)">
+                <Icon name="play" :size="14" />
+                <span>{{ isVideoResumable(activeHero) ? '继续播放' : '播放' }}</span>
+              </button>
 
-          <div class="hero-cta-row">
-            <button type="button" class="hero-btn-play" @click="$emit('open-video', activeHero.id)">
-              <Icon name="play" :size="14" />
-              <span>{{ isVideoResumable(activeHero) ? '继续播放' : '播放' }}</span>
+              <button type="button" class="hero-btn-glass" @click="$emit('open-video', activeHero.id)">
+                <span>影片详情</span>
+                <Icon name="arrow-up-right" :size="14" />
+              </button>
+
+              <button
+                type="button"
+                class="hero-btn-circle"
+                :class="{ fav: activeHero.favorite }"
+                :title="activeHero.favorite ? '取消收藏' : '收藏'"
+                @click="toggleHeroFavorite(activeHero)"
+              >
+                <Icon name="heart" :size="16" :filled="Boolean(activeHero.favorite)" />
+              </button>
+            </div>
+          </div>
+
+          <div v-if="heroSlides.length > 1" class="hero-arrows-pair">
+            <button type="button" class="hero-arrow" aria-label="上一部" @click="prevHero">
+              <Icon name="chevron-left" :size="16" />
             </button>
-
-            <button type="button" class="hero-btn-glass" @click="$emit('open-video', activeHero.id)">
-              <span>影片详情</span>
-              <Icon name="arrow-up-right" :size="14" />
-            </button>
-
-            <button
-              type="button"
-              class="hero-btn-circle"
-              :class="{ fav: activeHero.favorite }"
-              :title="activeHero.favorite ? '取消收藏' : '收藏'"
-              @click="toggleHeroFavorite(activeHero)"
-            >
-              <Icon name="heart" :size="16" :filled="Boolean(activeHero.favorite)" />
+            <button type="button" class="hero-arrow" aria-label="下一部" @click="nextHero">
+              <Icon name="chevron-right" :size="16" />
             </button>
           </div>
         </div>
@@ -116,7 +118,7 @@
               <Icon name="chevron-right" :size="13" />
             </button>
           </div>
-          <div v-if="continueWatching.length > 0" class="poster-rail">
+          <PosterRail v-if="continueWatching.length > 0">
             <VideoCard
               v-for="v in continueWatching"
               :key="v.id"
@@ -124,7 +126,7 @@
               :subtitle="resumeSubtitleText(v)"
               @select="$emit('open-video', v.id)"
             />
-          </div>
+          </PosterRail>
           <div v-else class="continue-empty-strip">
             <Icon name="play" :size="13" />
             <span>暂无播放记录</span>
@@ -145,14 +147,14 @@
               <span>{{ refreshingTonight ? '刷新中…' : '换一批' }}</span>
             </button>
           </div>
-          <div class="poster-rail">
+          <PosterRail>
             <VideoCard
               v-for="item in tonight"
               :key="item.video.id"
               :video="item.video"
               @select="$emit('open-video', item.video.id)"
             />
-          </div>
+          </PosterRail>
         </section>
 
         <!-- 最近添加 -->
@@ -168,14 +170,14 @@
               <Icon name="chevron-right" :size="13" />
             </button>
           </div>
-          <div class="poster-rail">
+          <PosterRail>
             <VideoCard
               v-for="v in recentlyAdded"
               :key="v.id"
               :video="v"
               @select="$emit('open-video', v.id)"
             />
-          </div>
+          </PosterRail>
         </section>
 
         <!-- 我的收藏 -->
@@ -183,14 +185,14 @@
           <div class="section-header">
             <h2 class="section-title">我的收藏</h2>
           </div>
-          <div class="poster-rail">
+          <PosterRail>
             <VideoCard
               v-for="v in favorites"
               :key="v.id"
               :video="v"
               @select="$emit('open-video', v.id)"
             />
-          </div>
+          </PosterRail>
         </section>
 
         <!-- 图库精选 -->
@@ -236,6 +238,7 @@ import {
   videoDisplayTitle,
 } from '../utils/format'
 import Icon from '../components/Icon.vue'
+import PosterRail from '../components/PosterRail.vue'
 import VideoCard from '../components/VideoCard.vue'
 
 const emit = defineEmits(['open-video', 'navigate', 'toast'])
@@ -457,11 +460,20 @@ onBeforeUnmount(() => {
   pointer-events: none;
 }
 
+.hero-foreground {
+  position: relative;
+  z-index: 3;
+  width: 100%;
+  padding: 0 48px 46px;
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 24px;
+  flex-wrap: wrap;
+}
+
 .hero-arrows-pair {
-  position: absolute;
-  right: 48px;
-  bottom: 46px;
-  z-index: 4;
+  flex: 0 0 auto;
   display: inline-flex;
   align-items: center;
   gap: 10px;
@@ -488,12 +500,17 @@ onBeforeUnmount(() => {
 .hero-copy {
   position: relative;
   z-index: 3;
-  padding: 0 48px 46px;
+  flex: 1 1 380px;
+  min-width: 0;
   max-width: 740px;
   display: flex;
   flex-direction: column;
   align-items: flex-start;
   gap: 13px;
+}
+
+.empty-hero .hero-copy {
+  padding: 0 48px 46px;
 }
 
 .hero-eyebrow {

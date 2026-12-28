@@ -1,10 +1,14 @@
 <template>
   <div v-if="authChecking" class="boot-screen">
-    <div class="boot-mark">析微影策</div>
+    <div class="boot-brand">
+      <img src="/favicon.svg" alt="析微影策" class="boot-icon" />
+      <div class="boot-mark">析微影策</div>
+    </div>
   </div>
 
   <div v-else-if="authError" class="boot-screen">
     <div class="boot-error-card">
+      <img src="/favicon.svg" alt="析微影策" class="boot-icon" />
       <div class="boot-mark">析微影策</div>
       <p class="boot-error-msg">{{ authError }}</p>
       <button type="button" class="btn btn-primary" @click="checkAuth">重试连接</button>
@@ -21,12 +25,10 @@
 
   <div v-else class="app-shell">
     <!-- STARVEIL Frameless Seamless Top Navigation Bar -->
-    <header class="top-nav" :class="{ 'on-hero': currentView === 'home' }">
+    <header class="top-nav" :class="{ 'on-hero': currentView === 'home' && !isPageScrolled }">
       <div class="top-nav-left">
         <button type="button" class="brand-btn" @click="navigate('home')">
-          <span class="brand-emblem">
-            <Icon name="play" :size="12" />
-          </span>
+          <img src="/favicon.svg" alt="" class="brand-icon-img" />
           <span class="brand-name">析微影策</span>
         </button>
 
@@ -262,6 +264,8 @@ function toggleTheme() {
 function navigate(view, filter = 'all') {
   pendingLibraryFilter.value = filter
   currentView.value = view
+  window.scrollTo({ top: 0 })
+  isPageScrolled.value = false
 }
 
 function onHomeNavigate({ view, filter }) {
@@ -393,13 +397,22 @@ function onGlobalKeyDown(e) {
   }
 }
 
+const isPageScrolled = ref(false)
+
+function onWindowScroll() {
+  isPageScrolled.value = window.scrollY > 36
+}
+
 onMounted(() => {
   applyTheme(theme.value)
+  onWindowScroll()
+  window.addEventListener('scroll', onWindowScroll, { passive: true })
   window.addEventListener('cineinsight:unauthorized', onUnauthorized)
   window.addEventListener('keydown', onGlobalKeyDown)
   checkAuth()
 })
 onBeforeUnmount(() => {
+  window.removeEventListener('scroll', onWindowScroll)
   window.removeEventListener('cineinsight:unauthorized', onUnauthorized)
   window.removeEventListener('keydown', onGlobalKeyDown)
   disconnectSSE?.()
@@ -414,11 +427,25 @@ onBeforeUnmount(() => {
   background: var(--bg-obsidian);
 }
 
+.boot-brand {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 14px;
+}
+
+.boot-icon {
+  width: 52px;
+  height: 52px;
+  border-radius: 12px;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.45);
+}
+
 .boot-mark {
   font-size: 16px;
   font-weight: 700;
   letter-spacing: 0.14em;
-  color: var(--coral);
+  color: var(--text-primary);
 }
 
 .boot-error-card {

@@ -4,9 +4,11 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 OUT_DIR="${ROOT_DIR}/dist/windows-amd64"
 EMBED_DIR="${ROOT_DIR}/cmd/cineinsightd/webdist"
+SYSO_FILE="${ROOT_DIR}/cmd/cineinsightd/rsrc_windows_amd64.syso"
 BACKUP_DIR=""
 
 cleanup() {
+  rm -f "${SYSO_FILE}"
   if [[ -n "${BACKUP_DIR}" && -d "${BACKUP_DIR}" ]]; then
     rm -rf "${EMBED_DIR}"
     mv "${BACKUP_DIR}" "${EMBED_DIR}"
@@ -39,7 +41,14 @@ else
   echo "[1/3] web/package.json not found; embedding default webdist placeholder."
 fi
 
-echo "[2/3] Cross-compiling cineinsightd.exe (windows/amd64, CGO_ENABLED=0)..."
+echo "[2/3] Cross-compiling cineinsightd.exe (windows/amd64, CGO_ENABLED=0, with unified app icon)..."
+if [[ -f "${ROOT_DIR}/build/windows/icon.ico" ]]; then
+  python3 "${ROOT_DIR}/scripts/embed_windows_icon.py" \
+    "${ROOT_DIR}/build/windows/icon.ico" \
+    "${SYSO_FILE}" \
+    "${ROOT_DIR}/build/windows/wails.exe.manifest"
+  cp "${ROOT_DIR}/build/windows/icon.ico" "${OUT_DIR}/appicon.ico"
+fi
 (
   cd "${ROOT_DIR}"
   CGO_ENABLED=0 GOOS=windows GOARCH=amd64 \

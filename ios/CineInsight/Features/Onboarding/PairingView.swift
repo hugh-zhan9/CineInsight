@@ -129,30 +129,13 @@ struct PairingView: View {
 
     private var emblemHero: some View {
         VStack(spacing: 14) {
-            ZStack {
-                Circle()
-                    .fill(CinemaTheme.amber.opacity(0.12))
-                    .frame(width: 82, height: 82)
-                    .overlay(
-                        Circle()
-                            .stroke(CinemaTheme.amber.opacity(0.35), lineWidth: 1)
-                    )
-                    .shadow(color: CinemaTheme.amber.opacity(0.28), radius: 20, y: 6)
-
-                Image(systemName: "film.stack.fill")
-                    .font(.system(size: 34, weight: .medium))
-                    .foregroundStyle(CinemaTheme.amberGradient)
-            }
+            UnifiedDockEmblemView(size: 78)
 
             VStack(spacing: 6) {
                 Text("析微影策")
                     .font(CinemaTheme.heroTitle(34))
                     .foregroundStyle(CinemaTheme.inkPrimary)
                     .tracking(2)
-
-                Text("私人放映厅")
-                    .font(.system(size: 13.5, weight: .medium))
-                    .foregroundStyle(CinemaTheme.amberBright)
             }
         }
         .padding(.top, 4)
@@ -820,5 +803,77 @@ final class QRScannerViewController: UIViewController, AVCaptureMetadataOutputOb
         lastPayload = value
         lastScanAt = now
         onCodeScanned?(value)
+    }
+}
+
+/// Renders the exact unified macOS Dock icon (deep-teal squircle + white rounded | > + glowing cyan dot).
+struct UnifiedDockEmblemView: View {
+    var size: CGFloat = 78
+
+    var body: some View {
+        Canvas { ctx, canvasSize in
+            let w = canvasSize.width
+            let s = w / 1024.0
+            let corner = 224.0 * s
+            let bgRect = CGRect(origin: .zero, size: canvasSize)
+            let bgPath = Path(roundedRect: bgRect, cornerRadius: corner, style: .continuous)
+
+            ctx.fill(
+                bgPath,
+                with: .linearGradient(
+                    Gradient(colors: [
+                        Color(red: 15.0 / 255.0, green: 23.0 / 255.0, blue: 42.0 / 255.0),
+                        Color(red: 13.0 / 255.0, green: 148.0 / 255.0, blue: 136.0 / 255.0),
+                    ]),
+                    startPoint: .zero,
+                    endPoint: CGPoint(x: w, y: w)
+                )
+            )
+
+            // Subtle top glass sheen
+            var sheen = Path()
+            sheen.move(to: CGPoint(x: 220 * s, y: 50 * s))
+            sheen.addQuadCurve(to: CGPoint(x: 804 * s, y: 50 * s), control: CGPoint(x: 512 * s, y: 30 * s))
+            sheen.addQuadCurve(to: CGPoint(x: 974 * s, y: 220 * s), control: CGPoint(x: 974 * s, y: 50 * s))
+            sheen.addLine(to: CGPoint(x: 974 * s, y: 350 * s))
+            sheen.addQuadCurve(to: CGPoint(x: 50 * s, y: 350 * s), control: CGPoint(x: 512 * s, y: 400 * s))
+            sheen.addLine(to: CGPoint(x: 50 * s, y: 220 * s))
+            sheen.addQuadCurve(to: CGPoint(x: 220 * s, y: 50 * s), control: CGPoint(x: 50 * s, y: 50 * s))
+            ctx.fill(sheen, with: .color(.white.opacity(0.06)))
+
+            let strokeStyle = StrokeStyle(lineWidth: 60 * s, lineCap: .round, lineJoin: .round)
+            var glyph = Path()
+            glyph.move(to: CGPoint(x: 380 * s, y: 312 * s))
+            glyph.addLine(to: CGPoint(x: 700 * s, y: 512 * s))
+            glyph.addLine(to: CGPoint(x: 380 * s, y: 712 * s))
+            glyph.move(to: CGPoint(x: 350 * s, y: 412 * s))
+            glyph.addLine(to: CGPoint(x: 350 * s, y: 612 * s))
+            ctx.stroke(glyph, with: .color(.white.opacity(0.93)), style: strokeStyle)
+
+            let dotCenter = CGPoint(x: 460 * s, y: 512 * s)
+            let glowR = 45 * s
+            let glowRect = CGRect(x: dotCenter.x - glowR, y: dotCenter.y - glowR, width: glowR * 2, height: glowR * 2)
+            ctx.fill(
+                Path(ellipseIn: glowRect),
+                with: .radialGradient(
+                    Gradient(colors: [
+                        Color(red: 45.0 / 255.0, green: 212.0 / 255.0, blue: 191.0 / 255.0).opacity(0.85),
+                        Color(red: 45.0 / 255.0, green: 212.0 / 255.0, blue: 191.0 / 255.0).opacity(0.0),
+                    ]),
+                    center: dotCenter,
+                    startRadius: 0,
+                    endRadius: glowR
+                )
+            )
+
+            let coreR = 15 * s
+            let coreRect = CGRect(x: dotCenter.x - coreR, y: dotCenter.y - coreR, width: coreR * 2, height: coreR * 2)
+            ctx.fill(
+                Path(ellipseIn: coreRect),
+                with: .color(Color(red: 94.0 / 255.0, green: 234.0 / 255.0, blue: 212.0 / 255.0))
+            )
+        }
+        .frame(width: size, height: size)
+        .shadow(color: Color(red: 13.0 / 255.0, green: 148.0 / 255.0, blue: 136.0 / 255.0).opacity(0.28), radius: 18, y: 8)
     }
 }

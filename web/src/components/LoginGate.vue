@@ -1,9 +1,7 @@
 <template>
   <div class="lock-screen">
     <div class="lock-card">
-      <div class="lock-emblem">
-        <Icon name="lock" :size="24" />
-      </div>
+      <img src="/favicon.svg" alt="析微影策" class="lock-app-icon" />
       <h1 class="lock-title">{{ serverName || '析微影策' }}</h1>
       <p class="lock-sub">
         {{
@@ -117,16 +115,12 @@ async function submit() {
   text-align: center;
 }
 
-.lock-emblem {
-  width: 54px;
-  height: 54px;
+.lock-app-icon {
+  width: 58px;
+  height: 58px;
   margin: 0 auto 18px;
-  border-radius: 16px;
-  background: var(--amber-soft);
-  border: 1px solid var(--amber-border);
-  color: var(--amber-bright);
-  display: grid;
-  place-items: center;
+  border-radius: 14px;
+  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.45);
 }
 
 .lock-title {
