@@ -1,9 +1,15 @@
 import SwiftUI
 
 /// Clean Obsidian Cinema Video Detail View.
-/// Strictly zero `问这部片` chat box, zero technical stream tables, zero AI disclosure popups,
-/// and single-step trash confirmation.
+/// Minimalist detail layout with inline film guide, compact Video QA, zero technical stream tables,
+/// zero AI disclosure popups, and single-step trash confirmation.
 struct VideoDetailView: View {
+    private struct VideoQATurnItem: Identifiable {
+        let id: String
+        let question: String
+        let answer: VideoQAAnswer
+    }
+
     let videoID: Int
 
     @Environment(AppState.self) private var appState
@@ -19,6 +25,17 @@ struct VideoDetailView: View {
     @State private var isStartingAnalysis = false
     @State private var showTimeline = false
     @State private var aiTagBusyKey: String?
+
+    // Interactive Video QA state
+    @State private var qaPrep: VideoQAPreparation?
+    @State private var qaTurns: [VideoQATurnItem] = []
+    @State private var qaSessionID: String = ""
+    @State private var qaInput: String = ""
+    @State private var isAskingQA = false
+    @State private var isEnablingQA = false
+    @State private var qaError: String?
+    @State private var qaActiveRequestID: String?
+    @State private var qaTask: Task<Void, Never>?
 
     // Metadata / Tags / Bookmarks / Trash
     @State private var draftRating: Double = 0
@@ -62,6 +79,7 @@ struct VideoDetailView: View {
                         primaryActionDeck(detail)
                         tagsAndPendingAISection(detail)
                         contentAnalysisGuideSection(detail)
+                        videoQASection(detail)
                         bookmarksSection(detail)
                         if !detail.description.isEmpty {
                             synopsisCard(detail)
@@ -88,7 +106,11 @@ struct VideoDetailView: View {
             }
         }
         .task(id: videoID) {
+            resetQAState()
             await loadAll(silent: false)
+        }
+        .onDisappear {
+            cancelActiveQAIfNeeded()
         }
         .task(id: hasActiveJob) {
             guard hasActiveJob else { return }
@@ -98,6 +120,7 @@ struct VideoDetailView: View {
                 await refreshContentAnalysis()
                 if !hasActiveJob {
                     await loadDetailOnly()
+                    await refreshVideoQA()
                 }
             }
         }
@@ -853,6 +876,220 @@ struct VideoDetailView: View {
         .buttonStyle(.plain)
     }
 
+    // MARK: - Interactive Video QA (影片问答)
+
+    private func videoQASection(_ detail: VideoDetailResponse) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 10) {
+                HStack(spacing: 9) {
+                    RoundedRectangle(cornerRadius: 2)
+                        .fill(CinemaTheme.amber)
+                        .frame(width: 3, height: 18)
+                    Text("影片问答")
+                        .font(CinemaTheme.sectionTitle(20))
+                        .foregroundStyle(CinemaTheme.inkPrimary)
+                }
+
+                Spacer()
+
+                if !qaTurns.isEmpty {
+                    Button("清空") {
+                        cancelActiveQAIfNeeded()
+                        qaTurns = []
+                        qaSessionID = ""
+                        qaError = nil
+                    }
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(CinemaTheme.inkSecondary)
+                    .buttonStyle(.plain)
+                }
+            }
+
+            VStack(alignment: .leading, spacing: 12) {
+                if let prep = qaPrep, !prep.canAsk {
+                    HStack(spacing: 10) {
+                        Image(systemName: "bubble.left.and.text.bubble.right")
+                            .font(.system(size: 14))
+                            .foregroundStyle(CinemaTheme.inkMuted)
+                        Text(qaUnavailableLabel(prep.unavailableReason))
+                            .font(.system(size: 13))
+                            .foregroundStyle(CinemaTheme.inkSecondary)
+                        Spacer()
+                        if prep.unavailableReason == "qa_disabled" {
+                            Button {
+                                Task { await enableVideoQANow() }
+                            } label: {
+                                Text(isEnablingQA ? "开启中…" : "开启影片问答")
+                                    .font(.system(size: 12, weight: .bold))
+                                    .foregroundStyle(CinemaTheme.canvas)
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 6)
+                                    .background(CinemaTheme.amberGradient)
+                                    .clipShape(Capsule())
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(isEnablingQA)
+                        }
+                    }
+                } else {
+                    if !qaTurns.isEmpty {
+                        VStack(alignment: .leading, spacing: 12) {
+                            ForEach(qaTurns) { turn in
+                                qaTurnRow(turn, detail: detail)
+                            }
+                        }
+                    }
+
+                    if let qaError, !qaError.isEmpty {
+                        Text(qaError)
+                            .font(CinemaTheme.caption(12))
+                            .foregroundStyle(CinemaTheme.crimson)
+                    }
+
+                    HStack(spacing: 8) {
+                        TextField("提问本片内容、台词或画面细节…", text: $qaInput)
+                            .textFieldStyle(.plain)
+                            .font(.system(size: 13.5))
+                            .foregroundStyle(CinemaTheme.inkPrimary)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 8)
+                            .background(CinemaTheme.surfaceElevated)
+                            .clipShape(RoundedRectangle(cornerRadius: CinemaTheme.radiusSM, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: CinemaTheme.radiusSM, style: .continuous)
+                                    .stroke(CinemaTheme.hairline, lineWidth: 1)
+                            )
+                            .disabled(isAskingQA)
+                            .onSubmit { submitVideoQA() }
+
+                        if isAskingQA {
+                            ProgressView()
+                                .controlSize(.small)
+                                .tint(CinemaTheme.amberBright)
+                            Button("停止") {
+                                cancelActiveQAIfNeeded()
+                            }
+                            .font(.system(size: 12.5, weight: .semibold))
+                            .foregroundStyle(CinemaTheme.crimson)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 7)
+                            .background(CinemaTheme.crimson.opacity(0.12))
+                            .clipShape(Capsule())
+                            .buttonStyle(.plain)
+                        } else {
+                            let canSend = !qaInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                            Button {
+                                submitVideoQA()
+                            } label: {
+                                HStack(spacing: 5) {
+                                    Image(systemName: "paperplane.fill")
+                                        .font(.system(size: 11, weight: .bold))
+                                    Text("发送")
+                                        .font(.system(size: 12.5, weight: .bold))
+                                }
+                                .foregroundStyle(canSend ? CinemaTheme.canvas : CinemaTheme.inkMuted)
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 7.5)
+                                .background(canSend ? AnyShapeStyle(CinemaTheme.amberGradient) : AnyShapeStyle(CinemaTheme.surfaceHighlight))
+                                .clipShape(Capsule())
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(!canSend)
+                        }
+                    }
+                }
+            }
+            .padding(14)
+            .cinemaCard(cornerRadius: CinemaTheme.radiusMD)
+        }
+    }
+
+    private func qaTurnRow(_ turn: VideoQATurnItem, detail: VideoDetailResponse) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(turn.question)
+                .font(CinemaTheme.cardTitle(13))
+                .foregroundStyle(CinemaTheme.inkPrimary)
+
+            if !turn.answer.toolSteps.isEmpty {
+                CinemaFlowLayout(spacing: 6, lineSpacing: 6) {
+                    ForEach(Array(turn.answer.toolSteps.enumerated()), id: \.offset) { _, step in
+                        HStack(spacing: 4) {
+                            Image(systemName: step.systemIcon)
+                                .font(.system(size: 10))
+                                .foregroundStyle(CinemaTheme.inkMuted)
+                            Text(step.chipLabel)
+                                .font(CinemaTheme.caption(11))
+                                .foregroundStyle(CinemaTheme.inkSecondary)
+                        }
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3.5)
+                        .background(CinemaTheme.surfaceElevated)
+                        .clipShape(Capsule())
+                        .overlay(Capsule().stroke(CinemaTheme.hairline, lineWidth: 0.8))
+                    }
+                }
+            }
+
+            Text(turn.answer.answer)
+                .font(.system(size: 13.5))
+                .foregroundStyle(CinemaTheme.inkPrimary.opacity(0.92))
+                .lineSpacing(4.5)
+                .textSelection(.enabled)
+
+            if !turn.answer.citations.isEmpty {
+                CinemaFlowLayout(spacing: 6, lineSpacing: 6) {
+                    ForEach(turn.answer.citations) { cit in
+                        Button {
+                            appState.playVideo(
+                                id: detail.video.id,
+                                title: detail.video.effectiveTitle,
+                                startSeconds: cit.jumpSeconds,
+                                duration: detail.video.duration,
+                                sourceVersion: detail.sourceVersion,
+                                forceEmbedded: true
+                            )
+                        } label: {
+                            HStack(spacing: 5) {
+                                Image(systemName: "play.fill")
+                                    .font(.system(size: 8.5, weight: .bold))
+                                    .foregroundStyle(CinemaTheme.amberBright)
+                                Text(cit.formattedStart)
+                                    .font(CinemaTheme.metadata(11.5))
+                                    .fontWeight(.semibold)
+                                    .foregroundStyle(CinemaTheme.amberBright)
+                                if !cit.label.isEmpty {
+                                    Text(cit.label)
+                                        .font(CinemaTheme.caption(11))
+                                        .foregroundStyle(CinemaTheme.inkSecondary)
+                                        .lineLimit(1)
+                                }
+                            }
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 4.5)
+                            .background(CinemaTheme.amber.opacity(0.11))
+                            .clipShape(Capsule())
+                            .overlay(Capsule().stroke(CinemaTheme.amber.opacity(0.32), lineWidth: 0.8))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(CinemaTheme.surfaceElevated.opacity(0.55))
+        .clipShape(RoundedRectangle(cornerRadius: CinemaTheme.radiusSM, style: .continuous))
+    }
+
+    private func qaUnavailableLabel(_ reason: String) -> String {
+        switch reason {
+        case "qa_disabled": return "影片问答未开启"
+        case "analysis_and_subtitle_missing": return "需先生成字幕或运行内容分析"
+        case "source_unavailable": return "原片暂不可访问"
+        default: return "需先在设置中配置 AI 模型"
+        }
+    }
+
     // MARK: - Bookmarks, Synopsis, People/Collections, Similar
 
     private func bookmarksSection(_ detail: VideoDetailResponse) -> some View {
@@ -1060,6 +1297,85 @@ struct VideoDetailView: View {
         defer { isLoading = false }
         await loadDetailOnly()
         await refreshContentAnalysis()
+        await refreshVideoQA()
+    }
+
+    private func refreshVideoQA() async {
+        if let prep = try? await appState.api.fetchVideoQAPreparation(videoID: videoID) {
+            qaPrep = prep
+        }
+    }
+
+    private func enableVideoQANow() async {
+        isEnablingQA = true
+        defer { isEnablingQA = false }
+        do {
+            _ = try await appState.api.updateSettingsPatch(["video_qa_enabled": .bool(true)])
+            await refreshVideoQA()
+        } catch {
+            appState.showToast(error.localizedDescription, isError: true)
+        }
+    }
+
+    private func resetQAState() {
+        cancelActiveQAIfNeeded()
+        qaPrep = nil
+        qaTurns = []
+        qaSessionID = ""
+        qaInput = ""
+        qaError = nil
+    }
+
+    private func cancelActiveQAIfNeeded() {
+        qaTask?.cancel()
+        qaTask = nil
+        if let reqID = qaActiveRequestID {
+            qaActiveRequestID = nil
+            let vid = videoID
+            Task { try? await appState.api.cancelVideoQA(videoID: vid, requestID: reqID) }
+        }
+        isAskingQA = false
+    }
+
+    private func submitVideoQA() {
+        let question = qaInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !question.isEmpty, !isAskingQA else { return }
+        qaInput = ""
+        qaError = nil
+        isAskingQA = true
+        let reqID = UUID().uuidString
+        qaActiveRequestID = reqID
+        let currentSession = qaSessionID
+        let vid = videoID
+
+        qaTask = Task {
+            defer {
+                if qaActiveRequestID == reqID {
+                    qaActiveRequestID = nil
+                    isAskingQA = false
+                }
+            }
+            do {
+                let ans = try await appState.api.askVideoQA(
+                    videoID: vid,
+                    question: question,
+                    sessionID: currentSession.isEmpty ? nil : currentSession,
+                    requestID: reqID,
+                    autoVisualInspect: true
+                )
+                guard !Task.isCancelled else { return }
+                qaSessionID = ans.sessionID
+                qaTurns.append(VideoQATurnItem(id: ans.id, question: question, answer: ans))
+            } catch is CancellationError {
+                // cancelled by user
+            } catch {
+                guard !Task.isCancelled else { return }
+                if case .httpStatus(409, let code, _) = error as? APIError, code == "video_qa_session_expired" {
+                    qaSessionID = ""
+                }
+                qaError = error.localizedDescription
+            }
+        }
     }
 
     private func loadDetailOnly() async {

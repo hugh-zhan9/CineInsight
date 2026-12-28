@@ -14,15 +14,26 @@ import (
 )
 
 const (
-	videoQAMaxContextRunes     = 24000
-	videoQAMaxContextBytes     = 120 * 1024
-	videoQAMetaBudgetRunes     = 300
-	videoQASummaryBudgetRunes  = 2500
-	videoQAHistoryBudgetRunes  = 2500
-	videoQAEventsBudgetRunes   = 12000
-	videoQASubtitleBudgetRunes = 6700
-	videoQAHistoryMaxTurns     = 4
+	videoQAMaxContextRunes          = 24000
+	videoQAMaxContextBytes          = 120 * 1024
+	videoQAMetaBudgetRunes          = 300
+	videoQASummaryBudgetRunes       = 2500
+	videoQAHistoryBudgetRunes       = 2500
+	videoQAEventsBudgetRunes        = 12000
+	videoQASubtitleBudgetRunes      = 6700
+	videoQAHistoryMaxTurns          = 4
+	videoQAAgentMaxToolResultRunes  = 6000
+	videoQAAgentMaxSubtitleHits     = 15
+	videoQAAgentMaxSubtitleReturned = 30
+	videoQAAgentMaxEventsReturned   = 24
 )
+
+type videoQAChapterBrief struct {
+	Title   string `json:"title"`
+	Summary string `json:"summary,omitempty"`
+	StartMS int64  `json:"start_ms"`
+	EndMS   int64  `json:"end_ms"`
+}
 
 var (
 	qaColonTimePattern   = regexp.MustCompile(`(?:\b(\d{1,2}):)?(\d{1,2}):(\d{2})\b`)
@@ -633,4 +644,587 @@ func buildVideoQAContext(
 		SentCues:   sentCues,
 		Runes:      utf8.RuneCountInString(encoded),
 	}
+}
+
+func sanitizeQAAgentText(value string, secrets []string, roots []string) string {
+	cleaned := sanitizeSemanticIndexTextWithRoots(value, "", roots)
+	return redactSecretsFromString(cleaned, secrets)
+}
+
+func videoQAAgentTools() []TextAIToolDefinition {
+	return []TextAIToolDefinition{
+		{
+			Type: "function",
+			Function: TextAIToolFunctionDef{
+				Name:        "get_video_overview",
+				Description: "读取本片概览，包括片长、摘要、核心看点、章节、标签与人物元数据。",
+				Parameters: map[string]any{
+					"type":       "object",
+					"properties": map[string]any{},
+				},
+			},
+		},
+		{
+			Type: "function",
+			Function: TextAIToolFunctionDef{
+				Name:        "search_subtitles",
+				Description: "按关键词或毫秒时间区间检索本片已加载字幕，返回命中的 cue_id、起止时间、正文及相邻上下文。",
+				Parameters: map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"query": map[string]any{
+							"type":        "string",
+							"description": "检索关键词（可选；留空并给时间区间时返回该时段字幕）",
+						},
+						"start_ms": map[string]any{
+							"type":        "integer",
+							"description": "可选起始毫秒",
+						},
+						"end_ms": map[string]any{
+							"type":        "integer",
+							"description": "可选结束毫秒",
+						},
+						"limit": map[string]any{
+							"type":        "integer",
+							"description": "最多返回命中数（默认 12，上限 20）",
+						},
+					},
+				},
+			},
+		},
+		{
+			Type: "function",
+			Function: TextAIToolFunctionDef{
+				Name:        "list_timeline_events",
+				Description: "读取已保存内容分析的时间线事件，返回 event_id、起止毫秒、标题、描述、OCR 文字与视觉事实。",
+				Parameters: map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"start_ms": map[string]any{
+							"type":        "integer",
+							"description": "可选起始毫秒",
+						},
+						"end_ms": map[string]any{
+							"type":        "integer",
+							"description": "可选结束毫秒",
+						},
+						"only_highlights": map[string]any{
+							"type":        "boolean",
+							"description": "是否仅返回高光片段",
+						},
+						"limit": map[string]any{
+							"type":        "integer",
+							"description": "最多返回事件数（默认 16，上限 24）",
+						},
+					},
+				},
+			},
+		},
+		{
+			Type: "function",
+			Function: TextAIToolFunctionDef{
+				Name:        "inspect_video_frames",
+				Description: "仅在需要查看具体画面细节、屏幕文字或镜头外观时，抽取指定时间区间 1-4 帧由视觉模型观察并返回 frame_id 与描述。",
+				Parameters: map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"start_ms": map[string]any{
+							"type":        "integer",
+							"description": "起始毫秒（将被钳制到片长范围内）",
+						},
+						"end_ms": map[string]any{
+							"type":        "integer",
+							"description": "结束毫秒（将被钳制到片长范围内）",
+						},
+						"frame_count": map[string]any{
+							"type":        "integer",
+							"description": "抽帧数量（1-4，全流程总计上限 6 帧）",
+						},
+						"reason": map[string]any{
+							"type":        "string",
+							"description": "需要查看画面的具体原因",
+						},
+					},
+					"required": []string{"start_ms", "end_ms"},
+				},
+			},
+		},
+	}
+}
+
+func buildVideoQAAgentInitialContext(
+	input *videoQAInputData,
+	history []videoQATurnRecord,
+	question string,
+	visionAvailable bool,
+	secrets []string,
+	roots []string,
+) string {
+	eventCount := 0
+	oneLine := ""
+	if input.analysis != nil {
+		eventCount = len(input.analysis.Events)
+		oneLine = truncateSemanticRunes(sanitizeQAAgentText(input.analysis.OneLineSummary, secrets, roots), 240)
+	}
+	payload := map[string]any{
+		"video": map[string]any{
+			"title":       qaVisibleTitle(input.video),
+			"duration_ms": input.durationMS,
+			"duration":    formatQATimestamp(input.durationMS),
+			"resolution":  strings.TrimSpace(input.video.Resolution),
+		},
+		"available_sources": map[string]any{
+			"has_analysis":       input.analysis != nil,
+			"event_count":        eventCount,
+			"subtitle_cue_count": len(input.cues),
+			"chapter_count":      len(input.chapters),
+			"vision_available":   visionAvailable,
+			"one_line_summary":   oneLine,
+		},
+		"question": sanitizeQAAgentText(question, secrets, roots),
+	}
+	if hist := buildVideoQAHistorySection(history); len(hist) > 0 {
+		for i := range hist {
+			hist[i]["q"] = sanitizeQAAgentText(hist[i]["q"], secrets, roots)
+			hist[i]["a"] = sanitizeQAAgentText(hist[i]["a"], secrets, roots)
+		}
+		payload["history"] = hist
+	}
+	raw, _ := json.Marshal(payload)
+	return sanitizeQAAgentText(string(raw), secrets, roots)
+}
+
+func marshalBoundedQAToolJSON(payload any, secrets []string, roots []string) string {
+	raw, _ := json.Marshal(payload)
+	text := sanitizeQAAgentText(string(raw), secrets, roots)
+	if utf8.RuneCountInString(text) <= videoQAAgentMaxToolResultRunes {
+		return text
+	}
+	fallback, _ := json.Marshal(map[string]any{
+		"truncated": true,
+		"preview":   truncateSemanticRunes(text, videoQAAgentMaxToolResultRunes-80),
+	})
+	return string(fallback)
+}
+
+func executeQAGetOverview(
+	input *videoQAInputData,
+	visionAvailable bool,
+	observedEvents map[int]TimelineEventView,
+	secrets []string,
+	roots []string,
+) (string, int) {
+	tags := make([]string, 0, min(len(input.video.Tags), 30))
+	seenTags := map[string]bool{}
+	for _, tag := range input.video.Tags {
+		if len(tags) >= 30 {
+			break
+		}
+		name := strings.TrimSpace(tag.Name)
+		if name == "" || seenTags[name] {
+			continue
+		}
+		seenTags[name] = true
+		tags = append(tags, truncateSemanticRunes(sanitizeQAAgentText(name, secrets, roots), 40))
+	}
+	sort.Strings(tags)
+
+	people := make([]string, 0, min(len(input.people), 20))
+	for _, p := range input.people {
+		if len(people) >= 20 {
+			break
+		}
+		cleaned := truncateSemanticRunes(sanitizeQAAgentText(p, secrets, roots), 40)
+		if cleaned != "" {
+			people = append(people, cleaned)
+		}
+	}
+
+	chapters := make([]map[string]any, 0, min(len(input.chapters), 20))
+	for i, ch := range input.chapters {
+		if i >= 20 {
+			break
+		}
+		chapters = append(chapters, map[string]any{
+			"title":     truncateSemanticRunes(sanitizeQAAgentText(ch.Title, secrets, roots), 60),
+			"summary":   truncateSemanticRunes(sanitizeQAAgentText(ch.Summary, secrets, roots), 100),
+			"start_ms":  ch.StartMS,
+			"end_ms":    ch.EndMS,
+			"timestamp": formatQATimestamp(ch.StartMS),
+		})
+	}
+
+	out := map[string]any{
+		"title":              qaVisibleTitle(input.video),
+		"duration_ms":        input.durationMS,
+		"duration":           formatQATimestamp(input.durationMS),
+		"resolution":         strings.TrimSpace(input.video.Resolution),
+		"has_analysis":       input.analysis != nil,
+		"subtitle_cue_count": len(input.cues),
+		"vision_available":   visionAvailable,
+		"tags":               tags,
+		"people":             people,
+		"chapters":           chapters,
+	}
+	if input.video.Year != nil && *input.video.Year > 0 {
+		out["year"] = *input.video.Year
+	}
+	if desc := strings.TrimSpace(input.video.Description); desc != "" {
+		out["description"] = truncateSemanticRunes(sanitizeQAAgentText(desc, secrets, roots), 500)
+	}
+	if input.analysis != nil {
+		out["event_count"] = len(input.analysis.Events)
+		if s := strings.TrimSpace(input.analysis.OneLineSummary); s != "" {
+			out["one_line_summary"] = truncateSemanticRunes(sanitizeQAAgentText(s, secrets, roots), 300)
+		}
+		if s := strings.TrimSpace(input.analysis.FullSummary); s != "" {
+			out["full_summary"] = truncateSemanticRunes(sanitizeQAAgentText(s, secrets, roots), 1400)
+		}
+		if len(input.analysis.KeyTakeaways) > 0 {
+			takeaways := make([]string, 0, min(len(input.analysis.KeyTakeaways), 10))
+			for i, item := range input.analysis.KeyTakeaways {
+				if i >= 10 {
+					break
+				}
+				takeaways = append(takeaways, truncateSemanticRunes(sanitizeQAAgentText(item, secrets, roots), 160))
+			}
+			out["key_takeaways"] = takeaways
+		}
+		if len(input.analysis.Highlights) > 0 {
+			hls := make([]map[string]any, 0, min(len(input.analysis.Highlights), 8))
+			for i, h := range input.analysis.Highlights {
+				if i >= 8 {
+					break
+				}
+				observedEvents[h.EventSeq] = h
+				hls = append(hls, map[string]any{
+					"event_id":  h.EventSeq,
+					"start_ms":  h.StartMS,
+					"end_ms":    h.EndMS,
+					"timestamp": formatQATimestamp(h.StartMS),
+					"title":     truncateSemanticRunes(sanitizeQAAgentText(h.Title, secrets, roots), 80),
+					"reason":    truncateSemanticRunes(sanitizeQAAgentText(h.HighlightReason, secrets, roots), 120),
+				})
+			}
+			out["highlights"] = hls
+		}
+	}
+	return marshalBoundedQAToolJSON(out, secrets, roots), len(chapters)
+}
+
+func executeQASearchSubtitles(
+	input *videoQAInputData,
+	argsJSON string,
+	observedCues map[int]chapterCue,
+	secrets []string,
+	roots []string,
+) (string, string, int) {
+	var args struct {
+		Query   string `json:"query"`
+		StartMS *int64 `json:"start_ms"`
+		EndMS   *int64 `json:"end_ms"`
+		Limit   int    `json:"limit"`
+	}
+	_ = json.Unmarshal([]byte(strings.TrimSpace(argsJSON)), &args)
+
+	if len(input.cues) == 0 {
+		out := map[string]any{"matches": []any{}, "total_cues": 0, "message": "该影片暂无可用字幕"}
+		return marshalBoundedQAToolJSON(out, secrets, roots), "无可用字幕", 0
+	}
+
+	limit := args.Limit
+	if limit <= 0 {
+		limit = 12
+	}
+	if limit > videoQAAgentMaxSubtitleHits {
+		limit = videoQAAgentMaxSubtitleHits
+	}
+
+	hasStart := args.StartMS != nil && *args.StartMS >= 0
+	hasEnd := args.EndMS != nil && *args.EndMS > 0
+	startMS := int64(0)
+	endMS := input.durationMS
+	if hasStart {
+		startMS = *args.StartMS
+	}
+	if hasEnd {
+		endMS = *args.EndMS
+	}
+	if hasStart && hasEnd && endMS < startMS {
+		startMS, endMS = endMS, startMS
+	}
+
+	inWindow := func(c chapterCue) bool {
+		if hasStart && c.EndMS <= startMS {
+			return false
+		}
+		if hasEnd && c.StartMS >= endMS {
+			return false
+		}
+		return true
+	}
+
+	query := strings.TrimSpace(args.Query)
+	lowerQuery := strings.ToLower(query)
+	tokens := extractQuestionTokens(query)
+
+	type scoredCue struct {
+		idx   int
+		score int
+	}
+	matchedIndices := make(map[int]bool)
+	selectedHitIdxs := make([]int, 0, limit)
+
+	if query != "" {
+		scored := make([]scoredCue, 0, 32)
+		for i, cue := range input.cues {
+			if !inWindow(cue) {
+				continue
+			}
+			lowerText := strings.ToLower(cue.Text)
+			score := 0
+			if strings.Contains(lowerText, lowerQuery) {
+				score += 10
+			}
+			for _, tok := range tokens {
+				if strings.Contains(lowerText, tok) {
+					score += 2
+				}
+			}
+			if score > 0 {
+				scored = append(scored, scoredCue{idx: i, score: score})
+			}
+		}
+		sort.Slice(scored, func(i, j int) bool {
+			if scored[i].score != scored[j].score {
+				return scored[i].score > scored[j].score
+			}
+			return scored[i].idx < scored[j].idx
+		})
+		for i := 0; i < len(scored) && i < limit; i++ {
+			selectedHitIdxs = append(selectedHitIdxs, scored[i].idx)
+			matchedIndices[scored[i].idx] = true
+		}
+	} else {
+		windowIdxs := make([]int, 0, 64)
+		for i, cue := range input.cues {
+			if inWindow(cue) {
+				windowIdxs = append(windowIdxs, i)
+			}
+		}
+		if len(windowIdxs) <= limit {
+			for _, idx := range windowIdxs {
+				selectedHitIdxs = append(selectedHitIdxs, idx)
+				matchedIndices[idx] = true
+			}
+		} else {
+			step := float64(len(windowIdxs)-1) / float64(max(1, limit-1))
+			for k := 0; k < limit; k++ {
+				pos := int(float64(k)*step + 0.5)
+				if pos >= len(windowIdxs) {
+					pos = len(windowIdxs) - 1
+				}
+				idx := windowIdxs[pos]
+				if !matchedIndices[idx] {
+					selectedHitIdxs = append(selectedHitIdxs, idx)
+					matchedIndices[idx] = true
+				}
+			}
+		}
+	}
+
+	// Include +/- 1 surrounding context cue around each match for coherence.
+	keptSet := make(map[int]bool, len(selectedHitIdxs)*3)
+	for _, idx := range selectedHitIdxs {
+		for n := max(0, idx-1); n <= min(len(input.cues)-1, idx+1); n++ {
+			keptSet[n] = true
+		}
+	}
+	keptIdxs := make([]int, 0, len(keptSet))
+	for idx := range keptSet {
+		keptIdxs = append(keptIdxs, idx)
+	}
+	sort.Ints(keptIdxs)
+	if len(keptIdxs) > videoQAAgentMaxSubtitleReturned {
+		// Prefer keeping direct matches first, then fill with surrounding context.
+		trimmed := make([]int, 0, videoQAAgentMaxSubtitleReturned)
+		used := make(map[int]bool, videoQAAgentMaxSubtitleReturned)
+		for _, idx := range keptIdxs {
+			if matchedIndices[idx] && len(trimmed) < videoQAAgentMaxSubtitleReturned {
+				trimmed = append(trimmed, idx)
+				used[idx] = true
+			}
+		}
+		for _, idx := range keptIdxs {
+			if !used[idx] && len(trimmed) < videoQAAgentMaxSubtitleReturned {
+				trimmed = append(trimmed, idx)
+				used[idx] = true
+			}
+		}
+		sort.Ints(trimmed)
+		keptIdxs = trimmed
+	}
+
+	items := make([]map[string]any, 0, len(keptIdxs))
+	usedRunes := 160
+	for _, idx := range keptIdxs {
+		cue := input.cues[idx]
+		cleaned := cue
+		cleaned.Text = truncateSemanticRunes(sanitizeQAAgentText(cue.Text, secrets, roots), 200)
+		entry := map[string]any{
+			"cue_id":    cleaned.ID,
+			"start_ms":  cleaned.StartMS,
+			"end_ms":    cleaned.EndMS,
+			"timestamp": formatQATimestamp(cleaned.StartMS),
+			"text":      cleaned.Text,
+			"is_match":  matchedIndices[idx],
+		}
+		entryRaw, _ := json.Marshal(entry)
+		entryRunes := utf8.RuneCount(entryRaw) + 2
+		if usedRunes+entryRunes > videoQAAgentMaxToolResultRunes && len(items) > 0 {
+			break
+		}
+		usedRunes += entryRunes
+		observedCues[cleaned.ID] = cleaned
+		items = append(items, entry)
+	}
+
+	out := map[string]any{
+		"total_cues": len(input.cues),
+		"match_count": len(selectedHitIdxs),
+		"cues":       items,
+	}
+	summary := fmt.Sprintf("检索字幕 %d 条", len(selectedHitIdxs))
+	if query != "" {
+		summary = fmt.Sprintf("检索字幕「%s」命中 %d 条", truncateSemanticRunes(query, 18), len(selectedHitIdxs))
+	} else if hasStart || hasEnd {
+		summary = fmt.Sprintf("浏览 %s–%s 字幕 %d 条", formatQATimestamp(startMS), formatQATimestamp(endMS), len(selectedHitIdxs))
+	}
+	return marshalBoundedQAToolJSON(out, secrets, roots), summary, len(selectedHitIdxs)
+}
+
+func executeQAListTimelineEvents(
+	input *videoQAInputData,
+	argsJSON string,
+	observedEvents map[int]TimelineEventView,
+	secrets []string,
+	roots []string,
+) (string, string, int) {
+	var args struct {
+		StartMS        *int64 `json:"start_ms"`
+		EndMS          *int64 `json:"end_ms"`
+		OnlyHighlights bool   `json:"only_highlights"`
+		Limit          int    `json:"limit"`
+	}
+	_ = json.Unmarshal([]byte(strings.TrimSpace(argsJSON)), &args)
+
+	if input.analysis == nil || len(input.analysis.Events) == 0 {
+		out := map[string]any{"events": []any{}, "total_events": 0, "message": "该影片暂无已保存的内容分析时间线"}
+		return marshalBoundedQAToolJSON(out, secrets, roots), "无时间线事件", 0
+	}
+
+	limit := args.Limit
+	if limit <= 0 {
+		limit = 16
+	}
+	if limit > videoQAAgentMaxEventsReturned {
+		limit = videoQAAgentMaxEventsReturned
+	}
+
+	hasStart := args.StartMS != nil && *args.StartMS >= 0
+	hasEnd := args.EndMS != nil && *args.EndMS > 0
+	startMS := int64(0)
+	endMS := input.durationMS
+	if hasStart {
+		startMS = *args.StartMS
+	}
+	if hasEnd {
+		endMS = *args.EndMS
+	}
+	if hasStart && hasEnd && endMS < startMS {
+		startMS, endMS = endMS, startMS
+	}
+
+	filtered := make([]TimelineEventView, 0, len(input.analysis.Events))
+	for _, ev := range input.analysis.Events {
+		if args.OnlyHighlights && !ev.IsHighlight {
+			continue
+		}
+		if hasStart && ev.EndMS <= startMS {
+			continue
+		}
+		if hasEnd && ev.StartMS >= endMS {
+			continue
+		}
+		filtered = append(filtered, ev)
+	}
+
+	selected := filtered
+	if len(filtered) > limit {
+		selected = make([]TimelineEventView, 0, limit)
+		step := float64(len(filtered)-1) / float64(max(1, limit-1))
+		seen := map[int]bool{}
+		for k := 0; k < limit; k++ {
+			pos := int(float64(k)*step + 0.5)
+			if pos >= len(filtered) {
+				pos = len(filtered) - 1
+			}
+			if !seen[pos] {
+				seen[pos] = true
+				selected = append(selected, filtered[pos])
+			}
+		}
+	}
+
+	items := make([]map[string]any, 0, len(selected))
+	usedRunes := 160
+	for _, ev := range selected {
+		ocr := make([]string, 0, min(len(ev.OCRTexts), 6))
+		for i, t := range ev.OCRTexts {
+			if i >= 6 {
+				break
+			}
+			ocr = append(ocr, truncateSemanticRunes(sanitizeQAAgentText(t, secrets, roots), 100))
+		}
+		facts := make([]string, 0, min(len(ev.VisualFacts), 6))
+		for i, f := range ev.VisualFacts {
+			if i >= 6 {
+				break
+			}
+			facts = append(facts, truncateSemanticRunes(sanitizeQAAgentText(f, secrets, roots), 100))
+		}
+		entry := map[string]any{
+			"event_id":     ev.EventSeq,
+			"start_ms":     ev.StartMS,
+			"end_ms":       ev.EndMS,
+			"timestamp":    formatQATimestamp(ev.StartMS),
+			"title":        truncateSemanticRunes(sanitizeQAAgentText(ev.Title, secrets, roots), 80),
+			"description":  truncateSemanticRunes(sanitizeQAAgentText(ev.Description, secrets, roots), 200),
+			"ocr_texts":    ocr,
+			"visual_facts": facts,
+			"is_highlight": ev.IsHighlight,
+			"importance":   ev.Importance,
+		}
+		entryRaw, _ := json.Marshal(entry)
+		entryRunes := utf8.RuneCount(entryRaw) + 2
+		if usedRunes+entryRunes > videoQAAgentMaxToolResultRunes && len(items) > 0 {
+			break
+		}
+		usedRunes += entryRunes
+		observedEvents[ev.EventSeq] = ev
+		items = append(items, entry)
+	}
+
+	out := map[string]any{
+		"total_events": len(input.analysis.Events),
+		"matched":      len(filtered),
+		"events":       items,
+	}
+	summary := fmt.Sprintf("查阅时间线 %d 幕", len(items))
+	if args.OnlyHighlights {
+		summary = fmt.Sprintf("查阅高光片段 %d 处", len(items))
+	} else if hasStart || hasEnd {
+		summary = fmt.Sprintf("查阅 %s–%s 时间线 %d 幕", formatQATimestamp(startMS), formatQATimestamp(endMS), len(items))
+	}
+	return marshalBoundedQAToolJSON(out, secrets, roots), summary, len(items)
 }

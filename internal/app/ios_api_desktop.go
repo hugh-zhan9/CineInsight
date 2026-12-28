@@ -32,7 +32,7 @@ func (s *iosHTTPServer) tryHandleDesktopVideoRoute(w http.ResponseWriter, r *htt
 		return false
 	}
 	sub := parts[1]
-	if sub != "local-info" && sub != "content-analysis" && sub != "frame" && sub != "open-iina" && sub != "subtitle-generate" {
+	if sub != "local-info" && sub != "content-analysis" && sub != "frame" && sub != "open-iina" && sub != "subtitle-generate" && sub != "qa" {
 		return false
 	}
 	videoID, ok := parseIOSUintParam(parts[0])
@@ -51,6 +51,8 @@ func (s *iosHTTPServer) tryHandleDesktopVideoRoute(w http.ResponseWriter, r *htt
 		s.handleDesktopVideoOpenIINA(w, r, videoID)
 	case "subtitle-generate":
 		s.handleDesktopVideoSubtitleGenerate(w, r, videoID)
+	case "qa":
+		s.handleDesktopVideoQA(w, r, videoID)
 	}
 	return true
 }
@@ -373,6 +375,152 @@ func (s *iosHTTPServer) handleDesktopVideoContentAnalysis(w http.ResponseWriter,
 	}
 }
 
+func (s *iosHTTPServer) handleDesktopVideoQA(w http.ResponseWriter, r *http.Request, videoID uint) {
+	if database.DB == nil || s.app == nil {
+		writeIOSError(w, http.StatusServiceUnavailable, "service_unavailable", "服务未就绪")
+		return
+	}
+	var video models.Video
+	if err := database.DB.WithContext(r.Context()).Select("id").First(&video, videoID).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			writeIOSError(w, http.StatusNotFound, "video_not_found", "视频不存在")
+			return
+		}
+		writeIOSError(w, http.StatusInternalServerError, "video_lookup_failed", err.Error())
+		return
+	}
+
+	w.Header().Set("Cache-Control", "no-store")
+	switch r.Method {
+	case http.MethodGet:
+		prep := s.app.PrepareVideoQA(services.PrepareVideoQARequest{VideoID: videoID})
+		if prep.Status != "ok" || prep.Data == nil {
+			writeExperienceAPIError(w, prep.Error, "video_qa_prepare_failed")
+			return
+		}
+		writeIOSJSON(w, http.StatusOK, prep.Data)
+
+	case http.MethodPost:
+		var body struct {
+			Action              string `json:"action"`
+			Question            string `json:"question"`
+			SessionID           string `json:"session_id"`
+			RequestID           string `json:"request_id"`
+			SourceVersion       string `json:"source_version"`
+			ProviderRevision    string `json:"provider_revision"`
+			AnalysisFingerprint string `json:"analysis_fingerprint"`
+			SubtitleFingerprint string `json:"subtitle_fingerprint"`
+			AutoVisualInspect   *bool  `json:"auto_visual_inspect"`
+		}
+		if !decodeIOSJSON(w, r, &body) {
+			return
+		}
+		action := strings.TrimSpace(body.Action)
+		if action == "cancel" {
+			requestID := strings.TrimSpace(body.RequestID)
+			if requestID == "" {
+				writeIOSError(w, http.StatusBadRequest, "video_qa_invalid", "缺少有效的问答请求 ID")
+				return
+			}
+			res := s.app.CancelVideoQA(requestID)
+			if res.Status != "ok" || res.Data == nil {
+				writeExperienceAPIError(w, res.Error, "video_qa_cancel_failed")
+				return
+			}
+			writeIOSJSON(w, http.StatusOK, res.Data)
+			return
+		}
+		if action != "" && action != "ask" {
+			writeIOSError(w, http.StatusBadRequest, "invalid_action", "不支持的影片问答操作")
+			return
+		}
+
+		requestID := strings.TrimSpace(body.RequestID)
+		if requestID == "" {
+			requestID = uuid.NewString()
+		}
+		sourceVersion := strings.TrimSpace(body.SourceVersion)
+		providerRevision := strings.TrimSpace(body.ProviderRevision)
+		analysisFP := strings.TrimSpace(body.AnalysisFingerprint)
+		subtitleFP := strings.TrimSpace(body.SubtitleFingerprint)
+
+		if sourceVersion == "" || providerRevision == "" {
+			prep := s.app.PrepareVideoQA(services.PrepareVideoQARequest{VideoID: videoID})
+			if prep.Status != "ok" || prep.Data == nil {
+				writeExperienceAPIError(w, prep.Error, "video_qa_prepare_failed")
+				return
+			}
+			if !prep.Data.CanAsk {
+				switch prep.Data.UnavailableReason {
+				case "qa_disabled":
+					writeIOSError(w, http.StatusBadRequest, "video_qa_disabled", "视频内问答尚未开启，请先在 AI 设置中启用")
+				case "source_unavailable":
+					writeIOSError(w, http.StatusNotFound, "not_found", "原片不可用或已离开当前范围")
+				case "analysis_and_subtitle_missing":
+					writeIOSError(w, http.StatusBadRequest, "video_qa_unavailable", "请先为本片生成字幕或运行内容分析")
+				default:
+					writeIOSError(w, http.StatusBadRequest, "video_qa_unavailable", "请先配置可用的文本模型并准备本片内容分析或字幕")
+				}
+				return
+			}
+			if sourceVersion == "" {
+				sourceVersion = prep.Data.SourceVersion
+			}
+			if providerRevision == "" {
+				providerRevision = prep.Data.ProviderRevision
+			}
+			if analysisFP == "" {
+				analysisFP = prep.Data.AnalysisFingerprint
+			}
+			if subtitleFP == "" {
+				subtitleFP = prep.Data.SubtitleFingerprint
+			}
+		}
+
+		autoVisualInspect := true
+		if body.AutoVisualInspect != nil {
+			autoVisualInspect = *body.AutoVisualInspect
+		}
+
+		askReq := services.AskVideoRequest{
+			RequestID:                requestID,
+			SessionID:                strings.TrimSpace(body.SessionID),
+			VideoID:                  videoID,
+			SourceVersion:            sourceVersion,
+			AnalysisFingerprint:      analysisFP,
+			SubtitleFingerprint:      subtitleFP,
+			ProviderRevision:         providerRevision,
+			Question:                 body.Question,
+			ConfirmedDisclosure:      true,
+			AutoToolLoop:             true,
+			DisableAutoVisualInspect: !autoVisualInspect,
+		}
+
+		doneCh := make(chan struct{})
+		watcherDone := make(chan struct{})
+		go func() {
+			defer close(watcherDone)
+			select {
+			case <-r.Context().Done():
+				_ = s.app.CancelVideoQA(requestID)
+			case <-doneCh:
+			}
+		}()
+		res := s.app.AskVideo(askReq)
+		close(doneCh)
+		<-watcherDone
+
+		if res.Status != "ok" || res.Data == nil {
+			writeExperienceAPIError(w, res.Error, "video_qa_failed")
+			return
+		}
+		writeIOSJSON(w, http.StatusOK, res.Data)
+
+	default:
+		writeIOSError(w, http.StatusMethodNotAllowed, "method_not_allowed", "不支持的请求方法")
+	}
+}
+
 func writeExperienceAPIError(w http.ResponseWriter, expErr *services.ExperienceError, fallbackCode string) {
 	if expErr == nil {
 		writeIOSError(w, http.StatusBadRequest, fallbackCode, "操作失败")
@@ -390,10 +538,12 @@ func writeExperienceAPIError(w http.ResponseWriter, expErr *services.ExperienceE
 	switch code {
 	case "not_found", "content_analysis_not_found":
 		status = http.StatusNotFound
-	case "conflict", "content_analysis_conflict", "content_analysis_busy", "content_analysis_request_used":
+	case "conflict", "content_analysis_conflict", "content_analysis_busy", "content_analysis_request_used", "video_qa_request_used", "video_qa_session_expired":
 		status = http.StatusConflict
 	case "dependency_unavailable", "database_unavailable":
 		status = http.StatusServiceUnavailable
+	case "dependency_timeout":
+		status = http.StatusGatewayTimeout
 	}
 	writeIOSError(w, status, code, msg)
 }

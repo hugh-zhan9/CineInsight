@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -22,12 +23,16 @@ import (
 )
 
 const (
-	videoQAMaxSessions        = 16
-	videoQAMaxTurnsPerSession = 20
-	videoQASessionTTL         = 30 * time.Minute
-	videoQAMaxTrackedRequests = 128
-	videoQARequestTTL         = 10 * time.Minute
-	videoQAMaxQuestionRunes   = 500
+	videoQAMaxSessions            = 16
+	videoQAMaxTurnsPerSession     = 20
+	videoQASessionTTL             = 30 * time.Minute
+	videoQAMaxTrackedRequests     = 128
+	videoQARequestTTL             = 10 * time.Minute
+	videoQAMaxQuestionRunes       = 500
+	videoQAAgentMaxToolRounds     = 4
+	videoQAAgentMaxCallsPerRound  = 4
+	videoQAAgentMaxTotalFrames    = 6
+	videoQAAgentMaxFramesPerCall  = 4
 )
 
 type PrepareVideoQARequest struct {
@@ -73,16 +78,25 @@ type VideoQAZoomSuggestion struct {
 }
 
 type AskVideoRequest struct {
-	RequestID           string                         `json:"request_id"`
-	SessionID           string                         `json:"session_id,omitempty"`
-	VideoID             uint                           `json:"video_id"`
-	SourceVersion       string                         `json:"source_version"`
-	AnalysisFingerprint string                         `json:"analysis_fingerprint,omitempty"`
-	SubtitleFingerprint string                         `json:"subtitle_fingerprint,omitempty"`
-	ProviderRevision    string                         `json:"provider_revision"`
-	Question            string                         `json:"question"`
-	ConfirmedDisclosure bool                           `json:"confirmed_disclosure"`
-	VisualZoom          *VideoQAVisualZoomConfirmation `json:"visual_zoom,omitempty"`
+	RequestID                string                         `json:"request_id"`
+	SessionID                string                         `json:"session_id,omitempty"`
+	VideoID                  uint                           `json:"video_id"`
+	SourceVersion            string                         `json:"source_version"`
+	AnalysisFingerprint      string                         `json:"analysis_fingerprint,omitempty"`
+	SubtitleFingerprint      string                         `json:"subtitle_fingerprint,omitempty"`
+	ProviderRevision         string                         `json:"provider_revision"`
+	Question                 string                         `json:"question"`
+	ConfirmedDisclosure      bool                           `json:"confirmed_disclosure"`
+	AutoToolLoop             bool                           `json:"auto_tool_loop,omitempty"`
+	DisableAutoVisualInspect bool                           `json:"disable_auto_visual_inspect,omitempty"`
+	VisualZoom               *VideoQAVisualZoomConfirmation `json:"visual_zoom,omitempty"`
+}
+
+type VideoQAToolStep struct {
+	Tool       string `json:"tool"`
+	Summary    string `json:"summary"`
+	Count      int    `json:"count,omitempty"`
+	DurationMS int64  `json:"duration_ms"`
 }
 
 type VideoQACitation struct {
@@ -104,6 +118,7 @@ type VideoQAAnswer struct {
 	Answer              string                  `json:"answer"`
 	Grounded            bool                    `json:"grounded"`
 	Citations           []VideoQACitation       `json:"citations"`
+	ToolSteps           []VideoQAToolStep       `json:"tool_steps,omitempty"`
 	DroppedCitations    int                     `json:"dropped_citations,omitempty"`
 	NeedsVisualZoom     bool                    `json:"needs_visual_zoom"`
 	SuggestedZoomRanges []VideoQAZoomSuggestion `json:"suggested_zoom_ranges,omitempty"`
@@ -314,6 +329,8 @@ type videoQAInputData struct {
 	analysisFingerprint string
 	cues                []chapterCue
 	subtitleFingerprint string
+	people              []string
+	chapters            []videoQAChapterBrief
 	contextMode         string
 }
 
@@ -473,6 +490,50 @@ func (s *VideoQAService) loadVideoQAInput(ctx context.Context, videoID uint) (*v
 		}
 		data.cues = cues
 		data.subtitleFingerprint = subFP
+
+		var peopleRows []models.Person
+		if pErr := silent.Joins("JOIN video_people ON video_people.person_id = people.id").
+			Where("video_people.video_id = ?", videoID).
+			Order("people.display_name ASC, people.id ASC").
+			Limit(50).
+			Find(&peopleRows).Error; pErr == nil && len(peopleRows) > 0 {
+			names := make([]string, 0, len(peopleRows))
+			for _, p := range peopleRows {
+				if name := strings.TrimSpace(p.DisplayName); name != "" {
+					names = append(names, name)
+				}
+			}
+			data.people = names
+		}
+
+		var chapterSet models.ChapterSet
+		if chErr := silent.Where("video_id = ?", videoID).First(&chapterSet).Error; chErr == nil {
+			var chRows []models.VideoChapter
+			if rowErr := silent.Where("set_id = ?", chapterSet.ID).Order("position ASC, start_ms ASC").Limit(200).Find(&chRows).Error; rowErr == nil && len(chRows) > 0 {
+				chapters := make([]videoQAChapterBrief, 0, len(chRows))
+				for _, ch := range chRows {
+					chapters = append(chapters, videoQAChapterBrief{
+						Title:   strings.TrimSpace(ch.Title),
+						Summary: strings.TrimSpace(ch.Summary),
+						StartMS: ch.StartMS,
+						EndMS:   ch.EndMS,
+					})
+				}
+				data.chapters = chapters
+			}
+		}
+		if len(data.chapters) == 0 && data.analysis != nil && len(data.analysis.ChapterSeeds) > 0 {
+			chapters := make([]videoQAChapterBrief, 0, len(data.analysis.ChapterSeeds))
+			for _, seed := range data.analysis.ChapterSeeds {
+				chapters = append(chapters, videoQAChapterBrief{
+					Title:   strings.TrimSpace(seed.Title),
+					Summary: strings.TrimSpace(seed.Summary),
+					StartMS: seed.StartMS,
+					EndMS:   seed.EndMS,
+				})
+			}
+			data.chapters = chapters
+		}
 		return nil
 	})
 	if err != nil {
@@ -606,7 +667,7 @@ func validateVideoQAZoomConfirmation(zoom *VideoQAVisualZoomConfirmation, durati
 	return nil
 }
 
-func (s *VideoQAService) beginRequest(owner context.Context, requestID string, isZoom bool) (context.Context, *videoQARequestState, func(), error) {
+func (s *VideoQAService) beginRequest(owner context.Context, requestID string, isZoom bool, autoToolLoop bool) (context.Context, *videoQARequestState, func(), error) {
 	if !validLibraryQueryRequestID(requestID) {
 		return nil, nil, nil, ErrVideoQAInvalid
 	}
@@ -626,7 +687,9 @@ func (s *VideoQAService) beginRequest(owner context.Context, requestID string, i
 		return nil, nil, nil, errors.New("invalid_input: 问答请求过多，请稍后重试")
 	}
 	timeout := 60 * time.Second
-	if isZoom {
+	if autoToolLoop {
+		timeout = 120 * time.Second
+	} else if isZoom {
 		timeout = 90 * time.Second
 	}
 	ctx, cancel := context.WithTimeout(owner, timeout)
@@ -709,7 +772,8 @@ func (s *VideoQAService) AskVideo(owner context.Context, req AskVideoRequest) (*
 	}
 
 	isZoom := req.VisualZoom != nil
-	reqCtx, opState, finish, err := s.beginRequest(owner, req.RequestID, isZoom)
+	useAgentLoop := req.AutoToolLoop && !isZoom
+	reqCtx, opState, finish, err := s.beginRequest(owner, req.RequestID, isZoom, useAgentLoop)
 	if err != nil {
 		return nil, err
 	}
@@ -770,66 +834,125 @@ func (s *VideoQAService) AskVideo(owner context.Context, req AskVideoRequest) (*
 		s.mu.Unlock()
 	}
 
-	// Fetch APIKey solely for redaction (never logged).
+	// Fetch APIKeys solely for redaction (never logged).
 	redactionKey := ""
+	visionRedactionKey := ""
 	modelUsed := ""
 	if resolved, rErr := textAI.ResolveCapability(reqCtx, AICapabilityText); rErr == nil {
 		redactionKey = resolved.APIKey
 		modelUsed = resolved.Model
 	}
+	if resolvedVision, rvErr := textAI.ResolveCapability(reqCtx, AICapabilityVision); rvErr == nil {
+		visionRedactionKey = resolvedVision.APIKey
+	}
+	secrets := make([]string, 0, 2)
+	if redactionKey != "" {
+		secrets = append(secrets, redactionKey)
+	}
+	if visionRedactionKey != "" && visionRedactionKey != redactionKey {
+		secrets = append(secrets, visionRedactionKey)
+	}
 
-	var zoomFrames []ZoomFrame
-	if isZoom {
-		if vs, vsErr := zoomProvider.VisionStatus(reqCtx); vsErr == nil && vs != nil && vs.Model != "" {
-			modelUsed = vs.Model
+	startedAt := s.now()
+	var (
+		verified         *verifiedVideoQAResult
+		toolSteps        []VideoQAToolStep
+		usedVisualZoom   = isZoom
+		visualFramesSent = 0
+		contextRunes     = 0
+		sentEventCount   = 0
+		sentCueCount     = 0
+		usedVisionRev    = ""
+	)
+
+	if useAgentLoop {
+		loopRes, fallback, loopErr := s.runVideoQAAgentLoop(
+			reqCtx,
+			opState,
+			textAI,
+			zoomProvider,
+			req,
+			input,
+			history,
+			question,
+			secrets,
+		)
+		if loopErr != nil {
+			log.Printf("[VideoQA] agent loop failed video_id=%d context_mode=%s latency_ms=%d",
+				req.VideoID, input.contextMode, s.now().Sub(startedAt).Milliseconds())
+			return nil, loopErr
 		}
-		zoomFrames, err = zoomProvider.ExtractZoomFrames(reqCtx, VisualZoomExtractRequest{
-			VideoID:       req.VideoID,
-			SourceVersion: input.sourceVersion,
-			Intervals:     req.VisualZoom.Ranges,
-			MaxFrames:     req.VisualZoom.MaxFrames,
-			MaxWidth:      768,
-		})
+		if !fallback && loopRes != nil {
+			verified = loopRes.verified
+			toolSteps = loopRes.toolSteps
+			usedVisualZoom = loopRes.usedVisualZoom
+			visualFramesSent = loopRes.visualFramesSent
+			sentEventCount = loopRes.observedEventCount
+			sentCueCount = loopRes.observedCueCount
+			usedVisionRev = loopRes.visionRevision
+			if loopRes.model != "" {
+				modelUsed = loopRes.model
+			}
+		}
+	}
+
+	if verified == nil {
+		var zoomFrames []ZoomFrame
+		if isZoom {
+			if vs, vsErr := zoomProvider.VisionStatus(reqCtx); vsErr == nil && vs != nil && vs.Model != "" {
+				modelUsed = vs.Model
+			}
+			zoomFrames, err = zoomProvider.ExtractZoomFrames(reqCtx, VisualZoomExtractRequest{
+				VideoID:       req.VideoID,
+				SourceVersion: input.sourceVersion,
+				Intervals:     req.VisualZoom.Ranges,
+				MaxFrames:     req.VisualZoom.MaxFrames,
+				MaxWidth:      768,
+			})
+			if err != nil {
+				return nil, err
+			}
+			defer zeroZoomFrames(zoomFrames)
+			if len(zoomFrames) == 0 {
+				return nil, ErrVideoQAZoomInvalid
+			}
+		}
+
+		built := buildVideoQAContext(input.video, input.durationMS, input.analysis, input.cues, history, zoomFrames, question, redactionKey)
+		if isZoom && visionRedactionKey != "" && visionRedactionKey != redactionKey {
+			built.JSONText = strings.ReplaceAll(built.JSONText, visionRedactionKey, "[redacted-secret]")
+		}
+
+		var rawReply string
+		if isZoom {
+			rawReply, err = zoomProvider.CompleteZoomVision(reqCtx, VisualZoomVisionRequest{
+				Purpose:     AIPurposeVideoQAZoom,
+				Revision:    req.VisualZoom.VisionRevision,
+				Instruction: videoQAZoomInstruction,
+				TextPayload: built.JSONText,
+				Frames:      zoomFrames,
+				TimeoutSec:  60,
+			})
+			usedVisionRev = req.VisualZoom.VisionRevision
+		} else {
+			rawReply, err = textAI.CompleteText(reqCtx, AIPurposeVideoQA, req.ProviderRevision, videoQAInstruction, built.JSONText, TextCompletionOpts{})
+		}
+		built.JSONText = "" // Release input context promptly.
+		if err != nil {
+			log.Printf("[VideoQA] call failed video_id=%d context_mode=%s used_zoom=%v latency_ms=%d",
+				req.VideoID, input.contextMode, isZoom, s.now().Sub(startedAt).Milliseconds())
+			return nil, err
+		}
+
+		verified, err = verifyVideoQAResponse(rawReply, req.VideoID, input.sourceVersion, input.durationMS, built.SentEvents, built.SentCues, zoomFrames, isZoom)
 		if err != nil {
 			return nil, err
 		}
-		defer zeroZoomFrames(zoomFrames)
-		if len(zoomFrames) == 0 {
-			return nil, ErrVideoQAZoomInvalid
-		}
-	}
-
-	built := buildVideoQAContext(input.video, input.durationMS, input.analysis, input.cues, history, zoomFrames, question, redactionKey)
-	if isZoom {
-		if resolvedVision, rvErr := textAI.ResolveCapability(reqCtx, AICapabilityVision); rvErr == nil && resolvedVision.APIKey != "" && resolvedVision.APIKey != redactionKey {
-			built.JSONText = strings.ReplaceAll(built.JSONText, resolvedVision.APIKey, "[redacted-secret]")
-		}
-	}
-	startedAt := s.now()
-
-	var rawReply string
-	if isZoom {
-		rawReply, err = zoomProvider.CompleteZoomVision(reqCtx, VisualZoomVisionRequest{
-			Purpose:     AIPurposeVideoQAZoom,
-			Revision:    req.VisualZoom.VisionRevision,
-			Instruction: videoQAZoomInstruction,
-			TextPayload: built.JSONText,
-			Frames:      zoomFrames,
-			TimeoutSec:  60,
-		})
-	} else {
-		rawReply, err = textAI.CompleteText(reqCtx, AIPurposeVideoQA, req.ProviderRevision, videoQAInstruction, built.JSONText, TextCompletionOpts{})
-	}
-	built.JSONText = "" // Release input context promptly.
-	if err != nil {
-		log.Printf("[VideoQA] call failed video_id=%d context_mode=%s used_zoom=%v latency_ms=%d",
-			req.VideoID, input.contextMode, isZoom, s.now().Sub(startedAt).Milliseconds())
-		return nil, err
-	}
-
-	verified, err := verifyVideoQAResponse(rawReply, req.VideoID, input.sourceVersion, input.durationMS, built.SentEvents, built.SentCues, zoomFrames, isZoom)
-	if err != nil {
-		return nil, err
+		usedVisualZoom = isZoom
+		visualFramesSent = len(zoomFrames)
+		contextRunes = built.Runes
+		sentEventCount = len(built.SentEvents)
+		sentCueCount = len(built.SentCues)
 	}
 
 	// Re-check grant & cancellation before publishing into memory session.
@@ -839,8 +962,8 @@ func (s *VideoQAService) AskVideo(owner context.Context, req AskVideoRequest) (*
 	if err := textAI.Validate(reqCtx, AIPurposeVideoQA, req.ProviderRevision); err != nil {
 		return nil, err
 	}
-	if isZoom {
-		if err := zoomProvider.ValidateVisionGrant(reqCtx, AIPurposeVideoQAZoom, req.VisualZoom.VisionRevision); err != nil {
+	if usedVisualZoom && usedVisionRev != "" && zoomProvider != nil {
+		if err := zoomProvider.ValidateVisionGrant(reqCtx, AIPurposeVideoQAZoom, usedVisionRev); err != nil {
 			return nil, err
 		}
 	}
@@ -896,8 +1019,8 @@ func (s *VideoQAService) AskVideo(owner context.Context, req AskVideoRequest) (*
 	opState.status = "completed"
 	s.mu.Unlock()
 
-	log.Printf("[VideoQA] completed video_id=%d context_mode=%s context_runes=%d events=%d cues=%d used_zoom=%v frames=%d citations=%d dropped=%d latency_ms=%d",
-		req.VideoID, input.contextMode, built.Runes, len(built.SentEvents), len(built.SentCues), isZoom, len(zoomFrames), len(verified.Citations), verified.DroppedCitations, now.Sub(startedAt).Milliseconds())
+	log.Printf("[VideoQA] completed video_id=%d context_mode=%s context_runes=%d events=%d cues=%d tools=%d used_zoom=%v frames=%d citations=%d dropped=%d latency_ms=%d",
+		req.VideoID, input.contextMode, contextRunes, sentEventCount, sentCueCount, len(toolSteps), usedVisualZoom, visualFramesSent, len(verified.Citations), verified.DroppedCitations, now.Sub(startedAt).Milliseconds())
 
 	return &VideoQAAnswer{
 		RequestID:           req.RequestID,
@@ -908,16 +1031,469 @@ func (s *VideoQAService) AskVideo(owner context.Context, req AskVideoRequest) (*
 		Answer:              verified.Answer,
 		Grounded:            verified.Grounded,
 		Citations:           verified.Citations,
+		ToolSteps:           toolSteps,
 		DroppedCitations:    verified.DroppedCitations,
 		NeedsVisualZoom:     verified.NeedsVisualZoom,
 		SuggestedZoomRanges: verified.SuggestedZoomRanges,
 		EstimatedZoomFrames: verified.EstimatedZoomFrames,
-		UsedVisualZoom:      isZoom,
-		VisualFramesSent:    len(zoomFrames),
+		UsedVisualZoom:      usedVisualZoom,
+		VisualFramesSent:    visualFramesSent,
 		Model:               modelUsed,
 		Notices:             verified.Notices,
 		CreatedAt:           now,
 	}, nil
+}
+
+type videoQAAgentLoopResult struct {
+	verified           *verifiedVideoQAResult
+	toolSteps          []VideoQAToolStep
+	usedVisualZoom     bool
+	visualFramesSent   int
+	observedEventCount int
+	observedCueCount   int
+	visionRevision     string
+	model              string
+}
+
+func (s *VideoQAService) runVideoQAAgentLoop(
+	reqCtx context.Context,
+	opState *videoQARequestState,
+	textAI *TextAIService,
+	zoomProvider VideoVisualZoomProvider,
+	req AskVideoRequest,
+	input *videoQAInputData,
+	history []videoQATurnRecord,
+	question string,
+	secrets []string,
+) (*videoQAAgentLoopResult, bool, error) {
+	roots := knownLibraryRootPaths()
+
+	visionAvailable := false
+	visionRevision := ""
+	if !req.DisableAutoVisualInspect && zoomProvider != nil {
+		if vs, vsErr := zoomProvider.VisionStatus(reqCtx); vsErr == nil && vs != nil && vs.Available && vs.Revision != "" {
+			if zoomProvider.ValidateVisionGrant(reqCtx, AIPurposeVideoQAZoom, vs.Revision) == nil {
+				visionAvailable = true
+				visionRevision = vs.Revision
+			}
+		}
+	}
+
+	observedEvents := map[int]TimelineEventView{}
+	observedCues := map[int]chapterCue{}
+	observedFrames := []ZoomFrame{} // metadata only (AtMS + Index); JPEG bytes are ALWAYS cleared immediately
+	framesSpent := 0                // monotonic upload budget counter; NEVER rolled back on vision call errors
+	toolSteps := []VideoQAToolStep{}
+	modelUsed := ""
+
+	initialContent := buildVideoQAAgentInitialContext(input, history, question, visionAvailable, secrets, roots)
+	messages := []TextAIAgentMessage{
+		{Role: "user", Content: initialContent},
+	}
+	tools := videoQAAgentTools()
+
+	var verified *verifiedVideoQAResult
+	for round := 0; round < videoQAAgentMaxToolRounds; round++ {
+		if err := reqCtx.Err(); err != nil {
+			return nil, false, err
+		}
+		if err := textAI.Validate(reqCtx, AIPurposeVideoQA, req.ProviderRevision); err != nil {
+			if errors.Is(err, ErrTextAIDisabled) {
+				return nil, false, ErrVideoQADisabled
+			}
+			return nil, false, err
+		}
+
+		turn, err := textAI.CompleteAgentTurn(
+			reqCtx,
+			AIPurposeVideoQA,
+			req.ProviderRevision,
+			videoQAAgentInstruction,
+			messages,
+			tools,
+			AgentTurnOpts{
+				Slot:       AICapabilityText,
+				Timeout:    45 * time.Second,
+				ToolChoice: "auto",
+			},
+		)
+		if err != nil {
+			if round == 0 && errors.Is(err, ErrTextAIToolsUnsupported) {
+				return nil, true, nil
+			}
+			return nil, false, err
+		}
+		if turn.Model != "" {
+			modelUsed = turn.Model
+		}
+
+		if len(turn.ToolCalls) == 0 {
+			parsed, parseErr := parseAndVerifyVideoQAAnswer(
+				turn.Content,
+				req.VideoID,
+				input.sourceVersion,
+				input.durationMS,
+				observedEvents,
+				observedCues,
+				observedFrames,
+				len(observedFrames) > 0,
+			)
+			if round == 0 {
+				if parseErr != nil {
+					return nil, true, nil
+				}
+				if !parsed.Grounded && len(parsed.Citations) == 0 && (len(input.cues) > 0 || input.analysis != nil) {
+					return nil, true, nil
+				}
+				verified = parsed
+				break
+			}
+			if parseErr == nil {
+				verified = parsed
+				break
+			}
+			// Model responded with plain text after gathering tool evidence: request strict JSON once below.
+			messages = append(messages, TextAIAgentMessage{Role: "assistant", Content: turn.Content})
+			break
+		}
+
+		cappedCalls := turn.ToolCalls
+		if len(cappedCalls) > videoQAAgentMaxCallsPerRound {
+			cappedCalls = cappedCalls[:videoQAAgentMaxCallsPerRound]
+		}
+		messages = append(messages, TextAIAgentMessage{
+			Role:      "assistant",
+			Content:   turn.Content,
+			ToolCalls: cappedCalls,
+		})
+
+		for _, call := range cappedCalls {
+			if err := reqCtx.Err(); err != nil {
+				return nil, false, err
+			}
+			stepStart := s.now()
+			var (
+				obsJSON string
+				summary string
+				count   int
+			)
+			switch strings.TrimSpace(call.Function.Name) {
+			case "get_video_overview":
+				obsJSON, count = executeQAGetOverview(input, visionAvailable, observedEvents, secrets, roots)
+				summary = "影片概览"
+			case "search_subtitles":
+				obsJSON, summary, count = executeQASearchSubtitles(input, call.Function.Arguments, observedCues, secrets, roots)
+			case "list_timeline_events":
+				obsJSON, summary, count = executeQAListTimelineEvents(input, call.Function.Arguments, observedEvents, secrets, roots)
+			case "inspect_video_frames":
+				var fatalErr error
+				obsJSON, summary, count, fatalErr = s.executeQAInspectVideoFrames(
+					reqCtx,
+					opState,
+					zoomProvider,
+					req,
+					input,
+					question,
+					visionAvailable,
+					visionRevision,
+					call.Function.Arguments,
+					&observedFrames,
+					&framesSpent,
+					secrets,
+					roots,
+				)
+				if fatalErr != nil {
+					return nil, false, fatalErr
+				}
+			default:
+				obsJSON = `{"status":"unknown_tool","message":"仅支持 get_video_overview / search_subtitles / list_timeline_events / inspect_video_frames"}`
+				summary = "忽略未知工具"
+			}
+			toolSteps = append(toolSteps, VideoQAToolStep{
+				Tool:       strings.TrimSpace(call.Function.Name),
+				Summary:    summary,
+				Count:      count,
+				DurationMS: s.now().Sub(stepStart).Milliseconds(),
+			})
+			messages = append(messages, TextAIAgentMessage{
+				Role:       "tool",
+				ToolCallID: call.ID,
+				Name:       strings.TrimSpace(call.Function.Name),
+				Content:    obsJSON,
+			})
+		}
+	}
+
+	if verified == nil {
+		if err := reqCtx.Err(); err != nil {
+			return nil, false, err
+		}
+		if err := textAI.Validate(reqCtx, AIPurposeVideoQA, req.ProviderRevision); err != nil {
+			if errors.Is(err, ErrTextAIDisabled) {
+				return nil, false, ErrVideoQADisabled
+			}
+			return nil, false, err
+		}
+		messages = append(messages, TextAIAgentMessage{
+			Role:    "user",
+			Content: "已收集完工具证据，请立即基于上述查证结果返回最终严格 JSON 回答，不要再调用工具。",
+		})
+		finalTurn, err := textAI.CompleteAgentTurn(
+			reqCtx,
+			AIPurposeVideoQA,
+			req.ProviderRevision,
+			videoQAAgentInstruction,
+			messages,
+			nil,
+			AgentTurnOpts{
+				Slot:    AICapabilityText,
+				Timeout: 45 * time.Second,
+			},
+		)
+		if err != nil {
+			return nil, false, err
+		}
+		if finalTurn.Model != "" {
+			modelUsed = finalTurn.Model
+		}
+		parsed, parseErr := parseAndVerifyVideoQAAnswer(
+			finalTurn.Content,
+			req.VideoID,
+			input.sourceVersion,
+			input.durationMS,
+			observedEvents,
+			observedCues,
+			observedFrames,
+			len(observedFrames) > 0,
+		)
+		if parseErr != nil {
+			cleanedPlain := cleanQAText(sanitizeQAAgentText(finalTurn.Content, secrets, roots), videoQAMaxAnswerRunes, true)
+			if cleanedPlain == "" {
+				return nil, false, ErrTextAIOutput
+			}
+			verified = &verifiedVideoQAResult{
+				Answer:    cleanedPlain,
+				Grounded:  false,
+				Citations: []VideoQACitation{},
+				Notices:   []string{},
+			}
+		} else {
+			verified = parsed
+		}
+	}
+
+	usedZoom := framesSpent > 0
+	return &videoQAAgentLoopResult{
+		verified:           verified,
+		toolSteps:          toolSteps,
+		usedVisualZoom:     usedZoom,
+		visualFramesSent:   framesSpent,
+		observedEventCount: len(observedEvents),
+		observedCueCount:   len(observedCues),
+		visionRevision:     visionRevision,
+		model:              modelUsed,
+	}, false, nil
+}
+
+func (s *VideoQAService) executeQAInspectVideoFrames(
+	reqCtx context.Context,
+	opState *videoQARequestState,
+	zoomProvider VideoVisualZoomProvider,
+	req AskVideoRequest,
+	input *videoQAInputData,
+	question string,
+	visionAvailable bool,
+	visionRevision string,
+	argsJSON string,
+	observedFrames *[]ZoomFrame,
+	framesSpent *int,
+	secrets []string,
+	roots []string,
+) (obsJSON string, summary string, count int, fatalErr error) {
+	if !visionAvailable || zoomProvider == nil || visionRevision == "" {
+		out := map[string]any{
+			"status":  "vision_unavailable",
+			"message": "当前未配置视觉模型或未开启自动画面抽检，请直接根据字幕与时间线事件作答。",
+		}
+		return marshalBoundedQAToolJSON(out, secrets, roots), "视觉模型未配置", 0, nil
+	}
+	remaining := videoQAAgentMaxTotalFrames - *framesSpent
+	if remaining <= 0 {
+		out := map[string]any{
+			"status":  "frame_budget_exhausted",
+			"message": "已达到本次问答的最高抽帧预算（6 帧），请直接基于已有证据给出回答。",
+		}
+		return marshalBoundedQAToolJSON(out, secrets, roots), "已达抽帧上限", 0, nil
+	}
+	if input.durationMS <= 0 {
+		out := map[string]any{
+			"status":  "vision_unavailable",
+			"message": "影片时长未知，无法按时间戳抽检画面。",
+		}
+		return marshalBoundedQAToolJSON(out, secrets, roots), "片长未知", 0, nil
+	}
+
+	var args struct {
+		StartMS    int64  `json:"start_ms"`
+		EndMS      int64  `json:"end_ms"`
+		FrameCount int    `json:"frame_count"`
+		Reason     string `json:"reason"`
+	}
+	_ = json.Unmarshal([]byte(strings.TrimSpace(argsJSON)), &args)
+
+	startMS := args.StartMS
+	endMS := args.EndMS
+	if startMS < 0 {
+		startMS = 0
+	}
+	if startMS >= input.durationMS {
+		startMS = max(int64(0), input.durationMS-5000)
+	}
+	if endMS <= startMS {
+		endMS = min(input.durationMS, startMS+10_000)
+	}
+	if endMS > input.durationMS {
+		endMS = input.durationMS
+	}
+	if endMS <= startMS {
+		startMS = max(int64(0), endMS-1000)
+	}
+	if endMS <= startMS {
+		out := map[string]any{
+			"status":  "invalid_range",
+			"message": "画面抽检时间区间无效。",
+		}
+		return marshalBoundedQAToolJSON(out, secrets, roots), "抽检区间无效", 0, nil
+	}
+
+	wantFrames := args.FrameCount
+	if wantFrames <= 0 {
+		wantFrames = 2
+	}
+	if wantFrames > videoQAAgentMaxFramesPerCall {
+		wantFrames = videoQAAgentMaxFramesPerCall
+	}
+	if wantFrames > remaining {
+		wantFrames = remaining
+	}
+
+	if err := zoomProvider.ValidateVisionGrant(reqCtx, AIPurposeVideoQAZoom, visionRevision); err != nil {
+		out := map[string]any{
+			"status":  "vision_unavailable",
+			"message": "视觉模型配置已变化，暂无法抽检画面，请基于文本证据作答。",
+		}
+		return marshalBoundedQAToolJSON(out, secrets, roots), "视觉授权已变化", 0, nil
+	}
+
+	s.mu.Lock()
+	opState.isZoom = true
+	s.mu.Unlock()
+
+	frames, err := zoomProvider.ExtractZoomFrames(reqCtx, VisualZoomExtractRequest{
+		VideoID:       req.VideoID,
+		SourceVersion: input.sourceVersion,
+		Intervals:     []TimeIntervalMS{{StartMS: startMS, EndMS: endMS}},
+		MaxFrames:     wantFrames,
+		MaxWidth:      768,
+	})
+	if err != nil {
+		if reqCtx.Err() != nil {
+			return "", "", 0, reqCtx.Err()
+		}
+		if errors.Is(err, ErrContentAnalysisSourceChanged) {
+			return "", "", 0, ErrBookmarkSourceChanged
+		}
+		out := map[string]any{
+			"status":  "frame_extract_failed",
+			"message": "未能提取该时段画面，请基于字幕或时间线作答。",
+		}
+		return marshalBoundedQAToolJSON(out, secrets, roots), "抽帧失败", 0, nil
+	}
+	defer zeroZoomFrames(frames)
+
+	if len(frames) == 0 {
+		out := map[string]any{
+			"status":  "frame_extract_failed",
+			"message": "未能提取到有效画面帧。",
+		}
+		return marshalBoundedQAToolJSON(out, secrets, roots), "无有效帧", 0, nil
+	}
+	if len(frames) > remaining {
+		zeroZoomFrames(frames[remaining:])
+		frames = frames[:remaining]
+	}
+
+	baseIdx := len(*observedFrames)
+	frameMeta := make([]map[string]any, 0, len(frames))
+	for i := range frames {
+		globalID := baseIdx + i + 1
+		frames[i].Index = globalID
+		atMS := frames[i].AtMS
+		if atMS < 0 {
+			atMS = 0
+		}
+		if atMS > input.durationMS {
+			atMS = input.durationMS
+		}
+		*observedFrames = append(*observedFrames, ZoomFrame{
+			Index: globalID,
+			AtMS:  atMS,
+		})
+		frameMeta = append(frameMeta, map[string]any{
+			"frame_id":  globalID,
+			"at_ms":     atMS,
+			"timestamp": formatQATimestamp(atMS),
+		})
+	}
+
+	inspectPayloadObj := map[string]any{
+		"question": sanitizeQAAgentText(question, secrets, roots),
+		"reason":   truncateSemanticRunes(sanitizeQAAgentText(strings.TrimSpace(args.Reason), secrets, roots), 200),
+		"frames":   frameMeta,
+	}
+	inspectPayloadRaw, _ := json.Marshal(inspectPayloadObj)
+	inspectPayload := sanitizeQAAgentText(string(inspectPayloadRaw), secrets, roots)
+
+	// Account for uploaded frames BEFORE sending to CompleteZoomVision and never roll back framesSpent.
+	*framesSpent += len(frames)
+
+	visionReply, vErr := zoomProvider.CompleteZoomVision(reqCtx, VisualZoomVisionRequest{
+		Purpose:     AIPurposeVideoQAZoom,
+		Revision:    visionRevision,
+		Instruction: videoQAFrameInspectInstruction,
+		TextPayload: inspectPayload,
+		Frames:      frames,
+		TimeoutSec:  60,
+	})
+	// Immediately wipe JPEG frame bytes from memory right after vision call returns.
+	zeroZoomFrames(frames)
+
+	if vErr != nil {
+		*observedFrames = (*observedFrames)[:baseIdx]
+		if reqCtx.Err() != nil {
+			return "", "", 0, reqCtx.Err()
+		}
+		out := map[string]any{
+			"status":                 "vision_unavailable",
+			"message":                "视觉模型本次未能返回观察结果，请基于字幕与时间线作答。",
+			"remaining_frame_budget": max(0, videoQAAgentMaxTotalFrames-*framesSpent),
+		}
+		return marshalBoundedQAToolJSON(out, secrets, roots), "视觉分析不可用", 0, nil
+	}
+
+	sanitizedReply := truncateSemanticRunes(sanitizeQAAgentText(visionReply, secrets, roots), 3600)
+	var structuredObs any
+	if err := json.Unmarshal([]byte(sanitizedReply), &structuredObs); err != nil {
+		structuredObs = sanitizedReply
+	}
+	out := map[string]any{
+		"status":                 "ok",
+		"frames":                 frameMeta,
+		"observation":            structuredObs,
+		"remaining_frame_budget": max(0, videoQAAgentMaxTotalFrames-*framesSpent),
+	}
+	stepSummary := fmt.Sprintf("抽检 %s–%s 画面 %d 帧", formatQATimestamp(startMS), formatQATimestamp(endMS), len(frameMeta))
+	return marshalBoundedQAToolJSON(out, secrets, roots), stepSummary, len(frameMeta), nil
 }
 
 func (s *VideoQAService) SaveVideoQAToBookmark(ctx context.Context, req SaveVideoQABookmarkRequest) (*BookmarkDTO, error) {

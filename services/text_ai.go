@@ -39,10 +39,11 @@ var allAIPurposes = []string{
 }
 
 var (
-	ErrTextAIDisabled      = errors.New("text_ai_disabled: 此文本用途尚未启用")
-	ErrTextAIConfigChanged = errors.New("text_ai_config_changed: 服务配置已变化，请重新核对发送范围")
-	ErrTextAIUnavailable   = errors.New("text_ai_unavailable: 请先配置可用的文本模型地址和模型")
-	ErrTextAIFailed        = errors.New("text_ai_failed: 文本模型调用失败，请检查服务配置")
+	ErrTextAIDisabled         = errors.New("text_ai_disabled: 此文本用途尚未启用")
+	ErrTextAIConfigChanged    = errors.New("text_ai_config_changed: 服务配置已变化，请重新核对发送范围")
+	ErrTextAIUnavailable      = errors.New("text_ai_unavailable: 请先配置可用的文本模型地址和模型")
+	ErrTextAIFailed           = errors.New("text_ai_failed: 文本模型调用失败，请检查服务配置")
+	ErrTextAIToolsUnsupported = errors.New("text_ai_tools_unsupported: 模型接口不支持原生工具调用")
 )
 
 type TextAIStatus struct {
@@ -140,12 +141,13 @@ type textAIPurposeGrant struct {
 }
 
 type TextAIService struct {
-	mu         sync.Mutex
-	client     *http.Client
-	loaded     bool
-	config     textAIConfig
-	grants     map[string]textAIPurposeGrant
-	noJSONMode map[string]bool
+	mu          sync.Mutex
+	client      *http.Client
+	loaded      bool
+	config      textAIConfig
+	grants      map[string]textAIPurposeGrant
+	noJSONMode  map[string]bool
+	noToolsMode map[string]bool
 }
 
 func NewTextAIService() *TextAIService {
@@ -153,7 +155,8 @@ func NewTextAIService() *TextAIService {
 		client: &http.Client{
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		},
-		noJSONMode: map[string]bool{},
+		noJSONMode:  map[string]bool{},
+		noToolsMode: map[string]bool{},
 	}
 }
 
@@ -230,6 +233,7 @@ func (s *TextAIService) Invalidate() {
 		grant.cancel()
 	}
 	s.grants = nil
+	s.noToolsMode = map[string]bool{}
 	s.loaded = false
 }
 
@@ -677,4 +681,431 @@ func (s *TextAIService) CommitPurpose(ctx context.Context, purpose, revision str
 		return err
 	}
 	return commit()
+}
+
+// TextAIToolDefinition 描述 OpenAI 兼容的原生 function tool 声明。
+type TextAIToolDefinition struct {
+	Type     string                `json:"type"`
+	Function TextAIToolFunctionDef `json:"function"`
+}
+
+type TextAIToolFunctionDef struct {
+	Name        string         `json:"name"`
+	Description string         `json:"description,omitempty"`
+	Parameters  map[string]any `json:"parameters,omitempty"`
+}
+
+type TextAIToolCallFunction struct {
+	Name      string `json:"name"`
+	Arguments string `json:"arguments"`
+}
+
+type TextAIToolCall struct {
+	ID       string                 `json:"id"`
+	Type     string                 `json:"type"`
+	Function TextAIToolCallFunction `json:"function"`
+}
+
+// TextAIAgentMessage 表示多轮 Agent 对话中的单条消息（user / assistant / tool）。
+// ContentParts 仅在经视觉用途授权且 Slot == AICapabilityVision 时允许非空。
+type TextAIAgentMessage struct {
+	Role         string           `json:"role"`
+	Content      string           `json:"content,omitempty"`
+	ContentParts []map[string]any `json:"-"`
+	ToolCalls    []TextAIToolCall `json:"tool_calls,omitempty"`
+	ToolCallID   string           `json:"tool_call_id,omitempty"`
+	Name         string           `json:"name,omitempty"`
+}
+
+// AgentTurnOpts 控制 CompleteAgentTurn 的能力槽位、超时、体量与工具调用选项。
+type AgentTurnOpts struct {
+	Slot             AICapabilitySlot
+	Timeout          time.Duration
+	MaxInputBytes    int
+	MaxResponseBytes int64
+	DisableJSONMode  bool
+	ToolChoice       string
+}
+
+type TextAIAgentTurnResult struct {
+	Content      string
+	ToolCalls    []TextAIToolCall
+	FinishReason string
+	Model        string
+}
+
+const (
+	textAIAgentDefaultTextInputBytes   = 192 * 1024
+	textAIAgentMaxTextInputBytes       = 256 * 1024
+	textAIAgentDefaultVisionInputBytes = 8 * 1024 * 1024
+	textAIAgentMaxVisionInputBytes     = 12 * 1024 * 1024
+)
+
+func redactSecretsFromString(s string, secrets []string) string {
+	if s == "" || len(secrets) == 0 {
+		return s
+	}
+	out := s
+	for _, secret := range secrets {
+		if secret != "" {
+			out = strings.ReplaceAll(out, secret, "[redacted-secret]")
+		}
+	}
+	return out
+}
+
+func serializeAgentMessage(msg TextAIAgentMessage, secrets []string) map[string]any {
+	out := map[string]any{
+		"role": msg.Role,
+	}
+	if len(msg.ContentParts) > 0 {
+		parts := make([]map[string]any, 0, len(msg.ContentParts))
+		for _, p := range msg.ContentParts {
+			cloned := make(map[string]any, len(p))
+			for k, v := range p {
+				if k == "text" {
+					if str, ok := v.(string); ok {
+						cloned[k] = redactSecretsFromString(str, secrets)
+						continue
+					}
+				}
+				cloned[k] = v
+			}
+			parts = append(parts, cloned)
+		}
+		out["content"] = parts
+	} else if msg.Role == "assistant" && len(msg.ToolCalls) > 0 {
+		if msg.Content != "" {
+			out["content"] = redactSecretsFromString(msg.Content, secrets)
+		}
+	} else {
+		out["content"] = redactSecretsFromString(msg.Content, secrets)
+	}
+	if len(msg.ToolCalls) > 0 {
+		calls := make([]TextAIToolCall, len(msg.ToolCalls))
+		for i, c := range msg.ToolCalls {
+			calls[i] = TextAIToolCall{
+				ID:   c.ID,
+				Type: c.Type,
+				Function: TextAIToolCallFunction{
+					Name:      c.Function.Name,
+					Arguments: redactSecretsFromString(c.Function.Arguments, secrets),
+				},
+			}
+		}
+		out["tool_calls"] = calls
+	}
+	if msg.ToolCallID != "" {
+		out["tool_call_id"] = msg.ToolCallID
+	}
+	if msg.Name != "" {
+		out["name"] = msg.Name
+	}
+	return out
+}
+
+func extractAgentMessageContent(raw json.RawMessage) string {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return ""
+	}
+	var asString string
+	if json.Unmarshal(trimmed, &asString) == nil {
+		return asString
+	}
+	var parts []struct {
+		Type string `json:"type"`
+		Text string `json:"text"`
+	}
+	if json.Unmarshal(trimmed, &parts) == nil {
+		var b strings.Builder
+		for _, p := range parts {
+			if p.Text != "" {
+				if b.Len() > 0 {
+					b.WriteByte('\n')
+				}
+				b.WriteString(p.Text)
+			}
+		}
+		return b.String()
+	}
+	return ""
+}
+
+// CompleteAgentTurn 执行单轮多轮对话 + 可选原生 OpenAI tools 调用。
+// 遵循按用途授权、禁用重定向、响应体硬上限、密钥脱敏与统一输出语言指令；交互用途严格 0 次 429 自动重试。
+func (s *TextAIService) CompleteAgentTurn(
+	owner context.Context,
+	purpose, revision, instruction string,
+	messages []TextAIAgentMessage,
+	tools []TextAIToolDefinition,
+	opts AgentTurnOpts,
+) (*TextAIAgentTurnResult, error) {
+	if len(messages) == 0 {
+		return nil, ErrLibraryQueryInvalid
+	}
+	slot := opts.Slot
+	if slot == "" {
+		slot = AICapabilityText
+	}
+	var (
+		defaultTimeout   time.Duration
+		defaultMaxInput  int
+		ceilingMaxInput  int
+		defaultRespBytes int64
+	)
+	switch slot {
+	case AICapabilityText:
+		if purpose != AIPurposeVideoQA {
+			return nil, ErrLibraryQueryInvalid
+		}
+		for _, msg := range messages {
+			if len(msg.ContentParts) > 0 {
+				return nil, ErrLibraryQueryInvalid
+			}
+		}
+		defaultTimeout = 45 * time.Second
+		defaultMaxInput = textAIAgentDefaultTextInputBytes
+		ceilingMaxInput = textAIAgentMaxTextInputBytes
+		defaultRespBytes = textAIDefaultRespBytes
+	case AICapabilityVision:
+		if purpose != AIPurposeVideoQAZoom {
+			return nil, ErrLibraryQueryInvalid
+		}
+		defaultTimeout = 60 * time.Second
+		defaultMaxInput = textAIAgentDefaultVisionInputBytes
+		ceilingMaxInput = textAIAgentMaxVisionInputBytes
+		defaultRespBytes = textAIMaxRespBytes
+	default:
+		return nil, ErrLibraryQueryInvalid
+	}
+
+	maxInputBytes := opts.MaxInputBytes
+	if maxInputBytes <= 0 || maxInputBytes > ceilingMaxInput {
+		maxInputBytes = defaultMaxInput
+	}
+	timeout := clampDuration(opts.Timeout, defaultTimeout, textAIMaxTimeout)
+	maxRespBytes := clampRespBytes(opts.MaxResponseBytes, defaultRespBytes, textAIMaxRespBytes)
+
+	ctx, cancel := context.WithTimeout(owner, timeout)
+	defer cancel()
+
+	s.mu.Lock()
+	if err := s.refreshLocked(ctx); err != nil {
+		s.mu.Unlock()
+		return nil, err
+	}
+	if err := s.validateLocked(purpose, revision); err != nil {
+		s.mu.Unlock()
+		return nil, err
+	}
+	var resolved ResolvedEndpointConfig
+	if slot == AICapabilityVision {
+		resolved = s.config.vision
+	} else {
+		resolved = s.config.text
+	}
+	secrets := make([]string, 0, 3)
+	for _, k := range []string{resolved.APIKey, s.config.text.APIKey, s.config.vision.APIKey} {
+		k = strings.TrimSpace(k)
+		if k == "" {
+			continue
+		}
+		dup := false
+		for _, prev := range secrets {
+			if prev == k {
+				dup = true
+				break
+			}
+		}
+		if !dup {
+			secrets = append(secrets, k)
+		}
+	}
+	outputLang := NormalizeAIOutputLanguage(s.config.outputLanguage)
+	generation := s.grants[purpose].generation
+	toolsUnsupportedCached := len(tools) > 0 && s.noToolsMode[resolved.Fingerprint]
+	useJSON := len(tools) == 0 && !opts.DisableJSONMode && !s.noJSONMode[resolved.Fingerprint]
+	stop := context.AfterFunc(generation, cancel)
+	s.mu.Unlock()
+	defer stop()
+
+	if toolsUnsupportedCached {
+		return nil, ErrTextAIToolsUnsupported
+	}
+	if generation.Err() != nil {
+		return nil, ErrTextAIConfigChanged
+	}
+	endpoint, _, err := resolvedEndpointURL(resolved)
+	if err != nil {
+		return nil, err
+	}
+
+	effectiveInstruction := redactSecretsFromString(
+		strings.TrimSpace(instruction)+"\n\n"+AIOutputLanguageDirective(outputLang),
+		secrets,
+	)
+
+	serializedMessages := make([]map[string]any, 0, 1+len(messages))
+	defer clear(serializedMessages)
+	serializedMessages = append(serializedMessages, map[string]any{
+		"role":    "system",
+		"content": effectiveInstruction,
+	})
+	for _, msg := range messages {
+		serializedMessages = append(serializedMessages, serializeAgentMessage(msg, secrets))
+	}
+
+	jsonFallbackAttempted := false
+	for {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if generation.Err() != nil {
+			return nil, ErrTextAIConfigChanged
+		}
+		body := map[string]any{
+			"model":    resolved.Model,
+			"messages": serializedMessages,
+		}
+		if len(tools) > 0 {
+			body["tools"] = tools
+			choice := strings.TrimSpace(opts.ToolChoice)
+			if choice == "" {
+				choice = "auto"
+			}
+			body["tool_choice"] = choice
+		} else if useJSON {
+			body["response_format"] = map[string]string{"type": "json_object"}
+		}
+
+		payload, marshalErr := json.Marshal(body)
+		if marshalErr != nil {
+			return nil, ErrTextAIOutput
+		}
+		if len(payload) > maxInputBytes {
+			return nil, ErrLibraryQueryInvalid
+		}
+
+		request, reqErr := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(payload))
+		if reqErr != nil {
+			return nil, ErrTextAIUnavailable
+		}
+		request.Header.Set("Content-Type", "application/json")
+		if resolved.APIKey != "" {
+			request.Header.Set("Authorization", "Bearer "+resolved.APIKey)
+		}
+
+		response, doErr := s.client.Do(request)
+		if doErr != nil {
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			return nil, ErrTextAIFailed
+		}
+		raw, readErr := io.ReadAll(io.LimitReader(response.Body, maxRespBytes+1))
+		_ = response.Body.Close()
+		if readErr != nil {
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			return nil, ErrTextAIFailed
+		}
+
+		// 上游不支持原生 tools 参数（HTTP 400/422/501）时记录缓存并返回明确降级信号。
+		if len(tools) > 0 && (response.StatusCode == http.StatusBadRequest ||
+			response.StatusCode == http.StatusUnprocessableEntity ||
+			response.StatusCode == http.StatusNotImplemented) {
+			s.mu.Lock()
+			if s.noToolsMode == nil {
+				s.noToolsMode = map[string]bool{}
+			}
+			s.noToolsMode[resolved.Fingerprint] = true
+			s.mu.Unlock()
+			return nil, ErrTextAIToolsUnsupported
+		}
+
+		if len(tools) == 0 && response.StatusCode == http.StatusBadRequest && useJSON && !jsonFallbackAttempted &&
+			strings.Contains(strings.ToLower(string(raw)), "response_format") {
+			s.mu.Lock()
+			if s.noJSONMode == nil {
+				s.noJSONMode = map[string]bool{}
+			}
+			s.noJSONMode[resolved.Fingerprint] = true
+			s.mu.Unlock()
+			useJSON = false
+			jsonFallbackAttempted = true
+			if err := s.Validate(ctx, purpose, revision); err != nil {
+				return nil, err
+			}
+			continue
+		}
+
+		if response.StatusCode < 200 || response.StatusCode >= 300 {
+			return nil, ErrTextAIFailed
+		}
+		if int64(len(raw)) > maxRespBytes {
+			return nil, ErrTextAIOutput
+		}
+
+		var envelope struct {
+			Choices []struct {
+				FinishReason string `json:"finish_reason"`
+				Message      struct {
+					Content   json.RawMessage  `json:"content"`
+					ToolCalls []TextAIToolCall `json:"tool_calls"`
+				} `json:"message"`
+			} `json:"choices"`
+		}
+		if json.Unmarshal(raw, &envelope) != nil || len(envelope.Choices) != 1 {
+			return nil, ErrTextAIOutput
+		}
+		choice := envelope.Choices[0]
+		content := extractAgentMessageContent(choice.Message.Content)
+
+		validCalls := make([]TextAIToolCall, 0, len(choice.Message.ToolCalls))
+		for i, call := range choice.Message.ToolCalls {
+			name := strings.TrimSpace(call.Function.Name)
+			if name == "" {
+				continue
+			}
+			id := strings.TrimSpace(call.ID)
+			if id == "" {
+				id = "call_" + strconv.Itoa(i+1)
+			}
+			callType := strings.TrimSpace(call.Type)
+			if callType == "" {
+				callType = "function"
+			}
+			validCalls = append(validCalls, TextAIToolCall{
+				ID:   id,
+				Type: callType,
+				Function: TextAIToolCallFunction{
+					Name:      name,
+					Arguments: call.Function.Arguments,
+				},
+			})
+		}
+
+		if len(validCalls) == 0 {
+			if (choice.FinishReason != "" && choice.FinishReason != "stop") || strings.TrimSpace(content) == "" {
+				return nil, ErrTextAIOutput
+			}
+		} else if len(tools) == 0 {
+			return nil, ErrTextAIOutput
+		}
+
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if err := s.Validate(ctx, purpose, revision); err != nil {
+			return nil, err
+		}
+		return &TextAIAgentTurnResult{
+			Content:      content,
+			ToolCalls:    validCalls,
+			FinishReason: choice.FinishReason,
+			Model:        resolved.Model,
+		}, nil
+	}
 }

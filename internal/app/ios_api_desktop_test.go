@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/fstest"
 	"time"
@@ -19,6 +20,8 @@ import (
 	"video-master/internal/mobile"
 	"video-master/models"
 	"video-master/services"
+
+	"github.com/google/uuid"
 )
 
 func newWebTestFS() fstest.MapFS {
@@ -296,6 +299,127 @@ func TestDesktopVideoLocalInfoAndFrameAndContentAnalysis(t *testing.T) {
 	rec = doWebReq(t, webHandler, http.MethodGet, framePath+"?ms=999999999&w=320", "127.0.0.1:51234", nil, nil, nil)
 	if rec.Code != http.StatusNotFound {
 		t.Fatalf("out-of-range ms status=%d, want 404 (body=%s)", rec.Code, rec.Body.String())
+	}
+}
+
+func TestDesktopVideoQAEndpointsAndCancel(t *testing.T) {
+	h := newIOSTestHarness(t)
+	webHandler := h.server.WebHandler(newWebTestFS())
+
+	var llmCalls atomic.Int64
+	aiServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		if llmCalls.Add(1) == 1 {
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"choices": []any{map[string]any{
+					"finish_reason": "tool_calls",
+					"message": map[string]any{
+						"role":    "assistant",
+						"content": nil,
+						"tool_calls": []any{map[string]any{
+							"id":   "call_1",
+							"type": "function",
+							"function": map[string]any{
+								"name":      "search_subtitles",
+								"arguments": `{"query":"CineInsight"}`,
+							},
+						}},
+					},
+				}},
+			})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"choices": []any{map[string]any{
+				"finish_reason": "stop",
+				"message": map[string]any{
+					"content": `{"answer":"字幕第 1 条说了 Hello CineInsight。","grounded":true,"citations":[{"ref_type":"cue","ref_id":1,"start_ms":1000,"end_ms":3000,"label":"开场问候"}],"needs_visual_zoom":false,"suggested_zoom_ranges":[]}`,
+				},
+			}},
+		})
+	}))
+	defer aiServer.Close()
+
+	// 1. Unknown video returns 404.
+	rec := doWebReq(t, webHandler, http.MethodGet, "/api/ios/v1/videos/999999/qa", "127.0.0.1:51234", nil, nil, nil)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("unknown video QA status=%d, want 404", rec.Code)
+	}
+
+	qaPath := fmt.Sprintf("/api/ios/v1/videos/%d/qa", h.video.ID)
+
+	// 2. Initially disabled: GET returns can_ask=false/qa_disabled, POST returns 400 video_qa_disabled.
+	rec = doWebReq(t, webHandler, http.MethodGet, qaPath, "127.0.0.1:51234", nil, nil, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET QA disabled status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var prep services.VideoQAPreparation
+	decodeTestJSON(t, rec, &prep)
+	if prep.CanAsk || prep.UnavailableReason != "qa_disabled" {
+		t.Fatalf("expected qa_disabled prep, got %+v", prep)
+	}
+	rec = doWebReq(t, webHandler, http.MethodPost, qaPath, "127.0.0.1:51234", map[string]any{
+		"question": "片头说了什么？",
+	}, nil, nil)
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "video_qa_disabled") {
+		t.Fatalf("expected 400 video_qa_disabled, got status=%d body=%s", rec.Code, rec.Body.String())
+	}
+
+	// 3. Enable VideoQA + configure text endpoint via PUT /settings merge-patch.
+	rec = doWebReq(t, webHandler, http.MethodPut, "/api/ios/v1/settings", "127.0.0.1:51234", map[string]any{
+		"ai_tagging_base_url": aiServer.URL + "/v1",
+		"ai_tagging_model":    "qa-http-model",
+		"ai_tagging_api_key":  "qa-http-secret",
+		"video_qa_enabled":    true,
+	}, nil, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("PUT settings status=%d body=%s", rec.Code, rec.Body.String())
+	}
+
+	rec = doWebReq(t, webHandler, http.MethodGet, qaPath, "127.0.0.1:51234", nil, nil, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET QA enabled status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	decodeTestJSON(t, rec, &prep)
+	if !prep.CanAsk || prep.ProviderRevision == "" || prep.SourceVersion == "" || prep.SubtitleSegmentCount != 1 {
+		t.Fatalf("expected ready QA prep, got %+v", prep)
+	}
+
+	// 4. Lightweight POST omitting source_version/provider_revision auto-populates & runs agent loop.
+	rec = doWebReq(t, webHandler, http.MethodPost, qaPath, "127.0.0.1:51234", map[string]any{
+		"question": "字幕说了什么？",
+	}, nil, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST QA ask status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var ans services.VideoQAAnswer
+	decodeTestJSON(t, rec, &ans)
+	if ans.SessionID == "" || !ans.Grounded || len(ans.Citations) != 1 || len(ans.ToolSteps) != 1 || ans.ToolSteps[0].Tool != "search_subtitles" {
+		t.Fatalf("unexpected QA HTTP answer: %+v", ans)
+	}
+	if llmCalls.Load() != 2 {
+		t.Fatalf("expected 2 LLM calls (tool round + answer), got %d", llmCalls.Load())
+	}
+
+	// 5. Cancel action pre-cancels request_id so subsequent ask with that ID does not reach LLM.
+	preCancelID := uuid.NewString()
+	rec = doWebReq(t, webHandler, http.MethodPost, qaPath, "127.0.0.1:51234", map[string]any{
+		"action":     "cancel",
+		"request_id": preCancelID,
+	}, nil, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST QA cancel status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	callsBefore := llmCalls.Load()
+	rec = doWebReq(t, webHandler, http.MethodPost, qaPath, "127.0.0.1:51234", map[string]any{
+		"request_id": preCancelID,
+		"question":   "已取消的问题",
+	}, nil, nil)
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "cancelled") {
+		t.Fatalf("expected cancelled error for pre-cancelled request_id, got status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if llmCalls.Load() != callsBefore {
+		t.Fatalf("pre-cancelled HTTP QA must not invoke LLM")
 	}
 }
 
