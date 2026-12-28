@@ -44,9 +44,9 @@
 		<true/>
 	</dict>
 	<key>NSCameraUsageDescription</key>
-	<string>用于扫描 Mac 端析微影策的配对二维码</string>
+	<string>用于扫描析微影策服务器的配对二维码</string>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>用于连接同一局域网内的 Mac 析微影策服务端并播放本地影片</string>
+	<string>用于连接同一局域网内的析微影策服务器并播放影片</string>
 	<key>NSPhotoLibraryUsageDescription</key>
 	<string>用于选择本地图片进行以图搜画面检索</string>
 	<key>UIBackgroundModes</key>

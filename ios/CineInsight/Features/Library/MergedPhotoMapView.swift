@@ -353,7 +353,7 @@ struct MergedPhotoMapView: View {
 
         guard let session = fleet.session(for: owned.macID) else {
             isLoadingCluster = false
-            router.showToast("该地点所属的 Mac 已移除", isError: true)
+            router.showToast("该地点所在的服务器已移除", isError: true)
             return
         }
 

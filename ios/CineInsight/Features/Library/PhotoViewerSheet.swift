@@ -1163,7 +1163,7 @@ private struct PhotoEXIFInfoSheet: View {
                         ("分辨率", "\(detail?.width ?? image.width) × \(detail?.height ?? image.height)"),
                         ("文件大小", detail?.formattedSize ?? image.formattedSize),
                         ("拍摄时间", detail?.takenAt.isEmpty == false ? (detail?.takenAt ?? "") : image.takenAt),
-                        ("Mac 路径", detail?.path ?? ""),
+                        ("服务器路径", detail?.path ?? ""),
                     ])
 
                     let camera = detail?.cameraModel ?? ""

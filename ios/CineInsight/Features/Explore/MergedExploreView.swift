@@ -1369,7 +1369,7 @@ struct MergedExploreView: View {
 
     private func toggleFeedFavorite(_ owned: Owned<ShortFeedItem>) async {
         guard let session = fleet.session(for: owned.macID) else {
-            router.showToast("该内容所属的 Mac 已移除", isError: true)
+            router.showToast("该内容所在的服务器已移除", isError: true)
             return
         }
         let item = owned.item
@@ -1393,7 +1393,7 @@ struct MergedExploreView: View {
 
     private func toggleFeedLike(_ owned: Owned<ShortFeedItem>) async {
         guard let session = fleet.session(for: owned.macID) else {
-            router.showToast("该内容所属的 Mac 已移除", isError: true)
+            router.showToast("该内容所在的服务器已移除", isError: true)
             return
         }
         let item = owned.item
@@ -1420,7 +1420,7 @@ struct MergedExploreView: View {
 
     private func rateFeedItem(_ owned: Owned<ShortFeedItem>, rating: Double) async {
         guard let session = fleet.session(for: owned.macID) else {
-            router.showToast("该内容所属的 Mac 已移除", isError: true)
+            router.showToast("该内容所在的服务器已移除", isError: true)
             return
         }
         let item = owned.item
@@ -1439,7 +1439,7 @@ struct MergedExploreView: View {
     private func trashFeedItem(_ owned: Owned<ShortFeedItem>, deleteFile: Bool) async {
         trashTarget = nil
         guard let session = fleet.session(for: owned.macID) else {
-            router.showToast("该内容所属的 Mac 已移除", isError: true)
+            router.showToast("该内容所在的服务器已移除", isError: true)
             return
         }
         let item = owned.item

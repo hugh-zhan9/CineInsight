@@ -899,7 +899,7 @@ struct MergedHomeView: View {
         failedMacIDs = failed
 
         if successes.isEmpty {
-            let msg = firstError ?? "所有 Mac 暂时无法连接"
+            let msg = firstError ?? "暂时无法连接任何服务器"
             if mergedHome == nil {
                 errorMessage = msg
             } else {
@@ -1038,10 +1038,10 @@ struct MergedHomeView: View {
 
     private func pushToMac(videoID: Int, title: String, macID: String) {
         guard let session = fleet.session(for: macID) else {
-            router.showToast("该内容所属的 Mac 已移除", isError: true)
+            router.showToast("该内容所在的服务器已移除", isError: true)
             return
         }
-        let macName = fleet.displayName(for: macID) ?? "Mac"
+        let macName = fleet.displayName(for: macID) ?? "服务器"
         Task { @MainActor in
             do {
                 try await session.api.remotePlay(videoID: videoID)

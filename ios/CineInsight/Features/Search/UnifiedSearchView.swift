@@ -210,11 +210,11 @@ struct UnifiedSearchView: View {
     private var capabilityNoticeText: String? {
         let caps = api.serverCapabilities
         if !caps.semanticSearch && !caps.sceneSearch {
-            return "Mac 端尚未构建语义索引与场景索引，可在控制台任务中心触发构建。"
+            return "服务器尚未构建语义索引与场景索引，可在控制台任务中心触发构建。"
         } else if !caps.sceneSearch {
-            return "Mac 端尚未开启或构建视觉场景索引，以图搜画面可能无结果。"
+            return "服务器尚未开启或构建视觉场景索引，以图搜画面可能无结果。"
         } else if !caps.semanticSearch {
-            return "Mac 端尚未构建 pgvector 语义索引，当前仅执行关键词匹配。"
+            return "服务器尚未构建 pgvector 语义索引，当前仅执行关键词匹配。"
         }
         return nil
     }

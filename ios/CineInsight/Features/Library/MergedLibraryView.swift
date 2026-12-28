@@ -239,7 +239,7 @@ struct MergedLibraryView: View {
             )
             .macSession(presentation.macID)
         }
-        .confirmationDialog("主 Mac 暂不可用", isPresented: $showMainMacDialog, titleVisibility: .visible) {
+        .confirmationDialog("主服务器暂不可用", isPresented: $showMainMacDialog, titleVisibility: .visible) {
             let locked = fleet.mainSession?.api.pinRequired == true
             let candidates = fleet.availableMainMacCandidates
             if locked {
@@ -248,10 +248,10 @@ struct MergedLibraryView: View {
                 }
             }
             ForEach(candidates, id: \.macID) { mac in
-                let macName = fleet.displayName(for: mac.macID) ?? "Mac"
-                Button("将「\(macName)」设为主 Mac 并保存") {
+                let macName = fleet.displayName(for: mac.macID) ?? "服务器"
+                Button("将「\(macName)」设为主服务器并保存") {
                     fleet.setMainMac(mac.macID)
-                    router.showToast("已将「\(macName)」设为主 Mac")
+                    router.showToast("已将「\(macName)」设为主服务器")
                     showSaveViewAlert = true
                 }
             }
@@ -265,8 +265,8 @@ struct MergedLibraryView: View {
             }
             Button("取消", role: .cancel) {}
         } message: {
-            let name = fleet.mainMacID.flatMap { fleet.displayName(for: $0) } ?? "Mac"
-            Text("保存筛选视图需写入主 Mac「\(name)」，\(fleet.mainSession?.api.pinRequired == true ? "请先解锁 PIN" : "当前离线")。")
+            let name = fleet.mainMacID.flatMap { fleet.displayName(for: $0) } ?? "服务器"
+            Text("保存筛选视图需写入主服务器「\(name)」，\(fleet.mainSession?.api.pinRequired == true ? "请先解锁 PIN" : "当前离线")。")
         }
         .sheet(isPresented: $showMainMacPINSheet) {
             if let mainMacID = fleet.mainMacID {
@@ -284,7 +284,7 @@ struct MergedLibraryView: View {
             }
             Button("取消", role: .cancel) { newViewName = "" }
         } message: {
-            Text("将当前搜索词、排序、标签和智能视图保存到主 Mac 快捷视图。")
+            Text("将当前搜索词、排序、标签和智能视图保存到主服务器的快捷视图。")
         }
     }
 
@@ -537,7 +537,7 @@ struct MergedLibraryView: View {
                 Divider()
                 let multipleMacs = Set(savedViews.map(\.macID)).count > 1
                 ForEach(savedViews) { view in
-                    let name = fleet.displayName(for: view.macID) ?? "Mac"
+                    let name = fleet.displayName(for: view.macID) ?? "服务器"
                     Menu(multipleMacs ? "\(view.item.name) · \(name)" : view.item.name) {
                         Button("应用此视图") {
                             Task { await applySavedView(view) }
@@ -1057,7 +1057,7 @@ struct MergedLibraryView: View {
                     CinemaEmptyState(
                         icon: "rectangle.stack",
                         title: "暂无作品集",
-                        message: "在 Mac 端整理作品集后即可在此查看进度与连播。"
+                        message: "在电脑上整理作品集后即可在此查看进度与连播。"
                     )
                 } else {
                     LazyVStack(spacing: 14) {
@@ -1394,7 +1394,7 @@ struct MergedLibraryView: View {
         newViewName = ""
         guard !name.isEmpty else { return }
         guard let mainSession = fleet.mainSession else {
-            router.showToast("未找到主 Mac 会话", isError: true)
+            router.showToast("未找到主服务器会话", isError: true)
             return
         }
 
@@ -1415,7 +1415,7 @@ struct MergedLibraryView: View {
             try await mainSession.api.saveView(name: name, filter: req)
             await loadSavedViews()
             if omittedTags > 0 || omittedPerson {
-                router.showToast("已保存到主 Mac（部分仅在其他 Mac 存在的筛选未包含）")
+                router.showToast("已保存到主服务器（部分仅在其他服务器上存在的筛选未包含）")
             } else {
                 router.showToast("已保存视图「\(name)」")
             }
@@ -1426,7 +1426,7 @@ struct MergedLibraryView: View {
 
     private func deleteSavedView(_ owned: Owned<SavedViewItem>) async {
         guard let api = fleet.session(for: owned.macID)?.api else {
-            router.showToast("该视图所属的 Mac 已移除", isError: true)
+            router.showToast("该视图所在的服务器已移除", isError: true)
             return
         }
         do {
@@ -1642,7 +1642,7 @@ struct MergedLibraryView: View {
         videosHasMore = videoPager.hasMore
         videoFailedMacIDs = videoPager.failedMacIDs
         if videoPager.allFailed && ownedVideos.isEmpty {
-            videoError = "所有已配对 Mac 暂时无法连接，请检查网络或 PIN 解锁状态。"
+            videoError = "暂时无法连接任何已配对的服务器，请检查网络或 PIN 解锁状态。"
         }
     }
 

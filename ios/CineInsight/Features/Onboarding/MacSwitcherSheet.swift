@@ -18,8 +18,8 @@ struct MacSwitcherSheet: View {
                         Spacer()
                         CinemaEmptyState(
                             icon: "desktopcomputer",
-                            title: "暂无已配对的 Mac",
-                            message: "扫描 Mac 端析微影策的配对二维码即可添加。"
+                            title: "还没有配对的服务器",
+                            message: "扫描电脑上析微影策的配对二维码即可添加服务器。"
                         )
                         Spacer()
                     }
@@ -52,7 +52,7 @@ struct MacSwitcherSheet: View {
                     .background(CinemaTheme.canvas.ignoresSafeArea())
                 }
             }
-            .navigationTitle("切换 Mac")
+            .navigationTitle("切换服务器")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
@@ -72,7 +72,7 @@ struct MacSwitcherSheet: View {
                         HStack(spacing: 8) {
                             Image(systemName: "qrcode.viewfinder")
                                 .font(.system(size: 15, weight: .semibold))
-                            Text("配对新的 Mac")
+                            Text("添加服务器")
                                 .font(.system(size: 15, weight: .bold))
                         }
                         .foregroundStyle(CinemaTheme.canvas)
@@ -94,7 +94,7 @@ struct MacSwitcherSheet: View {
             PairingView(isPresentedAsSheet: true)
         }
         .confirmationDialog(
-            "移除「\(pendingRemoval?.serverName.isEmpty == false ? (pendingRemoval?.serverName ?? "这台 Mac") : "这台 Mac")」？",
+            "移除「\(pendingRemoval?.serverName.isEmpty == false ? (pendingRemoval?.serverName ?? "这台服务器") : "这台服务器")」？",
             isPresented: Binding(
                 get: { pendingRemoval != nil },
                 set: { if !$0 { pendingRemoval = nil } }
@@ -102,7 +102,7 @@ struct MacSwitcherSheet: View {
             titleVisibility: .visible
         ) {
             if let target = pendingRemoval {
-                Button("移除这台 Mac", role: .destructive) {
+                Button("移除这台服务器", role: .destructive) {
                     performRemoval(target)
                 }
             }
@@ -110,7 +110,7 @@ struct MacSwitcherSheet: View {
                 pendingRemoval = nil
             }
         } message: {
-            Text("会删除这台 Mac 在手机上的缩略图和离线视频缓存，之后需要重新扫码才能再连。")
+            Text("将清除手机上来自这台服务器的缩略图和离线视频缓存。再次连接时需要重新扫码。")
         }
     }
 
@@ -138,7 +138,7 @@ struct MacSwitcherSheet: View {
 
                 VStack(alignment: .leading, spacing: 6) {
                     HStack {
-                        Text("主 Mac")
+                        Text("主服务器")
                             .font(.system(size: 13.5, weight: .semibold))
                             .foregroundStyle(CinemaTheme.inkPrimary)
 
@@ -146,7 +146,7 @@ struct MacSwitcherSheet: View {
 
                         Menu {
                             ForEach(fleet.pairedMacs, id: \.macID) { config in
-                                let name = config.serverName.isEmpty ? "Mac 析微影策" : config.serverName
+                                let name = config.serverName.isEmpty ? "析微影策服务器" : config.serverName
                                 Button {
                                     fleet.setMainMac(config.macID)
                                 } label: {
@@ -159,7 +159,7 @@ struct MacSwitcherSheet: View {
                             }
                         } label: {
                             HStack(spacing: 5) {
-                                Text(fleet.mainMacID.flatMap { fleet.displayName(for: $0) } ?? "选择主 Mac")
+                                Text(fleet.mainMacID.flatMap { fleet.displayName(for: $0) } ?? "选择主服务器")
                                     .font(.system(size: 13, weight: .semibold))
                                     .foregroundStyle(CinemaTheme.amberBright)
                                     .lineLimit(1)
@@ -174,7 +174,7 @@ struct MacSwitcherSheet: View {
                         }
                     }
 
-                    Text("新加入的想看、标签、视图和下载会放到这台 Mac")
+                    Text("新增的想看、标签、视图和下载任务将保存到主服务器")
                         .font(.system(size: 11.5))
                         .foregroundStyle(CinemaTheme.inkSecondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -188,7 +188,7 @@ struct MacSwitcherSheet: View {
     private func macRow(_ config: PairingConfig) -> some View {
         let isCurrent = (config.macID == fleet.currentMacID)
         let isMain = (MergedViewFeature.isEnabled && fleet.pairedMacs.count >= 2 && config.macID == fleet.mainMacID)
-        let displayName = config.serverName.isEmpty ? "Mac 析微影策" : config.serverName
+        let displayName = config.serverName.isEmpty ? "析微影策服务器" : config.serverName
 
         return HStack(spacing: 12) {
             Button {
@@ -212,7 +212,7 @@ struct MacSwitcherSheet: View {
                                 .lineLimit(1)
 
                             if isMain {
-                                Text("主 Mac")
+                                Text("主服务器")
                                     .font(.system(size: 10, weight: .semibold))
                                     .foregroundStyle(CinemaTheme.amberBright)
                                     .padding(.horizontal, 6)
@@ -244,7 +244,7 @@ struct MacSwitcherSheet: View {
                 Button(role: .destructive) {
                     pendingRemoval = config
                 } label: {
-                    Label("移除这台 Mac", systemImage: "trash")
+                    Label("移除这台服务器", systemImage: "trash")
                 }
             } label: {
                 Image(systemName: "ellipsis")
@@ -270,7 +270,7 @@ struct MacSwitcherSheet: View {
             dismiss()
             return
         }
-        let name = config.serverName.isEmpty ? "Mac" : config.serverName
+        let name = config.serverName.isEmpty ? "服务器" : config.serverName
         fleet.switchToMac(config.macID)
         dismiss()
         if fleet.mode == .merged {
@@ -283,7 +283,7 @@ struct MacSwitcherSheet: View {
     private func performRemoval(_ target: PairingConfig) {
         pendingRemoval = nil
         let wasCurrent = (target.macID == fleet.currentMacID)
-        let targetName = target.serverName.isEmpty ? "Mac" : target.serverName
+        let targetName = target.serverName.isEmpty ? "服务器" : target.serverName
         fleet.removeMac(target.macID)
 
         if fleet.pairedMacs.isEmpty {

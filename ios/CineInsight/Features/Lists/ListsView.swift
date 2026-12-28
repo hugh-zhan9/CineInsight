@@ -187,7 +187,7 @@ struct ListsView: View {
         CinemaEmptyState(
             icon: "wifi.slash",
             title: "暂时无法加载",
-            message: "请检查 Mac 连接，或解锁访问 PIN 后重试。",
+            message: "请检查服务器连接，或解锁访问 PIN 后重试。",
             actionTitle: "重试"
         ) {
             fleet.probeOfflineActiveMacs()
@@ -496,9 +496,9 @@ struct ListsView: View {
     }
 
     private var mainMacStatus: String {
-        let name = fleet.mainMacID.flatMap { fleet.displayName(for: $0) } ?? "Mac"
-        if fleet.mainSession?.api.pinRequired == true { return "主 Mac「\(name)」需要解锁 PIN" }
-        return fleet.isMainMacUnavailable ? "主 Mac「\(name)」当前离线" : "当前浏览的榜单来自其他 Mac"
+        let name = fleet.mainMacID.flatMap { fleet.displayName(for: $0) } ?? "服务器"
+        if fleet.mainSession?.api.pinRequired == true { return "主服务器「\(name)」需要解锁 PIN" }
+        return fleet.isMainMacUnavailable ? "主服务器「\(name)」当前离线" : "当前浏览的榜单来自其他服务器"
     }
 
     private var chartsView: some View {
@@ -511,13 +511,13 @@ struct ListsView: View {
         return VStack(spacing: 0) {
             if fleet.mode == .merged, let charts, charts.macID != fleet.mainMacID, fleet.isMainMacUnavailable {
                 HStack {
-                    let name = fleet.displayName(for: charts.macID) ?? "Mac"
+                    let name = fleet.displayName(for: charts.macID) ?? "服务器"
                     Text("\(mainMacStatus)，当前浏览「\(name)」的榜单")
                         .font(CinemaTheme.caption(12))
                     Spacer(minLength: 4)
-                    Button("设为主 Mac") {
+                    Button("设为主服务器") {
                         fleet.setMainMac(charts.macID)
-                        router.showToast("已将「\(name)」设为主 Mac")
+                        router.showToast("已将「\(name)」设为主服务器")
                     }
                         .font(.system(size: 12, weight: .semibold))
                         .fixedSize()
@@ -658,12 +658,12 @@ struct ListsView: View {
                 }
             }
         }
-        .alert("榜单标记需写入主 Mac", isPresented: Binding(
+        .alert("榜单标记需写入主服务器", isPresented: Binding(
             get: { pendingChartMark != nil },
             set: { if !$0 { pendingChartMark = nil } }
         ), presenting: pendingChartMark) { pending in
-            let name = fleet.displayName(for: pending.macID) ?? "Mac"
-            Button("将「\(name)」设为主 Mac 并标记") {
+            let name = fleet.displayName(for: pending.macID) ?? "服务器"
+            Button("将「\(name)」设为主服务器并标记") {
                 fleet.setMainMac(pending.macID)
                 Task { await markChartItem(pending.item, mark: pending.mark, macID: pending.macID) }
             }
@@ -1034,7 +1034,7 @@ struct ListsView: View {
                         Circle()
                             .fill(queue.status == "playing" ? CinemaTheme.emerald : CinemaTheme.amber)
                             .frame(width: 7, height: 7)
-                        Text("\(macID.flatMap { fleet.displayName(for: $0) } ?? "Mac") 队列状态：\(queue.status.isEmpty ? "空闲" : queue.status)")
+                        Text("\(macID.flatMap { fleet.displayName(for: $0) } ?? "服务器") 队列状态：\(queue.status.isEmpty ? "空闲" : queue.status)")
                             .font(CinemaTheme.cardTitle(13.5))
                             .foregroundStyle(CinemaTheme.inkPrimary)
                     }
@@ -1648,7 +1648,7 @@ struct ListsView: View {
     private func writeAPI(macID: String?) -> APIClient? {
         if fleet.mode == .single { return api }
         guard let macID, let session = fleet.session(for: macID) else {
-            router.showToast("找不到此操作所属的 Mac", isError: true)
+            router.showToast("找不到对应的服务器", isError: true)
             return nil
         }
         return session.api

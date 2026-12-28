@@ -1042,7 +1042,7 @@ struct LibraryView: View {
                     CinemaEmptyState(
                         icon: "rectangle.stack",
                         title: "暂无作品集",
-                        message: "在 Mac 端整理作品集后即可在此查看进度与连播。"
+                        message: "在电脑上整理作品集后即可在此查看进度与连播。"
                     )
                 } else {
                     LazyVStack(spacing: 14) {

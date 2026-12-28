@@ -13,7 +13,7 @@ public enum APIError: LocalizedError, Sendable {
     public var errorDescription: String? {
         switch self {
         case .notPaired:
-            return "尚未配对 Mac 端析微影策"
+            return "请先配对析微影策服务器"
         case .pinRequired:
             return "需要输入访问 PIN 码"
         case .pairRequired:
@@ -470,7 +470,7 @@ public final class APIClient {
         guard let winner else {
             isConnected = false
             latencyMs = nil
-            lastError = sawPairRequired ? APIError.pairRequired.errorDescription : firstError ?? "无法连接到 Mac 服务端"
+            lastError = sawPairRequired ? APIError.pairRequired.errorDescription : firstError ?? "无法连接到服务器"
             return false
         }
 
@@ -499,7 +499,7 @@ public final class APIClient {
                 if lastError == APIError.pairRequired.errorDescription {
                     throw APIError.pairRequired
                 }
-                throw APIError.networkError(lastError ?? "无法连接到 Mac 服务端")
+                throw APIError.networkError(lastError ?? "无法连接到服务器")
             }
         }
 
@@ -634,11 +634,11 @@ public final class APIClient {
     private static func describeURLError(_ error: URLError) -> String {
         switch error.code {
         case .serverCertificateUntrusted, .secureConnectionFailed, .clientCertificateRejected:
-            return "TLS 证书指纹校验未通过，请确认连接的 Mac 或重新配对"
+            return "TLS 证书指纹校验未通过，请确认服务器身份或重新配对"
         case .timedOut:
-            return "连接 Mac 超时，请检查是否在同一局域网或已开启 Tailscale"
+            return "连接服务器超时，请检查是否在同一局域网或已开启 Tailscale"
         case .cannotConnectToHost, .cannotFindHost:
-            return "无法连接到 Mac 服务端，可能 IP 已变化、未开启 Tailscale 或桌面端未运行"
+            return "无法连接到服务器，可能 IP 已变化、未开启 Tailscale 或桌面端未运行"
         case .notConnectedToInternet, .networkConnectionLost:
             return "网络连接已断开"
         default:

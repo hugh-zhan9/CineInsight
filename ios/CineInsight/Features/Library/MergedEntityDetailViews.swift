@@ -983,7 +983,7 @@ struct MergedCollectionDetailView: View {
         }
 
         if failedMacNames.isEmpty {
-            router.showToast("已将 \(succeededCount) 部影片加入各自 Mac 待播队列")
+            router.showToast("已将 \(succeededCount) 部影片加入各自服务器的待播队列")
         } else if succeededCount > 0 {
             router.showToast("已加入 \(succeededCount) 部，\(failedMacNames.joined(separator: "、")) 失败", isError: true)
         } else {

@@ -151,7 +151,7 @@ struct VideoDetailView: View {
             isPresented: $showTrashDialog,
             titleVisibility: .visible
         ) {
-            Button("仅移除片库记录（保留 Mac 原文件）") {
+            Button("仅移除片库记录（保留服务器上的原文件）") {
                 executeTrash(deleteFile: false)
             }
             Button("将原文件移入 Mac 废纸篓", role: .destructive) {
@@ -1028,7 +1028,7 @@ struct VideoDetailView: View {
 
     private func macRemoteProcessingSection(_ detail: VideoDetailResponse) -> some View {
         VStack(alignment: .leading, spacing: 12) {
-            CinemaSectionHeader(title: "Mac 远程处理")
+            CinemaSectionHeader(title: "服务器任务")
 
             HStack(spacing: 10) {
                 remoteActionCard(
@@ -1296,7 +1296,7 @@ struct VideoDetailView: View {
         Task { @MainActor in
             do {
                 _ = try await api.editQueue(QueueEditRequest(action: "append_videos", videoIDs: [detail.id]))
-                router.showToast("已加入 Mac 待播队列")
+                router.showToast("已加入服务器待播队列")
             } catch {
                 router.showToast(error.localizedDescription, isError: true)
             }
@@ -1331,7 +1331,7 @@ struct VideoDetailView: View {
         Task { @MainActor in
             do {
                 try await api.triggerTaskAction(TaskActionRequest(taskKey: taskKey, action: action, params: params))
-                router.showToast("已通知 Mac 执行「\(label)」")
+                router.showToast("已通知服务器执行「\(label)」")
             } catch {
                 router.showToast(error.localizedDescription, isError: true)
             }

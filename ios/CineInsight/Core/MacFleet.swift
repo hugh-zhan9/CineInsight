@@ -199,7 +199,7 @@ public final class MacFleet {
         var result: [MacStatusIssue] = []
         for config in pairedMacs {
             guard let session = sessions[config.macID] else { continue }
-            let name = config.serverName.isEmpty ? "Mac 析微影策" : config.serverName
+            let name = config.serverName.isEmpty ? "析微影策服务器" : config.serverName
             if session.api.pinRequired {
                 result.append(MacStatusIssue(macID: config.macID, macName: name, kind: .pinRequired, detail: nil))
             } else if !session.api.isConnected && session.api.lastError != nil {
@@ -287,7 +287,7 @@ public final class MacFleet {
 
     public func displayName(for macID: String) -> String? {
         guard let config = pairedMacs.first(where: { $0.macID == macID }) else { return nil }
-        return config.serverName.isEmpty ? "Mac" : config.serverName
+        return config.serverName.isEmpty ? "服务器" : config.serverName
     }
 
     // MARK: - App Lifecycle & SSE Wiring
@@ -443,8 +443,8 @@ public final class MacFleet {
                   let nextMacID = PairedMacList.pickFallbackOnlineMacID(
                       excluding: targetMacID, orderedMacIDs: candidates.map(\.macID), probeResults: results
                   ) else { return }
-            let offlineName = displayName(for: targetMacID) ?? "Mac"
-            let onlineName = displayName(for: nextMacID) ?? "Mac"
+            let offlineName = displayName(for: targetMacID) ?? "服务器"
+            let onlineName = displayName(for: nextMacID) ?? "服务器"
             switchToMac(nextMacID, probeNewlyActivated: false)
             boundRouter?.showToast("\(offlineName) 离线，已自动切换到 \(onlineName)")
         }

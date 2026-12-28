@@ -1226,7 +1226,7 @@ public final class LocalMediaProxy {
         } catch ProxyError.upstreamStatus(let code) {
             await MainActor.run {
                 guard !self.isInvalidated else { return }
-                self.recordDiagnostic(videoID: target.videoID, stage: "meta_http_\(code)", detail: "Mac 服务端返回 HTTP \(code)")
+                self.recordDiagnostic(videoID: target.videoID, stage: "meta_http_\(code)", detail: "服务器返回 HTTP \(code)")
             }
             await sendSimpleResponse(fd, status: "\(code) Upstream Error")
             await finishClientFD(fd)

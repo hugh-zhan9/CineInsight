@@ -87,7 +87,7 @@ struct MergedUnifiedSearchView: View {
                         } else if isSearchingText && unifiedResult == nil {
                             HStack {
                                 Spacer()
-                                ProgressView("正在检索所有 Mac 片库…")
+                                ProgressView("正在检索所有服务器的片库…")
                                     .tint(CinemaTheme.amber)
                                     .foregroundStyle(CinemaTheme.inkSecondary)
                                 Spacer()
@@ -235,11 +235,11 @@ struct MergedUnifiedSearchView: View {
         let anySemantic = sessions.contains { $0.api.serverCapabilities.semanticSearch }
         let anyScene = sessions.contains { $0.api.serverCapabilities.sceneSearch }
         if !anySemantic && !anyScene {
-            return "各台 Mac 尚未构建语义索引与场景索引，可在控制台任务中心触发构建。"
+            return "各台服务器尚未构建语义索引与场景索引，可在控制台任务中心触发构建。"
         } else if !anyScene {
-            return "各台 Mac 尚未开启或构建视觉场景索引，以图搜画面可能无结果。"
+            return "各台服务器尚未开启或构建视觉场景索引，以图搜画面可能无结果。"
         } else if !anySemantic {
-            return "各台 Mac 尚未构建 pgvector 语义索引，当前仅执行关键词匹配。"
+            return "各台服务器尚未构建 pgvector 语义索引，当前仅执行关键词匹配。"
         }
         return nil
     }
@@ -270,7 +270,7 @@ struct MergedUnifiedSearchView: View {
             CinemaEmptyState(
                 icon: "sparkles.magnifyingglass",
                 title: "全库统一检索",
-                message: "同时检索所有 Mac 的影片、人物、作品集、标签关键词，或点击右上角「搜图」上传截图直接定位画面时间轴。"
+                message: "同时检索所有服务器的影片、人物、作品集、标签关键词，或点击右上角「搜图」上传截图直接定位画面时间轴。"
             )
         }
     }
@@ -297,7 +297,7 @@ struct MergedUnifiedSearchView: View {
                         .font(CinemaTheme.sectionTitle(17))
                         .foregroundStyle(CinemaTheme.inkPrimary)
                     if isSearchingImage {
-                        Text("正在比对各台 Mac 视觉特征帧…")
+                        Text("正在比对各台服务器上的视觉特征帧…")
                             .font(CinemaTheme.caption(12))
                             .foregroundStyle(CinemaTheme.amber)
                     } else if let imageSearchError {
@@ -690,7 +690,7 @@ struct MergedUnifiedSearchView: View {
         guard !sessions.isEmpty else {
             if gen == textSearchGeneration {
                 unifiedResult = nil
-                textError = "当前没有可用的 Mac 连接"
+                textError = "当前没有可用的服务器连接"
                 textFailedMacIDs = []
                 isSearchingText = false
             }
@@ -831,7 +831,7 @@ struct MergedUnifiedSearchView: View {
         let sessions = fleet.queryableActiveSessions
         guard !sessions.isEmpty else {
             if gen == imageSearchGeneration {
-                imageSearchError = "当前没有可用的 Mac 连接"
+                imageSearchError = "当前没有可用的服务器连接"
                 imageFailedMacIDs = []
             }
             return

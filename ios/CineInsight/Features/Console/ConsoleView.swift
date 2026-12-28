@@ -31,8 +31,8 @@ struct ConsoleView: View {
               let current = fleet.currentSession, !current.api.isConnected,
               current.api.lastError != nil, !current.api.pinRequired,
               let online = fleet.onlineActiveSessions.first else { return }
-        let offlineName = fleet.displayName(for: current.macID) ?? "Mac"
-        let onlineName = fleet.displayName(for: online.macID) ?? "Mac"
+        let offlineName = fleet.displayName(for: current.macID) ?? "服务器"
+        let onlineName = fleet.displayName(for: online.macID) ?? "服务器"
         fleet.switchToMac(online.macID)
         router.showToast("\(offlineName) 离线，控制台已切到 \(onlineName)")
     }
@@ -51,7 +51,7 @@ struct ConsoleView: View {
                         fleet.switchToMac(mac.macID)
                     } label: {
                         VStack(alignment: .leading, spacing: 3) {
-                            Text(mac.serverName.isEmpty ? "Mac" : mac.serverName)
+                            Text(mac.serverName.isEmpty ? "服务器" : mac.serverName)
                                 .font(CinemaTheme.cardTitle(13))
                                 .lineLimit(1)
                             if locked {
@@ -135,7 +135,7 @@ private struct ConsoleMacContent: View {
             .padding(.bottom, 104)
         }
         .background(CinemaTheme.canvas.ignoresSafeArea())
-        .navigationTitle("Mac 控制台")
+        .navigationTitle("服务器控制台")
         .navigationBarTitleDisplayMode(.inline)
         .refreshable {
             await refreshAll()
@@ -144,7 +144,7 @@ private struct ConsoleMacContent: View {
             refreshCacheSize()
             await refreshAll()
         }
-        .alert("修改 Mac 局域网 IP", isPresented: $showEditIPAlert) {
+        .alert("修改服务器局域网 IP", isPresented: $showEditIPAlert) {
             TextField("例如 192.168.1.100", text: $editIPText)
                 .keyboardType(.URL)
             Button("保存并测速") {
@@ -156,16 +156,16 @@ private struct ConsoleMacContent: View {
             Text("用于更新局域网 IP，无需重新配对。离网时自动经 Tailscale 连接。")
         }
         .confirmationDialog(
-            "移除「\(api.pairing.serverName.isEmpty ? "这台 Mac" : api.pairing.serverName)」？",
+            "移除「\(api.pairing.serverName.isEmpty ? "这台服务器" : api.pairing.serverName)」？",
             isPresented: $showUnpairConfirm,
             titleVisibility: .visible
         ) {
-            Button("移除这台 Mac", role: .destructive) {
+            Button("移除这台服务器", role: .destructive) {
                 fleet.removeMac(api.macID)
             }
             Button("取消", role: .cancel) {}
         } message: {
-            Text("会删除这台 Mac 在手机上的缩略图和离线视频缓存，之后需要重新扫码才能再连。")
+            Text("将清除手机上来自这台服务器的缩略图和离线视频缓存。再次连接时需要重新扫码。")
         }
         .sheet(item: $activeBTDetailTarget) { item in
             BTResourceDetailSheet(result: item) {
@@ -187,7 +187,7 @@ private struct ConsoleMacContent: View {
                         Circle()
                             .fill(api.isConnected ? CinemaTheme.emerald : CinemaTheme.crimson)
                             .frame(width: 9, height: 9)
-                        Text(api.pairing.serverName.isEmpty ? "Mac" : api.pairing.serverName)
+                        Text(api.pairing.serverName.isEmpty ? "服务器" : api.pairing.serverName)
                             .font(CinemaTheme.sectionTitle(18))
                             .foregroundStyle(CinemaTheme.inkPrimary)
                     }
@@ -295,7 +295,7 @@ private struct ConsoleMacContent: View {
                         router.showMacSwitcherSheet = true
                     } label: {
                         Label(
-                            fleet.pairedMacs.count > 1 ? "切换 Mac (\(fleet.pairedMacs.count))" : "切换 Mac",
+                            fleet.pairedMacs.count > 1 ? "切换服务器（\(fleet.pairedMacs.count)）" : "切换服务器",
                             systemImage: "arrow.left.arrow.right"
                         )
                         .font(.system(size: 12.5, weight: .semibold))
@@ -324,7 +324,7 @@ private struct ConsoleMacContent: View {
                 Button {
                     showUnpairConfirm = true
                 } label: {
-                    Label("移除这台 Mac", systemImage: "trash")
+                    Label("移除这台服务器", systemImage: "trash")
                         .font(.system(size: 12.5, weight: .semibold))
                         .foregroundStyle(CinemaTheme.crimson)
                         .frame(maxWidth: .infinity)
@@ -774,7 +774,7 @@ private struct ConsoleMacContent: View {
             }
 
             if btResults.isEmpty {
-                Text(btStatus?.prowlarrReady == false ? "Mac 端未配置 Prowlarr" : "输入关键词搜索资源")
+                Text(btStatus?.prowlarrReady == false ? "服务器未配置 Prowlarr" : "输入关键词搜索资源")
                     .font(CinemaTheme.caption(12))
                     .foregroundStyle(CinemaTheme.inkSecondary)
                     .padding(.vertical, 8)
@@ -1308,7 +1308,7 @@ private struct BTResourceDetailSheet: View {
                             } else {
                                 Image(systemName: "arrow.down.to.line.circle.fill")
                             }
-                            Text("获取文件清单并下载到 Mac")
+                            Text("获取文件清单并下载到服务器")
                         }
                         .font(.system(size: 14, weight: .semibold))
                         .foregroundStyle(CinemaTheme.canvas)
@@ -1363,7 +1363,7 @@ private struct BTResourceDetailSheet: View {
                 selectedFileIndexes: selectedFileIndexes.isEmpty ? nil : Array(selectedFileIndexes).sorted()
             )
             _ = try await api.submitBT(req)
-            router.showToast("已提交下载任务到 Mac qBittorrent")
+            router.showToast("已将任务提交到服务器上的 qBittorrent")
             onSubmitted()
             dismiss()
         } catch {

@@ -32,7 +32,7 @@ struct PairingView: View {
     @State private var portInput: String = "18445"
     @State private var tokenInput: String = ""
     @State private var fingerprintInput: String = ""
-    @State private var serverNameInput: String = "Mac 析微影策"
+    @State private var serverNameInput: String = "析微影策服务器"
 
     @State private var isConnecting: Bool = false
     @State private var errorMessage: String?
@@ -114,7 +114,7 @@ struct PairingView: View {
     private var headerBar: some View {
         if isPresentedAsSheet {
             HStack {
-                Text("连接 Mac 放映厅")
+                Text("添加服务器")
                     .font(CinemaTheme.cardTitle(15))
                     .foregroundStyle(CinemaTheme.inkSecondary)
                 Spacer()
@@ -257,7 +257,7 @@ struct PairingView: View {
             )
 
             VStack(spacing: 6) {
-                Text("扫描 Mac 端「设置 › 手机端浏览」二维码")
+                Text("扫描电脑上析微影策的配对二维码")
                     .font(.system(size: 13, weight: .medium))
                     .foregroundStyle(CinemaTheme.inkSecondary)
                     .multilineTextAlignment(.center)
@@ -327,7 +327,7 @@ struct PairingView: View {
                         pasteInput = clip
                         errorMessage = nil
                     } else {
-                        errorMessage = "剪贴板为空，请先在 Mac 端复制配对链接"
+                        errorMessage = "剪贴板为空，请先在电脑上复制配对链接"
                     }
                 } label: {
                     Label("从剪贴板读取", systemImage: "doc.on.clipboard")
@@ -359,11 +359,11 @@ struct PairingView: View {
 
     private var manualSection: some View {
         VStack(alignment: .leading, spacing: 14) {
-            manualField(title: "Mac 局域网 IP / 主机名", placeholder: "例如 192.168.1.88", text: $hostInput, keyboard: .URL)
+            manualField(title: "服务器 IP 或主机名", placeholder: "例如 192.168.1.88", text: $hostInput, keyboard: .URL)
             HStack(spacing: 12) {
                 manualField(title: "HTTPS 端口", placeholder: "18445", text: $portInput, keyboard: .numberPad)
                     .frame(width: 112)
-                manualField(title: "放映厅名称", placeholder: "Mac 析微影策", text: $serverNameInput, keyboard: .default)
+                manualField(title: "服务器名称", placeholder: "析微影策服务器", text: $serverNameInput, keyboard: .default)
             }
             manualField(title: "配对令牌（64 位十六进制）", placeholder: "64 位 hex token", text: $tokenInput, keyboard: .asciiCapable)
             manualField(title: "TLS 证书 SHA-256 指纹（64 位十六进制）", placeholder: "64 位 SHA-256 fingerprint", text: $fingerprintInput, keyboard: .asciiCapable)
@@ -500,7 +500,7 @@ struct PairingView: View {
             port: port,
             token: token,
             fingerprint: fp,
-            serverName: rawName.isEmpty ? "Mac 析微影策" : rawName
+            serverName: rawName.isEmpty ? "析微影策服务器" : rawName
         )
         Task {
             await performHandshake(with: config)

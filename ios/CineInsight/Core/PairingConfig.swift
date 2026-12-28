@@ -15,9 +15,9 @@ public enum PairingConfigError: LocalizedError, Equatable, Sendable {
         case .invalidScheme(let scheme):
             return "不支持的配对协议：\(scheme.isEmpty ? "空" : scheme)"
         case .invalidHost:
-            return "服务端地址无效"
+            return "服务器地址无效"
         case .invalidPort:
-            return "服务端端口无效（需为 1–65535）"
+            return "服务器端口无效（需为 1–65535）"
         case .invalidToken:
             return "配对令牌无效（需为 64 位十六进制字符）"
         case .invalidFingerprint:
@@ -153,7 +153,7 @@ public struct PairingConfig: Codable, Equatable, Hashable, Sendable {
         }
 
         let rawName = (params["name"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        let serverName = rawName.isEmpty ? "Mac 析微影策" : rawName
+        let serverName = rawName.isEmpty ? "析微影策服务器" : rawName
 
         return PairingConfig(
             host: host,

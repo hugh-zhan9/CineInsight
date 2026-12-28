@@ -19,8 +19,8 @@ private struct MacSessionScopeModifier: ViewModifier {
                 CinemaTheme.canvas.ignoresSafeArea()
                 CinemaEmptyState(
                     icon: "desktopcomputer.trianglebadge.exclamationmark",
-                    title: "这台 Mac 已移除",
-                    message: "该内容所属的 Mac 已从配对列表移除，如需查看请重新配对。",
+                    title: "这台服务器已移除",
+                    message: "该内容所在的服务器已从配对列表移除，如需查看请重新配对。",
                     actionTitle: "返回",
                     action: { dismiss() }
                 )
@@ -176,11 +176,11 @@ struct MainMacUnavailableBanner: View {
 
     var body: some View {
         if fleet.mode == .merged, fleet.isMainMacUnavailable, let mainMacID = fleet.mainMacID {
-            let name = fleet.displayName(for: mainMacID) ?? "Mac"
+            let name = fleet.displayName(for: mainMacID) ?? "服务器"
             let locked = fleet.mainSession?.api.pinRequired == true
             let candidates = fleet.availableMainMacCandidates
             VStack(alignment: .leading, spacing: 8) {
-                Text("\(actionTitle)需要写入主 Mac「\(name)」，\(locked ? "需要解锁 PIN" : "当前离线")。")
+                Text("\(actionTitle)需要写入主服务器「\(name)」，\(locked ? "需要解锁 PIN" : "当前离线")。")
                     .font(CinemaTheme.caption(13))
                     .foregroundStyle(CinemaTheme.inkPrimary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -189,13 +189,13 @@ struct MainMacUnavailableBanner: View {
                         Button("输入 PIN") { pinTarget = PINPromptTarget(id: mainMacID) }
                     }
                     if candidates.count == 1, let mac = candidates.first {
-                        Button("将「\(fleet.displayName(for: mac.macID) ?? "Mac")」设为主 Mac") {
+                        Button("将「\(fleet.displayName(for: mac.macID) ?? "服务器")」设为主服务器") {
                             selectMainMac(mac.macID)
                         }
                     } else if !candidates.isEmpty {
-                        Menu("切换主 Mac") {
+                        Menu("切换主服务器") {
                             ForEach(candidates, id: \.macID) { mac in
-                                Button(fleet.displayName(for: mac.macID) ?? "Mac") {
+                                Button(fleet.displayName(for: mac.macID) ?? "服务器") {
                                     selectMainMac(mac.macID)
                                 }
                             }
@@ -221,7 +221,7 @@ struct MainMacUnavailableBanner: View {
 
     private func selectMainMac(_ macID: String) {
         fleet.setMainMac(macID)
-        router.showToast("已将「\(fleet.displayName(for: macID) ?? "Mac")」设为主 Mac")
+        router.showToast("已将「\(fleet.displayName(for: macID) ?? "服务器")」设为主服务器")
     }
 }
 
