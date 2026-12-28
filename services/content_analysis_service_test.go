@@ -178,7 +178,7 @@ func TestContentAnalysisEndToEndMapZoomReduceAndReader(t *testing.T) {
 	srt := "1\n00:00:05,000 --> 00:00:12,000\n雨夜里的街道灯光闪烁\n\n2\n00:00:40,000 --> 00:00:50,000\n黑板上写着核心公式\n\n"
 	video := seedContentAnalysisVideo(t, dir, "demo-film.mp4", 90, srt)
 
-	var mapCalls, zoomCalls, reduceCalls atomic.Int64
+	var mapCalls, zoomCalls, reduceCalls, directSummaryCalls atomic.Int64
 	var leakedPath atomic.Bool
 
 	visionSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -208,10 +208,14 @@ func TestContentAnalysisEndToEndMapZoomReduceAndReader(t *testing.T) {
 	textSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		raw, _ := io.ReadAll(r.Body)
 		bodyStr := string(raw)
-		if strings.Contains(bodyStr, dir) || strings.Contains(bodyStr, video.Path) || strings.Contains(bodyStr, "secret-text-key-xyz") {
+		if strings.Contains(bodyStr, dir) || strings.Contains(bodyStr, video.Path) || strings.Contains(bodyStr, "secret-text-key-xyz") || strings.Contains(bodyStr, "secret-vision-key-xyz") {
 			leakedPath.Store(true)
 		}
-		reduceCalls.Add(1)
+		if strings.Contains(bodyStr, "content-reduce-v1") {
+			reduceCalls.Add(1)
+		} else {
+			directSummaryCalls.Add(1)
+		}
 		textAIReply(w, `{
 			"schema_version":"content-reduce-v1",
 			"one_line_summary":"雨夜街景引入与黑板公式讲解",
@@ -272,8 +276,8 @@ func TestContentAnalysisEndToEndMapZoomReduceAndReader(t *testing.T) {
 		t.Fatalf("StartContentAnalysis failed: %v", err)
 	}
 	doneJob := waitContentAnalysisJobDone(t, svc, start.JobID)
-	if doneJob.Status != models.ContentAnalysisJobReady || mapCalls.Load() != 1 || zoomCalls.Load() != 1 || reduceCalls.Load() != 1 {
-		t.Fatalf("unexpected job completion: job=%+v map=%d zoom=%d reduce=%d", doneJob, mapCalls.Load(), zoomCalls.Load(), reduceCalls.Load())
+	if doneJob.Status != models.ContentAnalysisJobReady || mapCalls.Load() != 1 || zoomCalls.Load() != 1 || reduceCalls.Load() != 1 || directSummaryCalls.Load() != 1 {
+		t.Fatalf("unexpected job completion: job=%+v map=%d zoom=%d reduce=%d direct_summary=%d", doneJob, mapCalls.Load(), zoomCalls.Load(), reduceCalls.Load(), directSummaryCalls.Load())
 	}
 	if leakedPath.Load() {
 		t.Fatal("outbound HTTP payload leaked local path or API key")
@@ -1074,4 +1078,528 @@ type roundTripFunc func(*http.Request) (*http.Response, error)
 
 func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) {
 	return f(req)
+}
+
+func TestContentAnalysisDecoupledDirectSummaryOverridesAndPreservesGrounding(t *testing.T) {
+	setupVideoServiceTestDB(t)
+	dir := t.TempDir()
+	srt := "1\n00:00:04,000 --> 00:00:11,000\n先在白板上画出数组和左右指针\n\n2\n00:00:42,000 --> 00:00:55,000\n右指针扩张后左指针按条件收缩，实时更新最短长度\n\n"
+	video := seedContentAnalysisVideo(t, dir, "sliding-window-lecture.mp4", 90, srt)
+
+	visionSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		textAIReply(w, `{
+			"schema_version":"content-map-v1",
+			"window_summary":"讲师在白板上推导滑动窗口算法。",
+			"events":[
+				{"start_ms":0,"end_ms":40000,"frame_cells":[1,2],"title":"画出数组与指针","description":"讲师在白板上画出示例数组并标出左右指针","visual_facts":["白板数组图示"],"ocr_texts":["left=0, right=0"],"audio_cues":["先在白板上画出数组和左右指针"],"scene_setting":"室内","mood":"专注","importance":4,"is_highlight":true,"highlight_reason":"初始化双指针","chapter_boundary_hint":true},
+				{"start_ms":40000,"end_ms":90000,"frame_cells":[3,4],"title":"推导窗口收缩条件","description":"讲师逐步演示右指针扩张与左指针收缩过程并写出复杂度","visual_facts":["窗口收缩箭头"],"ocr_texts":["O(n)"],"audio_cues":["右指针扩张后左指针按条件收缩，实时更新最短长度"],"scene_setting":"室内","mood":"专注","importance":5,"is_highlight":true,"highlight_reason":"核心推导步骤","chapter_boundary_hint":true}
+			]
+		}`)
+	}))
+	defer visionSrv.Close()
+
+	var (
+		reduceCalls           atomic.Int64
+		directSummaryCalls    atomic.Int64
+		reduceHadJSONMode     atomic.Bool
+		directHadNoJSON       atomic.Bool
+		directHadContractKeys atomic.Bool
+		directHadEventID      atomic.Bool
+		directHadRoomNoise    atomic.Bool
+		directLeaked          atomic.Bool
+	)
+
+	const (
+		baselineOneLine = "基线：讲师讲解数组算法"
+		baselineFull    = "基线：先画数组指针，再讲解窗口收缩。"
+		directOneLine   = "讲师在白板上推导滑动窗口算法"
+		directSummary   = "讲师先在白板上画出示例数组和左右指针，再逐步演示窗口扩张、左指针收缩并更新最短长度的完整推导。"
+	)
+
+	textSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		bodyStr := string(raw)
+		if strings.Contains(bodyStr, dir) || strings.Contains(bodyStr, video.Path) || strings.Contains(bodyStr, "secret-text-key-xyz") || strings.Contains(bodyStr, "secret-vision-key-xyz") {
+			directLeaked.Store(true)
+		}
+		var req struct {
+			ResponseFormat map[string]any `json:"response_format"`
+			Messages       []struct {
+				Role    string `json:"role"`
+				Content string `json:"content"`
+			} `json:"messages"`
+		}
+		_ = json.Unmarshal(raw, &req)
+		sysPrompt := ""
+		userPrompt := ""
+		for _, m := range req.Messages {
+			if m.Role == "system" {
+				sysPrompt = m.Content
+			} else if m.Role == "user" {
+				userPrompt = m.Content
+			}
+		}
+
+		if strings.Contains(sysPrompt, "content-reduce-v1") {
+			reduceCalls.Add(1)
+			if req.ResponseFormat != nil && req.ResponseFormat["type"] == "json_object" {
+				reduceHadJSONMode.Store(true)
+			}
+			textAIReply(w, fmt.Sprintf(`{
+				"schema_version":"content-reduce-v1",
+				"one_line_summary":%q,
+				"full_summary":%q,
+				"key_takeaways":["基线要点一","基线要点二"],
+				"highlights":[{"event_id":2,"title":"滑动窗口收缩推导","reason":"演示了指针收缩与 O(n) 复杂度","score":5}],
+				"chapter_seeds":[
+					{"title":"双指针初始化","summary":"画出数组与左右指针","event_ids":[1]},
+					{"title":"窗口扩张与收缩","summary":"演示收缩条件与时间复杂度","event_ids":[2]}
+				],
+				"structured_facets":{
+					"genre":[{"value":"算法讲解","confidence":"high","event_ids":[2]}],
+					"setting":[{"value":"室内","confidence":"high","event_ids":[1]}],
+					"mood":[{"value":"专注","confidence":"high","event_ids":[2]}]
+				},
+				"tag_evidence":[
+					{"label":"算法讲解","facet_key":"genre","confidence":"high","reasoning":"白板推导滑动窗口","event_ids":[2]}
+				]
+			}`, baselineOneLine, baselineFull))
+			return
+		}
+
+		directSummaryCalls.Add(1)
+		if req.ResponseFormat == nil {
+			directHadNoJSON.Store(true)
+		}
+		if strings.Contains(sysPrompt, "[ONE_LINE]") &&
+			strings.Contains(sysPrompt, "[SUMMARY]") &&
+			strings.Contains(sysPrompt, "[TAKEAWAYS]") &&
+			strings.Contains(sysPrompt, "谁在做什么") &&
+			strings.Contains(sysPrompt, "灯光") &&
+			strings.Contains(sysPrompt, "卧室") &&
+			strings.Contains(sysPrompt, "野外") &&
+			strings.Contains(sysPrompt, "输出语言要求") {
+			directHadContractKeys.Store(true)
+		}
+		if strings.Contains(userPrompt, "event_id") {
+			directHadEventID.Store(true)
+		}
+		if strings.Contains(userPrompt, "地点：室内") || strings.Contains(userPrompt, "特殊地点：室内") {
+			directHadRoomNoise.Store(true)
+		}
+		textAIReply(w, "<think>用一句大白话直说谁在做什么，不写灯光和室内背景。</think>\n"+
+			"[ONE_LINE]\n"+directOneLine+"\n\n"+
+			"[SUMMARY]\n"+directSummary+"\n\n"+
+			"[TAKEAWAYS]\n"+
+			"- 用左右指针表示当前滑动窗口区间\n"+
+			"- 满足条件后移动左指针收缩窗口并刷新最短解\n"+
+			"- 左右指针各遍历数组一次，时间复杂度 O(n)\n")
+	}))
+	defer textSrv.Close()
+
+	configureContentAnalysisRouting(t, visionSrv.URL+"/v1", textSrv.URL+"/v1")
+	textAI := NewTextAIService()
+	t.Cleanup(textAI.Invalidate)
+	svc := NewContentAnalysisService(textAI, NewMediaWorkSlot())
+	t.Cleanup(svc.StopAndWait)
+	svc.extractFrame = func(_ context.Context, _ string, atMS int64, _ string, w, h int) (image.Image, error) {
+		return syntheticTexturedFrame(w, h, int(atMS/1000)+1), nil
+	}
+
+	prep, err := svc.PrepareContentAnalysis(context.Background(), PrepareContentAnalysisRequest{VideoID: video.ID})
+	if err != nil {
+		t.Fatalf("PrepareContentAnalysis failed: %v", err)
+	}
+	if prep.EstimatedReduceCalls != 2 {
+		t.Fatalf("expected EstimatedReduceCalls=2 for decoupled reduce+direct_summary, got %d", prep.EstimatedReduceCalls)
+	}
+
+	start, err := svc.StartContentAnalysis(context.Background(), StartContentAnalysisRequest{
+		RequestID:           uuid.NewString(),
+		VideoID:             video.ID,
+		SourceVersion:       prep.SourceVersion,
+		SubtitleFingerprint: prep.SubtitleFingerprint,
+		QualityTier:         prep.QualityTier,
+		PurposeRevision:     prep.PurposeRevision,
+		ConfirmedScope:      true,
+	})
+	if err != nil {
+		t.Fatalf("StartContentAnalysis failed: %v", err)
+	}
+	doneJob := waitContentAnalysisJobDone(t, svc, start.JobID)
+	if doneJob.Status != models.ContentAnalysisJobReady {
+		t.Fatalf("expected job ready, got %+v", doneJob)
+	}
+	if reduceCalls.Load() != 1 || directSummaryCalls.Load() != 1 || doneJob.RequestCount != 3 {
+		t.Fatalf("unexpected call counts: reduce=%d direct_summary=%d job.RequestCount=%d", reduceCalls.Load(), directSummaryCalls.Load(), doneJob.RequestCount)
+	}
+	if !reduceHadJSONMode.Load() || !directHadNoJSON.Load() || !directHadContractKeys.Load() {
+		t.Fatalf("wire protocol mismatch: reduceJSON=%v directNoJSON=%v directContract=%v", reduceHadJSONMode.Load(), directHadNoJSON.Load(), directHadContractKeys.Load())
+	}
+	if directHadEventID.Load() || directHadRoomNoise.Load() || directLeaked.Load() {
+		t.Fatalf("direct summary payload hygiene violation: hadEventID=%v hadRoomNoise=%v leaked=%v", directHadEventID.Load(), directHadRoomNoise.Load(), directLeaked.Load())
+	}
+
+	view, err := svc.GetAnalysis(context.Background(), video.ID)
+	if err != nil {
+		t.Fatalf("GetAnalysis failed: %v", err)
+	}
+	if view.OneLineSummary != directOneLine {
+		t.Fatalf("OneLineSummary not overridden by direct summary pass: got=%q want=%q", view.OneLineSummary, directOneLine)
+	}
+	if view.FullSummary != directSummary {
+		t.Fatalf("FullSummary not overridden by direct summary pass: got=%q want=%q", view.FullSummary, directSummary)
+	}
+	if len(view.KeyTakeaways) != 3 || view.KeyTakeaways[0] != "用左右指针表示当前滑动窗口区间" {
+		t.Fatalf("KeyTakeaways not overridden by direct summary pass: %+v", view.KeyTakeaways)
+	}
+	if len(view.Warnings) != 0 {
+		t.Fatalf("expected zero warnings on clean direct summary pass, got %+v", view.Warnings)
+	}
+
+	// Grounded structured outputs from Step 5a must remain 100% intact!
+	if len(view.Highlights) != 1 || view.Highlights[0].EventSeq != 2 || view.Highlights[0].HighlightReason != "演示了指针收缩与 O(n) 复杂度" {
+		t.Fatalf("Highlights grounding altered: %+v", view.Highlights)
+	}
+	if len(view.ChapterSeeds) != 2 || view.ChapterSeeds[0].Title != "双指针初始化" || view.ChapterSeeds[0].StartMS != 0 || view.ChapterSeeds[0].EndMS != 40_000 ||
+		view.ChapterSeeds[1].Title != "窗口扩张与收缩" || view.ChapterSeeds[1].StartMS != 40_000 || view.ChapterSeeds[1].EndMS != 90_000 {
+		t.Fatalf("ChapterSeeds grounding altered: %+v", view.ChapterSeeds)
+	}
+	if len(view.Facets) != 3 || len(view.TagEvidence) != 1 || view.TagEvidence[0].Label != "算法讲解" || len(view.TagEvidence[0].EvidenceSeqs) != 1 || view.TagEvidence[0].EvidenceSeqs[0] != 2 {
+		t.Fatalf("Facets/TagEvidence grounding altered: facets=%+v evidence=%+v", view.Facets, view.TagEvidence)
+	}
+
+	// AnalysisFingerprint must match the final direct summary (not the stale Step 5a baseline).
+	baselineEvents := make([]normalizedTimelineEvent, 0, len(view.Events))
+	for _, ev := range view.Events {
+		baselineEvents = append(baselineEvents, normalizedTimelineEvent{
+			EventSeq:            ev.EventSeq,
+			StartMS:             ev.StartMS,
+			EndMS:               ev.EndMS,
+			RepresentativeMS:    ev.RepresentativeMS,
+			Title:               ev.Title,
+			Description:         ev.Description,
+			VisualFacts:         ev.VisualFacts,
+			OCRTexts:            ev.OCRTexts,
+			AudioCues:           ev.AudioCues,
+			SceneSetting:        ev.SceneSetting,
+			Mood:                ev.Mood,
+			Importance:          ev.Importance,
+			IsHighlight:         ev.IsHighlight,
+			HighlightReason:     ev.HighlightReason,
+			ChapterBoundaryHint: ev.ChapterBoundaryHint,
+			ZoomRefined:         ev.ZoomRefined,
+		})
+	}
+	baselineFP := computeAnalysisFingerprint(view.SourceVersion, view.SubtitleFingerprint, view.PipelineVersion, baselineOneLine, baselineFull, baselineEvents, view.ChapterSeeds, view.Facets)
+	if view.AnalysisFingerprint == "" || view.AnalysisFingerprint == baselineFP {
+		t.Fatalf("AnalysisFingerprint was not updated after direct summary override: fp=%q baselineFP=%q", view.AnalysisFingerprint, baselineFP)
+	}
+}
+
+func TestContentAnalysisDirectSummaryFallbackKeepsBaselineOnFailureAndStub(t *testing.T) {
+	const (
+		baselineOneLine = "一对学生在看书"
+		baselineFull    = "两个学生坐在桌边一起翻看教材并做笔记。"
+	)
+	baselineTakeaways := []string{"两人一起翻看教材", "轮流划重点并做笔记"}
+
+	runCase := func(t *testing.T, name string, summaryHandler func(w http.ResponseWriter, textAI *TextAIService)) (*VideoContentAnalysisView, models.VideoContentAnalysisJob, int64) {
+		t.Helper()
+		setupVideoServiceTestDB(t)
+		dir := t.TempDir()
+		video := seedContentAnalysisVideo(t, dir, name+".mp4", 60, "")
+
+		visionSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = io.Copy(io.Discard, r.Body)
+			textAIReply(w, `{"schema_version":"content-map-v1","window_summary":"一对学生在看书","events":[{"start_ms":0,"end_ms":60000,"frame_cells":[1],"title":"一起看书","description":"两个学生在桌边看书并记笔记","visual_facts":["翻看教材"],"ocr_texts":[],"audio_cues":[],"importance":4,"is_highlight":true,"highlight_reason":"一起翻书做笔记"}]}`)
+		}))
+		t.Cleanup(visionSrv.Close)
+
+		var textAI *TextAIService
+		var directCalls atomic.Int64
+		textSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			raw, _ := io.ReadAll(r.Body)
+			if strings.Contains(string(raw), "content-reduce-v1") {
+				textAIReply(w, fmt.Sprintf(`{
+					"schema_version":"content-reduce-v1",
+					"one_line_summary":%q,
+					"full_summary":%q,
+					"key_takeaways":["两人一起翻看教材","轮流划重点并做笔记"],
+					"highlights":[{"event_id":1,"title":"翻书做笔记","reason":"核心动作片段","score":4}],
+					"chapter_seeds":[{"title":"看书学习","summary":"两人翻看教材做笔记","event_ids":[1]}],
+					"structured_facets":{"genre":[{"value":"日常学习","confidence":"high","event_ids":[1]}]},
+					"tag_evidence":[{"label":"日常学习","facet_key":"genre","confidence":"high","reasoning":"看书做笔记","event_ids":[1]}]
+				}`, baselineOneLine, baselineFull))
+				return
+			}
+			directCalls.Add(1)
+			summaryHandler(w, textAI)
+		}))
+		t.Cleanup(textSrv.Close)
+
+		configureContentAnalysisRouting(t, visionSrv.URL+"/v1", textSrv.URL+"/v1")
+		textAI = NewTextAIService()
+		t.Cleanup(textAI.Invalidate)
+		svc := NewContentAnalysisService(textAI, NewMediaWorkSlot())
+		t.Cleanup(svc.StopAndWait)
+		svc.extractFrame = func(_ context.Context, _ string, atMS int64, _ string, w, h int) (image.Image, error) {
+			return syntheticTexturedFrame(w, h, int(atMS/1000)+1), nil
+		}
+
+		prep, err := svc.PrepareContentAnalysis(context.Background(), PrepareContentAnalysisRequest{VideoID: video.ID})
+		if err != nil {
+			t.Fatalf("PrepareContentAnalysis failed: %v", err)
+		}
+		start, err := svc.StartContentAnalysis(context.Background(), StartContentAnalysisRequest{
+			RequestID: uuid.NewString(), VideoID: video.ID, SourceVersion: prep.SourceVersion,
+			SubtitleFingerprint: prep.SubtitleFingerprint, QualityTier: prep.QualityTier,
+			PurposeRevision: prep.PurposeRevision, ConfirmedScope: true,
+		})
+		if err != nil {
+			t.Fatalf("StartContentAnalysis failed: %v", err)
+		}
+		doneJob := waitContentAnalysisJobDone(t, svc, start.JobID)
+		view, _ := svc.GetAnalysis(context.Background(), video.ID)
+		return view, doneJob, directCalls.Load()
+	}
+
+	t.Run("http_500_falls_back_to_baseline", func(t *testing.T) {
+		view, job, calls := runCase(t, "fallback-500", func(w http.ResponseWriter, _ *TextAIService) {
+			w.WriteHeader(http.StatusInternalServerError)
+		})
+		if job.Status != models.ContentAnalysisJobReady || calls != 1 || job.RequestCount != 3 {
+			t.Fatalf("expected ready with graceful fallback: job=%+v calls=%d", job, calls)
+		}
+		if view == nil || view.OneLineSummary != baselineOneLine || view.FullSummary != baselineFull || len(view.KeyTakeaways) != 2 || view.KeyTakeaways[0] != baselineTakeaways[0] {
+			t.Fatalf("baseline summary not preserved on Step 5b 500: %+v", view)
+		}
+		if len(view.Facets) != 1 || len(view.ChapterSeeds) != 1 || len(view.Highlights) != 1 || len(view.TagEvidence) != 1 {
+			t.Fatalf("grounded fields lost on fallback: %+v", view)
+		}
+		if len(view.Warnings) != 1 || view.Warnings[0] != "direct_summary_skipped" {
+			t.Fatalf("expected direct_summary_skipped warning, got %+v", view.Warnings)
+		}
+	})
+
+	t.Run("json_stub_without_markers_falls_back_to_baseline", func(t *testing.T) {
+		view, job, calls := runCase(t, "fallback-json-stub", func(w http.ResponseWriter, _ *TextAIService) {
+			textAIReply(w, `{"schema_version":"content-reduce-v1","one_line_summary":"不同摘要不应覆盖","full_summary":"桩返回JSON"}`)
+		})
+		if job.Status != models.ContentAnalysisJobReady || calls != 1 {
+			t.Fatalf("expected ready on JSON stub fallback: job=%+v calls=%d", job, calls)
+		}
+		if view == nil || view.OneLineSummary != baselineOneLine || view.FullSummary != baselineFull {
+			t.Fatalf("baseline summary not preserved on JSON stub: %+v", view)
+		}
+	})
+
+	t.Run("incomplete_blocks_missing_summary_falls_back_to_baseline", func(t *testing.T) {
+		view, job, calls := runCase(t, "fallback-missing-summary", func(w http.ResponseWriter, _ *TextAIService) {
+			textAIReply(w, "[ONE_LINE]\n只有一句话但缺正文区块")
+		})
+		if job.Status != models.ContentAnalysisJobReady || calls != 1 {
+			t.Fatalf("expected ready on incomplete block fallback: job=%+v calls=%d", job, calls)
+		}
+		if view == nil || view.OneLineSummary != baselineOneLine || view.FullSummary != baselineFull {
+			t.Fatalf("baseline summary not preserved when [SUMMARY] missing: %+v", view)
+		}
+	})
+
+	t.Run("config_invalidated_during_direct_summary_cancels_job", func(t *testing.T) {
+		view, job, calls := runCase(t, "cancel-on-config-change", func(w http.ResponseWriter, textAI *TextAIService) {
+			textAI.InvalidatePurpose(AIPurposeContentAnalysis)
+			textAIReply(w, "[ONE_LINE]\n不应发布\n\n[SUMMARY]\n配置已失效不应落库。")
+		})
+		if job.Status != models.ContentAnalysisJobCancelled || job.ErrorCode != "content_analysis_config_changed" || calls != 1 {
+			t.Fatalf("expected cancelled/config_changed when grant invalidated during Step 5b: job=%+v calls=%d", job, calls)
+		}
+		if view != nil {
+			t.Fatalf("must not publish analysis after config invalidation: %+v", view)
+		}
+	})
+
+	t.Run("allow_partial_skips_direct_summary_and_does_not_increment_requests", func(t *testing.T) {
+		setupVideoServiceTestDB(t)
+		dir := t.TempDir()
+		video := seedContentAnalysisVideo(t, dir, "partial-skip-direct.mp4", 600, "")
+
+		var reduceCalls, directCalls atomic.Int64
+		textSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			raw, _ := io.ReadAll(r.Body)
+			if strings.Contains(string(raw), "content-reduce-v1") {
+				reduceCalls.Add(1)
+				textAIReply(w, fmt.Sprintf(`{"schema_version":"content-reduce-v1","one_line_summary":%q,"full_summary":%q,"key_takeaways":["局部汇总"],"highlights":[],"chapter_seeds":[{"title":"局部","summary":"概要","event_ids":[1,2,3,4]}],"structured_facets":{},"tag_evidence":[]}`, baselineOneLine, baselineFull))
+				return
+			}
+			directCalls.Add(1)
+			textAIReply(w, "[ONE_LINE]\n不应执行\n\n[SUMMARY]\nAllowPartial 不应触发 Step 5b。")
+		}))
+		defer textSrv.Close()
+
+		configureContentAnalysisRouting(t, textSrv.URL+"/v1", textSrv.URL+"/v1")
+		textAI := NewTextAIService()
+		t.Cleanup(textAI.Invalidate)
+		svc := NewContentAnalysisService(textAI, NewMediaWorkSlot())
+		t.Cleanup(svc.StopAndWait)
+
+		prep, err := svc.PrepareContentAnalysis(context.Background(), PrepareContentAnalysisRequest{VideoID: video.ID})
+		if err != nil {
+			t.Fatal(err)
+		}
+		info, _ := os.Stat(video.Path)
+		vid := video.ID
+		interrupted := models.VideoContentAnalysisJob{
+			RequestID: uuid.NewString(), RequestDigest: "partial-direct-skip", VideoID: &vid,
+			TitleSnapshot: "partial-skip-direct.mp4", Status: models.ContentAnalysisJobInterrupted, Revision: 1, Attempt: 1,
+			SourceSize: video.Size, SourceModTimeNS: info.ModTime().UnixNano(), SourceVersion: prep.SourceVersion,
+			AnalysisMode: models.ContentAnalysisModeVisualOnly, QualityTier: models.ContentAnalysisTierDetailed,
+			PipelineVersion: contentAnalysisPipelineVersion, VisionModel: "vlm-test", TextModel: "llm-test",
+			TotalWindows: 5, CompletedWindows: 4, DurationMS: 600_000,
+		}
+		if err := database.DB.Create(&interrupted).Error; err != nil {
+			t.Fatal(err)
+		}
+		for i := 0; i < 4; i++ {
+			ckpt := windowCheckpointPayload{
+				WindowIndex: i, StartMS: int64(i) * 120_000, EndMS: int64(i+1) * 120_000,
+				CellTimestamps: map[int]int64{1: int64(i)*120_000 + 5000},
+				MapOutput: ContentMapOutput{
+					SchemaVersion: contentMapSchemaVersion, WindowSummary: "ok",
+					Events: []ContentMapEvent{{StartMS: int64(i) * 120_000, EndMS: int64(i+1) * 120_000, FrameCells: []int{1}, Title: fmt.Sprintf("段%d", i), Description: "内容", Importance: 3}},
+				},
+			}
+			raw, _ := json.Marshal(ckpt)
+			if err := database.DB.Create(&models.VideoContentAnalysisWindow{
+				JobID: interrupted.ID, WindowIndex: i, StartMS: ckpt.StartMS, EndMS: ckpt.EndMS, Status: models.ContentAnalysisWindowCompleted, ResultJSON: string(raw),
+			}).Error; err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		resumed, err := svc.ResumeContentAnalysis(context.Background(), ResumeContentAnalysisRequest{
+			JobID: interrupted.ID, RequestID: uuid.NewString(), PurposeRevision: prep.PurposeRevision, AllowPartial: true,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		doneJob := waitContentAnalysisJobDone(t, svc, resumed.JobID)
+		if doneJob.Status != models.ContentAnalysisJobReady || reduceCalls.Load() != 1 || directCalls.Load() != 0 || doneJob.RequestCount != 1 {
+			t.Fatalf("allow_partial must skip Step 5b without incrementing requestCount: job=%+v reduce=%d direct=%d", doneJob, reduceCalls.Load(), directCalls.Load())
+		}
+	})
+}
+
+func TestParseDirectSummaryOutputPayloadBoundsAndAntiFluffPrompts(t *testing.T) {
+	// 0. 核验 Map / Reduce / DirectSummary 三段提示词均贯彻“直白说清谁在做什么、禁灯光/普通室内废话、仅特殊地点点出地点”且不含文艺影评腔。
+	for name, prompt := range map[string]string{
+		"contentMapInstruction":           contentMapInstruction,
+		"contentReduceInstruction":        contentReduceInstruction,
+		"contentDirectSummaryInstruction": contentDirectSummaryInstruction,
+	} {
+		for _, required := range []string{"谁在做什么", "灯光", "卧室", "野外"} {
+			if !strings.Contains(prompt, required) {
+				t.Fatalf("%s missing direct-summary anti-fluff rule keyword %q", name, required)
+			}
+		}
+		for _, bannedFluff := range []string{"私人影像策展人", "观影随笔", "情绪余味", "光影质感"} {
+			if strings.Contains(prompt, bannedFluff) {
+				t.Fatalf("%s must not encourage literary/film-critic fluff %q", name, bannedFluff)
+			}
+		}
+	}
+
+	// 1. 支持 <think>、Markdown 代码围栏、标题修饰、行内首行、多种列表符号与自动去重/长度截断。
+	fenced := "<think>提炼一句直白概括</think>\n```markdown\n" +
+		"总结如下：\n\n" +
+		"### [ONE_LINE]: " + strings.Repeat("字", 95) + "\n\n" +
+		"**[SUMMARY]**\n第一阶段先画出数组。\n\n\n第二阶段演示左右指针收缩。\n\n" +
+		"[TAKEAWAYS]\n" +
+		"- 要点一\n" +
+		"* 要点二\n" +
+		"• 要点三\n" +
+		"1. 要点四\n" +
+		"2、要点五\n" +
+		"- 要点一\n" + // 重复项应去重
+		"3.14 秒处给出边界条件\n" + // 不应误剥小数前缀
+		"```"
+	parsed, ok := parseDirectSummaryOutput(fenced)
+	if !ok || parsed == nil {
+		t.Fatalf("expected fenced decorated direct summary parsed cleanly")
+	}
+	if len([]rune(parsed.OneLineSummary)) != 80 {
+		t.Fatalf("expected OneLineSummary clamped to 80 runes, got %d", len([]rune(parsed.OneLineSummary)))
+	}
+	if parsed.FullSummary != "第一阶段先画出数组。\n\n第二阶段演示左右指针收缩。" {
+		t.Fatalf("unexpected paragraph normalization: %q", parsed.FullSummary)
+	}
+	if len(parsed.KeyTakeaways) != 6 || parsed.KeyTakeaways[0] != "要点一" || parsed.KeyTakeaways[5] != "3.14 秒处给出边界条件" {
+		t.Fatalf("unexpected takeaways parsing: %+v", parsed.KeyTakeaways)
+	}
+
+	// 2. 缺 [TAKEAWAYS] 但具备有效 [ONE_LINE] + [SUMMARY] 时允许通过（由调用方保留 Step 5a 要点）。
+	noTakeaways, ok := parseDirectSummaryOutput("[ONE_LINE]\n一对学生在看书\n\n[SUMMARY]\n两个学生并排翻看课本并记笔记。")
+	if !ok || noTakeaways.OneLineSummary != "一对学生在看书" || len(noTakeaways.KeyTakeaways) != 0 {
+		t.Fatalf("expected valid direct summary without takeaways: ok=%v parsed=%+v", ok, noTakeaways)
+	}
+
+	// 3. 拒绝 JSON、未闭合 <think>、缺区块或纯噪声回复。
+	for _, bad := range []string{
+		`{"one_line_summary":"json","full_summary":"json"}`,
+		"```json\n{\"schema_version\":\"content-reduce-v1\"}\n```",
+		"<think>截断未闭合\n[ONE_LINE]\n一句话\n[SUMMARY]\n正文",
+		"[ONE_LINE]\n只有一句",
+		"[SUMMARY]\n只有正文没有一句概括",
+		"OK",
+	} {
+		if out, ok := parseDirectSummaryOutput(bad); ok || out != nil {
+			t.Fatalf("expected rejected direct summary output for %q, got %+v", bad, out)
+		}
+	}
+
+	// 4. 超长 120 事件时间线：脱敏密钥与绝对路径，过滤普通室内背景但保留特殊地点（如野外），严格受字数/字节双上限约束且不含 event_id。
+	events := make([]normalizedTimelineEvent, 0, 120)
+	for i := 0; i < 120; i++ {
+		setting := "卧室"
+		if i == 60 {
+			setting = "野外"
+		}
+		events = append(events, normalizedTimelineEvent{
+			EventSeq:     i + 1,
+			StartMS:      int64(i) * 60_000,
+			EndMS:        int64(i+1) * 60_000,
+			Title:        fmt.Sprintf("段落%d", i+1),
+			Description:  strings.Repeat("核心动作记录", 25) + " /Users/alice/private/secret.mp4 sk-text-secret sk-vision-secret",
+			SceneSetting: setting,
+			IsHighlight:  i == 60,
+			Importance:   3,
+		})
+	}
+	reduced := &validatedReduceResult{
+		Events: events,
+		ChapterSeeds: []ContentChapterSeed{
+			{Title: "开篇", Summary: "引入 /Users/alice/private/doc.txt", StartMS: 0, EndMS: 3600_000, EventSeqs: []int{1}},
+		},
+		Facets: []ContentFacetView{
+			{FacetKey: "setting", Value: "卧室", NormalizedValue: "卧室", Confidence: models.AITagConfidenceHigh, EvidenceSeqs: []int{1}},
+			{FacetKey: "setting", Value: "野外", NormalizedValue: "野外", Confidence: models.AITagConfidenceHigh, EvidenceSeqs: []int{61}},
+			{FacetKey: "mood", Value: "暖光氛围", NormalizedValue: "暖光氛围", Confidence: models.AITagConfidenceHigh, EvidenceSeqs: []int{1}},
+		},
+	}
+	payload := buildDirectSummaryUserPayload(models.Video{ID: 7, Name: "lecture.mp4", Path: "/Users/alice/private/lecture.mp4"}, 120*60_000, models.ContentAnalysisModeVisualOnly, reduced, "sk-text-secret", "sk-vision-secret")
+	if payload == "" || len([]rune(payload)) > contentDirectSummaryMaxRunes || len(payload) > contentDirectSummaryMaxBytes {
+		t.Fatalf("direct summary payload out of bounds: runes=%d bytes=%d", len([]rune(payload)), len(payload))
+	}
+	for _, forbidden := range []string{"sk-text-secret", "sk-vision-secret", "/Users/alice/private", "event_id", "地点：卧室", "特殊地点：卧室", "暖光氛围"} {
+		if strings.Contains(payload, forbidden) {
+			t.Fatalf("direct summary payload leaked or contained forbidden token %q", forbidden)
+		}
+	}
+	if !strings.Contains(payload, "特殊地点：野外") || !strings.Contains(payload, "地点：野外") {
+		t.Fatalf("direct summary payload should keep unusual setting (野外): %s", payload)
+	}
+	if !strings.Contains(payload, "段落1") || !strings.Contains(payload, "段落61") || !strings.Contains(payload, "段落120") {
+		t.Fatalf("direct summary payload should preserve opening, highlight, and ending beats")
+	}
 }

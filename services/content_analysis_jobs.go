@@ -253,7 +253,7 @@ func (s *ContentAnalysisService) PrepareContentAnalysis(ctx context.Context, req
 		EstimatedFrames:      budget.TargetFrames,
 		EstimatedSheets:      budget.TargetSheets,
 		EstimatedMapRequests: budget.EstimatedMapRequests,
-		EstimatedReduceCalls: 1,
+		EstimatedReduceCalls: 2,
 		SubtitleChars:        snap.subtitleChars,
 		EstimatedInputTokens: estimateAnalysisInputTokens(budget, snap.subtitleChars),
 		ReusableExisting:     snap.reusableExisting,
@@ -882,7 +882,7 @@ func (s *ContentAnalysisService) runContentAnalysisJob(
 		}
 	}
 
-	// 5. 阶段：reducing（Text LLM，>24k runes 自动分层归约）。
+	// 5a. 阶段：reducing — 结构化事实归约（Text LLM，>24k runes 自动分层归约，锚定 event_id/章节/标签）。
 	_ = s.updateJobPhase(ctx, jobDB, &job, "reducing", completedCount, failedCount, requestCount)
 	reduceRaw, reduceCalls, reduceErr := s.runReduceWithHierarchy(ctx, job.PurposeRevision, snap.video, snap.durationMS, snap.analysisMode, mergedEvents, textResolved.APIKey)
 	requestCount += reduceCalls
@@ -894,6 +894,54 @@ func (s *ContentAnalysisService) runContentAnalysisJob(
 	if valErr != nil {
 		finishTerminal(models.ContentAnalysisJobFailed, contentErrorCode(valErr), valErr)
 		return
+	}
+
+	// 5b. 阶段：reducing — 独立纯文本直白摘要（DisableJSONMode，免嵌套 Schema 税，直说“谁在做什么”）；
+	// 取消或授权失效按致命错误处理，其余错误或非标输出优雅保留 Step 5a 基线摘要。
+	if !job.AllowPartial && len(reduced.Events) > 0 {
+		if ctx.Err() != nil {
+			finishTerminal(terminalStatusForCtx(ctx), contentErrorCode(ctx.Err()), ctx.Err())
+			return
+		}
+		if err := mapTextAIGrantError(s.textAI.Validate(ctx, AIPurposeContentAnalysis, job.PurposeRevision)); err != nil {
+			finishTerminal(terminalStatusForError(ctx, err), contentErrorCode(err), err)
+			return
+		}
+		summaryInput := buildDirectSummaryUserPayload(snap.video, snap.durationMS, snap.analysisMode, reduced, textSecret, visionSecret)
+		if summaryInput != "" {
+			requestCount++
+			summaryRaw, sumErr := s.textAI.CompleteText(ctx, AIPurposeContentAnalysis, job.PurposeRevision, contentDirectSummaryInstruction, summaryInput, TextCompletionOpts{
+				Timeout:          textAIContentAnalysisMaxTimeout,
+				MaxResponseBytes: 2 << 20,
+				DisableJSONMode:  true,
+				Allow429Retry:    true,
+			})
+			if sumErr != nil {
+				if ctx.Err() != nil || errors.Is(sumErr, ErrTextAIConfigChanged) || errors.Is(sumErr, ErrTextAIDisabled) {
+					finishTerminal(terminalStatusForError(ctx, sumErr), contentErrorCode(sumErr), sumErr)
+					return
+				}
+				warnings = append(warnings, "direct_summary_skipped")
+			} else if direct, ok := parseDirectSummaryOutput(summaryRaw); ok {
+				reduced.OneLineSummary = direct.OneLineSummary
+				reduced.FullSummary = direct.FullSummary
+				if len(direct.KeyTakeaways) > 0 {
+					reduced.KeyTakeaways = direct.KeyTakeaways
+				}
+				reduced.AnalysisFingerprint = computeAnalysisFingerprint(
+					snap.sourceVersion,
+					snap.subtitleFingerprint,
+					contentAnalysisPipelineVersion,
+					reduced.OneLineSummary,
+					reduced.FullSummary,
+					reduced.Events,
+					reduced.ChapterSeeds,
+					reduced.Facets,
+				)
+			} else {
+				warnings = append(warnings, "direct_summary_skipped")
+			}
+		}
 	}
 
 	// 6. 阶段：committing — rLockLibraryPathsContext + os.Stat/字幕指纹复核 + CommitPurpose 单事务原子发布！
