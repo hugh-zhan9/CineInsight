@@ -409,24 +409,14 @@ struct CinemaPlayerView: View {
     private func subtitleOverlay(text: String, isLandscapeStage: Bool) -> some View {
         VStack {
             Spacer()
-            Text(text)
-                .font(.system(size: isLandscapeStage ? 18 : 17, weight: .semibold))
-                .foregroundStyle(CinemaTheme.inkPrimary)
-                .multilineTextAlignment(.center)
-                .fixedSize(horizontal: false, vertical: true)
-                .lineSpacing(4)
-                .padding(.horizontal, 16)
-                .padding(.vertical, 8)
-                .background(Color.black.opacity(0.68))
-                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .stroke(Color.white.opacity(0.12), lineWidth: 0.8)
-                )
-                .shadow(color: .black.opacity(0.7), radius: 6, y: 2)
-                .padding(.horizontal, 24)
-                .padding(.bottom, showControls ? 132 : (isLandscapeStage ? 22 : 34))
+            CinemaSubtitleText(
+                text: text,
+                fontSize: isLandscapeStage ? 19 : 17.5
+            )
+            .padding(.horizontal, 24)
+            .padding(.bottom, showControls ? 128 : (isLandscapeStage ? 18 : 30))
         }
+        .allowsHitTesting(false)
         .animation(.easeInOut(duration: 0.2), value: showControls)
     }
 
@@ -1544,5 +1534,48 @@ private struct VolumeViewHolder: UIViewRepresentable {
 
     func updateUIView(_ uiView: MPVolumeView, context: Context) {
         bridge.volumeView = uiView
+    }
+}
+
+// MARK: - Outlined Cinema Subtitle Text
+
+private struct CinemaSubtitleText: View {
+    let text: String
+    let fontSize: CGFloat
+
+    private static let outlineOffsets: [CGSize] = {
+        let radius: CGFloat = 1.0
+        let diagonal = radius * 0.7071
+        return [
+            CGSize(width: radius, height: 0),
+            CGSize(width: -radius, height: 0),
+            CGSize(width: 0, height: radius),
+            CGSize(width: 0, height: -radius),
+            CGSize(width: diagonal, height: diagonal),
+            CGSize(width: -diagonal, height: diagonal),
+            CGSize(width: diagonal, height: -diagonal),
+            CGSize(width: -diagonal, height: -diagonal),
+        ]
+    }()
+
+    var body: some View {
+        ZStack {
+            ForEach(Array(Self.outlineOffsets.enumerated()), id: \.offset) { _, offset in
+                Text(text)
+                    .foregroundStyle(Color.black.opacity(0.9))
+                    .offset(offset)
+                    .accessibilityHidden(true)
+            }
+
+            Text(text)
+                .foregroundStyle(Color.white)
+        }
+        .font(.system(size: fontSize, weight: .semibold))
+        .multilineTextAlignment(.center)
+        .lineSpacing(4)
+        .fixedSize(horizontal: false, vertical: true)
+        .compositingGroup()
+        .shadow(color: .black.opacity(0.85), radius: 3.5, x: 0, y: 1.5)
+        .allowsHitTesting(false)
     }
 }
