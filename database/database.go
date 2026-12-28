@@ -1,7 +1,6 @@
 package database
 
 import (
-	"database/sql"
 	"errors"
 	"fmt"
 	"log"
@@ -15,9 +14,7 @@ import (
 	"video-master/models"
 
 	"github.com/joho/godotenv"
-	"github.com/mattn/go-sqlite3"
 	"gorm.io/driver/postgres"
-	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
 )
 
@@ -121,22 +118,7 @@ func openBackend(backend Backend, dataDir string) (*gorm.DB, error) {
 		if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
 			return nil, fmt.Errorf("创建 SQLite 库目录失败 path=%s: %w", path, err)
 		}
-		registerSQLiteDriver.Do(func() {
-			sql.Register(sqliteDriverName, &sqlite3.SQLiteDriver{ConnectHook: func(conn *sqlite3.SQLiteConn) error {
-				for _, pragma := range []string{
-					"PRAGMA synchronous = NORMAL",
-					"PRAGMA temp_store = MEMORY",
-					"PRAGMA cache_size = -32768",
-					"PRAGMA mmap_size = 268435456",
-				} {
-					if _, err := conn.Exec(pragma, nil); err != nil {
-						return err
-					}
-				}
-				return nil
-			}})
-		})
-		db, err := gorm.Open(sqlite.Dialector{DriverName: sqliteDriverName, DSN: SQLiteDSN(path)}, &gorm.Config{})
+		db, err := gorm.Open(OpenSQLiteDialector(path), &gorm.Config{})
 		if err != nil {
 			return nil, fmt.Errorf("打开 SQLite 数据库失败 path=%s: %w", path, err)
 		}

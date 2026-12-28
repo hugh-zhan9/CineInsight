@@ -19,7 +19,6 @@ import (
 	"video-master/database"
 	"video-master/models"
 
-	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
 )
 
@@ -616,7 +615,7 @@ func (s *BackupService) restoreSQLite(
 // verifySQLiteSnapshot 确认快照确实是一个能打开、且含本应用表的 SQLite 库。
 // 只读打开，不做迁移——迁移会改动快照本身。
 func verifySQLiteSnapshot(path string) error {
-	db, err := gorm.Open(sqlite.Open(path+"?mode=ro"), &gorm.Config{})
+	db, err := gorm.Open(database.OpenSQLiteReadOnlyDialector(path), &gorm.Config{})
 	if err != nil {
 		return fmt.Errorf("无法作为 SQLite 库打开: %w", err)
 	}

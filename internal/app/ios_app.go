@@ -27,7 +27,14 @@ func iosServerName() string {
 // startIOSServerLocked starts the dedicated iOS HTTPS server on port 18445.
 // Caller must hold shortFeedLifecycleMu (via withShortFeedLifecycle).
 func (a *App) startIOSServerLocked(ctx context.Context) {
-	if a.shortFeedService == nil || !a.shortFeedService.ShouldStart() {
+	a.startIOSServerOnPortLocked(ctx, lan.IOSViewerPort, false)
+}
+
+// startIOSServerOnPortLocked starts the dedicated iOS HTTPS server on the given port.
+// When force is true (headless daemon startup), it starts even before mobile access is toggled on.
+// Caller must hold shortFeedLifecycleMu (via withShortFeedLifecycle).
+func (a *App) startIOSServerOnPortLocked(ctx context.Context, port int, force bool) {
+	if !force && (a.shortFeedService == nil || !a.shortFeedService.ShouldStart()) {
 		a.iosStartupError = ""
 		return
 	}
@@ -49,7 +56,7 @@ func (a *App) startIOSServerLocked(ctx context.Context) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	srv := newIOSHTTPServer(a, identity, lan.IOSViewerPort)
+	srv := newIOSHTTPServer(a, identity, port)
 	if err := srv.Start(ctx); err != nil {
 		a.iosStartupError = err.Error()
 		log.Printf("iOS server startup failed: %s", a.iosStartupError)

@@ -16,7 +16,6 @@ import (
 
 	"github.com/joho/godotenv"
 	"gorm.io/driver/postgres"
-	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
 )
 
@@ -782,7 +781,7 @@ func (s *DatabaseSwitchService) openTarget(backend database.Backend) (*gorm.DB, 
 		if mkErr := os.MkdirAll(filepath.Dir(path), 0755); mkErr != nil {
 			return nil, nil, mkErr
 		}
-		db, err = gorm.Open(sqlite.Open(database.SQLiteDSN(path)), &gorm.Config{})
+		db, err = gorm.Open(database.OpenSQLiteDialector(path), &gorm.Config{})
 	case database.BackendPostgres:
 		dsn, dsnErr := database.PostgresDSNFromEnv()
 		if dsnErr != nil {

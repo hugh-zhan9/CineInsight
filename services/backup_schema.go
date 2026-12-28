@@ -7,9 +7,9 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"video-master/database"
 	"video-master/models"
 
-	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
 	"gorm.io/gorm/schema"
@@ -26,7 +26,7 @@ type sqliteSnapshotFacts struct {
 
 // openSQLiteReadOnly 只读打开一个 SQLite 文件（快照），不做迁移——迁移会改动快照本身。
 func openSQLiteReadOnly(path string) (*gorm.DB, func(), error) {
-	db, err := gorm.Open(sqlite.Open(path+"?mode=ro"), &gorm.Config{Logger: logger.Discard})
+	db, err := gorm.Open(database.OpenSQLiteReadOnlyDialector(path), &gorm.Config{Logger: logger.Discard})
 	if err != nil {
 		return nil, nil, fmt.Errorf("无法作为 SQLite 库打开: %w", err)
 	}

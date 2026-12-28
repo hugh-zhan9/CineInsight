@@ -2,14 +2,19 @@ package app
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/sha256"
 	"crypto/subtle"
 	"crypto/tls"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"path"
 	"strconv"
@@ -27,20 +32,43 @@ const (
 	iosAPIPrefix           = "/api/ios/v1/"
 	iosMaxRequestBodyBytes = 2 << 20
 	iosImageSearchMaxBytes = 28 << 20
+
+	webAuthMaxFailures   = 5
+	webAuthLockout       = 60 * time.Second
+	webAuthFailureWindow = 10 * time.Minute
+	webAuthFailureCap    = 1024
 )
+
+type iosListenerModeKey struct{}
+
+type webTokenSession struct {
+	expiresAt time.Time
+	tokenTag  string
+}
+
+type webAuthFailure struct {
+	attempts    int
+	lastAttempt time.Time
+	lockedUntil time.Time
+}
 
 type iosHTTPServer struct {
 	app      *App
 	identity *lan.IOSIdentity
 	port     int
 
-	mu       sync.RWMutex
-	server   *http.Server
-	listener net.Listener
-	running  bool
-	lastErr  string
-	sseStop  chan struct{}
-	sseOnce  sync.Once
+	mu             sync.RWMutex
+	server         *http.Server
+	listener       net.Listener
+	running        bool
+	lastErr        string
+	sseStop        chan struct{}
+	sseOnce        sync.Once
+	webAccessToken string
+
+	webAuthMu   sync.Mutex
+	webSessions map[string]webTokenSession
+	webFailures map[string]*webAuthFailure
 }
 
 func newIOSHTTPServer(app *App, identity *lan.IOSIdentity, port int) *iosHTTPServer {
@@ -48,11 +76,220 @@ func newIOSHTTPServer(app *App, identity *lan.IOSIdentity, port int) *iosHTTPSer
 		port = lan.IOSViewerPort
 	}
 	return &iosHTTPServer{
-		app:      app,
-		identity: identity,
-		port:     port,
-		sseStop:  make(chan struct{}),
+		app:         app,
+		identity:    identity,
+		port:        port,
+		sseStop:     make(chan struct{}),
+		webSessions: map[string]webTokenSession{},
+		webFailures: map[string]*webAuthFailure{},
 	}
+}
+
+func (s *iosHTTPServer) SetWebAccessToken(token string) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.webAccessToken = strings.TrimSpace(token)
+	s.mu.Unlock()
+}
+
+func (s *iosHTTPServer) effectiveWebAccessToken() string {
+	if s == nil {
+		return ""
+	}
+	s.mu.RLock()
+	tok := s.webAccessToken
+	id := s.identity
+	s.mu.RUnlock()
+	if tok != "" {
+		return tok
+	}
+	if id != nil {
+		return strings.TrimSpace(id.Key)
+	}
+	return ""
+}
+
+func (s *iosHTTPServer) webAccessTokenValid(provided string) bool {
+	provided = strings.TrimSpace(provided)
+	if s == nil || provided == "" {
+		return false
+	}
+	s.mu.RLock()
+	tok := s.webAccessToken
+	id := s.identity
+	s.mu.RUnlock()
+	if tok != "" && subtle.ConstantTimeCompare([]byte(provided), []byte(tok)) == 1 {
+		return true
+	}
+	if id != nil && id.Key != "" && subtle.ConstantTimeCompare([]byte(provided), []byte(id.Key)) == 1 {
+		return true
+	}
+	return false
+}
+
+func (s *iosHTTPServer) webTokenTag() string {
+	s.mu.RLock()
+	tok := s.webAccessToken
+	key := ""
+	if s.identity != nil {
+		key = s.identity.Key
+	}
+	s.mu.RUnlock()
+	sum := sha256.Sum256([]byte(tok + "\x00" + key))
+	return hex.EncodeToString(sum[:8])
+}
+
+func webSessionKey(token string) string {
+	sum := sha256.Sum256([]byte(token))
+	return hex.EncodeToString(sum[:])
+}
+
+func (s *iosHTTPServer) newWebSession(now time.Time) (string, error) {
+	raw := make([]byte, 32)
+	if _, err := rand.Read(raw); err != nil {
+		return "", err
+	}
+	token := hex.EncodeToString(raw)
+	tag := s.webTokenTag()
+	s.webAuthMu.Lock()
+	defer s.webAuthMu.Unlock()
+	if s.webSessions == nil {
+		s.webSessions = map[string]webTokenSession{}
+	}
+	for k, sess := range s.webSessions {
+		if !sess.expiresAt.After(now) {
+			delete(s.webSessions, k)
+		}
+	}
+	s.webSessions[webSessionKey(token)] = webTokenSession{
+		expiresAt: now.Add(mobile.IOSSessionTTL),
+		tokenTag:  tag,
+	}
+	return token, nil
+}
+
+func (s *iosHTTPServer) validWebSession(token string, now time.Time) bool {
+	token = strings.TrimSpace(token)
+	if s == nil || token == "" {
+		return false
+	}
+	tag := s.webTokenTag()
+	key := webSessionKey(token)
+	s.webAuthMu.Lock()
+	defer s.webAuthMu.Unlock()
+	sess, ok := s.webSessions[key]
+	if !ok {
+		return false
+	}
+	if !sess.expiresAt.After(now) {
+		delete(s.webSessions, key)
+		return false
+	}
+	return subtle.ConstantTimeCompare([]byte(sess.tokenTag), []byte(tag)) == 1
+}
+
+func (s *iosHTTPServer) checkWebAuthRateLimit(remoteAddr string, now time.Time) (int, bool) {
+	key := lan.ClientKey(remoteAddr)
+	s.webAuthMu.Lock()
+	defer s.webAuthMu.Unlock()
+	f, ok := s.webFailures[key]
+	if !ok {
+		return 0, true
+	}
+	if f.lockedUntil.After(now) {
+		secs := int(f.lockedUntil.Sub(now).Seconds()) + 1
+		if secs < 1 {
+			secs = 1
+		}
+		return secs, false
+	}
+	return 0, true
+}
+
+func (s *iosHTTPServer) recordWebAuthFailure(remoteAddr string, now time.Time) (bool, int) {
+	key := lan.ClientKey(remoteAddr)
+	s.webAuthMu.Lock()
+	defer s.webAuthMu.Unlock()
+	if s.webFailures == nil {
+		s.webFailures = map[string]*webAuthFailure{}
+	}
+	f, ok := s.webFailures[key]
+	if !ok {
+		if len(s.webFailures) >= webAuthFailureCap {
+			var oldestKey string
+			var oldestTime time.Time
+			for k, v := range s.webFailures {
+				if oldestKey == "" || v.lastAttempt.Before(oldestTime) {
+					oldestKey = k
+					oldestTime = v.lastAttempt
+				}
+			}
+			if oldestKey != "" {
+				delete(s.webFailures, oldestKey)
+			}
+		}
+		f = &webAuthFailure{}
+		s.webFailures[key] = f
+	}
+	if now.Sub(f.lastAttempt) > webAuthFailureWindow {
+		f.attempts = 0
+	}
+	f.attempts++
+	f.lastAttempt = now
+	if f.attempts >= webAuthMaxFailures {
+		f.lockedUntil = now.Add(webAuthLockout)
+		f.attempts = 0
+		return true, int(webAuthLockout / time.Second)
+	}
+	return false, 0
+}
+
+func (s *iosHTTPServer) clearWebAuthFailure(remoteAddr string) {
+	key := lan.ClientKey(remoteAddr)
+	s.webAuthMu.Lock()
+	delete(s.webFailures, key)
+	s.webAuthMu.Unlock()
+}
+
+func isDirectLoopbackRequest(r *http.Request) bool {
+	if r == nil {
+		return false
+	}
+	if strings.TrimSpace(r.Header.Get("X-Forwarded-For")) != "" ||
+		strings.TrimSpace(r.Header.Get("Forwarded")) != "" ||
+		strings.TrimSpace(r.Header.Get("X-Real-IP")) != "" {
+		return false
+	}
+	host := r.RemoteAddr
+	if h, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
+		host = h
+	}
+	addr, err := netip.ParseAddr(host)
+	if err != nil {
+		return false
+	}
+	return addr.Unmap().IsLoopback()
+}
+
+func isWebListenerRequest(r *http.Request) bool {
+	if r == nil {
+		return false
+	}
+	v, _ := r.Context().Value(iosListenerModeKey{}).(string)
+	return v == "web"
+}
+
+func webAccessTokenFromHeader(r *http.Request) string {
+	if tok := strings.TrimSpace(r.Header.Get("X-CineInsight-Access-Token")); tok != "" {
+		return tok
+	}
+	authz := strings.TrimSpace(r.Header.Get("Authorization"))
+	if len(authz) > 7 && strings.EqualFold(authz[:7], "Bearer ") {
+		return strings.TrimSpace(authz[7:])
+	}
+	return ""
 }
 
 func (s *iosHTTPServer) Port() int {
@@ -179,6 +416,108 @@ func (s *iosHTTPServer) Handler() http.Handler {
 	})
 }
 
+// WebHandler returns the HTTP handler for the :18090 Web/Desktop listener.
+// Non-/api/ paths serve static SPA assets with index.html fallback.
+// Direct loopback requests without proxy forwarding headers bypass pairing token checks
+// (still enforcing PIN when configured). Non-loopback requests require PIN or Access Token auth.
+func (s *iosHTTPServer) WebHandler(webFS fs.FS) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasPrefix(r.URL.Path, "/api/") {
+			serveWebSPA(w, r, webFS)
+			return
+		}
+		if !strings.HasPrefix(r.URL.Path, iosAPIPrefix) {
+			writeIOSError(w, http.StatusNotFound, "not_found", "接口不存在")
+			return
+		}
+		r = r.WithContext(context.WithValue(r.Context(), iosListenerModeKey{}, "web"))
+		if iosPINExemptPath(r.URL) {
+			s.dispatch(w, r)
+			return
+		}
+		if isDirectLoopbackRequest(r) {
+			if !s.authorizeWebLoopback(w, r) {
+				return
+			}
+			s.dispatch(w, r)
+			return
+		}
+		if !s.authorizeWebRemote(w, r) {
+			return
+		}
+		s.dispatch(w, r)
+	})
+}
+
+func (s *iosHTTPServer) authorizeWebLoopback(w http.ResponseWriter, r *http.Request) bool {
+	if s.validWebSession(iosSessionTokenFromRequest(r), time.Now()) {
+		return true
+	}
+	return s.authorizePIN(w, r)
+}
+
+func (s *iosHTTPServer) authorizeWebRemote(w http.ResponseWriter, r *http.Request) bool {
+	tok := iosSessionTokenFromRequest(r)
+	if s.validWebSession(tok, time.Now()) {
+		return true
+	}
+	pinRequired := false
+	pinAuth := false
+	if s.app != nil && s.app.shortFeedService != nil {
+		req, auth, _, _, err := s.app.shortFeedService.IOSPINStatus(tok)
+		if err != nil {
+			w.Header().Set("Cache-Control", "no-store")
+			writeIOSError(w, http.StatusServiceUnavailable, "auth_unavailable", "暂时无法校验访问权限")
+			return false
+		}
+		pinRequired = req
+		pinAuth = auth
+	}
+	if pinRequired {
+		if pinAuth {
+			return true
+		}
+		w.Header().Set("Cache-Control", "no-store")
+		writeIOSError(w, http.StatusUnauthorized, "pin_required", "需要输入访问 PIN")
+		return false
+	}
+	if s.pairedTokenValid(r.Header.Get("X-CineInsight-iOS")) || s.webAccessTokenValid(webAccessTokenFromHeader(r)) {
+		return true
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	writeIOSError(w, http.StatusUnauthorized, "token_required", "需要输入访问令牌")
+	return false
+}
+
+func serveWebSPA(w http.ResponseWriter, r *http.Request, webFS fs.FS) {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		http.Error(w, "Method Not Allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if webFS == nil {
+		http.NotFound(w, r)
+		return
+	}
+	cleaned := path.Clean("/" + r.URL.Path)
+	rel := strings.TrimPrefix(cleaned, "/")
+	if rel != "" && !strings.Contains(rel, "..") {
+		if info, err := fs.Stat(webFS, rel); err == nil && !info.IsDir() {
+			if strings.HasPrefix(rel, "assets/") {
+				w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+			}
+			http.ServeFileFS(w, r, webFS, rel)
+			return
+		}
+	}
+	// SPA client-route fallback to index.html
+	if _, err := fs.Stat(webFS, "index.html"); err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-cache")
+	http.ServeFileFS(w, r, webFS, "index.html")
+}
+
 func (s *iosHTTPServer) pairedTokenValid(provided string) bool {
 	if s == nil || s.identity == nil || s.identity.Key == "" || provided == "" {
 		return false
@@ -286,6 +625,9 @@ func (s *iosHTTPServer) dispatch(w http.ResponseWriter, r *http.Request) {
 	case route == "videos/random":
 		s.handleVideosRandom(w, r)
 	case strings.HasPrefix(route, "videos/"):
+		if s.tryHandleDesktopVideoRoute(w, r, strings.TrimPrefix(route, "videos/")) {
+			return
+		}
 		s.handleVideoByID(w, r, strings.TrimPrefix(route, "videos/"))
 	case route == "views" || strings.HasPrefix(route, "views/"):
 		s.handleViews(w, r, route)
@@ -300,8 +642,14 @@ func (s *iosHTTPServer) dispatch(w http.ResponseWriter, r *http.Request) {
 	case route == "tags":
 		s.handleTags(w, r)
 	case route == "people" || strings.HasPrefix(route, "people/"):
+		if s.tryHandleDesktopPeopleRoute(w, r, route) {
+			return
+		}
 		s.handlePeople(w, r, route)
 	case route == "collections" || strings.HasPrefix(route, "collections/"):
+		if s.tryHandleDesktopCollectionsRoute(w, r, route) {
+			return
+		}
 		s.handleCollections(w, r, route)
 	case route == "search":
 		s.handleSearch(w, r)
@@ -359,6 +707,24 @@ func (s *iosHTTPServer) dispatch(w http.ResponseWriter, r *http.Request) {
 		s.handleDownloads(w, r)
 	case strings.HasPrefix(route, "downloads/browser/"):
 		s.handleBrowserDownloadAction(w, r, strings.TrimPrefix(route, "downloads/browser/"))
+
+	// Desktop & Web extension routes (ios_api_desktop.go)
+	case route == "settings":
+		s.handleDesktopSettings(w, r)
+	case route == "ai/probe":
+		s.handleDesktopAIProbe(w, r)
+	case route == "directories" || strings.HasPrefix(route, "directories/"):
+		s.handleDesktopDirectories(w, r, route)
+	case route == "fs/browse":
+		s.handleDesktopFSBrowse(w, r)
+	case route == "inbox":
+		s.handleDesktopInbox(w, r)
+	case route == "inbox/ai-tags":
+		s.handleDesktopInboxAITags(w, r)
+	case route == "mobile-access":
+		s.handleDesktopMobileAccess(w, r)
+	case route == "backups":
+		s.handleDesktopBackups(w, r)
 
 	default:
 		writeIOSError(w, http.StatusNotFound, "not_found", "接口不存在")
@@ -436,29 +802,48 @@ func (s *iosHTTPServer) handleAuthStatus(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	if s.app == nil || s.app.shortFeedService == nil {
-		writeIOSJSON(w, http.StatusOK, map[string]any{
-			"pin_required":  false,
-			"authenticated": true,
-			"login_locked":  false,
-			"locked_until":  "",
-			"server_name":   iosServerName(),
-			"capabilities":  s.iosCapabilities(),
-		})
-		return
+	tok := iosSessionTokenFromRequest(r)
+	isWeb := isWebListenerRequest(r)
+	directLoopback := isDirectLoopbackRequest(r)
+
+	pinRequired := false
+	pinAuth := true
+	loginLocked := false
+	lockedUntil := ""
+	if s.app != nil && s.app.shortFeedService != nil {
+		req, auth, locked, until, err := s.app.shortFeedService.IOSPINStatus(tok)
+		if err != nil {
+			writeIOSError(w, http.StatusServiceUnavailable, "auth_unavailable", "暂时无法校验访问权限")
+			return
+		}
+		pinRequired = req
+		pinAuth = auth
+		loginLocked = locked
+		lockedUntil = until
 	}
-	pinRequired, authenticated, loginLocked, lockedUntil, err := s.app.shortFeedService.IOSPINStatus(iosSessionTokenFromRequest(r))
-	if err != nil {
-		writeIOSError(w, http.StatusServiceUnavailable, "auth_unavailable", "暂时无法校验访问权限")
-		return
+
+	tokenRequired := isWeb && !directLoopback && !pinRequired
+	webSessOK := s.validWebSession(tok, time.Now())
+	var authenticated bool
+	switch {
+	case !isWeb:
+		authenticated = pinAuth
+	case directLoopback:
+		authenticated = !pinRequired || pinAuth || webSessOK
+	case pinRequired:
+		authenticated = pinAuth || webSessOK
+	default:
+		authenticated = webSessOK || s.pairedTokenValid(r.Header.Get("X-CineInsight-iOS")) || s.webAccessTokenValid(webAccessTokenFromHeader(r))
 	}
+
 	writeIOSJSON(w, http.StatusOK, map[string]any{
-		"pin_required":  pinRequired,
-		"authenticated": authenticated,
-		"login_locked":  loginLocked,
-		"locked_until":  lockedUntil,
-		"server_name":   iosServerName(),
-		"capabilities":  s.iosCapabilities(),
+		"pin_required":   pinRequired,
+		"token_required": tokenRequired,
+		"authenticated":  authenticated,
+		"login_locked":   loginLocked,
+		"locked_until":   lockedUntil,
+		"server_name":    iosServerName(),
+		"capabilities":   s.iosCapabilities(),
 	})
 }
 
@@ -469,11 +854,61 @@ func (s *iosHTTPServer) handleAuth(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	var body struct {
-		PIN string `json:"pin"`
+		PIN         string `json:"pin"`
+		AccessToken string `json:"access_token"`
 	}
 	if !decodeIOSJSON(w, r, &body) {
 		return
 	}
+
+	if strings.TrimSpace(body.AccessToken) != "" {
+		now := time.Now()
+		if retryAfter, allowed := s.checkWebAuthRateLimit(r.RemoteAddr, now); !allowed {
+			w.Header().Set("Retry-After", strconv.Itoa(retryAfter))
+			writeIOSError(w, http.StatusTooManyRequests, "token_locked", "尝试次数过多，请稍后再试")
+			return
+		}
+		if !s.webAccessTokenValid(body.AccessToken) {
+			if locked, retryAfter := s.recordWebAuthFailure(r.RemoteAddr, now); locked {
+				w.Header().Set("Retry-After", strconv.Itoa(retryAfter))
+				writeIOSError(w, http.StatusTooManyRequests, "token_locked", "尝试次数过多，请稍后再试")
+				return
+			}
+			writeIOSError(w, http.StatusUnauthorized, "token_invalid", "访问令牌不正确")
+			return
+		}
+		s.clearWebAuthFailure(r.RemoteAddr)
+		token, err := s.newWebSession(now)
+		if err != nil {
+			writeIOSError(w, http.StatusInternalServerError, "session_failed", "登录失败，请重试")
+			return
+		}
+		http.SetCookie(w, &http.Cookie{
+			Name:     mobile.IOSSessionCookieName,
+			Value:    token,
+			Path:     "/",
+			MaxAge:   int(mobile.IOSSessionTTL / time.Second),
+			HttpOnly: true,
+			Secure:   r.TLS != nil,
+			SameSite: http.SameSiteStrictMode,
+		})
+		writeIOSJSON(w, http.StatusOK, map[string]any{
+			"ok":            true,
+			"authenticated": true,
+			"session_token": token,
+			"capabilities":  s.iosCapabilities(),
+		})
+		return
+	}
+
+	if isWebListenerRequest(r) && !isDirectLoopbackRequest(r) {
+		hasPIN := s.app != nil && s.app.shortFeedService != nil && s.app.shortFeedService.HasPIN()
+		if !hasPIN {
+			writeIOSError(w, http.StatusUnauthorized, "token_required", "需要输入访问令牌")
+			return
+		}
+	}
+
 	if s.app == nil || s.app.shortFeedService == nil {
 		writeIOSJSON(w, http.StatusOK, map[string]any{
 			"ok":            true,

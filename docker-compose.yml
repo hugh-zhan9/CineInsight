@@ -1,0 +1,21 @@
+services:
+  cineinsight:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: cineinsight
+    restart: unless-stopped
+    ports:
+      - "18090:18090"
+      - "18445:18445"
+    environment:
+      - TZ=Asia/Shanghai
+      - CINEINSIGHT_LISTEN=0.0.0.0:18090
+      - CINEINSIGHT_IOS_PORT=18445
+      # Optional: set a fixed LAN Web access token (otherwise auto-generated and printed on startup)
+      # - CINEINSIGHT_ACCESS_TOKEN=change-me-strong-token
+    volumes:
+      # Persistent database, thumbnails, backups, and TLS pairing identity
+      - ./data:/data
+      # Mount your fnOS / NAS media library directories under /media
+      - ./media:/media
