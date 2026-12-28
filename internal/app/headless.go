@@ -165,7 +165,9 @@ func (d *HeadlessDaemon) Shutdown(ctx context.Context) error {
 	d.closeOnce.Do(func() {
 		if ctx == nil {
 			var cancel context.CancelFunc
-			ctx, cancel = context.WithTimeout(context.Background(), 5*time.Second)
+			// Go's net/http.Server.Shutdown waits >5 integer Unix seconds (up to ~6s)
+			// before closing StateNew preconnect sockets (Go issue 22682).
+			ctx, cancel = context.WithTimeout(context.Background(), 8*time.Second)
 			defer cancel()
 		}
 		if d.API != nil {

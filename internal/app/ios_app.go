@@ -76,7 +76,7 @@ func (a *App) stopIOSServerLocked() {
 	if srv == nil {
 		return
 	}
-	stopCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	stopCtx, cancel := context.WithTimeout(context.Background(), 7*time.Second)
 	defer cancel()
 	if err := srv.Stop(stopCtx); err != nil {
 		log.Printf("iOS server shutdown failed: %v", err)

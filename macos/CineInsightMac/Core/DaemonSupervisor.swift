@@ -156,8 +156,8 @@ final class DaemonSupervisor {
             return false
         }
 
-        // Poll /api/ios/v1/ping every 250ms for up to 8 seconds.
-        let maxAttempts = 32
+        // Poll /api/ios/v1/ping every 250ms for up to 20 seconds (covers first-launch AMFI scan & DB migrations).
+        let maxAttempts = 80
         for _ in 0..<maxAttempts {
             if !process.isRunning {
                 state = .failed("启动后立即退出（code \(process.terminationStatus)）")
@@ -170,7 +170,7 @@ final class DaemonSupervisor {
             try? await Task.sleep(for: .milliseconds(250))
         }
 
-        state = .failed("等待本机引擎响应超时（8 秒）")
+        state = .failed("等待本机引擎响应超时（20 秒）")
         return false
     }
 

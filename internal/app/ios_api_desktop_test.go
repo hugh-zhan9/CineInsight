@@ -645,8 +645,10 @@ func TestHeadlessDaemonStartAndGracefulShutdown(t *testing.T) {
 	if err != nil {
 		t.Fatalf("StartHeadless: %v", err)
 	}
+	client := &http.Client{Transport: &http.Transport{}}
 	defer func() {
-		shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		client.CloseIdleConnections()
+		shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 8*time.Second)
 		defer shutdownCancel()
 		if err := daemon.Shutdown(shutdownCtx); err != nil {
 			t.Errorf("Shutdown: %v", err)
@@ -654,15 +656,16 @@ func TestHeadlessDaemonStartAndGracefulShutdown(t *testing.T) {
 	}()
 
 	// HTTP :18090 loopback ping & SPA index
-	resp, err := http.Get("http://" + daemon.ListenAddr + "/api/ios/v1/ping")
+	resp, err := client.Get("http://" + daemon.ListenAddr + "/api/ios/v1/ping")
 	if err != nil {
 		t.Fatalf("HTTP ping: %v", err)
 	}
+	_, _ = io.Copy(io.Discard, resp.Body)
 	resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("HTTP ping status=%d", resp.StatusCode)
 	}
-	resp, err = http.Get("http://" + daemon.ListenAddr + "/")
+	resp, err = client.Get("http://" + daemon.ListenAddr + "/")
 	if err != nil {
 		t.Fatalf("HTTP SPA: %v", err)
 	}
@@ -680,7 +683,7 @@ func TestHeadlessDaemonStartAndGracefulShutdown(t *testing.T) {
 	// Enabling mobile access dynamically starts the TLS iOS server on an ephemeral port.
 	enableReq, _ := http.NewRequest(http.MethodPost, "http://"+daemon.ListenAddr+"/api/ios/v1/mobile-access", strings.NewReader(`{"enabled":true}`))
 	enableReq.Header.Set("Content-Type", "application/json")
-	enableResp, err := http.DefaultClient.Do(enableReq)
+	enableResp, err := client.Do(enableReq)
 	if err != nil {
 		t.Fatalf("enable mobile-access: %v", err)
 	}
@@ -700,12 +703,14 @@ func TestHeadlessDaemonStartAndGracefulShutdown(t *testing.T) {
 			TLSClientConfig: &tls.Config{InsecureSkipVerify: true},
 		},
 	}
+	defer tlsClient.CloseIdleConnections()
 	req, _ := http.NewRequest(http.MethodGet, fmt.Sprintf("https://127.0.0.1:%d/api/ios/v1/ping", pairingInfo.Port), nil)
 	req.Header.Set("X-CineInsight-iOS", daemon.API.identity.Key)
 	resp, err = tlsClient.Do(req)
 	if err != nil {
 		t.Fatalf("HTTPS ping: %v", err)
 	}
+	_, _ = io.Copy(io.Discard, resp.Body)
 	resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("HTTPS ping status=%d", resp.StatusCode)
@@ -714,10 +719,11 @@ func TestHeadlessDaemonStartAndGracefulShutdown(t *testing.T) {
 	// Disabling mobile access (:18445) MUST NOT kill :18090 SSE stream!
 	disableReq, _ := http.NewRequest(http.MethodPost, "http://"+daemon.ListenAddr+"/api/ios/v1/mobile-access", strings.NewReader(`{"enabled":false}`))
 	disableReq.Header.Set("Content-Type", "application/json")
-	disableResp, err := http.DefaultClient.Do(disableReq)
+	disableResp, err := client.Do(disableReq)
 	if err != nil {
 		t.Fatalf("disable mobile-access: %v", err)
 	}
+	_, _ = io.Copy(io.Discard, disableResp.Body)
 	disableResp.Body.Close()
 	if disableResp.StatusCode != http.StatusOK {
 		t.Fatalf("disable mobile-access status=%d", disableResp.StatusCode)
@@ -726,7 +732,7 @@ func TestHeadlessDaemonStartAndGracefulShutdown(t *testing.T) {
 	sseCtx, sseCancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer sseCancel()
 	sseReq, _ := http.NewRequestWithContext(sseCtx, http.MethodGet, "http://"+daemon.ListenAddr+"/api/ios/v1/events", nil)
-	sseResp, err := http.DefaultClient.Do(sseReq)
+	sseResp, err := client.Do(sseReq)
 	if err != nil {
 		t.Fatalf("GET /events after disabling mobile access: %v", err)
 	}

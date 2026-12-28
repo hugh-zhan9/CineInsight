@@ -105,11 +105,39 @@ bundle_daemon() {
   done
 
   if [[ -f "${PROJECT_ROOT}/cmd/cineinsightd/main.go" ]]; then
+    local embed_dir="${PROJECT_ROOT}/cmd/cineinsightd/webdist"
+    local embed_backup=""
+    if [[ -f "${PROJECT_ROOT}/web/package.json" ]] && command -v npm >/dev/null 2>&1; then
+      log "构建内嵌暗黑影院 Web SPA (web/dist)"
+      (
+        cd "${PROJECT_ROOT}/web"
+        if [[ ! -d node_modules ]]; then
+          if [[ -f package-lock.json ]]; then
+            npm ci
+          else
+            npm install
+          fi
+        fi
+        npm run build
+      )
+      if [[ -d "${PROJECT_ROOT}/web/dist" ]]; then
+        embed_backup="$(mktemp -d)"
+        rm -rf "${embed_backup}"
+        mv "${embed_dir}" "${embed_backup}"
+        cp -R "${PROJECT_ROOT}/web/dist" "${embed_dir}"
+      fi
+    fi
     log "编译 darwin/arm64 cineinsightd 并写入 App Bundle"
+    local build_rc=0
     (
       cd "${PROJECT_ROOT}"
       CGO_ENABLED=1 GOOS=darwin GOARCH=arm64 go build -trimpath -o "${target}" ./cmd/cineinsightd
-    )
+    ) || build_rc=$?
+    if [[ -n "${embed_backup}" && -d "${embed_backup}" ]]; then
+      rm -rf "${embed_dir}"
+      mv "${embed_backup}" "${embed_dir}"
+    fi
+    (( build_rc == 0 )) || fail "编译 cineinsightd 失败"
     chmod 0755 "${target}"
   elif [[ -n "${prebuilt}" ]]; then
     log "复制预编译 cineinsightd: ${prebuilt}"

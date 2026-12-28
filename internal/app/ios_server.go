@@ -453,20 +453,24 @@ func (s *iosHTTPServer) Start(ctx context.Context) error {
 		IdleTimeout:       90 * time.Second,
 		MaxHeaderBytes:    32 << 10,
 	}
+	stopCh := make(chan struct{})
 	s.listener = tlsListener
 	s.server = srv
 	s.running = true
 	s.lastErr = ""
-	s.sseStop = make(chan struct{})
+	s.sseStop = stopCh
 	s.sseOnce = sync.Once{}
 	s.mu.Unlock()
 
-	if ctx != nil {
+	if ctx != nil && ctx.Done() != nil {
 		go func() {
-			<-ctx.Done()
-			shutdownCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-			defer cancel()
-			_ = s.Stop(shutdownCtx)
+			select {
+			case <-ctx.Done():
+				shutdownCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+				defer cancel()
+				_ = s.Stop(shutdownCtx)
+			case <-stopCh:
+			}
 		}()
 	}
 
