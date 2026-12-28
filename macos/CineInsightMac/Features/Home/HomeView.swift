@@ -53,16 +53,8 @@ struct HomeView: View {
 
                         // 2. Dedicated Stacked Cinema Shelves (no tiny sub-tab toggles!)
                         VStack(alignment: .leading, spacing: 34) {
-                            if let home, !home.continueWatching.isEmpty {
-                                horizontalVideoShelf(
-                                    title: "继续观看",
-                                    subtitle: "从上次停下的位置即刻续播",
-                                    videos: home.continueWatching,
-                                    actionTitle: "查看全部",
-                                    actionIcon: "arrow.right"
-                                ) {
-                                    appState.selectedSection = .library
-                                }
+                            if let home, (!home.continueWatching.isEmpty || !tonightItems.isEmpty || !home.recentlyAdded.isEmpty) {
+                                continueWatchingSection(videos: home.continueWatching)
                             }
 
                             if !tonightItems.isEmpty {
@@ -168,7 +160,7 @@ struct HomeView: View {
     private func starveilHeroCarousel(slides: [VideoCard]) -> some View {
         let safeIndex = min(max(0, heroIndex), max(0, slides.count - 1))
         let video = slides[safeIndex]
-        let isResumable = !video.isWatched && video.watchPosition > 2
+        let isResumable = video.isResumable
 
         return ZStack {
             // Full-bleed HD 1280px background frame (with instant thumbnail underlay while loading)
@@ -438,6 +430,56 @@ struct HomeView: View {
     }
 
     // MARK: - 2. Dedicated Stacked Horizontal Shelves
+
+    private func continueWatchingSection(videos: [VideoCard]) -> some View {
+        VStack(alignment: .leading, spacing: 14) {
+            CinemaSectionHeader(
+                title: "继续观看",
+                subtitle: videos.isEmpty ? "播放任意视频中途退出后，将自动在此记录进度以便接着看" : "从上次停下的位置即刻续播",
+                actionTitle: videos.isEmpty ? nil : "查看全部",
+                actionIcon: videos.isEmpty ? nil : "arrow.right"
+            ) {
+                appState.openLibrary(filter: .continueWatching)
+            }
+
+            if videos.isEmpty {
+                HStack(spacing: 12) {
+                    Image(systemName: "play.circle")
+                        .font(.system(size: 18, weight: .medium))
+                        .foregroundStyle(CinemaTheme.coralBright.opacity(0.9))
+                    Text("当前还没有未看完的影片 · 点击任一视频播放后中途返回（内置播放器或 IINA），断点续播都会自动出现在这里。")
+                        .font(.system(size: 13, weight: .regular))
+                        .foregroundStyle(CinemaTheme.inkSecondary)
+                    Spacer()
+                }
+                .padding(.horizontal, 18)
+                .padding(.vertical, 15)
+                .background(CinemaTheme.surface.opacity(0.75))
+                .clipShape(RoundedRectangle(cornerRadius: CinemaTheme.radiusMD, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: CinemaTheme.radiusMD, style: .continuous)
+                        .stroke(CinemaTheme.hairline, lineWidth: 1)
+                )
+            } else {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    LazyHStack(spacing: 18) {
+                        ForEach(videos) { video in
+                            VideoPosterCard(
+                                video: video,
+                                subtitleLine: video.resumeSubtitleText,
+                                landscape: true,
+                                onOpenDetail: { appState.openVideoDetail(videoID: video.id) },
+                                onEditTags: { tagEditVideo = video },
+                                onRequestTrash: { trashCandidate = video }
+                            )
+                            .frame(width: 274)
+                        }
+                    }
+                    .padding(.vertical, 4)
+                }
+            }
+        }
+    }
 
     private var tonightShelfSection: some View {
         VStack(alignment: .leading, spacing: 14) {

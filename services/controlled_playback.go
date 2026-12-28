@@ -91,6 +91,10 @@ func (s *VideoService) controlledPlayer() *controlledPlayback {
 	}
 	return s.controlled
 }
+func (s *VideoService) StartControlledPlayback(ctx context.Context, id uint) error {
+	return s.startControlledPlayback(ctx, id)
+}
+
 func (s *VideoService) startControlledPlayback(parent context.Context, id uint) error {
 	owner := s.controlledPlayer()
 	ctx, done, err := owner.admission.begin(parent)

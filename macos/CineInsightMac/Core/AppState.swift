@@ -112,6 +112,7 @@ final class AppState {
     var activeDetailVideoID: Int?
     var pendingVideoDetailID: Int?
     var pendingLibraryTagID: Int?
+    var pendingLibraryFilter: VideoFilterPill?
     var pendingSearchQueryForBT: String?
     var showQuickSearchSheet: Bool = false
     var inboxInitialTab: String?
@@ -317,6 +318,11 @@ final class AppState {
     }
 
     func openVideoInIINA(videoID: Int) async {
+        if activeProfile.isLocal {
+            if (try? await api.openControlledIINA(videoID: videoID)) != nil {
+                return
+            }
+        }
         var localPath: String?
         if activeProfile.isLocal, let info = try? await api.fetchVideoLocalInfo(id: videoID), info.exists {
             localPath = info.path
@@ -325,6 +331,12 @@ final class AppState {
         if let notice = ExternalPlayerHelper.openInIINA(localPath: localPath, fallbackStreamURL: streamURL) {
             showToast(notice)
         }
+    }
+
+    func openLibrary(filter: VideoFilterPill) {
+        activeDetailVideoID = nil
+        pendingLibraryFilter = filter
+        selectedSection = .library
     }
 
     func revealVideoInFinder(videoID: Int) async {

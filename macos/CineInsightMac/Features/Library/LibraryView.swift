@@ -129,6 +129,12 @@ struct LibraryView: View {
                 selectedTagID = tagID
             }
         }
+        .onChange(of: appState.pendingLibraryFilter) { _, filter in
+            if let filter {
+                appState.pendingLibraryFilter = nil
+                videoFilter = filter
+            }
+        }
         .onChange(of: appState.activeProfile.id) { _, _ in
             Task {
                 await loadTags()
@@ -481,6 +487,10 @@ struct LibraryView: View {
         if let tagID = appState.pendingLibraryTagID {
             appState.pendingLibraryTagID = nil
             selectedTagID = tagID
+        }
+        if let filter = appState.pendingLibraryFilter {
+            appState.pendingLibraryFilter = nil
+            videoFilter = filter
         }
     }
 

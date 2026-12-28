@@ -334,7 +334,7 @@ struct VideoPosterCard: View {
                             appState.playVideo(
                                 id: video.id,
                                 title: video.effectiveTitle,
-                                startSeconds: (!video.isWatched && video.watchPosition > 2) ? video.watchPosition : 0,
+                                startSeconds: video.isResumable ? video.watchPosition : 0,
                                 duration: video.duration
                             )
                         } label: {
@@ -371,10 +371,10 @@ struct VideoPosterCard: View {
                         }
                     }
                     .padding(.horizontal, 8)
-                    .padding(.bottom, (video.progressRatio > 0.01 && !video.isWatched) ? 2 : 6)
+                    .padding(.bottom, video.isResumable ? 2 : 6)
 
-                    if video.progressRatio > 0.01 && !video.isWatched {
-                        CinemaProgressBar(progress: video.progressRatio, height: 3)
+                    if video.isResumable {
+                        CinemaProgressBar(progress: max(0.03, video.progressRatio), height: 3)
                     }
                 }
             }

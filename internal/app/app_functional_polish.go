@@ -171,7 +171,12 @@ func (a *App) wireFunctionalPolish(emit func(string, any)) {
 	}
 	services.SetSubtitleChangedListener(func() { emit("subtitle-changed", nil) })
 	if a.videoService != nil {
-		a.videoService.SetControlledPlaybackListener(func(state services.ControlledPlaybackState) { emit("controlled-playback-state", state) })
+		a.videoService.SetControlledPlaybackListener(func(state services.ControlledPlaybackState) {
+			emit("controlled-playback-state", state)
+			if state.VideoID != 0 && (state.Status == "paused" || state.Status == "stopped" || state.Status == "ended") {
+				services.PublishMediaStateChange(services.MediaStateKindVideo, services.MediaStateActionProgress, services.MediaStateSourceDesktop, []uint{state.VideoID}, nil)
+			}
+		})
 	}
 }
 func (a *App) emitFunctionalPolishEvent(event string, data any) {

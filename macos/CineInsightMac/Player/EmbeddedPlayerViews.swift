@@ -231,6 +231,7 @@ struct CinemaPlayerOverlayView: View {
         .onAppear { installKeyMonitor() }
         .onDisappear {
             removeKeyMonitor()
+            captureLatestPositionBeforeClose()
             commitFinalProgressSync()
             mpvHandle.shutdown()
             avPlayer?.pause()
@@ -632,10 +633,23 @@ struct CinemaPlayerOverlayView: View {
         )
     }
 
+    private func captureLatestPositionBeforeClose() {
+        if !useAVKitFallback, let snap = mpvHandle.snapshot() {
+            if snap.position > 0 { position = snap.position }
+            if snap.duration > 0 { duration = snap.duration }
+        } else if let avPlayer {
+            let pos = avPlayer.currentTime().seconds
+            if pos.isFinite && pos > 0 { position = pos }
+            if let dur = avPlayer.currentItem?.duration.seconds, dur.isFinite && dur > 0 {
+                duration = dur
+            }
+        }
+    }
+
     private func commitFinalProgressSync() {
         let pos = max(0, position)
         let dur = max(duration, request.duration)
-        guard isPrepared, dur > 0 else { return }
+        guard isPrepared, dur > 0, pos >= 1.0 else { return }
         let videoID = request.videoID
         let completed = dur > 10 && pos / dur >= 0.94
         let api = appState.api
@@ -668,6 +682,7 @@ struct CinemaPlayerOverlayView: View {
     }
 
     private func closePlayer() {
+        captureLatestPositionBeforeClose()
         mpvHandle.pause()
         avPlayer?.pause()
         onClose()

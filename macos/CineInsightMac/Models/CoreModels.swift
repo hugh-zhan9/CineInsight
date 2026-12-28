@@ -691,6 +691,19 @@ struct VideoCard: Identifiable, Hashable, Sendable, Decodable {
         return min(1, max(0, watchPosition / duration))
     }
 
+    var isResumable: Bool {
+        !isWatched && (resumable || watchPosition > 0.5)
+    }
+
+    var resumeSubtitleText: String {
+        let posText = MediaFormatting.durationString(seconds: watchPosition)
+        if duration > watchPosition && duration > 0 {
+            let remText = MediaFormatting.durationString(seconds: max(0, duration - watchPosition))
+            return "已看至 \(posText) · 剩余 \(remText)"
+        }
+        return "已看至 \(posText)"
+    }
+
     enum CodingKeys: String, CodingKey {
         case id, title, name, duration, width, height, size, year, rating, watched, favorite, resumable, tags, detail, description
         case originalTitle = "original_title"

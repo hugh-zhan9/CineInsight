@@ -30,7 +30,7 @@ func (s *iosHTTPServer) tryHandleDesktopVideoRoute(w http.ResponseWriter, r *htt
 		return false
 	}
 	sub := parts[1]
-	if sub != "local-info" && sub != "content-analysis" && sub != "frame" {
+	if sub != "local-info" && sub != "content-analysis" && sub != "frame" && sub != "open-iina" {
 		return false
 	}
 	videoID, ok := parseIOSUintParam(parts[0])
@@ -45,6 +45,8 @@ func (s *iosHTTPServer) tryHandleDesktopVideoRoute(w http.ResponseWriter, r *htt
 		s.handleDesktopVideoContentAnalysis(w, r, videoID)
 	case "frame":
 		s.handleDesktopVideoFrame(w, r, videoID)
+	case "open-iina":
+		s.handleDesktopVideoOpenIINA(w, r, videoID)
 	}
 	return true
 }
@@ -78,6 +80,26 @@ func (s *iosHTTPServer) handleDesktopVideoLocalInfo(w http.ResponseWriter, r *ht
 		"directory": video.Directory,
 		"exists":    statErr == nil,
 	})
+}
+
+func (s *iosHTTPServer) handleDesktopVideoOpenIINA(w http.ResponseWriter, r *http.Request, videoID uint) {
+	if r.Method != http.MethodPost {
+		writeIOSError(w, http.StatusMethodNotAllowed, "method_not_allowed", "不支持的请求方法")
+		return
+	}
+	if !isDirectLoopbackRequest(r) {
+		writeIOSError(w, http.StatusForbidden, "loopback_only", "仅允许本机调用外部播放器")
+		return
+	}
+	if s.app == nil || s.app.videoService == nil {
+		writeIOSError(w, http.StatusServiceUnavailable, "service_unavailable", "播放服务未就绪")
+		return
+	}
+	if err := s.app.videoService.StartControlledPlayback(r.Context(), videoID); err != nil {
+		writeIOSError(w, http.StatusConflict, "controlled_iina_unavailable", err.Error())
+		return
+	}
+	writeIOSJSON(w, http.StatusOK, map[string]any{"ok": true, "video_id": videoID, "mode": "iina_controlled"})
 }
 
 func (s *iosHTTPServer) handleDesktopVideoContentAnalysis(w http.ResponseWriter, r *http.Request, videoID uint) {

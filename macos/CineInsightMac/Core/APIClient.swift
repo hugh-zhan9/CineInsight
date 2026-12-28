@@ -527,6 +527,13 @@ final class APIClient {
         )
     }
 
+    func openControlledIINA(videoID: Int) async throws {
+        try await requestVoid(
+            method: "POST",
+            path: "/api/ios/v1/videos/\(videoID)/open-iina"
+        )
+    }
+
     func addVideoTag(videoID: Int, tagID: Int) async throws {
         struct Body: Encodable {
             let tagID: Int
