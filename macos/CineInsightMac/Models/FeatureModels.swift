@@ -1,0 +1,1099 @@
+import Foundation
+
+// MARK: - Explore & Short Feed
+
+struct ExploreCard: Identifiable, Hashable, Sendable, Decodable {
+    var id: String
+    var entryID: Int
+    var itemKey: String
+    var itemID: Int
+    var kind: String
+    var title: String
+    var width: Int
+    var height: Int
+    var duration: Double
+    var isFavorite: Bool
+    var thumbPath: String
+    var mediaPath: String
+
+    var effectiveThumbPath: String {
+        thumbPath.isEmpty ? "/api/ios/v1/thumb/\(kind)/\(itemID)" : thumbPath
+    }
+    var effectiveMediaPath: String {
+        mediaPath.isEmpty ? "/api/ios/v1/media/\(kind)/\(itemID)" : mediaPath
+    }
+    var formattedDuration: String { MediaFormatting.durationString(seconds: duration) }
+
+    enum CodingKeys: String, CodingKey {
+        case id, kind, title, width, height, duration
+        case entryID = "entry_id"
+        case itemKey = "item_key"
+        case itemID = "item_id"
+        case mediaID = "media_id"
+        case isFavorite = "is_favorite"
+        case thumbPath = "thumb_path"
+        case mediaPath = "media_path"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        kind = c.decodeString(.kind, default: "video")
+        entryID = c.decodeInt(.entryID)
+        let iid = c.decodeInt(.itemID)
+        itemID = iid != 0 ? iid : c.decodeInt(.mediaID)
+        let rk = c.decodeString(.itemKey)
+        itemKey = rk.isEmpty ? "\(kind):\(itemID)" : rk
+        let rid = c.decodeString(.id)
+        id = rid.isEmpty ? itemKey : rid
+        title = c.decodeString(.title)
+        width = c.decodeInt(.width)
+        height = c.decodeInt(.height)
+        duration = c.decodeDouble(.duration)
+        isFavorite = c.decodeBool(.isFavorite)
+        thumbPath = c.decodeString(.thumbPath)
+        mediaPath = c.decodeString(.mediaPath)
+    }
+}
+
+struct ExploreResult: Decodable, Sendable {
+    var sessionID: String
+    var scope: String
+    var total: Int
+    var remaining: Int
+    var items: [ExploreCard]
+
+    enum CodingKeys: String, CodingKey {
+        case scope, total, remaining, items
+        case sessionID = "session_id"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        sessionID = c.decodeString(.sessionID)
+        scope = c.decodeString(.scope, default: "all")
+        total = c.decodeInt(.total)
+        remaining = c.decodeInt(.remaining)
+        items = c.decodeArray(ExploreCard.self, forKey: .items)
+    }
+}
+
+struct ShortFeedScope: Identifiable, Hashable, Sendable, Decodable {
+    var id: String { key }
+    var key: String
+    var name: String
+    var count: Int
+
+    enum CodingKeys: String, CodingKey {
+        case id, key, scope, name, label, count
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let k = c.decodeString(.key)
+        let s = c.decodeString(.scope)
+        key = !k.isEmpty ? k : (!s.isEmpty ? s : c.decodeString(.id))
+        let n = c.decodeString(.name)
+        name = n.isEmpty ? c.decodeString(.label, default: key) : n
+        count = c.decodeInt(.count)
+    }
+}
+
+struct ShortFeedItem: Identifiable, Hashable, Sendable, Decodable {
+    var id: String { itemKey }
+    var itemKey: String
+    var itemID: Int
+    var kind: String
+    var title: String
+    var duration: Double
+    var isFavorite: Bool
+    var thumbPath: String
+    var mediaPath: String
+
+    var effectiveThumbPath: String {
+        thumbPath.isEmpty ? "/api/ios/v1/thumb/\(kind)/\(itemID)" : thumbPath
+    }
+    var effectiveMediaPath: String {
+        mediaPath.isEmpty ? "/api/ios/v1/media/\(kind)/\(itemID)" : mediaPath
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id, kind, title, name, duration, favorite, favorited
+        case mediaKind = "media_kind"
+        case itemKey = "item_key"
+        case itemID = "item_id"
+        case mediaID = "media_id"
+        case isFavorite = "is_favorite"
+        case thumbPath = "thumb_path"
+        case mediaPath = "media_path"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let k = c.decodeString(.kind)
+        kind = !k.isEmpty ? k : c.decodeString(.mediaKind, default: "video")
+        let iid = c.decodeInt(.itemID)
+        let mid = c.decodeInt(.mediaID)
+        itemID = iid != 0 ? iid : (mid != 0 ? mid : c.decodeInt(.id))
+        let rk = c.decodeString(.itemKey)
+        itemKey = rk.isEmpty ? "\(kind):\(itemID)" : rk
+        let t = c.decodeString(.title)
+        title = t.isEmpty ? c.decodeString(.name) : t
+        duration = c.decodeDouble(.duration)
+        isFavorite = c.decodeBool(.isFavorite) || c.decodeBool(.favorite) || c.decodeBool(.favorited)
+        thumbPath = c.decodeString(.thumbPath)
+        mediaPath = c.decodeString(.mediaPath)
+    }
+}
+
+// MARK: - Watchlist, Movie Charts, BT & Downloads
+
+struct WatchlistItem: Identifiable, Hashable, Sendable, Decodable {
+    var id: Int
+    var title: String
+    var originalTitle: String
+    var kind: String
+    var year: Int
+    var rating: Double
+    var genres: String
+    var status: String
+    var inLibrary: Bool
+    var linkedVideoID: Int?
+    var createdAt: String
+
+    enum CodingKeys: String, CodingKey {
+        case id, title, kind, year, rating, genres, status
+        case originalTitle = "original_title"
+        case sourceTitle = "source_title"
+        case inLibrary = "in_library"
+        case linkedVideoID = "linked_video_id"
+        case createdAt = "created_at"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = c.decodeInt(.id)
+        title = c.decodeString(.title)
+        let o = c.decodeString(.originalTitle)
+        originalTitle = o.isEmpty ? c.decodeString(.sourceTitle) : o
+        kind = c.decodeString(.kind, default: "movie")
+        year = c.decodeInt(.year)
+        rating = c.decodeDouble(.rating)
+        genres = c.decodeString(.genres)
+        status = c.decodeString(.status, default: "want")
+        inLibrary = c.decodeBool(.inLibrary)
+        linkedVideoID = c.decodeOptionalInt(.linkedVideoID)
+        createdAt = c.decodeString(.createdAt)
+    }
+}
+
+struct WatchlistResponse: Decodable, Sendable {
+    var items: [WatchlistItem]
+    var total: Int
+
+    enum CodingKeys: String, CodingKey {
+        case items, entries, total
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let primary = c.decodeArray(WatchlistItem.self, forKey: .items)
+        items = primary.isEmpty ? c.decodeArray(WatchlistItem.self, forKey: .entries) : primary
+        total = c.decodeInt(.total, default: items.count)
+    }
+}
+
+struct MovieChartItem: Identifiable, Hashable, Sendable, Decodable {
+    var id: String { doubanID.isEmpty ? "\(rank)_\(title)" : doubanID }
+    var doubanID: String
+    var rank: Int
+    var title: String
+    var originalTitle: String
+    var year: Int
+    var rating: Double
+    var genres: String
+    var countries: String
+    var directors: String
+    var mark: String
+    var inLibrary: Bool
+    var linkedVideoID: Int?
+
+    enum CodingKeys: String, CodingKey {
+        case rank, title, year, rating, genres, countries, directors, mark
+        case doubanID = "douban_id"
+        case originalTitle = "original_title"
+        case releaseDate = "release_date"
+        case cardSubtitle = "card_subtitle"
+        case inLibrary = "in_library"
+        case linkedVideoID = "linked_video_id"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        doubanID = c.decodeString(.doubanID)
+        rank = c.decodeInt(.rank)
+        title = c.decodeString(.title)
+        originalTitle = c.decodeString(.originalTitle)
+        let y = c.decodeInt(.year)
+        year = y > 0 ? y : (Int(c.decodeString(.releaseDate).prefix(4)) ?? 0)
+        rating = c.decodeDouble(.rating)
+        let g = c.decodeString(.genres)
+        genres = g.isEmpty ? c.decodeString(.cardSubtitle) : g
+        countries = c.decodeString(.countries)
+        directors = c.decodeString(.directors)
+        mark = c.decodeString(.mark)
+        inLibrary = c.decodeBool(.inLibrary)
+        linkedVideoID = c.decodeOptionalInt(.linkedVideoID)
+    }
+}
+
+struct MovieChartsResponse: Decodable, Sendable {
+    var year: Int
+    var availableYears: [Int]
+    var sort: String
+    var page: Int
+    var hasMore: Bool
+    var total: Int
+    var items: [MovieChartItem]
+
+    enum CodingKeys: String, CodingKey {
+        case year, sort, page, total, items
+        case availableYears = "available_years"
+        case pageSize = "page_size"
+        case hasMore = "has_more"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        year = c.decodeInt(.year)
+        availableYears = c.decodeArray(Int.self, forKey: .availableYears)
+        sort = c.decodeString(.sort, default: "release")
+        page = c.decodeInt(.page, default: 1)
+        items = c.decodeArray(MovieChartItem.self, forKey: .items)
+        total = c.decodeInt(.total, default: items.count)
+        let pageSize = c.decodeInt(.pageSize)
+        hasMore = c.decodeBool(.hasMore, default: pageSize > 0 ? page * pageSize < total : false)
+    }
+}
+
+struct BTIndexerInfo: Identifiable, Hashable, Sendable, Decodable {
+    var id: Int
+    var name: String
+    var enabled: Bool
+
+    enum CodingKeys: String, CodingKey { case id, name, enabled }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = c.decodeInt(.id)
+        name = c.decodeString(.name)
+        enabled = c.decodeBool(.enabled, default: true)
+    }
+}
+
+private struct GoBTConnDTO: Decodable {
+    let enabled: Bool
+    let prowlarrBase: String
+    let qbBase: String
+    enum CodingKeys: String, CodingKey {
+        case enabled
+        case prowlarrBase = "prowlarr_base"
+        case qbBase = "qb_base"
+    }
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        enabled = c.decodeBool(.enabled)
+        prowlarrBase = c.decodeString(.prowlarrBase)
+        qbBase = c.decodeString(.qbBase)
+    }
+}
+
+struct BTStatusResponse: Decodable, Sendable {
+    var ready: Bool
+    var enabled: Bool
+    var indexers: [BTIndexerInfo]
+    var error: String
+
+    enum CodingKeys: String, CodingKey {
+        case ready, connection, indexers, error
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        ready = c.decodeBool(.ready)
+        let conn = try? c.decodeIfPresent(GoBTConnDTO.self, forKey: .connection)
+        enabled = conn?.enabled ?? ready
+        indexers = c.decodeArray(BTIndexerInfo.self, forKey: .indexers)
+        error = c.decodeString(.error)
+    }
+}
+
+struct BTSearchResult: Identifiable, Hashable, Sendable, Decodable {
+    var id: String { token }
+    var token: String
+    var title: String
+    var indexerName: String
+    var sizeBytes: Int64
+    var seeders: Int
+    var leechers: Int
+    var publishDate: String
+    var alreadyInLibrary: Bool
+
+    var formattedSize: String { MediaFormatting.fileSizeString(bytes: sizeBytes) }
+
+    enum CodingKeys: String, CodingKey {
+        case token, title, size, seeders, leechers, indexer
+        case resultToken = "result_token"
+        case indexerName = "indexer_name"
+        case sizeBytes = "size_bytes"
+        case publishDate = "publish_date"
+        case publishTime = "publish_time"
+        case alreadyInLibrary = "already_in_library"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let t = c.decodeString(.token)
+        token = t.isEmpty ? c.decodeString(.resultToken) : t
+        title = c.decodeString(.title)
+        let idx = c.decodeString(.indexerName)
+        indexerName = idx.isEmpty ? c.decodeString(.indexer) : idx
+        let sz = c.decodeInt64(.sizeBytes)
+        sizeBytes = sz > 0 ? sz : c.decodeInt64(.size)
+        seeders = c.decodeInt(.seeders)
+        leechers = c.decodeInt(.leechers)
+        let pd = c.decodeString(.publishDate)
+        publishDate = pd.isEmpty ? c.decodeString(.publishTime) : pd
+        alreadyInLibrary = c.decodeBool(.alreadyInLibrary)
+    }
+}
+
+struct BTSearchResponse: Decodable, Sendable {
+    var items: [BTSearchResult]
+
+    enum CodingKeys: String, CodingKey { case items, resources }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let primary = c.decodeArray(BTSearchResult.self, forKey: .items)
+        items = primary.isEmpty ? c.decodeArray(BTSearchResult.self, forKey: .resources) : primary
+    }
+}
+
+struct BTResourceFile: Identifiable, Hashable, Sendable, Decodable {
+    var id: String
+    var name: String
+    var sizeBytes: Int64
+    var index: Int
+
+    var formattedSize: String { MediaFormatting.fileSizeString(bytes: sizeBytes) }
+
+    enum CodingKeys: String, CodingKey {
+        case id, name, size, index
+        case sizeBytes = "size_bytes"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        name = c.decodeString(.name)
+        index = c.decodeInt(.index)
+        let rid = c.decodeString(.id)
+        id = rid.isEmpty ? "\(index)_\(name)" : rid
+        let sz = c.decodeInt64(.sizeBytes)
+        sizeBytes = sz > 0 ? sz : c.decodeInt64(.size)
+    }
+}
+
+struct BTResourceDetail: Decodable, Sendable {
+    var token: String
+    var title: String
+    var indexerName: String
+    var sizeBytes: Int64
+    var seeders: Int
+    var leechers: Int
+    var overview: String
+    var files: [BTResourceFile]
+
+    var formattedSize: String { MediaFormatting.fileSizeString(bytes: sizeBytes) }
+
+    enum CodingKeys: String, CodingKey {
+        case token, title, size, seeders, leechers, overview, description, files
+        case indexerName = "indexer_name"
+        case sizeBytes = "size_bytes"
+        case mediaInfo = "media_info"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        token = c.decodeString(.token)
+        title = c.decodeString(.title)
+        indexerName = c.decodeString(.indexerName)
+        let sz = c.decodeInt64(.sizeBytes)
+        sizeBytes = sz > 0 ? sz : c.decodeInt64(.size)
+        seeders = c.decodeInt(.seeders)
+        leechers = c.decodeInt(.leechers)
+        let ov = c.decodeString(.overview)
+        if !ov.isEmpty {
+            overview = ov
+        } else {
+            let desc = c.decodeString(.description)
+            let mi = c.decodeString(.mediaInfo)
+            overview = [desc, mi].filter { !$0.isEmpty }.joined(separator: "\n\n")
+        }
+        files = c.decodeArray(BTResourceFile.self, forKey: .files)
+    }
+}
+
+struct BTTaskItem: Identifiable, Hashable, Sendable, Decodable {
+    var id: String
+    var title: String
+    var status: String
+    var progress: Double
+    var sizeBytes: Int64
+    var downloadedBytes: Int64
+    var downloadSpeedBytes: Int64
+    var error: String
+    var revision: UInt64
+
+    var formattedSize: String { MediaFormatting.fileSizeString(bytes: sizeBytes) }
+    var formattedSpeed: String { MediaFormatting.speedString(bytesPerSecond: downloadSpeedBytes) }
+
+    enum CodingKeys: String, CodingKey {
+        case id, token, title, status, stage, progress, size, error, revision
+        case remoteState = "remote_state"
+        case sizeBytes = "size_bytes"
+        case totalBytes = "total_bytes"
+        case selectedBytes = "selected_bytes"
+        case downloadedBytes = "downloaded_bytes"
+        case downloadSpeedBytes = "download_speed_bytes"
+        case errorCode = "error_code"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let rid = c.decodeString(.id)
+        id = rid.isEmpty ? c.decodeString(.token) : rid
+        title = c.decodeString(.title)
+        let s = c.decodeString(.status)
+        let st = c.decodeString(.stage)
+        status = !s.isEmpty ? s : (!st.isEmpty ? st : c.decodeString(.remoteState, default: "pending"))
+        progress = c.decodeDouble(.progress)
+        let sz = c.decodeInt64(.sizeBytes)
+        let tb = c.decodeInt64(.totalBytes)
+        let sb = c.decodeInt64(.selectedBytes)
+        sizeBytes = sz > 0 ? sz : (tb > 0 ? tb : (sb > 0 ? sb : c.decodeInt64(.size)))
+        downloadedBytes = c.decodeInt64(.downloadedBytes)
+        downloadSpeedBytes = c.decodeInt64(.downloadSpeedBytes)
+        let e = c.decodeString(.error)
+        error = e.isEmpty ? c.decodeString(.errorCode) : e
+        revision = c.decodeUInt64(.revision)
+    }
+}
+
+struct BrowserDownloadItem: Identifiable, Hashable, Sendable, Decodable {
+    var id: String
+    var title: String
+    var status: String
+    var progress: Double
+    var sizeBytes: Int64
+    var speedBytes: Int64
+    var error: String
+
+    enum CodingKeys: String, CodingKey {
+        case id, title, filename, status, state, progress, error
+        case sizeBytes = "size_bytes"
+        case speedBytes = "speed_bytes"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = c.decodeString(.id)
+        let t = c.decodeString(.title)
+        title = t.isEmpty ? c.decodeString(.filename) : t
+        let s = c.decodeString(.status)
+        status = s.isEmpty ? c.decodeString(.state) : s
+        progress = c.decodeDouble(.progress)
+        sizeBytes = c.decodeInt64(.sizeBytes)
+        speedBytes = c.decodeInt64(.speedBytes)
+        error = c.decodeString(.error)
+    }
+}
+
+struct DownloadsResponse: Decodable, Sendable {
+    var btTasks: [BTTaskItem]
+    var browserTasks: [BrowserDownloadItem]
+
+    enum CodingKeys: String, CodingKey {
+        case btTasks = "bt_tasks"
+        case browserTasks = "browser_tasks"
+        case browserDownloads = "browser_downloads"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        btTasks = c.decodeArray(BTTaskItem.self, forKey: .btTasks)
+        let primary = c.decodeArray(BrowserDownloadItem.self, forKey: .browserTasks)
+        browserTasks = primary.isEmpty ? c.decodeArray(BrowserDownloadItem.self, forKey: .browserDownloads) : primary
+    }
+}
+
+// MARK: - Tasks, Inbox & Trash
+
+struct BackgroundTaskItem: Identifiable, Hashable, Sendable, Decodable {
+    var id: String
+    var key: String
+    var name: String
+    var status: String
+    var progress: Double
+    var processed: Int
+    var total: Int
+    var message: String
+    var waitReason: String
+    var cancellable: Bool
+    var retryable: Bool
+
+    var isRunning: Bool { ["running", "queued", "waiting", "active"].contains(status.lowercased()) }
+
+    var statusLabel: String {
+        switch status.lowercased() {
+        case "running", "active": return "运行中"
+        case "queued": return "排队中"
+        case "waiting": return "等待空闲"
+        case "completed", "done", "succeeded": return "已完成"
+        case "failed", "error": return "失败"
+        case "cancelled", "canceled": return "已取消"
+        case "idle": return "空闲"
+        default: return status
+        }
+    }
+
+    private struct TaskProgressDTO: Decodable {
+        let done: Int
+        let total: Int
+        enum CodingKeys: String, CodingKey { case done, total }
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            done = c.decodeInt(.done)
+            total = c.decodeInt(.total)
+        }
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id, key, name, title, status, state, progress, processed, total, message, cancellable, retryable, actions
+        case taskKey = "task_key"
+        case waitReason = "wait_reason"
+        case gateReason = "gate_reason"
+    }
+
+    static func displayName(for key: String) -> String {
+        switch key {
+        case "technical", "technical_backfill": return "技术信息探测"
+        case "phash": return "视频感知哈希"
+        case "image_phash": return "图片感知哈希"
+        case "local_metadata": return "本地元数据补全"
+        case "semantic", "semantic_index": return "视频语义索引"
+        case "content_analysis": return "视频内容分析"
+        case "ai_tagging": return "AI 视频打标"
+        case "image_ai_tagging": return "AI 图片打标"
+        case "face", "face_analysis": return "人脸识别分析"
+        case "scene_index": return "场景视觉索引"
+        case "subtitle": return "字幕识别与翻译"
+        case "enhancement": return "视频画质超分"
+        case "backup": return "数据库备份"
+        default: return key
+        }
+    }
+
+    init(key: String, status: String = "running") {
+        self.id = key
+        self.key = key
+        self.name = Self.displayName(for: key)
+        self.status = status
+        self.progress = 0
+        self.processed = 0
+        self.total = 0
+        self.message = ""
+        self.waitReason = ""
+        self.cancellable = true
+        self.retryable = false
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let k = c.decodeString(.key)
+        let tk = c.decodeString(.taskKey)
+        let rawID = c.decodeString(.id)
+        key = !k.isEmpty ? k : (!tk.isEmpty ? tk : rawID)
+        id = rawID.isEmpty ? key : rawID
+        let rawName = c.decodeString(.name)
+        let rawTitle = c.decodeString(.title)
+        name = !rawName.isEmpty ? rawName : (!rawTitle.isEmpty ? rawTitle : Self.displayName(for: key))
+        let s = c.decodeString(.status)
+        status = !s.isEmpty ? s : c.decodeString(.state, default: "idle")
+        if let p = try? c.decodeIfPresent(TaskProgressDTO.self, forKey: .progress) {
+            processed = p.done
+            total = p.total
+            progress = p.total > 0 ? min(1, max(0, Double(p.done) / Double(p.total))) : 0
+        } else {
+            progress = c.decodeDouble(.progress)
+            processed = c.decodeInt(.processed)
+            total = c.decodeInt(.total)
+        }
+        message = c.decodeString(.message)
+        let wr = c.decodeString(.waitReason)
+        waitReason = wr.isEmpty ? c.decodeString(.gateReason) : wr
+        let acts = c.decodeArray(String.self, forKey: .actions)
+        cancellable = c.decodeBool(.cancellable) || acts.contains("cancel")
+        retryable = c.decodeBool(.retryable) || acts.contains("run_now") || acts.contains("retry")
+    }
+}
+
+private struct TaskSnapshotDTO: Decodable {
+    let items: [BackgroundTaskItem]
+    enum CodingKeys: String, CodingKey { case items }
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        items = c.decodeArray(BackgroundTaskItem.self, forKey: .items)
+    }
+}
+
+struct TasksResponse: Decodable, Sendable {
+    var activeCount: Int
+    var tasks: [BackgroundTaskItem]
+
+    enum CodingKeys: String, CodingKey {
+        case tasks, items, snapshot
+        case activeCount = "active_count"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let primary = c.decodeArray(BackgroundTaskItem.self, forKey: .tasks)
+        if !primary.isEmpty {
+            tasks = primary
+        } else {
+            let alt = c.decodeArray(BackgroundTaskItem.self, forKey: .items)
+            if !alt.isEmpty {
+                tasks = alt
+            } else if let snap = try? c.decodeIfPresent(TaskSnapshotDTO.self, forKey: .snapshot) {
+                tasks = snap.items
+            } else {
+                tasks = []
+            }
+        }
+        activeCount = c.decodeInt(.activeCount, default: tasks.filter(\.isRunning).count)
+    }
+}
+
+struct InboxResponse: Decodable, Sendable {
+    var pendingAITags: [AITagCandidateItem]
+    var pendingTotal: Int
+
+    enum CodingKeys: String, CodingKey {
+        case pendingAITags = "pending_ai_tags"
+        case pendingTotal = "pending_total"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        pendingAITags = c.decodeArray(AITagCandidateItem.self, forKey: .pendingAITags)
+        pendingTotal = c.decodeInt(.pendingTotal, default: pendingAITags.count)
+    }
+}
+
+struct TrashItem: Identifiable, Hashable, Sendable, Decodable {
+    var id: Int
+    var kind: String
+    var title: String
+    var path: String
+    var size: Int64
+    var deletedAt: String
+
+    var formattedSize: String { MediaFormatting.fileSizeString(bytes: size) }
+
+    enum CodingKeys: String, CodingKey {
+        case id, kind, title, name, path, size
+        case videoName = "video_name"
+        case imageName = "image_name"
+        case originalPath = "original_path"
+        case fileSize = "file_size"
+        case deletedAt = "deleted_at"
+        case createdAt = "created_at"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = c.decodeInt(.id)
+        kind = c.decodeString(.kind, default: "video")
+        let t = c.decodeString(.title)
+        let n = c.decodeString(.name)
+        let vn = c.decodeString(.videoName)
+        let imn = c.decodeString(.imageName)
+        title = !t.isEmpty ? t : (!n.isEmpty ? n : (!vn.isEmpty ? vn : imn))
+        let p = c.decodeString(.path)
+        path = p.isEmpty ? c.decodeString(.originalPath) : p
+        let s = c.decodeInt64(.size)
+        size = s > 0 ? s : c.decodeInt64(.fileSize)
+        let d = c.decodeString(.deletedAt)
+        deletedAt = d.isEmpty ? c.decodeString(.createdAt) : d
+    }
+}
+
+struct TrashResponse: Decodable, Sendable {
+    var items: [TrashItem]
+    var total: Int
+
+    enum CodingKeys: String, CodingKey { case items, total }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        items = c.decodeArray(TrashItem.self, forKey: .items)
+        total = c.decodeInt(.total, default: items.count)
+    }
+}
+
+// MARK: - Settings, AI Routing/Probe, Directories, Pairing & Backups
+
+struct AICapabilitySlotStatus: Decodable, Sendable, Hashable {
+    var slot: String
+    var available: Bool
+    var provider: String
+    var model: String
+    var reason: String
+
+    enum CodingKeys: String, CodingKey { case slot, available, provider, model, reason }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        slot = c.decodeString(.slot)
+        available = c.decodeBool(.available)
+        provider = c.decodeString(.provider)
+        model = c.decodeString(.model)
+        reason = c.decodeString(.reason)
+    }
+}
+
+struct AIRoutingStatus: Decodable, Sendable, Hashable {
+    var vision: AICapabilitySlotStatus?
+    var text: AICapabilitySlotStatus?
+    var embedding: AICapabilitySlotStatus?
+    var outputLanguage: String
+
+    enum CodingKeys: String, CodingKey {
+        case vision, text, embedding
+        case outputLanguage = "output_language"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        vision = try? c.decodeIfPresent(AICapabilitySlotStatus.self, forKey: .vision)
+        text = try? c.decodeIfPresent(AICapabilitySlotStatus.self, forKey: .text)
+        embedding = try? c.decodeIfPresent(AICapabilitySlotStatus.self, forKey: .embedding)
+        outputLanguage = c.decodeString(.outputLanguage, default: "zh-CN")
+    }
+}
+
+struct AIConnectionProbeResult: Decodable, Sendable {
+    var ok: Bool
+    var slot: String
+    var provider: String
+    var model: String
+    var latencyMs: Int64
+    var reply: String
+    var message: String
+
+    enum CodingKeys: String, CodingKey {
+        case ok, slot, provider, model, reply, message
+        case latencyMs = "latency_ms"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        ok = c.decodeBool(.ok)
+        slot = c.decodeString(.slot)
+        provider = c.decodeString(.provider)
+        model = c.decodeString(.model)
+        latencyMs = c.decodeInt64(.latencyMs)
+        reply = c.decodeString(.reply)
+        message = c.decodeString(.message)
+    }
+}
+
+struct AppSettingsModel: Decodable, Sendable {
+    var desktopPlayer: String
+    var jellyfinEnabled: Bool
+    var jellyfinPort: Int
+    var autoScanOnStartup: Bool
+    var libraryWatchEnabled: Bool
+    var playbackResumeMode: String
+    var aiTaggingBaseURL: String
+    var aiTaggingAPIKey: String
+    var aiTaggingModel: String
+    var contentAnalysisEnabled: Bool
+    var aiTaggingSuggestNewTags: Bool
+    var contentAnalysisQualityTier: String
+    var aiOutputLanguage: String
+    var shortFeedEnabled: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case desktopPlayer = "desktop_player"
+        case jellyfinEnabled = "jellyfin_enabled"
+        case jellyfinPort = "jellyfin_port"
+        case autoScanOnStartup = "auto_scan_on_startup"
+        case libraryWatchEnabled = "library_watch_enabled"
+        case playbackResumeMode = "playback_resume_mode"
+        case aiTaggingBaseURL = "ai_tagging_base_url"
+        case aiTaggingAPIKey = "ai_tagging_api_key"
+        case aiTaggingModel = "ai_tagging_model"
+        case contentAnalysisEnabled = "content_analysis_enabled"
+        case aiTaggingSuggestNewTags = "ai_tagging_suggest_new_tags"
+        case contentAnalysisQualityTier = "content_analysis_quality_tier"
+        case aiOutputLanguage = "ai_output_language"
+        case shortFeedEnabled = "short_feed_enabled"
+    }
+
+    init() {
+        desktopPlayer = ""
+        jellyfinEnabled = false
+        jellyfinPort = 8096
+        autoScanOnStartup = false
+        libraryWatchEnabled = false
+        playbackResumeMode = "resume"
+        aiTaggingBaseURL = ""
+        aiTaggingAPIKey = ""
+        aiTaggingModel = ""
+        contentAnalysisEnabled = false
+        aiTaggingSuggestNewTags = false
+        contentAnalysisQualityTier = "balanced"
+        aiOutputLanguage = "zh-CN"
+        shortFeedEnabled = false
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        desktopPlayer = c.decodeString(.desktopPlayer)
+        jellyfinEnabled = c.decodeBool(.jellyfinEnabled)
+        jellyfinPort = c.decodeInt(.jellyfinPort, default: 8096)
+        autoScanOnStartup = c.decodeBool(.autoScanOnStartup)
+        libraryWatchEnabled = c.decodeBool(.libraryWatchEnabled)
+        playbackResumeMode = c.decodeString(.playbackResumeMode, default: "resume")
+        aiTaggingBaseURL = c.decodeString(.aiTaggingBaseURL)
+        aiTaggingAPIKey = c.decodeString(.aiTaggingAPIKey)
+        aiTaggingModel = c.decodeString(.aiTaggingModel)
+        contentAnalysisEnabled = c.decodeBool(.contentAnalysisEnabled)
+        aiTaggingSuggestNewTags = c.decodeBool(.aiTaggingSuggestNewTags)
+        let tier = c.decodeString(.contentAnalysisQualityTier)
+        contentAnalysisQualityTier = tier.isEmpty ? "balanced" : tier
+        let lang = c.decodeString(.aiOutputLanguage)
+        aiOutputLanguage = lang.isEmpty ? "zh-CN" : lang
+        shortFeedEnabled = c.decodeBool(.shortFeedEnabled)
+    }
+}
+
+struct IOSPairingInfo: Decodable, Sendable {
+    var enabled: Bool
+    var running: Bool
+    var port: Int
+    var host: String
+    var lanHosts: [String]
+    var serverName: String
+    var fingerprint: String
+    var pairingURI: String
+    var qrCode: String
+    var pinSet: Bool
+    var error: String
+
+    enum CodingKeys: String, CodingKey {
+        case enabled, running, port, host, fingerprint, error
+        case lanHosts = "lan_hosts"
+        case serverName = "server_name"
+        case pairingURI = "pairing_uri"
+        case qrCode = "qr_code"
+        case pinSet = "pin_set"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        enabled = c.decodeBool(.enabled)
+        running = c.decodeBool(.running)
+        port = c.decodeInt(.port, default: 18445)
+        host = c.decodeString(.host)
+        lanHosts = c.decodeArray(String.self, forKey: .lanHosts)
+        serverName = c.decodeString(.serverName)
+        fingerprint = c.decodeString(.fingerprint)
+        pairingURI = c.decodeString(.pairingURI)
+        qrCode = c.decodeString(.qrCode)
+        pinSet = c.decodeBool(.pinSet)
+        error = c.decodeString(.error)
+    }
+}
+
+struct BackupFileItem: Identifiable, Hashable, Sendable, Decodable {
+    var id: String { name }
+    var name: String
+    var size: Int64
+    var createdAt: String
+    var fingerprint: String
+    var legacy: Bool
+    var manifestError: String
+
+    var formattedSize: String { MediaFormatting.fileSizeString(bytes: size) }
+
+    enum CodingKeys: String, CodingKey {
+        case name, size, fingerprint, legacy
+        case createdAt = "created_at"
+        case manifestError = "manifest_error"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        name = c.decodeString(.name)
+        size = c.decodeInt64(.size)
+        createdAt = c.decodeString(.createdAt)
+        fingerprint = c.decodeString(.fingerprint)
+        legacy = c.decodeBool(.legacy)
+        manifestError = c.decodeString(.manifestError)
+    }
+}
+
+struct DatabaseStatusInfo: Decodable, Sendable {
+    var backend: String
+    var backups: [BackupFileItem]
+
+    enum CodingKeys: String, CodingKey { case backend, backups }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        backend = c.decodeString(.backend, default: "sqlite")
+        backups = c.decodeArray(BackupFileItem.self, forKey: .backups)
+    }
+}
+
+struct SettingsPayload: Decodable, Sendable {
+    var settings: AppSettingsModel
+    var routing: AIRoutingStatus?
+    var pairing: IOSPairingInfo?
+    var database: DatabaseStatusInfo?
+
+    enum CodingKeys: String, CodingKey { case settings, routing, pairing, database }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        settings = (try? c.decode(AppSettingsModel.self, forKey: .settings)) ?? AppSettingsModel()
+        routing = try? c.decodeIfPresent(AIRoutingStatus.self, forKey: .routing)
+        pairing = try? c.decodeIfPresent(IOSPairingInfo.self, forKey: .pairing)
+        database = try? c.decodeIfPresent(DatabaseStatusInfo.self, forKey: .database)
+    }
+}
+
+struct ScanDirectoryItem: Identifiable, Hashable, Sendable, Decodable {
+    var id: Int
+    var path: String
+    var alias: String
+    var createdAt: String
+
+    enum CodingKeys: String, CodingKey {
+        case id, path, alias
+        case createdAt = "created_at"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = c.decodeInt(.id)
+        path = c.decodeString(.path)
+        alias = c.decodeString(.alias)
+        createdAt = c.decodeString(.createdAt)
+    }
+}
+
+struct DirectoriesResponse: Decodable, Sendable {
+    var videoDirectories: [ScanDirectoryItem]
+    var imageDirectories: [ScanDirectoryItem]
+
+    enum CodingKeys: String, CodingKey {
+        case videoDirectories = "video_directories"
+        case imageDirectories = "image_directories"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        videoDirectories = c.decodeArray(ScanDirectoryItem.self, forKey: .videoDirectories)
+        imageDirectories = c.decodeArray(ScanDirectoryItem.self, forKey: .imageDirectories)
+    }
+}
+
+struct FSBrowseEntry: Identifiable, Hashable, Sendable, Decodable {
+    var id: String { path }
+    var name: String
+    var path: String
+}
+
+struct FSBrowseResponse: Decodable, Sendable {
+    var currentPath: String
+    var parentPath: String
+    var entries: [FSBrowseEntry]
+
+    enum CodingKeys: String, CodingKey {
+        case currentPath = "current_path"
+        case parentPath = "parent_path"
+        case entries
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        currentPath = c.decodeString(.currentPath)
+        parentPath = c.decodeString(.parentPath)
+        entries = c.decodeArray(FSBrowseEntry.self, forKey: .entries)
+    }
+}
+
+struct BackupsResponse: Decodable, Sendable {
+    var ok: Bool
+    var backups: [BackupFileItem]
+
+    enum CodingKeys: String, CodingKey { case ok, backups }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        ok = c.decodeBool(.ok, default: true)
+        backups = c.decodeArray(BackupFileItem.self, forKey: .backups)
+    }
+}
+
+// MARK: - SSE Events
+
+struct MediaStateEvent: Decodable, Sendable {
+    let seq: UInt64
+    let kind: String
+    let action: String
+    let ids: [Int]
+    let removedIDs: [Int]
+
+    enum CodingKeys: String, CodingKey {
+        case seq, kind, action, ids
+        case removedIDs = "removed_ids"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        seq = c.decodeUInt64(.seq)
+        kind = c.decodeString(.kind)
+        action = c.decodeString(.action)
+        ids = c.decodeArray(Int.self, forKey: .ids)
+        removedIDs = c.decodeArray(Int.self, forKey: .removedIDs)
+    }
+}
+
+struct TasksSSEEvent: Decodable, Sendable {
+    let activeCount: Int
+
+    enum CodingKeys: String, CodingKey {
+        case activeCount = "active_count"
+        case running
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let running = c.decodeArray(String.self, forKey: .running)
+        activeCount = c.decodeInt(.activeCount, default: running.count)
+    }
+}
