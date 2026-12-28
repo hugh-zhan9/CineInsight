@@ -10,6 +10,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"sync"
@@ -1484,7 +1485,7 @@ func shouldSkipHiddenPath(info os.FileInfo) bool {
 	return info.Name() != "." && strings.HasPrefix(info.Name(), ".")
 }
 
-// 系统废纸篓目录名（macOS 卷上的 .Trash / .Trashes）。
+// 系统回收站目录名。
 func isSystemTrashSegment(name string) bool {
 	return strings.EqualFold(name, ".Trash") || strings.EqualFold(name, ".Trashes")
 }
@@ -1818,7 +1819,7 @@ func countLegacyTrashVideos(dir string, videoExts, excludedPaths []string) int {
 // 只用于扫描与监听跳过。
 func isTrashDir(path string) bool {
 	clean := filepath.Clean(path)
-	if isSystemTrashSegment(filepath.Base(clean)) {
+	if isSystemTrashSegment(filepath.Base(clean)) || inWindowsRecycleBin(clean) {
 		return true
 	}
 	index := snapshotLegacyTrashDirs()
@@ -1831,6 +1832,15 @@ func isTrashPath(path string) bool {
 	return trashPathMatches(path, true)
 }
 
+func inWindowsRecycleBin(path string) bool {
+	if runtime.GOOS != "windows" || !filepath.IsAbs(path) {
+		return false
+	}
+	rel := strings.TrimPrefix(path, filepath.VolumeName(path))
+	root, _, _ := strings.Cut(strings.TrimLeft(rel, "\\"), "\\")
+	return strings.EqualFold(root, "$Recycle.Bin")
+}
+
 // isRecordedTrashPath 是删除路径用的判定：只认 .Trash / .Trashes 段与有 legacy_trash 条目的旧版目录。
 // 启发式认出的旧版 trash/ 目录不在其中，那里的文件照常移入废纸篓，不降级为只删记录（I-3）。
 func isRecordedTrashPath(path string) bool {
@@ -1839,6 +1849,9 @@ func isRecordedTrashPath(path string) bool {
 
 func trashPathMatches(path string, includeHeuristic bool) bool {
 	cleanPath := filepath.Clean(path)
+	if inWindowsRecycleBin(cleanPath) {
+		return true
+	}
 	volume := filepath.VolumeName(cleanPath)
 	trimmed := strings.TrimPrefix(cleanPath, volume)
 	for _, part := range strings.Split(trimmed, string(os.PathSeparator)) {

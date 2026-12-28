@@ -130,7 +130,7 @@ struct ExploreView: View {
             .presentationDragIndicator(.visible)
         }
         .confirmationDialog(
-            "将当前内容移入 Mac 废纸篓？",
+            "如何移除当前内容？",
             isPresented: Binding(
                 get: { trashTargetItem != nil },
                 set: { if !$0 { trashTargetItem = nil } }
@@ -142,7 +142,7 @@ struct ExploreView: View {
                     Task { await trashFeedItem(target, deleteFile: false) }
                 }
             }
-            Button("移入 Mac 废纸篓并移除", role: .destructive) {
+            Button("将原文件移入系统回收站", role: .destructive) {
                 if let target = trashTargetItem {
                     Task { await trashFeedItem(target, deleteFile: true) }
                 }
@@ -1151,7 +1151,7 @@ struct ExploreView: View {
                 router.markVideoDeleted(item.itemID)
             }
 
-            router.showToast(deleteFile ? "已移入 Mac 废纸篓" : "已从片库移除")
+            router.showToast(deleteFile ? "已移入系统回收站" : "已从片库移除")
             let remainingAhead = feedItems.isEmpty ? 0 : (feedItems.count - 1 - min(removedIdx, feedItems.count - 1))
             if remainingAhead < 2 {
                 await appendNextFeedItems(count: 2)

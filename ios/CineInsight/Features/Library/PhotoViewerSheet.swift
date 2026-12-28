@@ -220,7 +220,7 @@ struct PhotoViewerSheet: View {
             }
         }
         .confirmationDialog(
-            "将图片移入 Mac 废纸篓？",
+            "如何移除这张图片？",
             isPresented: $showTrashConfirm,
             titleVisibility: .visible
         ) {
@@ -229,14 +229,14 @@ struct PhotoViewerSheet: View {
                     Task { await trashCurrentImage(img, deleteFile: false) }
                 }
             }
-            Button("移入 Mac 废纸篓并移除", role: .destructive) {
+            Button("将原文件移入系统回收站", role: .destructive) {
                 if let img = currentImage {
                     Task { await trashCurrentImage(img, deleteFile: true) }
                 }
             }
             Button("取消", role: .cancel) {}
         } message: {
-            Text("可选择仅从析微影策片库移除记录，或同步将源文件移入 Mac 废纸篓。")
+            Text("仅移除记录会保留原图。移除原文件后，可在电脑的系统回收站中恢复。")
         }
     }
 
@@ -702,7 +702,7 @@ struct PhotoViewerSheet: View {
                 onImagesChanged?(images)
             }
             router.markImageDeleted(img.id, macID: api.macID)
-            router.showToast(deleteFile ? "已移入 Mac 废纸篓" : "已从片库移除")
+            router.showToast(deleteFile ? "已移入系统回收站" : "已从片库移除")
             if images.isEmpty {
                 if let originalSession, !originalSession.images.isEmpty {
                     returnToOriginalBrowsing()

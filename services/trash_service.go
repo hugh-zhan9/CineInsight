@@ -11,6 +11,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -344,6 +345,22 @@ func (id trashFileID) strictMatch(info os.FileInfo) bool {
 	return true
 }
 
+// Windows 等平台可能没有持久文件 ID。原位置和回收站文件并存时，不能
+// 只凭大小和时间相同就把占用原路径的新文件当成已经恢复的原件。
+func checkPutBackIdentity(want trashFileID, original os.FileInfo, trashPath string) error {
+	if want.Identity != "" || trashPath == "" {
+		return nil
+	}
+	trashed, exists, err := regularFileState(trashPath)
+	if err != nil {
+		return err
+	}
+	if exists && !os.SameFile(original, trashed) {
+		return ErrTrashPathOccupied
+	}
+	return nil
+}
+
 // legacyFileMatches 是 legacy_trash 旧行的校验：大小一致，强身份命中即通过，否则回退 SHA-256。
 func legacyTrashFileMatches(path string, info os.FileInfo, id trashFileID, sha string) bool {
 	if info == nil {
@@ -587,6 +604,11 @@ func findInUserTrash(originalPath string, id trashFileID) string {
 
 // defaultTrashLookupDirs 返回 ~/.Trash，以及原路径所在外置卷上的 <卷根>/.Trashes/<uid>。
 func defaultTrashLookupDirs(originalPath string) []string {
+	// Windows has no persisted inode. Never guess the destination from another
+	// file with the same size and modification time in a macOS-style .Trash.
+	if runtime.GOOS == "windows" {
+		return nil
+	}
 	dirs := make([]string, 0, 2)
 	if home, err := os.UserHomeDir(); err == nil && home != "" {
 		dirs = append(dirs, filepath.Join(home, ".Trash"))

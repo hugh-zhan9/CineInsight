@@ -147,19 +147,19 @@ struct VideoDetailView: View {
             }
         }
         .confirmationDialog(
-            "选择移入废纸篓方式",
+            "如何移除这部影片？",
             isPresented: $showTrashDialog,
             titleVisibility: .visible
         ) {
             Button("仅移除片库记录（保留服务器上的原文件）") {
                 executeTrash(deleteFile: false)
             }
-            Button("将原文件移入 Mac 废纸篓", role: .destructive) {
+            Button("将原文件移入系统回收站", role: .destructive) {
                 executeTrash(deleteFile: true)
             }
             Button("取消", role: .cancel) {}
         } message: {
-            Text("不会永久粉碎文件，仍可在控制台或 Mac 废纸篓恢复。")
+            Text("原文件会移到服务器的系统回收站。清空前可以在电脑上恢复。")
         }
         .alert("清除离线整片缓存？", isPresented: $showClearCacheConfirm) {
             Button("取消", role: .cancel) {}
@@ -1142,7 +1142,7 @@ struct VideoDetailView: View {
                 HStack(spacing: 10) {
                     Image(systemName: "trash")
                         .font(.system(size: 14, weight: .semibold))
-                    Text("移入废纸篓")
+                    Text("从片库移除")
                         .font(.system(size: 14, weight: .semibold))
                     Spacer()
                 }
@@ -1365,7 +1365,7 @@ struct VideoDetailView: View {
             do {
                 try await api.trashVideo(id: detail.id, deleteFile: deleteFile, sourceVersion: detail.sourceVersion)
                 router.markVideoDeleted(detail.id, macID: api.macID)
-                router.showToast(deleteFile ? "已将原文件移入 Mac 废纸篓" : "已从片库移入回收站")
+                router.showToast(deleteFile ? "已将原文件移入系统回收站" : "已从片库移入回收站")
                 dismiss()
             } catch {
                 router.showToast(error.localizedDescription, isError: true)

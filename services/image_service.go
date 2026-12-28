@@ -1925,7 +1925,7 @@ func ensureImageTrashEntryFileRestored(trashService *TrashService, entry models.
 	}
 	if originalExists {
 		if strict && want.strictMatch(originalInfo) {
-			return false, nil
+			return false, checkPutBackIdentity(want, originalInfo, entry.TrashPath)
 		}
 		if !strict && entryFileAtOriginal(imageEntryFacts(entry), originalInfo.Size(), originalInfo.ModTime().UnixNano(), stableFileIdentity(originalInfo)) {
 			// 记录了 file_sha256 的 legacy 行先核对内容哈希，不一致不恢复（修复 I m-b）。

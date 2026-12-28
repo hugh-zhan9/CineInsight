@@ -20,7 +20,6 @@ import (
 	"video-master/models"
 
 	"gorm.io/driver/postgres"
-	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
 )
 
@@ -71,7 +70,7 @@ func openSQLite(t *testing.T) *gorm.DB {
 	// 走与生产同一个 DSN 构造：测试库若不开外键约束，就测不出
 	// "在 SQLite 上能插进去、迁到 Postgres 就炸" 这类问题。
 	path := filepath.Join(t.TempDir(), "test.db")
-	db, err := gorm.Open(sqlite.Open(database.SQLiteDSN(path)), &gorm.Config{})
+	db, err := gorm.Open(database.OpenSQLiteDialector(path), &gorm.Config{})
 	if err != nil {
 		t.Fatalf("打开 SQLite 测试库失败: %v", err)
 	}

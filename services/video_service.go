@@ -1150,7 +1150,7 @@ func ensureTrashEntryFileRestored(trashService *TrashService, entry models.Video
 	}
 	if originalExists {
 		if strict && want.strictMatch(originalInfo) {
-			return false, nil
+			return false, checkPutBackIdentity(want, originalInfo, entry.TrashPath)
 		}
 		if !strict && entryFileAtOriginal(videoEntryFacts(entry), originalInfo.Size(), originalInfo.ModTime().UnixNano(), stableFileIdentity(originalInfo)) {
 			switch content, contentErr := checkLegacyPutBackContent(videoEntryFacts(entry), entry.FileSHA256, entry.OriginalPath); content {
