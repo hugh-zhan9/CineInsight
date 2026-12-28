@@ -722,7 +722,7 @@ async function cancelAnalysis() {
   if (!video.value || !activeJob.value || analysisBusy.value) return
   analysisBusy.value = true
   try {
-    await api.cancelContentAnalysis(video.value.id, activeJob.value.id, activeJob.value.revision || 1)
+    await api.cancelContentAnalysis(video.value.id, activeJob.value.id, Number(activeJob.value.revision || 0))
     await refreshContentAnalysis()
   } catch (err) {
     analysisError.value = err?.message || '取消失败'

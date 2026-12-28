@@ -395,7 +395,9 @@ function hydrateSettings(res) {
   form.content_analysis_quality_tier = s.content_analysis_quality_tier || 'balanced'
   form.content_analysis_enabled = Boolean(s.content_analysis_enabled)
   form.ai_tagging_suggest_new_tags = Boolean(s.ai_tagging_suggest_new_tags)
-  hasExistingApiKey.value = Boolean(s.ai_tagging_api_key)
+  hasExistingApiKey.value = Boolean(
+    s.ai_tagging_api_key || res?.routing?.vision?.available || res?.routing?.text?.available,
+  )
   aiApiKeyInput.value = ''
 
   pairing.value = res?.pairing || null

@@ -3,6 +3,14 @@
     <div class="boot-mark">析微影策</div>
   </div>
 
+  <div v-else-if="authError" class="boot-screen">
+    <div class="boot-error-card">
+      <div class="boot-mark">析微影策</div>
+      <p class="boot-error-msg">{{ authError }}</p>
+      <button type="button" class="btn btn-primary" @click="checkAuth">重试连接</button>
+    </div>
+  </div>
+
   <LoginGate
     v-else-if="needsLogin"
     :pin-required="authState.pin_required"
@@ -138,10 +146,11 @@ const navItems = [
 ]
 
 const authChecking = ref(true)
+const authError = ref('')
 const authState = reactive({
   pin_required: false,
   token_required: false,
-  authenticated: true,
+  authenticated: false,
   server_name: '',
 })
 
@@ -186,20 +195,30 @@ function startEvents() {
 
 async function checkAuth() {
   authChecking.value = true
+  authError.value = ''
   try {
     const res = await api.getAuthStatus()
     authState.pin_required = Boolean(res?.pin_required)
     authState.token_required = Boolean(res?.token_required)
-    authState.authenticated = res?.authenticated !== false
+    authState.authenticated = Boolean(res?.authenticated)
     authState.server_name = res?.server_name || ''
     if (!needsLogin.value) {
       startEvents()
     }
-  } catch {
-    authState.authenticated = true
+  } catch (err) {
+    authState.authenticated = false
+    authError.value = err?.message || '无法连接到析微影策服务端，请确认服务已启动'
   } finally {
     authChecking.value = false
   }
+}
+
+function onUnauthorized() {
+  disconnectSSE?.()
+  disconnectSSE = null
+  activeVideoId.value = 0
+  authState.authenticated = false
+  checkAuth()
 }
 
 function onAuthenticated() {
@@ -220,8 +239,12 @@ function onVideoTrashed(videoId) {
   if (currentView.value === 'home') homeRef.value?.refresh?.()
 }
 
-onMounted(checkAuth)
+onMounted(() => {
+  window.addEventListener('cineinsight:unauthorized', onUnauthorized)
+  checkAuth()
+})
 onBeforeUnmount(() => {
+  window.removeEventListener('cineinsight:unauthorized', onUnauthorized)
   disconnectSSE?.()
 })
 </script>
@@ -239,5 +262,25 @@ onBeforeUnmount(() => {
   font-weight: 600;
   letter-spacing: 0.14em;
   color: var(--amber);
+}
+
+.boot-error-card {
+  width: 100%;
+  max-width: 380px;
+  padding: 32px 28px;
+  border-radius: 20px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-strong);
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 14px;
+}
+
+.boot-error-msg {
+  margin: 0;
+  font-size: 13px;
+  color: var(--text-secondary);
 }
 </style>

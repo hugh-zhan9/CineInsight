@@ -50,6 +50,9 @@ async function request(path, options = {}) {
       data?.message ||
       (typeof data === 'string' && data.trim()) ||
       `请求失败 (${res.status})`
+    if (res.status === 401 && path !== '/auth' && path !== '/auth/status' && typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('cineinsight:unauthorized', { detail: { code, message: msg } }))
+    }
     throw new ApiError(res.status, code, msg)
   }
   return data
