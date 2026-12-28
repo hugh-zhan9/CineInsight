@@ -871,6 +871,112 @@ func TestVideoQAAgentLoopHardRoundCapAndFrameBudgetCap(t *testing.T) {
 	}
 }
 
+func TestVideoQAAgentLoopFailedVisionStillConsumesFrameBudgetAndPlainFallbackIsUngrounded(t *testing.T) {
+	t.Run("failed_vision_uploads_count_against_6_frame_cap", func(t *testing.T) {
+		var llmCalls atomic.Int64
+		var totalFramesPassedToVision atomic.Int64
+
+		svc, _, video, source, _, zoom := videoQAFixture(t, true, func(w http.ResponseWriter, r *http.Request) {
+			n := llmCalls.Add(1)
+			if n <= videoQAAgentMaxToolRounds {
+				qaToolCallsReply(w, []map[string]any{{
+					"id":   fmt.Sprintf("call_fail_v_%d", n),
+					"type": "function",
+					"function": map[string]any{
+						"name":      "inspect_video_frames",
+						"arguments": `{"start_ms":1000,"end_ms":5000,"frame_count":4,"reason":"重试看帧"}`,
+					},
+				}})
+				return
+			}
+			// Model tries to cite frame 1 even though vision failed -> must be dropped.
+			textAIReply(w, `{"answer":"视觉服务异常，已基于文本尽力作答。","grounded":false,"citations":[{"ref_type":"frame","ref_id":1,"start_ms":2000,"end_ms":4000,"label":"失败帧"}],"needs_visual_zoom":false,"suggested_zoom_ranges":[]}`)
+		})
+		zoom.visionErr = ErrTextAIFailed
+		zoom.onVisionCalled = func(req VisualZoomVisionRequest) {
+			totalFramesPassedToVision.Add(int64(len(req.Frames)))
+		}
+
+		ctx := context.Background()
+		prep, err := svc.PrepareVideoQA(ctx, PrepareVideoQARequest{VideoID: video.ID})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ans, err := svc.AskVideo(ctx, AskVideoRequest{
+			RequestID:           uuid.NewString(),
+			VideoID:             video.ID,
+			SourceVersion:       source,
+			AnalysisFingerprint: prep.AnalysisFingerprint,
+			SubtitleFingerprint: prep.SubtitleFingerprint,
+			ProviderRevision:    prep.ProviderRevision,
+			Question:            "画面细节是什么？",
+			ConfirmedDisclosure: true,
+			AutoToolLoop:        true,
+		})
+		if err != nil {
+			t.Fatalf("AskVideo failed: %v", err)
+		}
+		if totalFramesPassedToVision.Load() != videoQAAgentMaxTotalFrames {
+			t.Fatalf("expected total frames uploaded to CompleteZoomVision capped at %d even on visionErr, got %d",
+				videoQAAgentMaxTotalFrames, totalFramesPassedToVision.Load())
+		}
+		if zoom.extractCalls != 2 || zoom.visionCalls != 2 {
+			t.Fatalf("expected exactly 2 extract+vision cycles (4+2=6), got extract=%d vision=%d", zoom.extractCalls, zoom.visionCalls)
+		}
+		if ans.VisualFramesSent != videoQAAgentMaxTotalFrames || !ans.UsedVisualZoom {
+			t.Fatalf("expected VisualFramesSent=%d and UsedVisualZoom=true, got %+v", videoQAAgentMaxTotalFrames, ans)
+		}
+		if len(ans.Citations) != 0 || ans.DroppedCitations != 1 {
+			t.Fatalf("citations referencing failed vision frames must be dropped: citations=%+v dropped=%d", ans.Citations, ans.DroppedCitations)
+		}
+	})
+
+	t.Run("plain_text_final_fallback_sets_grounded_false", func(t *testing.T) {
+		var calls atomic.Int64
+		svc, _, video, source, _, _ := videoQAFixture(t, true, func(w http.ResponseWriter, r *http.Request) {
+			if calls.Add(1) == 1 {
+				qaToolCallsReply(w, []map[string]any{{
+					"id":   "call_sub",
+					"type": "function",
+					"function": map[string]any{
+						"name":      "search_subtitles",
+						"arguments": `{"query":"耶加雪菲"}`,
+					},
+				}})
+				return
+			}
+			// Non-JSON plain text reply on both post-tool reply and forced final synthesis.
+			textAIReply(w, `这是一段未按 JSON 格式返回的纯文本回答。`)
+		})
+
+		ctx := context.Background()
+		prep, err := svc.PrepareVideoQA(ctx, PrepareVideoQARequest{VideoID: video.ID})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ans, err := svc.AskVideo(ctx, AskVideoRequest{
+			RequestID:           uuid.NewString(),
+			VideoID:             video.ID,
+			SourceVersion:       source,
+			AnalysisFingerprint: prep.AnalysisFingerprint,
+			SubtitleFingerprint: prep.SubtitleFingerprint,
+			ProviderRevision:    prep.ProviderRevision,
+			Question:            "提到了什么咖啡？",
+			ConfirmedDisclosure: true,
+			AutoToolLoop:        true,
+		})
+		if err != nil {
+			t.Fatalf("AskVideo plain fallback failed: %v", err)
+		}
+		if ans.Grounded || len(ans.Citations) != 0 {
+			t.Fatalf("plain-text fallback with 0 verified citations must set Grounded=false, got grounded=%v citations=%+v", ans.Grounded, ans.Citations)
+		}
+		if !strings.Contains(ans.Answer, "纯文本回答") {
+			t.Fatalf("unexpected plain fallback answer: %q", ans.Answer)
+		}
+	})
+}
+
 func TestVideoQAAgentLoopVisionUnavailableAndToolsFallback(t *testing.T) {
 	t.Run("vision_unavailable_graceful", func(t *testing.T) {
 		var calls atomic.Int64

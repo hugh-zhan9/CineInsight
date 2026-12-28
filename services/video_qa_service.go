@@ -1082,6 +1082,7 @@ func (s *VideoQAService) runVideoQAAgentLoop(
 	observedEvents := map[int]TimelineEventView{}
 	observedCues := map[int]chapterCue{}
 	observedFrames := []ZoomFrame{} // metadata only (AtMS + Index); JPEG bytes are ALWAYS cleared immediately
+	framesSpent := 0                // monotonic upload budget counter; NEVER rolled back on vision call errors
 	toolSteps := []VideoQAToolStep{}
 	modelUsed := ""
 
@@ -1197,6 +1198,7 @@ func (s *VideoQAService) runVideoQAAgentLoop(
 					visionRevision,
 					call.Function.Arguments,
 					&observedFrames,
+					&framesSpent,
 					secrets,
 					roots,
 				)
@@ -1271,7 +1273,7 @@ func (s *VideoQAService) runVideoQAAgentLoop(
 			}
 			verified = &verifiedVideoQAResult{
 				Answer:    cleanedPlain,
-				Grounded:  len(observedEvents)+len(observedCues)+len(observedFrames) > 0,
+				Grounded:  false,
 				Citations: []VideoQACitation{},
 				Notices:   []string{},
 			}
@@ -1280,12 +1282,12 @@ func (s *VideoQAService) runVideoQAAgentLoop(
 		}
 	}
 
-	usedZoom := len(observedFrames) > 0
+	usedZoom := framesSpent > 0
 	return &videoQAAgentLoopResult{
 		verified:           verified,
 		toolSteps:          toolSteps,
 		usedVisualZoom:     usedZoom,
-		visualFramesSent:   len(observedFrames),
+		visualFramesSent:   framesSpent,
 		observedEventCount: len(observedEvents),
 		observedCueCount:   len(observedCues),
 		visionRevision:     visionRevision,
@@ -1304,6 +1306,7 @@ func (s *VideoQAService) executeQAInspectVideoFrames(
 	visionRevision string,
 	argsJSON string,
 	observedFrames *[]ZoomFrame,
+	framesSpent *int,
 	secrets []string,
 	roots []string,
 ) (obsJSON string, summary string, count int, fatalErr error) {
@@ -1314,7 +1317,7 @@ func (s *VideoQAService) executeQAInspectVideoFrames(
 		}
 		return marshalBoundedQAToolJSON(out, secrets, roots), "视觉模型未配置", 0, nil
 	}
-	remaining := videoQAAgentMaxTotalFrames - len(*observedFrames)
+	remaining := videoQAAgentMaxTotalFrames - *framesSpent
 	if remaining <= 0 {
 		out := map[string]any{
 			"status":  "frame_budget_exhausted",
@@ -1451,6 +1454,9 @@ func (s *VideoQAService) executeQAInspectVideoFrames(
 	inspectPayloadRaw, _ := json.Marshal(inspectPayloadObj)
 	inspectPayload := sanitizeQAAgentText(string(inspectPayloadRaw), secrets, roots)
 
+	// Account for uploaded frames BEFORE sending to CompleteZoomVision and never roll back framesSpent.
+	*framesSpent += len(frames)
+
 	visionReply, vErr := zoomProvider.CompleteZoomVision(reqCtx, VisualZoomVisionRequest{
 		Purpose:     AIPurposeVideoQAZoom,
 		Revision:    visionRevision,
@@ -1468,8 +1474,9 @@ func (s *VideoQAService) executeQAInspectVideoFrames(
 			return "", "", 0, reqCtx.Err()
 		}
 		out := map[string]any{
-			"status":  "vision_unavailable",
-			"message": "视觉模型本次未能返回观察结果，请基于字幕与时间线作答。",
+			"status":                 "vision_unavailable",
+			"message":                "视觉模型本次未能返回观察结果，请基于字幕与时间线作答。",
+			"remaining_frame_budget": max(0, videoQAAgentMaxTotalFrames-*framesSpent),
 		}
 		return marshalBoundedQAToolJSON(out, secrets, roots), "视觉分析不可用", 0, nil
 	}
@@ -1483,7 +1490,7 @@ func (s *VideoQAService) executeQAInspectVideoFrames(
 		"status":                 "ok",
 		"frames":                 frameMeta,
 		"observation":            structuredObs,
-		"remaining_frame_budget": max(0, videoQAAgentMaxTotalFrames-len(*observedFrames)),
+		"remaining_frame_budget": max(0, videoQAAgentMaxTotalFrames-*framesSpent),
 	}
 	stepSummary := fmt.Sprintf("抽检 %s–%s 画面 %d 帧", formatQATimestamp(startMS), formatQATimestamp(endMS), len(frameMeta))
 	return marshalBoundedQAToolJSON(out, secrets, roots), stepSummary, len(frameMeta), nil

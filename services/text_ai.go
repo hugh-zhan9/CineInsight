@@ -984,13 +984,11 @@ func (s *TextAIService) CompleteAgentTurn(
 			return nil, ErrTextAIOutput
 		}
 		if len(payload) > maxInputBytes {
-			clear(payload)
 			return nil, ErrLibraryQueryInvalid
 		}
 
 		request, reqErr := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(payload))
 		if reqErr != nil {
-			clear(payload)
 			return nil, ErrTextAIUnavailable
 		}
 		request.Header.Set("Content-Type", "application/json")
@@ -999,7 +997,6 @@ func (s *TextAIService) CompleteAgentTurn(
 		}
 
 		response, doErr := s.client.Do(request)
-		clear(payload)
 		if doErr != nil {
 			if ctx.Err() != nil {
 				return nil, ctx.Err()

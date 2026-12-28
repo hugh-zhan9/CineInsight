@@ -800,7 +800,11 @@ func marshalBoundedQAToolJSON(payload any, secrets []string, roots []string) str
 	if utf8.RuneCountInString(text) <= videoQAAgentMaxToolResultRunes {
 		return text
 	}
-	return truncateSemanticRunes(text, videoQAAgentMaxToolResultRunes)
+	fallback, _ := json.Marshal(map[string]any{
+		"truncated": true,
+		"preview":   truncateSemanticRunes(text, videoQAAgentMaxToolResultRunes-80),
+	})
+	return string(fallback)
 }
 
 func executeQAGetOverview(
@@ -810,34 +814,40 @@ func executeQAGetOverview(
 	secrets []string,
 	roots []string,
 ) (string, int) {
-	tags := make([]string, 0, len(input.video.Tags))
+	tags := make([]string, 0, min(len(input.video.Tags), 30))
 	seenTags := map[string]bool{}
 	for _, tag := range input.video.Tags {
+		if len(tags) >= 30 {
+			break
+		}
 		name := strings.TrimSpace(tag.Name)
 		if name == "" || seenTags[name] {
 			continue
 		}
 		seenTags[name] = true
-		tags = append(tags, sanitizeQAAgentText(name, secrets, roots))
+		tags = append(tags, truncateSemanticRunes(sanitizeQAAgentText(name, secrets, roots), 40))
 	}
 	sort.Strings(tags)
 
-	people := make([]string, 0, len(input.people))
+	people := make([]string, 0, min(len(input.people), 20))
 	for _, p := range input.people {
-		cleaned := sanitizeQAAgentText(p, secrets, roots)
+		if len(people) >= 20 {
+			break
+		}
+		cleaned := truncateSemanticRunes(sanitizeQAAgentText(p, secrets, roots), 40)
 		if cleaned != "" {
 			people = append(people, cleaned)
 		}
 	}
 
-	chapters := make([]map[string]any, 0, min(len(input.chapters), 40))
+	chapters := make([]map[string]any, 0, min(len(input.chapters), 20))
 	for i, ch := range input.chapters {
-		if i >= 40 {
+		if i >= 20 {
 			break
 		}
 		chapters = append(chapters, map[string]any{
-			"title":     truncateSemanticRunes(sanitizeQAAgentText(ch.Title, secrets, roots), 80),
-			"summary":   truncateSemanticRunes(sanitizeQAAgentText(ch.Summary, secrets, roots), 180),
+			"title":     truncateSemanticRunes(sanitizeQAAgentText(ch.Title, secrets, roots), 60),
+			"summary":   truncateSemanticRunes(sanitizeQAAgentText(ch.Summary, secrets, roots), 100),
 			"start_ms":  ch.StartMS,
 			"end_ms":    ch.EndMS,
 			"timestamp": formatQATimestamp(ch.StartMS),
@@ -1056,19 +1066,27 @@ func executeQASearchSubtitles(
 	}
 
 	items := make([]map[string]any, 0, len(keptIdxs))
+	usedRunes := 160
 	for _, idx := range keptIdxs {
 		cue := input.cues[idx]
 		cleaned := cue
-		cleaned.Text = truncateSemanticRunes(sanitizeQAAgentText(cue.Text, secrets, roots), 240)
-		observedCues[cleaned.ID] = cleaned
-		items = append(items, map[string]any{
+		cleaned.Text = truncateSemanticRunes(sanitizeQAAgentText(cue.Text, secrets, roots), 200)
+		entry := map[string]any{
 			"cue_id":    cleaned.ID,
 			"start_ms":  cleaned.StartMS,
 			"end_ms":    cleaned.EndMS,
 			"timestamp": formatQATimestamp(cleaned.StartMS),
 			"text":      cleaned.Text,
 			"is_match":  matchedIndices[idx],
-		})
+		}
+		entryRaw, _ := json.Marshal(entry)
+		entryRunes := utf8.RuneCount(entryRaw) + 2
+		if usedRunes+entryRunes > videoQAAgentMaxToolResultRunes && len(items) > 0 {
+			break
+		}
+		usedRunes += entryRunes
+		observedCues[cleaned.ID] = cleaned
+		items = append(items, entry)
 	}
 
 	out := map[string]any{
@@ -1159,34 +1177,42 @@ func executeQAListTimelineEvents(
 	}
 
 	items := make([]map[string]any, 0, len(selected))
+	usedRunes := 160
 	for _, ev := range selected {
-		observedEvents[ev.EventSeq] = ev
 		ocr := make([]string, 0, min(len(ev.OCRTexts), 6))
 		for i, t := range ev.OCRTexts {
 			if i >= 6 {
 				break
 			}
-			ocr = append(ocr, truncateSemanticRunes(sanitizeQAAgentText(t, secrets, roots), 120))
+			ocr = append(ocr, truncateSemanticRunes(sanitizeQAAgentText(t, secrets, roots), 100))
 		}
 		facts := make([]string, 0, min(len(ev.VisualFacts), 6))
 		for i, f := range ev.VisualFacts {
 			if i >= 6 {
 				break
 			}
-			facts = append(facts, truncateSemanticRunes(sanitizeQAAgentText(f, secrets, roots), 120))
+			facts = append(facts, truncateSemanticRunes(sanitizeQAAgentText(f, secrets, roots), 100))
 		}
-		items = append(items, map[string]any{
+		entry := map[string]any{
 			"event_id":     ev.EventSeq,
 			"start_ms":     ev.StartMS,
 			"end_ms":       ev.EndMS,
 			"timestamp":    formatQATimestamp(ev.StartMS),
 			"title":        truncateSemanticRunes(sanitizeQAAgentText(ev.Title, secrets, roots), 80),
-			"description":  truncateSemanticRunes(sanitizeQAAgentText(ev.Description, secrets, roots), 240),
+			"description":  truncateSemanticRunes(sanitizeQAAgentText(ev.Description, secrets, roots), 200),
 			"ocr_texts":    ocr,
 			"visual_facts": facts,
 			"is_highlight": ev.IsHighlight,
 			"importance":   ev.Importance,
-		})
+		}
+		entryRaw, _ := json.Marshal(entry)
+		entryRunes := utf8.RuneCount(entryRaw) + 2
+		if usedRunes+entryRunes > videoQAAgentMaxToolResultRunes && len(items) > 0 {
+			break
+		}
+		usedRunes += entryRunes
+		observedEvents[ev.EventSeq] = ev
+		items = append(items, entry)
 	}
 
 	out := map[string]any{
