@@ -739,17 +739,24 @@ func TestHeadlessDaemonStartAndGracefulShutdown(t *testing.T) {
 	if readErr != nil || !strings.Contains(string(buf[:n]), "event:") {
 		t.Fatalf("expected initial SSE frame, got n=%d err=%v body=%q", n, readErr, string(buf[:n]))
 	}
-	// Verify stream stays open (second read blocks until we cancel, rather than immediate EOF from closed sseStop).
+	// Verify stream stays open (ignore any normal background SSE frames; only fail on premature EOF/error).
 	eofCh := make(chan error, 1)
 	go func() {
-		_, err := sseResp.Body.Read(make([]byte, 64))
-		eofCh <- err
+		drainBuf := make([]byte, 256)
+		for {
+			_, err := sseResp.Body.Read(drainBuf)
+			if err != nil {
+				eofCh <- err
+				return
+			}
+		}
 	}()
 	select {
 	case err := <-eofCh:
 		t.Fatalf("SSE stream closed prematurely after disabling mobile access: %v", err)
 	case <-time.After(150 * time.Millisecond):
-		// Stream remained open as expected!
+		// Stream remained open as expected; cancel and wait for reader goroutine before Close().
 		sseCancel()
+		<-eofCh
 	}
 }

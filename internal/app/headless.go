@@ -102,6 +102,7 @@ func StartHeadless(ctx context.Context, cfg HeadlessConfig) (*HeadlessDaemon, er
 	// mobile access (:18445) never closes :18090's SSE stop channel.
 	webAPI := newIOSHTTPServer(a, identity, cfg.IOSPort)
 	webAPI.SetWebAccessToken(cfg.AccessToken)
+	webAPI.SetIOSTLSDisabled(cfg.IOSPort < 0)
 
 	webFS := resolveWebFS(cfg.WebDir, cfg.EmbeddedWebFS)
 	ln, err := net.Listen("tcp", listenAddr)

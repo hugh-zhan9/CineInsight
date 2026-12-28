@@ -803,7 +803,9 @@ func (s *iosHTTPServer) handleDesktopMobileAccess(w http.ResponseWriter, r *http
 					return err
 				}
 				if *body.Enabled {
-					s.app.startIOSServerOnPortLocked(s.app.backgroundContext(), s.Port())
+					if !s.isIOSTLSDisabled() {
+						s.app.startIOSServerOnPortLocked(s.app.backgroundContext(), s.Port())
+					}
 				} else {
 					s.app.stopIOSServerLocked()
 				}

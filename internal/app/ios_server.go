@@ -67,6 +67,7 @@ type iosHTTPServer struct {
 	sseOnce           sync.Once
 	webAccessToken    string
 	webLoopbackBypass bool
+	iosTLSDisabled    bool
 
 	webAuthMu   sync.Mutex
 	webSessions map[string]webTokenSession
@@ -114,6 +115,25 @@ func (s *iosHTTPServer) webLoopbackBypassEnabled() bool {
 	enabled := s.webLoopbackBypass
 	s.mu.RUnlock()
 	return enabled
+}
+
+func (s *iosHTTPServer) SetIOSTLSDisabled(disabled bool) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.iosTLSDisabled = disabled
+	s.mu.Unlock()
+}
+
+func (s *iosHTTPServer) isIOSTLSDisabled() bool {
+	if s == nil {
+		return false
+	}
+	s.mu.RLock()
+	disabled := s.iosTLSDisabled
+	s.mu.RUnlock()
+	return disabled
 }
 
 // CloseSSE terminates any active /api/ios/v1/events streams owned by this server instance.
