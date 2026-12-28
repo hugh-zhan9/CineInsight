@@ -99,6 +99,40 @@ type AITagAgentDecisionRequest struct {
 	SameSourceUsed       bool
 }
 
+// AITaggingStatefulSessionClient optionally carries evidence turns into AnalyzeTags.
+type AITaggingStatefulSessionClient interface {
+	StartTaggingSession(req AITaggingSessionStartRequest) AITaggingStatefulSession
+}
+
+type AITaggingSessionStartRequest struct {
+	Video                models.Video
+	ExistingTags         []models.Tag
+	Evidence             AITaggingEvidence
+	MaxRounds            int
+	RemainingExtraFrames int
+	SuggestNewTags       bool
+	OutputLanguage       string
+}
+
+type AITaggingToolResult struct {
+	Observation          AITagAgentObservation
+	NewFrames            []AITaggingFrame
+	SubtitleText         string
+	SameSource           string
+	Warnings             []string
+	RemainingExtraFrames int
+	TranscriptUsed       bool
+	SameSourceUsed       bool
+	Round                int
+	MaxRounds            int
+}
+
+type AITaggingStatefulSession interface {
+	DecideNextAction(ctx context.Context, req AITagAgentDecisionRequest) (AITagAgentDecision, error)
+	RecordToolResult(result AITaggingToolResult)
+	Close()
+}
+
 type TemporaryTranscriptEvidence struct {
 	Text         string
 	DetectedLang string

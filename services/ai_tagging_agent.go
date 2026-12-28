@@ -41,22 +41,54 @@ func (s *AITaggingService) runAgentEvidenceLoopWithSource(
 	config AITaggingConfig,
 	client AITaggingAIClient,
 	visionProvider func() (AITaggingAIClient, string),
-) (AITaggingEvidence, AITaggingAIClient, error) {
+) (out AITaggingEvidence, usedClient AITaggingAIClient, returnErr error) {
 	attempt, err := s.currentAttempt(video.ID)
 	if err != nil {
 		return evidence, client, err
 	}
-	decisionClient, supportsDecisions := client.(AITaggingDecisionClient)
 	observations := make([]AITagAgentObservation, 0, aiTagAgentMaxDecisions)
 	extraFramesUsed := 0
 	transcriptUsed := false
 	sameSourceUsed := false
 	maxExtraFrames := normalizeAITaggingMaxExtraFrames(config.MaxExtraFrames)
 
+	// The fingerprint already captured local paths. SummaryJSON must not persist them.
+	evidence.Path, evidence.Directory, evidence.SubtitlePath = "", "", ""
+	if displayName := sanitizedAITaggingDisplayName(video); displayName != "" {
+		evidence.FileName = redactAITaggingSecrets(displayName, video, config.APIKey)
+	} else {
+		evidence.FileName = sanitizeAITaggingText(evidence.FileName, video, config.APIKey)
+	}
+	evidence.SubtitleText = redactAITaggingSecrets(evidence.SubtitleText, video, config.APIKey)
+	evidence.Warnings = append([]string(nil), evidence.Warnings...)
+	for i, warning := range evidence.Warnings {
+		evidence.Warnings[i] = sanitizeAITaggingText(warning, video, config.APIKey)
+	}
+
+	var session AITaggingStatefulSession
+	var decisionClient AITaggingDecisionClient
+	startSession := func() {
+		decisionClient, _ = client.(AITaggingDecisionClient)
+		if sc, ok := client.(AITaggingStatefulSessionClient); ok {
+			session = sc.StartTaggingSession(AITaggingSessionStartRequest{
+				Video: video, ExistingTags: tags, Evidence: evidence,
+				MaxRounds: aiTagAgentMaxDecisions, RemainingExtraFrames: maxExtraFrames - extraFramesUsed,
+				SuggestNewTags: config.SuggestNewTags, OutputLanguage: config.OutputLanguage,
+			})
+			decisionClient = session
+		}
+	}
+	startSession()
+	defer func() {
+		if returnErr != nil && session != nil {
+			session.Close()
+		}
+	}()
+
 	for round := 1; round <= aiTagAgentMaxDecisions; round++ {
 		startedAt := time.Now()
 		decision := AITagAgentDecision{Action: models.AITagAgentActionFinalize}
-		if supportsDecisions {
+		if decisionClient != nil {
 			decision, err = decisionClient.DecideNextAction(ctx, AITagAgentDecisionRequest{
 				Video: video, ExistingTags: tags, Evidence: evidence, Observations: observations,
 				Round: round, MaxRounds: aiTagAgentMaxDecisions,
@@ -71,55 +103,33 @@ func (s *AITaggingService) runAgentEvidenceLoopWithSource(
 		step := models.AITagAgentStep{
 			VideoID: video.ID, EvidenceFingerprint: fingerprint, Attempt: attempt, Round: round,
 			Action: decision.Action, RequestedCount: decision.RequestedFrameCount,
-			ToolStatus: models.AITagToolStatusNotRun,
 		}
 		if attribution := aiRunAttributionFromContext(ctx); attribution.RunID != 0 {
 			step.RunID = &attribution.RunID
 		}
-		if !supportsDecisions {
-			step.FinishReason = "client_without_agent_support"
-			step.DurationMS = time.Since(startedAt).Milliseconds()
-			return evidence, client, s.persistAgentStep(step)
+		frameCount, warningCount := len(evidence.Frames), len(evidence.Warnings)
+		observation := AITagAgentObservation{
+			Tool: decision.Action, RequestedCount: decision.RequestedFrameCount, Status: models.AITagToolStatusNotRun,
 		}
-		if decision.Action != models.AITagAgentActionMoreFrames && (decision.RequestedFrameCount != 0 || len(decision.TargetIntervals) > 0) {
-			code := "unexpected_frame_count"
-			if decision.RequestedFrameCount == 0 && len(decision.TargetIntervals) > 0 {
-				code = "unexpected_zoom_intervals"
+		switch {
+		case decisionClient == nil:
+			step.FinishReason = "client_without_agent_support"
+		case decision.Action != models.AITagAgentActionMoreFrames && (decision.RequestedFrameCount != 0 || len(decision.TargetIntervals) > 0):
+			observation.Status = models.AITagToolStatusRejected
+			observation.Code = "unexpected_frame_count"
+			if decision.RequestedFrameCount == 0 {
+				observation.Code = "unexpected_zoom_intervals"
 			}
-			step.ToolStatus = models.AITagToolStatusRejected
-			step.ObservationCode = code
 			if round == aiTagAgentMaxDecisions {
 				step.FinishReason = "decision_budget_exhausted"
 			}
-			step.DurationMS = time.Since(startedAt).Milliseconds()
-			if err := s.persistAgentStep(step); err != nil {
-				return evidence, client, err
-			}
-			if step.FinishReason != "" {
-				return evidence, client, nil
-			}
-			observations = append(observations, AITagAgentObservation{
-				Tool: decision.Action, Status: models.AITagToolStatusRejected,
-				Code: code, RequestedCount: decision.RequestedFrameCount,
-			})
-			continue
-		}
-		if decision.Action == models.AITagAgentActionFinalize {
+		case decision.Action == models.AITagAgentActionFinalize:
 			step.FinishReason = "model_finalize"
-			step.DurationMS = time.Since(startedAt).Milliseconds()
-			return evidence, client, s.persistAgentStep(step)
-		}
-		if round == aiTagAgentMaxDecisions {
-			step.ToolStatus = models.AITagToolStatusRejected
-			step.ObservationCode = "decision_budget_exhausted"
-			step.FinishReason = "decision_budget_exhausted"
-			step.DurationMS = time.Since(startedAt).Milliseconds()
-			return evidence, client, s.persistAgentStep(step)
-		}
-
-		observation := AITagAgentObservation{Tool: decision.Action, RequestedCount: decision.RequestedFrameCount}
-		switch decision.Action {
-		case models.AITagAgentActionMoreFrames:
+		case round == aiTagAgentMaxDecisions:
+			observation.Status = models.AITagToolStatusRejected
+			observation.Code = "decision_budget_exhausted"
+			step.FinishReason = observation.Code
+		case decision.Action == models.AITagAgentActionMoreFrames:
 			remaining := maxExtraFrames - extraFramesUsed
 			if decision.RequestedFrameCount <= 0 {
 				observation.Status = models.AITagToolStatusRejected
@@ -176,14 +186,11 @@ func (s *AITaggingService) runAgentEvidenceLoopWithSource(
 				}
 			}
 
-			if evidence.AnalysisReused && len(evidence.Frames) > 0 && visionProvider != nil {
-				if vc, _ := visionProvider(); vc != nil && vc != client {
-					client = vc
-					decisionClient, supportsDecisions = client.(AITaggingDecisionClient)
-				}
+			for i := warningCount; i < len(evidence.Warnings); i++ {
+				evidence.Warnings[i] = sanitizeAITaggingText(evidence.Warnings[i], video, config.APIKey)
 			}
 
-		case models.AITagAgentActionTranscript:
+		case decision.Action == models.AITagAgentActionTranscript:
 			if transcriptUsed {
 				observation.Status = models.AITagToolStatusRejected
 				observation.Code = "transcript_already_requested"
@@ -202,20 +209,20 @@ func (s *AITaggingService) runAgentEvidenceLoopWithSource(
 						observation.Status = models.AITagToolStatusFailed
 						observation.Code = "temporary_transcript_failed"
 					} else {
-						evidence.SubtitleText = transcript.Text
+						evidence.SubtitleText = redactAITaggingSecrets(transcript.Text, video, config.APIKey)
 						evidence.SubtitleTemporary = true
 						if evidence.AdditionalProperties == nil {
 							evidence.AdditionalProperties = map[string]string{}
 						}
-						evidence.AdditionalProperties["temporary_transcript_engine"] = transcript.Engine
-						evidence.AdditionalProperties["temporary_transcript_language"] = transcript.DetectedLang
+						evidence.AdditionalProperties["temporary_transcript_engine"] = redactAITaggingSecrets(transcript.Engine, video, config.APIKey)
+						evidence.AdditionalProperties["temporary_transcript_language"] = redactAITaggingSecrets(transcript.DetectedLang, video, config.APIKey)
 						observation.Status = models.AITagToolStatusSuccess
 						observation.Code = "temporary_transcript_collected"
 					}
 				}
 			}
 
-		case models.AITagAgentActionFindSameSource:
+		case decision.Action == models.AITagAgentActionFindSameSource:
 			if sameSourceUsed {
 				observation.Status = models.AITagToolStatusRejected
 				observation.Code = "same_source_already_requested"
@@ -243,7 +250,7 @@ func (s *AITaggingService) runAgentEvidenceLoopWithSource(
 						if evidence.AdditionalProperties == nil {
 							evidence.AdditionalProperties = map[string]string{}
 						}
-						evidence.AdditionalProperties["same_source_evidence"] = sameSourceEvidence.Summary
+						evidence.AdditionalProperties["same_source_evidence"] = sanitizeAITaggingText(sameSourceEvidence.Summary, video, config.APIKey)
 						observation.ActualCount = len(sameSourceEvidence.Relations)
 						observation.Status = models.AITagToolStatusSuccess
 						observation.Code = "same_source_checked"
@@ -252,7 +259,7 @@ func (s *AITaggingService) runAgentEvidenceLoopWithSource(
 			}
 
 		default:
-			return evidence, client, fmt.Errorf("unsupported AI agent action %q", decision.Action)
+			return evidence, client, errors.New("unsupported AI agent action")
 		}
 
 		step.ActualCount = observation.ActualCount
@@ -262,7 +269,34 @@ func (s *AITaggingService) runAgentEvidenceLoopWithSource(
 		if err := s.persistAgentStep(step); err != nil {
 			return evidence, client, err
 		}
+		if session != nil {
+			result := AITaggingToolResult{
+				Observation: observation, NewFrames: evidence.Frames[frameCount:], Warnings: evidence.Warnings[warningCount:],
+				Round: round, MaxRounds: aiTagAgentMaxDecisions, RemainingExtraFrames: maxExtraFrames - extraFramesUsed,
+				TranscriptUsed: transcriptUsed, SameSourceUsed: sameSourceUsed,
+			}
+			if observation.Code == "temporary_transcript_collected" {
+				result.SubtitleText = evidence.SubtitleText
+			}
+			if observation.Code == "same_source_checked" {
+				result.SameSource = evidence.AdditionalProperties["same_source_evidence"]
+			}
+			session.RecordToolResult(result)
+		}
+		if step.FinishReason != "" {
+			return evidence, client, nil
+		}
 		observations = append(observations, observation)
+		if evidence.AnalysisReused && len(evidence.Frames) > frameCount && visionProvider != nil {
+			if vc, _ := visionProvider(); vc != nil && vc != client {
+				if session != nil {
+					session.Close()
+					session = nil
+				}
+				client = vc
+				startSession()
+			}
+		}
 	}
 	return evidence, client, nil
 }
