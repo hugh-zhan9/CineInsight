@@ -8,10 +8,10 @@ import SwiftUI
 @MainActor
 final class MPVPlayerHandle {
     weak var view: MPVNativePlayerView?
-    private var pendingLoad: (target: String, start: Double, headers: [String: String], allowInsecureTLS: Bool)?
+    private var pendingLoad: (target: String, start: Double)?
 
-    func load(target: String, start: Double, headers: [String: String], allowInsecureTLS: Bool) {
-        pendingLoad = (target, start, headers, allowInsecureTLS)
+    func load(target: String, start: Double) {
+        pendingLoad = (target, start)
         flushLoadIfReady()
     }
 
@@ -19,12 +19,7 @@ final class MPVPlayerHandle {
         guard let view, view.isReady, let pending = pendingLoad else { return }
         pendingLoad = nil
         do {
-            try view.loadMedia(
-                pending.target,
-                startSeconds: pending.start,
-                httpHeaders: pending.headers,
-                allowInsecureTLS: pending.allowInsecureTLS
-            )
+            try view.loadMedia(pending.target, startSeconds: pending.start)
         } catch {
             onLoadError?(error.localizedDescription)
         }
@@ -118,6 +113,7 @@ struct CinemaPlayerOverlayView: View {
 
     @State private var resolvedLocalPath: String?
     @State private var resolvedMediaTarget: String?
+    @State private var mediaRelay: LocalMediaRelay?
     @State private var isPrepared: Bool = false
 
     // Live playback telemetry
@@ -239,6 +235,8 @@ struct CinemaPlayerOverlayView: View {
             mpvHandle.shutdown()
             avPlayer?.pause()
             avPlayer = nil
+            mediaRelay?.stop()
+            mediaRelay = nil
         }
     }
 
@@ -504,6 +502,9 @@ struct CinemaPlayerOverlayView: View {
     // MARK: - Loading & Telemetry
 
     private func prepareAndLoadMedia() async {
+        mediaRelay?.stop()
+        mediaRelay = nil
+
         // 1. On localhost, try zero-copy local file path via /local-info
         if appState.activeProfile.isLocal,
            let local = try? await appState.api.fetchVideoLocalInfo(id: request.videoID),
@@ -514,7 +515,26 @@ struct CinemaPlayerOverlayView: View {
             resolvedMediaTarget = local.path
         } else if let streamURL = appState.api.endpointURL(path: "/api/ios/v1/media/video/\(request.videoID)") {
             resolvedLocalPath = nil
-            resolvedMediaTarget = streamURL.absoluteString
+            // Relay remote or auth-protected streams through loopback using APIClient's pinned URLSession,
+            // preserving strict SHA-256 certificate pinning and never exposing pairing tokens to libmpv/AVKit.
+            let headers = appState.api.authHeaders()
+            if appState.activeProfile.useTLS || !headers.isEmpty {
+                let relay = LocalMediaRelay(
+                    upstreamURL: streamURL,
+                    headers: headers,
+                    session: appState.api.sessionForStreaming()
+                )
+                do {
+                    let localRelayURL = try await relay.start()
+                    mediaRelay = relay
+                    resolvedMediaTarget = localRelayURL.absoluteString
+                } catch {
+                    playbackError = "启动加密媒体中继失败：\(error.localizedDescription)"
+                    return
+                }
+            } else {
+                resolvedMediaTarget = streamURL.absoluteString
+            }
         }
 
         guard let target = resolvedMediaTarget else {
@@ -529,12 +549,10 @@ struct CinemaPlayerOverlayView: View {
             return
         }
 
-        let headers = resolvedLocalPath == nil ? appState.api.authHeaders() : [:]
-        let allowSelfSigned = !appState.activeProfile.isLocal && appState.activeProfile.useTLS && !appState.activeProfile.fingerprint.isEmpty
         mpvHandle.onLoadError = { message in
             playbackError = message
         }
-        mpvHandle.load(target: target, start: request.startSeconds, headers: headers, allowInsecureTLS: allowSelfSigned)
+        mpvHandle.load(target: target, start: request.startSeconds)
     }
 
     private func setupAVKitFallback() {
@@ -547,13 +565,7 @@ struct CinemaPlayerOverlayView: View {
         } else {
             return
         }
-        let asset: AVURLAsset
-        if resolvedLocalPath == nil {
-            asset = AVURLAsset(url: url, options: ["AVURLAssetHTTPHeaderFieldsKey": appState.api.authHeaders()])
-        } else {
-            asset = AVURLAsset(url: url)
-        }
-        let item = AVPlayerItem(asset: asset)
+        let item = AVPlayerItem(asset: AVURLAsset(url: url))
         let player = AVPlayer(playerItem: item)
         if request.startSeconds > 1 {
             player.seek(to: CMTime(seconds: request.startSeconds, preferredTimescale: 600))

@@ -10,7 +10,8 @@ DERIVED_DIR="${PROJECT_ROOT}/build/macos-derived"
 OUTPUT_DIR="${PROJECT_ROOT}/build/macos"
 OUTPUT_APP="${OUTPUT_DIR}/${APP_NAME}.app"
 INSTALL_APP="/Applications/${APP_NAME}.app"
-FALLBACK_REPO_BUILD="/Users/zhangyukun/project/CineInsight/build"
+# Optional override for prebuilt runtimes when building from an isolated worktree without local build/ artifacts.
+RUNTIME_ASSETS_DIR="${CINEINSIGHT_BUILD_ASSETS_DIR:-}"
 
 BUILD_ONLY=1
 AD_HOC_SIGN=0
@@ -96,7 +97,7 @@ bundle_daemon() {
   local prebuilt=""
   for candidate in \
     "${PROJECT_ROOT}/build/bin/cineinsightd" \
-    "${FALLBACK_REPO_BUILD}/bin/cineinsightd"; do
+    ${RUNTIME_ASSETS_DIR:+"${RUNTIME_ASSETS_DIR}/bin/cineinsightd"}; do
     if [[ -x "${candidate}" ]]; then
       prebuilt="${candidate}"
       break
@@ -124,8 +125,8 @@ bundle_native_playback() {
   local src=""
   if [[ -f "${PROJECT_ROOT}/build/native-playback/runtime/manifest.json" ]]; then
     src="${PROJECT_ROOT}/build/native-playback/runtime"
-  elif [[ -f "${FALLBACK_REPO_BUILD}/native-playback/runtime/manifest.json" ]]; then
-    src="${FALLBACK_REPO_BUILD}/native-playback/runtime"
+  elif [[ -n "${RUNTIME_ASSETS_DIR}" && -f "${RUNTIME_ASSETS_DIR}/native-playback/runtime/manifest.json" ]]; then
+    src="${RUNTIME_ASSETS_DIR}/native-playback/runtime"
   fi
 
   if [[ -z "${src}" ]]; then
@@ -145,8 +146,8 @@ bundle_apple_ai() {
   local src=""
   if [[ -x "${PROJECT_ROOT}/build/apple-ai/CineInsightAppleAI.app/Contents/MacOS/cineinsight-apple-ai" ]]; then
     src="${PROJECT_ROOT}/build/apple-ai"
-  elif [[ -x "${FALLBACK_REPO_BUILD}/apple-ai/CineInsightAppleAI.app/Contents/MacOS/cineinsight-apple-ai" ]]; then
-    src="${FALLBACK_REPO_BUILD}/apple-ai"
+  elif [[ -n "${RUNTIME_ASSETS_DIR}" && -x "${RUNTIME_ASSETS_DIR}/apple-ai/CineInsightAppleAI.app/Contents/MacOS/cineinsight-apple-ai" ]]; then
+    src="${RUNTIME_ASSETS_DIR}/apple-ai"
   fi
 
   if [[ -z "${src}" ]]; then
@@ -166,8 +167,8 @@ bundle_enhance_runtime() {
   local src=""
   if [[ -f "${PROJECT_ROOT}/build/enhance-runtime/manifest.json" ]]; then
     src="${PROJECT_ROOT}/build/enhance-runtime"
-  elif [[ -f "${FALLBACK_REPO_BUILD}/enhance-runtime/manifest.json" ]]; then
-    src="${FALLBACK_REPO_BUILD}/enhance-runtime"
+  elif [[ -n "${RUNTIME_ASSETS_DIR}" && -f "${RUNTIME_ASSETS_DIR}/enhance-runtime/manifest.json" ]]; then
+    src="${RUNTIME_ASSETS_DIR}/enhance-runtime"
   fi
 
   if [[ -z "${src}" ]]; then
@@ -187,8 +188,8 @@ bundle_image_tools() {
   local src_prefix=""
   if [[ -x "${PROJECT_ROOT}/build/image-tools/bin/jpegtran" ]]; then
     src_prefix="${PROJECT_ROOT}/build/image-tools"
-  elif [[ -x "${FALLBACK_REPO_BUILD}/image-tools/bin/jpegtran" ]]; then
-    src_prefix="${FALLBACK_REPO_BUILD}/image-tools"
+  elif [[ -n "${RUNTIME_ASSETS_DIR}" && -x "${RUNTIME_ASSETS_DIR}/image-tools/bin/jpegtran" ]]; then
+    src_prefix="${RUNTIME_ASSETS_DIR}/image-tools"
   fi
 
   if [[ -z "${src_prefix}" ]]; then

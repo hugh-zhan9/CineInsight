@@ -44,7 +44,6 @@ final class DaemonSupervisor {
 
     @ObservationIgnored private var managedProcess: Process?
     @ObservationIgnored private var logFileHandle: FileHandle?
-    @ObservationIgnored private var isTerminatingIntentionally = false
 
     private let listenAddr = "127.0.0.1:18090"
     private let pingURL = URL(string: "http://127.0.0.1:18090/api/ios/v1/ping")!
@@ -96,15 +95,13 @@ final class DaemonSupervisor {
     }
 
     private func stopManagedProcessNow() {
-        isTerminatingIntentionally = true
-        defer { isTerminatingIntentionally = false }
-
         guard let proc = managedProcess else { return }
         managedProcess = nil
 
         if proc.isRunning {
             proc.terminate() // SIGTERM for graceful Go shutdown + database.Close()
-            let deadline = Date().addingTimeInterval(3.0)
+            // Match cineinsightd's own 10s graceful shutdown window before resorting to SIGKILL.
+            let deadline = Date().addingTimeInterval(10.0)
             while proc.isRunning && Date() < deadline {
                 usleep(50_000)
             }
@@ -119,7 +116,6 @@ final class DaemonSupervisor {
 
     private func spawnAndWait(binaryPath: String) async -> Bool {
         state = .starting
-        isTerminatingIntentionally = false
 
         let process = Process()
         process.executableURL = URL(fileURLWithPath: binaryPath)
@@ -146,13 +142,9 @@ final class DaemonSupervisor {
 
         process.terminationHandler = { [weak self] terminated in
             Task { @MainActor [weak self] in
-                guard let self else { return }
-                if self.managedProcess === terminated {
-                    self.managedProcess = nil
-                }
-                if !self.isTerminatingIntentionally {
-                    self.state = .failed("进程已退出（code \(terminated.terminationStatus)）")
-                }
+                guard let self, self.managedProcess === terminated else { return }
+                self.managedProcess = nil
+                self.state = .failed("进程已退出（code \(terminated.terminationStatus)）")
             }
         }
 
@@ -212,10 +204,10 @@ final class DaemonSupervisor {
         if let resURL = Bundle.main.resourceURL {
             candidates.append(resURL.appendingPathComponent("cineinsightd").path)
         }
+        #if DEBUG
         if let envPath = ProcessInfo.processInfo.environment["CINEINSIGHTD_PATH"], !envPath.isEmpty {
             candidates.append(envPath)
         }
-        candidates.append("/Users/zhangyukun/project/CineInsight/build/bin/cineinsightd")
         let cwd = fm.currentDirectoryPath
         if !cwd.isEmpty {
             candidates.append((cwd as NSString).appendingPathComponent("build/bin/cineinsightd"))
@@ -223,6 +215,7 @@ final class DaemonSupervisor {
         }
         candidates.append("/opt/homebrew/bin/cineinsightd")
         candidates.append("/usr/local/bin/cineinsightd")
+        #endif
 
         for path in candidates where fm.isExecutableFile(atPath: path) {
             return path

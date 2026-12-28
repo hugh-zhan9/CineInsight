@@ -30,11 +30,9 @@ NS_ASSUME_NONNULL_BEGIN
 /// Initializes mpv handle + OpenGL render context using the given dylib path.
 - (BOOL)setupWithLibraryPath:(NSString *)libraryPath error:(NSError * _Nullable * _Nullable)error;
 
-/// Loads a local path or HTTP(S) URL, optionally seeking to startSeconds and attaching HTTP headers.
+/// Loads a local file path or loopback/HTTP URL, optionally seeking to startSeconds.
 - (BOOL)loadMedia:(NSString *)pathOrURL
      startSeconds:(double)startSeconds
-      httpHeaders:(nullable NSDictionary<NSString *, NSString *> *)headers
- allowInsecureTLS:(BOOL)allowInsecureTLS
             error:(NSError * _Nullable * _Nullable)error;
 
 - (void)play;

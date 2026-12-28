@@ -16,7 +16,6 @@ MPV_SYM(mpv_initialize);
 MPV_SYM(mpv_set_option_string);
 MPV_SYM(mpv_set_option);
 MPV_SYM(mpv_set_property);
-MPV_SYM(mpv_set_property_string);
 MPV_SYM(mpv_get_property);
 MPV_SYM(mpv_command);
 MPV_SYM(mpv_wait_event);
@@ -75,7 +74,6 @@ static BOOL loadMPVLibrary(NSString *path, NSError **error) {
     LOAD_SYM(mpv_set_option_string);
     LOAD_SYM(mpv_set_option);
     LOAD_SYM(mpv_set_property);
-    LOAD_SYM(mpv_set_property_string);
     LOAD_SYM(mpv_get_property);
     LOAD_SYM(mpv_command);
     LOAD_SYM(mpv_wait_event);
@@ -122,6 +120,7 @@ static void *mpvGLProcAddress(void *ctx, const char *name) {
 - (void)requestRender;
 - (void)updateBackingMetrics;
 - (void)stopAndDrain;
+- (void)freeRenderContextAndStop:(mpv_render_context *)renderer;
 @end
 
 static void mpvRenderUpdateCallback(void *ctx) {
@@ -255,6 +254,23 @@ static void mpvRenderUpdateCallback(void *ctx) {
     dispatch_sync(_renderQueue, ^{});
 }
 
+- (void)freeRenderContextAndStop:(mpv_render_context *)renderer {
+    [self stopAndDrain];
+    if (renderer != NULL && fn_mpv_render_context_free) {
+        NSOpenGLContext *context = self.openGLContext;
+        if (context) {
+            CGLContextObj cgl = context.CGLContextObj;
+            CGLLockContext(cgl);
+            [context makeCurrentContext];
+            fn_mpv_render_context_free(renderer);
+            [NSOpenGLContext clearCurrentContext];
+            CGLUnlockContext(cgl);
+        } else {
+            fn_mpv_render_context_free(renderer);
+        }
+    }
+}
+
 - (BOOL)acceptsFirstResponder {
     return NO;
 }
@@ -284,17 +300,17 @@ static void mpvRenderUpdateCallback(void *ctx) {
         if (bundled) [candidates addObject:bundled];
     }
 
+#ifdef DEBUG
     NSString *envDir = [NSProcessInfo processInfo].environment[@"CINEINSIGHT_NATIVE_RUNTIME_DIR"];
     if (envDir.length > 0) {
         [candidates addObject:[envDir stringByAppendingPathComponent:@"lib/libmpv.2.dylib"]];
     }
 
-    // Repo dev fallbacks
-    [candidates addObject:@"/Users/zhangyukun/project/CineInsight/build/native-playback/runtime/lib/libmpv.2.dylib"];
     NSString *cwd = fm.currentDirectoryPath;
     if (cwd.length > 0) {
         [candidates addObject:[cwd stringByAppendingPathComponent:@"build/native-playback/runtime/lib/libmpv.2.dylib"]];
     }
+#endif
 
     for (NSString *path in candidates) {
         if ([fm isReadableFileAtPath:path]) {
@@ -317,15 +333,21 @@ static void mpvRenderUpdateCallback(void *ctx) {
 - (void)dealloc {
     if ([NSThread isMainThread]) {
         [self shutdown];
-    } else {
-        // Fallback cleanup if released off main thread after dismantleNSView was skipped.
+    } else if (!_isShutdown) {
+        _isShutdown = YES;
         mpv_render_context *renderer = _renderer;
         mpv_handle *mpv = _mpv;
+        MPVOpenGLSurfaceView *glView = _glView;
         _renderer = NULL;
         _mpv = NULL;
-        _isShutdown = YES;
+        _glView = nil;
         if (renderer && fn_mpv_render_context_set_update_callback) {
             fn_mpv_render_context_set_update_callback(renderer, NULL, NULL);
+        }
+        if (glView) {
+            [glView freeRenderContextAndStop:renderer];
+        } else if (renderer && fn_mpv_render_context_free) {
+            fn_mpv_render_context_free(renderer);
         }
         if (mpv && fn_mpv_terminate_destroy) {
             fn_mpv_terminate_destroy(mpv);
@@ -429,8 +451,6 @@ static void mpvRenderUpdateCallback(void *ctx) {
 
 - (BOOL)loadMedia:(NSString *)pathOrURL
      startSeconds:(double)startSeconds
-      httpHeaders:(NSDictionary<NSString *, NSString *> *)headers
- allowInsecureTLS:(BOOL)allowInsecureTLS
             error:(NSError **)error {
     if (!self.ready || !_mpv) {
         if (error) *error = makeMPVError(-5, @"播放器尚未初始化");
@@ -438,46 +458,6 @@ static void mpvRenderUpdateCallback(void *ctx) {
     }
 
     _lastErrorText = @"";
-    BOOL isHTTP = [pathOrURL.lowercaseString hasPrefix:@"http://"] || [pathOrURL.lowercaseString hasPrefix:@"https://"];
-    if (isHTTP) {
-        fn_mpv_set_property_string(_mpv, "tls-verify", allowInsecureTLS ? "no" : "yes");
-        if (headers.count > 0) {
-            NSMutableArray<NSString *> *headerLines = [NSMutableArray arrayWithCapacity:headers.count];
-            for (NSString *key in headers) {
-                NSString *val = headers[key];
-                if (key.length > 0 && val.length > 0) {
-                    [headerLines addObject:[NSString stringWithFormat:@"%@: %@", key, val]];
-                }
-            }
-            if (headerLines.count > 0) {
-                mpv_node *values = calloc(headerLines.count, sizeof(mpv_node));
-                char **cStrings = calloc(headerLines.count, sizeof(char *));
-                for (NSUInteger i = 0; i < headerLines.count; i++) {
-                    cStrings[i] = strdup(headerLines[i].UTF8String);
-                    values[i].format = MPV_FORMAT_STRING;
-                    values[i].u.string = cStrings[i];
-                }
-                mpv_node_list list = {
-                    .num = (int)headerLines.count,
-                    .values = values,
-                    .keys = NULL
-                };
-                mpv_node arrNode = {
-                    .format = MPV_FORMAT_NODE_ARRAY,
-                    .u.list = &list
-                };
-                fn_mpv_set_property(_mpv, "http-header-fields", MPV_FORMAT_NODE, &arrNode);
-                for (NSUInteger i = 0; i < headerLines.count; i++) {
-                    free(cStrings[i]);
-                }
-                free(cStrings);
-                free(values);
-            }
-        }
-    } else {
-        fn_mpv_set_property_string(_mpv, "http-header-fields", "");
-    }
-
     const char *target = pathOrURL.UTF8String;
     int code = 0;
     if (startSeconds > 1.0 && isfinite(startSeconds)) {
@@ -633,12 +613,8 @@ static void mpvRenderUpdateCallback(void *ctx) {
     }
 
     if (_glView) {
-        [_glView stopAndDrain];
-        if (_renderer && fn_mpv_render_context_free) {
-            [_glView.openGLContext makeCurrentContext];
-            fn_mpv_render_context_free(_renderer);
-            _renderer = NULL;
-        }
+        [_glView freeRenderContextAndStop:_renderer];
+        _renderer = NULL;
         [_glView removeFromSuperview];
         _glView = nil;
     } else if (_renderer && fn_mpv_render_context_free) {
