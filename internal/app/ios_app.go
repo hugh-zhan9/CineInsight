@@ -27,14 +27,14 @@ func iosServerName() string {
 // startIOSServerLocked starts the dedicated iOS HTTPS server on port 18445.
 // Caller must hold shortFeedLifecycleMu (via withShortFeedLifecycle).
 func (a *App) startIOSServerLocked(ctx context.Context) {
-	a.startIOSServerOnPortLocked(ctx, lan.IOSViewerPort, false)
+	a.startIOSServerOnPortLocked(ctx, lan.IOSViewerPort)
 }
 
-// startIOSServerOnPortLocked starts the dedicated iOS HTTPS server on the given port.
-// When force is true (headless daemon startup), it starts even before mobile access is toggled on.
+// startIOSServerOnPortLocked starts the dedicated iOS HTTPS server on the given port
+// when mobile access is enabled (ShouldStart).
 // Caller must hold shortFeedLifecycleMu (via withShortFeedLifecycle).
-func (a *App) startIOSServerOnPortLocked(ctx context.Context, port int, force bool) {
-	if !force && (a.shortFeedService == nil || !a.shortFeedService.ShouldStart()) {
+func (a *App) startIOSServerOnPortLocked(ctx context.Context, port int) {
+	if a.shortFeedService == nil || !a.shortFeedService.ShouldStart() {
 		a.iosStartupError = ""
 		return
 	}

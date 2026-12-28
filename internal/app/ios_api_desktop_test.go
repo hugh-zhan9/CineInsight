@@ -672,16 +672,35 @@ func TestHeadlessDaemonStartAndGracefulShutdown(t *testing.T) {
 		t.Fatalf("HTTP SPA status=%d body=%s", resp.StatusCode, string(bodyBytes))
 	}
 
-	// HTTPS TLS :18445 ping with pairing key
-	if daemon.IOSPort == 0 {
-		t.Fatalf("expected TLS iOS server to start on ephemeral port")
+	// On a fresh DB (ShortFeedEnabled=false), :18445 TLS must NOT start on boot (honors ShouldStart).
+	if daemon.IOSPort != 0 {
+		t.Fatalf("expected TLS iOS server not started when mobile access is disabled, got port=%d", daemon.IOSPort)
 	}
+
+	// Enabling mobile access dynamically starts the TLS iOS server on an ephemeral port.
+	enableReq, _ := http.NewRequest(http.MethodPost, "http://"+daemon.ListenAddr+"/api/ios/v1/mobile-access", strings.NewReader(`{"enabled":true}`))
+	enableReq.Header.Set("Content-Type", "application/json")
+	enableResp, err := http.DefaultClient.Do(enableReq)
+	if err != nil {
+		t.Fatalf("enable mobile-access: %v", err)
+	}
+	var pairingInfo services.IOSPairingInfo
+	if err := json.NewDecoder(enableResp.Body).Decode(&pairingInfo); err != nil {
+		enableResp.Body.Close()
+		t.Fatalf("decode pairing info: %v", err)
+	}
+	enableResp.Body.Close()
+	if enableResp.StatusCode != http.StatusOK || !pairingInfo.Enabled || !pairingInfo.Running || pairingInfo.Port == 0 {
+		t.Fatalf("expected dynamic TLS start, status=%d info=%+v", enableResp.StatusCode, pairingInfo)
+	}
+
+	// HTTPS TLS ping with pairing key succeeds on dynamically started port.
 	tlsClient := &http.Client{
 		Transport: &http.Transport{
 			TLSClientConfig: &tls.Config{InsecureSkipVerify: true},
 		},
 	}
-	req, _ := http.NewRequest(http.MethodGet, fmt.Sprintf("https://127.0.0.1:%d/api/ios/v1/ping", daemon.IOSPort), nil)
+	req, _ := http.NewRequest(http.MethodGet, fmt.Sprintf("https://127.0.0.1:%d/api/ios/v1/ping", pairingInfo.Port), nil)
 	req.Header.Set("X-CineInsight-iOS", daemon.API.identity.Key)
 	resp, err = tlsClient.Do(req)
 	if err != nil {

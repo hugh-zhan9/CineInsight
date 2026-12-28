@@ -803,11 +803,7 @@ func (s *iosHTTPServer) handleDesktopMobileAccess(w http.ResponseWriter, r *http
 					return err
 				}
 				if *body.Enabled {
-					port := s.Port()
-					if port <= 0 {
-						port = -1 // defaults to lan.IOSViewerPort inside newIOSHTTPServer
-					}
-					s.app.startIOSServerOnPortLocked(s.app.backgroundContext(), port, false)
+					s.app.startIOSServerOnPortLocked(s.app.backgroundContext(), s.Port())
 				} else {
 					s.app.stopIOSServerLocked()
 				}

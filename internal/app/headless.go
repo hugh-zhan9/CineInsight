@@ -91,10 +91,10 @@ func StartHeadless(ctx context.Context, cfg HeadlessConfig) (*HeadlessDaemon, er
 		return nil, fmt.Errorf("配对身份初始化失败: %w", err)
 	}
 
-	// Start TLS :18445 server unconditionally on daemon startup when IOSPort >= 0.
+	// Start TLS :18445 server on boot only when mobile access is enabled (honors ShouldStart).
 	if cfg.IOSPort >= 0 {
 		_ = a.withShortFeedLifecycle(func() error {
-			a.startIOSServerOnPortLocked(ctx, cfg.IOSPort, true)
+			a.startIOSServerOnPortLocked(ctx, cfg.IOSPort)
 			return nil
 		})
 	}
