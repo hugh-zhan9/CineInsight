@@ -120,7 +120,11 @@ jobs:
           $env:CGO_ENABLED = "0"
           $env:GOOS = "windows"
           $env:GOARCH = "amd64"
-          go test -v ./cmd/cineinsightd ./internal/appdata ./internal/app ./services ./services/editalign
+          # Full pure-Go packages (CGO_ENABLED=0 matches the shipped cineinsightd.exe binary)
+          go test -v ./cmd/cineinsightd ./internal/appdata ./services/editalign
+          # Pure-Go Windows feature tests in packages whose legacy macOS tests depend on CGO go-sqlite3
+          go test -v ./internal/app -run '^(TestNormalizeWindowsDriveBrowsePath|TestParseLogicalDrivesMask|TestShouldSkipDesktopBrowseEntry)$'
+          go test -v ./services -run '^(TestResolveMediaBinaryPrefersExecutableAdjacentBeforePath|TestIsIgnorableRevealExitErrorForOS|TestParseWindowsRecycleInfoV2AndV1|TestFindWindowsRecycleTargetSelectsNewestMatchingCompanion|TestWindowsRecycleCompanionInfoPathAndCleanup|TestIsWindowsRecycleSupportedDriveType)$'
           $manifest = if (Test-Path "build/windows/cineinsightd.exe.manifest") {
             "build/windows/cineinsightd.exe.manifest"
           } else {
