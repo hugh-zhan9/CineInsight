@@ -1510,10 +1510,10 @@ func TestParseDirectSummaryOutputPayloadBoundsAndAntiFluffPrompts(t *testing.T) 
 		}
 	}
 
-	// 1. 支持 <think>、Markdown 代码围栏、标题修饰、行内首行、多种列表符号与自动去重/长度截断。
+	// 1. 支持 <think>、Markdown 代码围栏、标题修饰、行内首行、多种列表符号与自动去重。
 	fenced := "<think>提炼一句直白概括</think>\n```markdown\n" +
 		"总结如下：\n\n" +
-		"### [ONE_LINE]: " + strings.Repeat("字", 95) + "\n\n" +
+		"### [ONE_LINE]: 讲师在白板上推导滑动窗口算法\n\n" +
 		"**[SUMMARY]**\n第一阶段先画出数组。\n\n\n第二阶段演示左右指针收缩。\n\n" +
 		"[TAKEAWAYS]\n" +
 		"- 要点一\n" +
@@ -1528,8 +1528,8 @@ func TestParseDirectSummaryOutputPayloadBoundsAndAntiFluffPrompts(t *testing.T) 
 	if !ok || parsed == nil {
 		t.Fatalf("expected fenced decorated direct summary parsed cleanly")
 	}
-	if len([]rune(parsed.OneLineSummary)) != 80 {
-		t.Fatalf("expected OneLineSummary clamped to 80 runes, got %d", len([]rune(parsed.OneLineSummary)))
+	if parsed.OneLineSummary != "讲师在白板上推导滑动窗口算法" {
+		t.Fatalf("unexpected OneLineSummary: got %q", parsed.OneLineSummary)
 	}
 	if parsed.FullSummary != "第一阶段先画出数组。\n\n第二阶段演示左右指针收缩。" {
 		t.Fatalf("unexpected paragraph normalization: %q", parsed.FullSummary)
@@ -1544,11 +1544,12 @@ func TestParseDirectSummaryOutputPayloadBoundsAndAntiFluffPrompts(t *testing.T) 
 		t.Fatalf("expected valid direct summary without takeaways: ok=%v parsed=%+v", ok, noTakeaways)
 	}
 
-	// 3. 拒绝 JSON、未闭合 <think>、缺区块或纯噪声回复。
+	// 3. 拒绝 JSON、未闭合 <think>、超长 ONE_LINE（>80 runes 避免腰斩句子而回退 5a）、缺区块或纯噪声回复。
 	for _, bad := range []string{
 		`{"one_line_summary":"json","full_summary":"json"}`,
 		"```json\n{\"schema_version\":\"content-reduce-v1\"}\n```",
 		"<think>截断未闭合\n[ONE_LINE]\n一句话\n[SUMMARY]\n正文",
+		"[ONE_LINE]\n" + strings.Repeat("字", 81) + "\n\n[SUMMARY]\n正文正常但一句概括超长应回退基线。",
 		"[ONE_LINE]\n只有一句",
 		"[SUMMARY]\n只有正文没有一句概括",
 		"OK",
@@ -1601,5 +1602,9 @@ func TestParseDirectSummaryOutputPayloadBoundsAndAntiFluffPrompts(t *testing.T) 
 	}
 	if !strings.Contains(payload, "段落1") || !strings.Contains(payload, "段落61") || !strings.Contains(payload, "段落120") {
 		t.Fatalf("direct summary payload should preserve opening, highlight, and ending beats")
+	}
+	// 空密钥调用安全且正常脱敏路径。
+	if emptySecretPayload := buildDirectSummaryUserPayload(models.Video{ID: 7, Name: "lecture.mp4", Path: "/Users/alice/private/lecture.mp4"}, 60_000, models.ContentAnalysisModeVisualOnly, reduced, "", ""); emptySecretPayload == "" || strings.Contains(emptySecretPayload, "/Users/alice/private") {
+		t.Fatalf("empty-secret payload failed path redaction: %q", emptySecretPayload)
 	}
 }

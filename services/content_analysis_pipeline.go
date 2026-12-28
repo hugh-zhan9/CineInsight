@@ -247,7 +247,7 @@ const contentReduceInstruction = `你是一位严谨直白的视频结构化归�
 结构化归约要求：
 1. 事实锚定与索引：准确输出全片的高光片段（highlights）、章节划分（chapter_seeds）、结构化特征（structured_facets）与标签依据（tag_evidence），所有文本字段统一使用系统指定的目标输出语言，严禁编造输入中未出现的内容。
 2. 大白话直白基线概括（严禁废话与文艺腔）：
-   - one_line_summary：严格用一句简短大白话直说“谁在做什么”（通常 5 到 15 字，如“一对学生在看书”“讲师在白板上推导滑动窗口算法”）；如实直说、不委婉绕弯，不加“本视频…”“画面中展示了…”前缀；绝不写灯光、暖光、日落、镜头角度、衣着琐事或卧室/房间/室内等普通室内背景，仅在特殊地点（如野外、车内、泳池等）时才点出地点。
+   - one_line_summary：严格用一句简短大白话直说“谁在做什么”（通常 5 到 20 字，如“一对学生在看书”“讲师在白板上推导滑动窗口算法”）；如实直说、不委婉绕弯，不加“本视频…”“画面中展示了…”前缀；绝不写灯光、暖光、日落、镜头角度、衣着琐事或卧室/房间/室内等普通室内背景，仅在特殊地点（如野外、车内、泳池等）时才点出地点。
    - full_summary：1 至 3 句简明大白话，仅交代实际动作或主题推进（单一场景一两句即可，切勿凑字数），同样严禁灯光、普通房间描述与文艺修辞。
    - key_takeaways 与 highlights.reason：直白列出实质动作、关键步骤或核心信息，拒绝空洞套话。
 3. highlights 与 chapter_seeds 中的 event_id / event_ids 必须严格取自输入中的 1..M；chapter_seeds 按时间顺序划分为互不重叠的自然段落。
@@ -1704,7 +1704,7 @@ func buildDirectSummaryUserPayload(
 	durationMS int64,
 	mode string,
 	reduced *validatedReduceResult,
-	secrets ...string,
+	textAPIKey, visionAPIKey string,
 ) string {
 	if reduced == nil || len(reduced.Events) == 0 {
 		return ""
@@ -1825,15 +1825,9 @@ func buildDirectSummaryUserPayload(
 		b.WriteByte('\n')
 	}
 
-	primarySecret := ""
-	if len(secrets) > 0 {
-		primarySecret = secrets[0]
-	}
-	sanitized := sanitizeSemanticIndexText(b.String(), primarySecret)
-	for _, extra := range secrets[1:] {
-		if extra != "" {
-			sanitized = strings.ReplaceAll(sanitized, extra, "[redacted-secret]")
-		}
+	sanitized := sanitizeSemanticIndexText(b.String(), textAPIKey)
+	if visionAPIKey != "" && visionAPIKey != textAPIKey {
+		sanitized = strings.ReplaceAll(sanitized, visionAPIKey, "[redacted-secret]")
 	}
 	sanitized = truncateRunes(sanitized, contentDirectSummaryMaxRunes)
 	return truncateUTF8Bytes(sanitized, contentDirectSummaryMaxBytes)
@@ -2005,8 +1999,7 @@ func parseDirectSummaryOutput(raw string) (*directSummaryOutput, bool) {
 		}
 	}
 
-	oneLine := stripDirectSummaryBulletPrefix(strings.TrimSpace(strings.Join(oneLineParts, " ")))
-	oneLine = truncateRunes(strings.TrimSpace(oneLine), 80)
+	oneLine := strings.TrimSpace(stripDirectSummaryBulletPrefix(strings.TrimSpace(strings.Join(oneLineParts, " "))))
 
 	// 规整 [SUMMARY] 段落：保留自然段空行，折叠多余连续空行。
 	var paragraphs []string
