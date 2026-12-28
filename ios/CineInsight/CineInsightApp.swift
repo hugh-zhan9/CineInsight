@@ -1,7 +1,18 @@
 import SwiftUI
+import UIKit
+
+final class CineInsightAppDelegate: NSObject, UIApplicationDelegate {
+    func application(
+        _ application: UIApplication,
+        supportedInterfaceOrientationsFor window: UIWindow?
+    ) -> UIInterfaceOrientationMask {
+        OrientationController.shared.supportedOrientations
+    }
+}
 
 @main
 struct CineInsightApp: App {
+    @UIApplicationDelegateAdaptor(CineInsightAppDelegate.self) private var appDelegate
     @State private var fleet: MacFleet
     @State private var router: AppRouter
 

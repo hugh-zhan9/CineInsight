@@ -136,6 +136,13 @@ private final class MPVCoreBox: @unchecked Sendable {
     private var activeLoadGeneration: UInt64 = 0
     private var awaitingStartFile: Bool = false
     private var recentErrorLogs: [String] = []
+    private var currentAspectMode: MPVAspectMode = .fit
+    private var isAspectNudgedForResize: Bool = false
+    private var isReconfigInFlight: Bool = false
+    private var reconfigSentUptime: TimeInterval = 0
+    private var desiredDrawableWidth: Int = 0
+    private var desiredDrawableHeight: Int = 0
+    private var resizeSyncRetries: Int = 0
     private var onEvents: @Sendable (UInt64, [MPVCoreEvent]) -> Void
 
     init(onEvents: @escaping @Sendable (UInt64, [MPVCoreEvent]) -> Void) {
@@ -234,6 +241,10 @@ private final class MPVCoreBox: @unchecked Sendable {
             self.pendingStartPosition = max(0, startPosition)
             self.pendingTempSRTPath = tempSRTPath
             self.recentErrorLogs.removeAll()
+            self.isAspectNudgedForResize = false
+            self.isReconfigInFlight = false
+            self.reconfigSentUptime = 0
+            self.resizeSyncRetries = 0
 
             // Flush any unread events from the previous file before issuing the new loadfile.
             while let stale = mpv_wait_event(mpv, 0), stale.pointee.event_id != MPV_EVENT_NONE {
@@ -288,6 +299,44 @@ private final class MPVCoreBox: @unchecked Sendable {
         queue.async { [self] in
             guard !isDestroyed, let mpv = handle else { return }
             mpv_set_property_string(mpv, name, value)
+        }
+    }
+
+    func setAspectMode(_ mode: MPVAspectMode) {
+        queue.async { [self] in
+            let modeChanged = (currentAspectMode != mode)
+            currentAspectMode = mode
+            if modeChanged {
+                isAspectNudgedForResize = false
+                isReconfigInFlight = false
+                reconfigSentUptime = 0
+                resizeSyncRetries = 0
+            }
+            guard !isDestroyed, let mpv = handle else { return }
+            if modeChanged || !isAspectNudgedForResize {
+                applyAspectModeLocked(mpv, mode: mode)
+            } else {
+                var panscan: Double = (mode == .fill) ? 1.0 : 0.0
+                mpv_set_property(mpv, "panscan", MPV_FORMAT_DOUBLE, &panscan)
+            }
+        }
+    }
+
+    /// Synchronizes MoltenVK swapchain & libmpv `vo->dwidth`/`vo->dheight` when the host
+    /// `CAMetalLayer.drawableSize` changes (e.g. real Portrait <-> Landscape rotation).
+    /// MPVKit 1.0.0's `context_moltenvk.m` only calls `ra_vk_ctx_resize` inside `moltenvk_reconfig`
+    /// (`moltenvk_control` returns `VO_NOTIMPL`), so we reconcile `osd-dimensions` against the
+    /// latest `drawableSize` via a sub-pixel `video-aspect-override` toggle that triggers
+    /// `_vo_reconfig2` -> `moltenvk_reconfig` -> `vo_gpu_next::resize` both while playing and paused.
+    func syncSurfaceSize(width: Int, height: Int) {
+        guard width > 1, height > 1 else { return }
+        queue.async { [self] in
+            if desiredDrawableWidth != width || desiredDrawableHeight != height {
+                desiredDrawableWidth = width
+                desiredDrawableHeight = height
+                resizeSyncRetries = 0
+            }
+            reconcileDrawableSizeLocked()
         }
     }
 
@@ -355,6 +404,12 @@ private final class MPVCoreBox: @unchecked Sendable {
                     _ = runCommand(mpv, ["sub-add", srtPath, "auto", "外挂字幕"])
                 }
                 shouldReloadTracks = true
+                isReconfigInFlight = false
+                reconcileDrawableSizeLocked()
+
+            case MPV_EVENT_VIDEO_RECONFIG:
+                isReconfigInFlight = false
+                reconcileDrawableSizeLocked()
 
             case MPV_EVENT_LOG_MESSAGE:
                 if let dataPtr = event.data {
@@ -534,6 +589,94 @@ private final class MPVCoreBox: @unchecked Sendable {
         var flag: Int32 = 0
         guard mpv_get_property(mpv, name, MPV_FORMAT_FLAG, &flag) >= 0 else { return false }
         return flag != 0
+    }
+
+    private func getInt64Property(_ mpv: OpaquePointer, _ name: String) -> Int64? {
+        var value: Int64 = 0
+        guard mpv_get_property(mpv, name, MPV_FORMAT_INT64, &value) >= 0 else { return nil }
+        return value
+    }
+
+    private func getDoubleProperty(_ mpv: OpaquePointer, _ name: String) -> Double? {
+        var value: Double = 0
+        guard mpv_get_property(mpv, name, MPV_FORMAT_DOUBLE, &value) >= 0, value.isFinite else { return nil }
+        return value
+    }
+
+    private func applyAspectModeLocked(_ mpv: OpaquePointer, mode: MPVAspectMode) {
+        var panscan: Double = (mode == .fill) ? 1.0 : 0.0
+        mpv_set_property(mpv, "panscan", MPV_FORMAT_DOUBLE, &panscan)
+        mpv_set_property_string(mpv, "video-aspect-override", Self.exactAspectOverride(for: mode))
+    }
+
+    private func reconcileDrawableSizeLocked() {
+        guard !isDestroyed, isInitialized, !awaitingStartFile, let mpv = handle else { return }
+        guard desiredDrawableWidth > 1, desiredDrawableHeight > 1 else { return }
+        guard getFlagProperty(mpv, "vo-configured") else { return }
+        guard let osdW = getInt64Property(mpv, "osd-dimensions/w"),
+              let osdH = getInt64Property(mpv, "osd-dimensions/h"),
+              osdW > 0, osdH > 0 else { return }
+
+        if Int(osdW) == desiredDrawableWidth && Int(osdH) == desiredDrawableHeight {
+            isReconfigInFlight = false
+            resizeSyncRetries = 0
+            return
+        }
+
+        let now = ProcessInfo.processInfo.systemUptime
+        if isReconfigInFlight && (now - reconfigSentUptime) < 1.5 {
+            return
+        }
+
+        guard resizeSyncRetries < 2 else { return }
+        resizeSyncRetries += 1
+        isReconfigInFlight = true
+        reconfigSentUptime = now
+
+        let nextOverride: String
+        if isAspectNudgedForResize {
+            isAspectNudgedForResize = false
+            nextOverride = Self.exactAspectOverride(for: currentAspectMode)
+        } else {
+            let baseAspect = resolvedBaseAspectLocked(mpv, mode: currentAspectMode)
+            var nudged = baseAspect * 1.00001
+            if let currentAspect = getDoubleProperty(mpv, "video-params/aspect"),
+               abs(currentAspect - nudged) < 1e-6 {
+                nudged = baseAspect * 0.99999
+            }
+            isAspectNudgedForResize = true
+            nextOverride = String(format: "%.6f", nudged)
+        }
+        mpv_set_property_string(mpv, "video-aspect-override", nextOverride)
+    }
+
+    private func resolvedBaseAspectLocked(_ mpv: OpaquePointer, mode: MPVAspectMode) -> Double {
+        switch mode {
+        case .ratio16x9:
+            return 16.0 / 9.0
+        case .ratio4x3:
+            return 4.0 / 3.0
+        case .fit, .fill:
+            if let w = getDoubleProperty(mpv, "video-dec-params/w"),
+               let h = getDoubleProperty(mpv, "video-dec-params/h"),
+               w > 0, h > 0 {
+                let par = getDoubleProperty(mpv, "video-dec-params/par")
+                let effectivePar = (par != nil && par! > 0) ? par! : 1.0
+                return (w * effectivePar) / h
+            }
+            if let aspect = getDoubleProperty(mpv, "video-dec-params/aspect"), aspect > 0 {
+                return aspect
+            }
+            return 16.0 / 9.0
+        }
+    }
+
+    private static func exactAspectOverride(for mode: MPVAspectMode) -> String {
+        switch mode {
+        case .fit, .fill: return "-1"
+        case .ratio16x9: return "16:9"
+        case .ratio4x3: return "4:3"
+        }
     }
 
     @discardableResult
@@ -833,13 +976,30 @@ public final class MPVPlayerController {
     }
 
     public func rotate90CW() {
-        rotationDegrees = (rotationDegrees + 90) % 360
-        core?.setInt64("video-rotate", value: Int64(rotationDegrees))
+        setVideoRotation(rotationDegrees + 90)
+    }
+
+    public func setVideoRotation(_ degrees: Int) {
+        let normalized = ((degrees % 360) + 360) % 360
+        guard rotationDegrees != normalized else { return }
+        rotationDegrees = normalized
+        core?.setInt64("video-rotate", value: Int64(normalized))
+    }
+
+    public func resetRotation() {
+        setVideoRotation(0)
     }
 
     public func setAspectMode(_ mode: MPVAspectMode) {
         aspectMode = mode
         applyAspectModeToCore(mode)
+    }
+
+    func handleDrawableSizeChanged(_ pixelSize: CGSize) {
+        let width = Int(pixelSize.width.rounded())
+        let height = Int(pixelSize.height.rounded())
+        guard width > 1, height > 1 else { return }
+        core?.syncSurfaceSize(width: width, height: height)
     }
 
     public func selectAudioTrack(_ id: Int) {
@@ -946,20 +1106,7 @@ public final class MPVPlayerController {
     }
 
     private func applyAspectModeToCore(_ mode: MPVAspectMode) {
-        switch mode {
-        case .fit:
-            core?.setDouble("panscan", value: 0.0)
-            core?.setString("video-aspect-override", value: "-1")
-        case .fill:
-            core?.setDouble("panscan", value: 1.0)
-            core?.setString("video-aspect-override", value: "-1")
-        case .ratio16x9:
-            core?.setDouble("panscan", value: 0.0)
-            core?.setString("video-aspect-override", value: "16:9")
-        case .ratio4x3:
-            core?.setDouble("panscan", value: 0.0)
-            core?.setString("video-aspect-override", value: "4:3")
-        }
+        core?.setAspectMode(mode)
     }
 
     private func handleCoreEvents(generation: UInt64, events: [MPVCoreEvent]) {
@@ -1177,12 +1324,18 @@ public struct MPVVideoSurfaceView: UIViewControllerRepresentable {
         vc.onLayerReady = { [controller] layer in
             controller.attach(layer: layer)
         }
+        vc.onDrawableSizeChanged = { [controller] pixelSize in
+            controller.handleDrawableSizeChanged(pixelSize)
+        }
         return vc
     }
 
     public func updateUIViewController(_ uiViewController: MPVMetalViewController, context: Context) {
         uiViewController.onLayerReady = { [controller] layer in
             controller.attach(layer: layer)
+        }
+        uiViewController.onDrawableSizeChanged = { [controller] pixelSize in
+            controller.handleDrawableSizeChanged(pixelSize)
         }
         uiViewController.syncDrawableSize()
     }
@@ -1191,7 +1344,9 @@ public struct MPVVideoSurfaceView: UIViewControllerRepresentable {
 public final class MPVMetalViewController: UIViewController {
     public let metalLayer = MetalLayer()
     var onLayerReady: ((MetalLayer) -> Void)?
+    var onDrawableSizeChanged: ((CGSize) -> Void)?
     private var didAttach = false
+    private var lastNotifiedDrawableSize: CGSize = .zero
 
     public override func viewDidLoad() {
         super.viewDidLoad()
@@ -1214,25 +1369,43 @@ public final class MPVMetalViewController: UIViewController {
         attachIfNeeded()
     }
 
-    func syncDrawableSize() {
+    public override func viewWillTransition(
+        to size: CGSize,
+        with coordinator: any UIViewControllerTransitionCoordinator
+    ) {
+        super.viewWillTransition(to: size, with: coordinator)
+        coordinator.animate(alongsideTransition: { [weak self] _ in
+            self?.syncDrawableSize()
+        }, completion: { [weak self] _ in
+            self?.syncDrawableSize(forceNotify: true)
+        })
+    }
+
+    func syncDrawableSize(forceNotify: Bool = false) {
         let bounds = view.bounds
         let scale = view.window?.screen.scale ?? UIScreen.main.scale
         let pixelWidth = (bounds.width * scale).rounded()
         let pixelHeight = (bounds.height * scale).rounded()
         let targetSize = CGSize(width: pixelWidth, height: pixelHeight)
-        if metalLayer.frame == bounds
-            && metalLayer.contentsScale == scale
-            && (pixelWidth <= 1 || pixelHeight <= 1 || metalLayer.drawableSize == targetSize) {
-            return
+        let needsLayerUpdate = metalLayer.frame != bounds
+            || metalLayer.contentsScale != scale
+            || (pixelWidth > 1 && pixelHeight > 1 && metalLayer.drawableSize != targetSize)
+
+        if needsLayerUpdate {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            metalLayer.frame = bounds
+            metalLayer.contentsScale = scale
+            if pixelWidth > 1 && pixelHeight > 1 {
+                metalLayer.drawableSize = targetSize
+            }
+            CATransaction.commit()
         }
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        metalLayer.frame = bounds
-        metalLayer.contentsScale = scale
-        if pixelWidth > 1 && pixelHeight > 1 {
-            metalLayer.drawableSize = targetSize
+
+        if pixelWidth > 1 && pixelHeight > 1 && (forceNotify || lastNotifiedDrawableSize != targetSize) {
+            lastNotifiedDrawableSize = targetSize
+            onDrawableSizeChanged?(targetSize)
         }
-        CATransaction.commit()
     }
 
     private func attachIfNeeded() {

@@ -26,6 +26,7 @@ public final class MetalLayer: CAMetalLayer {
         pixelFormat = .bgra8Unorm
         framebufferOnly = true
         isOpaque = true
+        contentsGravity = .resizeAspect
         contentsScale = UIScreen.main.scale
     }
 

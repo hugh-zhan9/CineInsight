@@ -86,18 +86,12 @@ struct CinemaPlayerView: View {
             let safe = geo.safeAreaInsets
             let fullW = geo.size.width + safe.leading + safe.trailing
             let fullH = geo.size.height + safe.top + safe.bottom
-            let angle = mpv.rotationDegrees
-            let isQuarter = (angle % 180) != 0
-            let stageSize = CGSize(width: isQuarter ? fullH : fullW, height: isQuarter ? fullW : fullH)
-            let stageSafe = rotatedSafeInsets(safe, degrees: angle)
+            let stageSize = CGSize(width: fullW, height: fullH)
             let centerX = (fullW / 2) - safe.leading
             let centerY = (fullH / 2) - safe.top
             let dismissProgress = min(1, max(dismissDragOffset.width, dismissDragOffset.height) / 200)
             let dismissScale = max(0.88, 1.0 - dismissProgress * 0.12)
             let isLandscapeStage = stageSize.width > stageSize.height
-            // libmpv rotates the video (and video-blended bitmap subs) itself, so its surface needs the screen-space offset.
-            let videoOffset = CGPoint(x: dismissDragOffset.width, y: dismissDragOffset.height)
-                .applying(CGAffineTransform(rotationAngle: CGFloat(angle) * .pi / 180))
 
             ZStack {
                 Color.black.ignoresSafeArea()
@@ -105,7 +99,7 @@ struct CinemaPlayerView: View {
                 MPVVideoSurfaceView(controller: mpv)
                     .ignoresSafeArea()
                     .scaleEffect(dismissScale)
-                    .offset(x: videoOffset.x, y: videoOffset.y)
+                    .offset(dismissDragOffset)
 
                 // Hidden MPVolumeView bridge for clean hardware volume control without system popup jitter
                 VolumeViewHolder(bridge: volumeBridge)
@@ -118,9 +112,9 @@ struct CinemaPlayerView: View {
 
                     if let subtitle = mpv.activeSubtitleText, !subtitle.isEmpty {
                         subtitleOverlay(text: subtitle, isLandscapeStage: isLandscapeStage)
-                            .padding(.bottom, stageSafe.bottom)
-                            .padding(.leading, stageSafe.leading)
-                            .padding(.trailing, stageSafe.trailing)
+                            .padding(.bottom, safe.bottom)
+                            .padding(.leading, safe.leading)
+                            .padding(.trailing, safe.trailing)
                             .allowsHitTesting(false)
                     }
 
@@ -128,7 +122,7 @@ struct CinemaPlayerView: View {
                     gestureHUDOverlays
 
                     if showControls {
-                        chromeOverlay(in: stageSize, safeInsets: stageSafe)
+                        chromeOverlay(in: stageSize, safeInsets: safe, isLandscape: isLandscapeStage)
                             .transition(.opacity.animation(.easeInOut(duration: 0.22)))
                     }
                 }
@@ -136,14 +130,13 @@ struct CinemaPlayerView: View {
                 .scaleEffect(dismissScale)
                 .offset(dismissDragOffset)
                 .coordinateSpace(.named("cinemaStage"))
-                .rotationEffect(.degrees(Double(angle)))
                 .position(x: centerX, y: centerY)
             }
         }
         .background(Color.black)
         .preferredColorScheme(.dark)
-        .statusBarHidden(!showControls || mpv.rotationDegrees != 0)
-        .persistentSystemOverlays(showControls ? .automatic : .hidden)
+        .statusBarHidden(!showControls)
+        .persistentSystemOverlays(.automatic)
         .task(id: currentVideoID) {
             await loadCurrentVideo(useRequestStartPosition: currentVideoID == request.videoID)
         }
@@ -154,6 +147,7 @@ struct CinemaPlayerView: View {
             startProgressSyncLoop()
         }
         .onDisappear {
+            OrientationController.shared.restoreDefaultOnPlayerExit()
             volumeHUDHideTask?.cancel()
             volumeBridge.stopObserving()
             hideControlsTask?.cancel()
@@ -239,19 +233,6 @@ struct CinemaPlayerView: View {
         }
     }
 
-    private func rotatedSafeInsets(_ safe: EdgeInsets, degrees: Int) -> EdgeInsets {
-        switch degrees {
-        case 90:
-            EdgeInsets(top: safe.trailing, leading: safe.top, bottom: safe.leading, trailing: safe.bottom)
-        case 180:
-            EdgeInsets(top: safe.bottom, leading: safe.trailing, bottom: safe.top, trailing: safe.leading)
-        case 270:
-            EdgeInsets(top: safe.leading, leading: safe.bottom, bottom: safe.trailing, trailing: safe.top)
-        default:
-            safe
-        }
-    }
-
     // MARK: - Gesture Layer
 
     private func gestureLayer(in size: CGSize) -> some View {
@@ -321,6 +302,8 @@ struct CinemaPlayerView: View {
         let dy = value.translation.height
 
         if dragMode == .none {
+            // Preserve the bottom 28pt Home Indicator zone so single-swipe Go-Home is never stolen.
+            guard value.startLocation.y <= size.height - 28 else { return }
             guard abs(dx) > 12 || abs(dy) > 12 else { return }
             if value.startLocation.x < 36 && dx > 0 && abs(dx) > abs(dy) * 1.35 {
                 dragMode = .dismissRight
@@ -589,9 +572,9 @@ struct CinemaPlayerView: View {
 
     // MARK: - Top & Bottom Chrome
 
-    private func chromeOverlay(in size: CGSize, safeInsets: EdgeInsets) -> some View {
+    private func chromeOverlay(in size: CGSize, safeInsets: EdgeInsets, isLandscape: Bool) -> some View {
         VStack(spacing: 0) {
-            topChromeBar
+            topChromeBar(isLandscape: isLandscape)
             if showTelemetry {
                 telemetryBanner
                     .padding(.top, 8)
@@ -625,7 +608,7 @@ struct CinemaPlayerView: View {
         )
     }
 
-    private var topChromeBar: some View {
+    private func topChromeBar(isLandscape: Bool) -> some View {
         HStack(spacing: 10) {
             Button {
                 dismiss()
@@ -670,16 +653,16 @@ struct CinemaPlayerView: View {
             .buttonStyle(.plain)
             .accessibilityLabel("推送到 Mac 播放")
 
+            // Real Landscape/Portrait switch on tap; long-press for video-only rotation correction
             Button {
-                withAnimation(.easeInOut(duration: 0.22)) {
-                    mpv.rotate90CW()
-                }
+                mpv.resetRotation()
+                OrientationController.shared.togglePlayerOrientation(fallbackIsLandscape: isLandscape)
                 scheduleAutoHide()
             } label: {
                 ZStack(alignment: .bottomTrailing) {
-                    Image(systemName: "rotate.right")
+                    Image(systemName: isLandscape ? "rectangle.portrait.rotate" : "rectangle.landscape.rotate")
                         .font(.system(size: 14.5, weight: .semibold))
-                        .foregroundStyle(mpv.rotationDegrees == 0 ? CinemaTheme.inkPrimary : CinemaTheme.amberBright)
+                        .foregroundStyle((isLandscape || mpv.rotationDegrees != 0) ? CinemaTheme.amberBright : CinemaTheme.inkPrimary)
                         .frame(width: 36, height: 36)
                         .background(Color.black.opacity(0.45))
                         .clipShape(Circle())
@@ -696,7 +679,31 @@ struct CinemaPlayerView: View {
                 }
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("顺时针旋转 90 度")
+            .contextMenu {
+                Button {
+                    mpv.rotate90CW()
+                    scheduleAutoHide()
+                } label: {
+                    Label("仅旋转画面 +90°", systemImage: "rotate.right")
+                }
+
+                Button {
+                    mpv.setVideoRotation(180)
+                    scheduleAutoHide()
+                } label: {
+                    Label("仅旋转画面 180°", systemImage: "arrow.triangle.2.circlepath")
+                }
+
+                if mpv.rotationDegrees != 0 {
+                    Button {
+                        mpv.resetRotation()
+                        scheduleAutoHide()
+                    } label: {
+                        Label("恢复画面正常角度 (0°)", systemImage: "arrow.uturn.backward")
+                    }
+                }
+            }
+            .accessibilityLabel(isLandscape ? "切换竖屏" : "切换横屏")
 
             // Aspect Mode Menu
             Menu {
