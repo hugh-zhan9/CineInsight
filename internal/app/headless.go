@@ -205,12 +205,25 @@ func (a *App) startupHeadless(ctx context.Context) {
 	if a.startupError != "" {
 		return
 	}
-	if err := a.videoService.ReconcileTrashEntries(); err != nil {
-		log.Printf("Headless startup trash reconciliation failed err=%v", err)
-	}
-	if err := a.imageService.ReconcileImageTrashEntries(); err != nil {
-		log.Printf("Headless startup image trash reconciliation failed err=%v", err)
-	}
+	backupCtx, backupCancel := context.WithCancel(ctx)
+	a.backupCancel = backupCancel
+
+	a.backupWG.Add(1)
+	go func() {
+		defer a.backupWG.Done()
+		if backupCtx.Err() != nil {
+			return
+		}
+		if err := a.videoService.ReconcileTrashEntries(); err != nil {
+			log.Printf("Headless startup trash reconciliation failed err=%v", err)
+		}
+		if backupCtx.Err() != nil {
+			return
+		}
+		if err := a.imageService.ReconcileImageTrashEntries(); err != nil {
+			log.Printf("Headless startup image trash reconciliation failed err=%v", err)
+		}
+	}()
 	emit := func(event string, data any) {}
 	a.wireFunctionalPolish(emit)
 	a.wireStartupHooks(emit)
@@ -256,12 +269,17 @@ func (a *App) startupHeadless(ctx context.Context) {
 	a.startBrowserBridge(ctx)
 
 	if settings, err := a.settingsService.GetSettings(); err == nil {
-		if err := a.configureLibraryWatcher(settings.LibraryWatchEnabled); err != nil {
-			log.Printf("Headless library watcher configuration failed err=%v", err)
+		if settings.LibraryWatchEnabled {
+			go func() {
+				if backupCtx.Err() != nil {
+					return
+				}
+				if err := a.configureLibraryWatcher(true); err != nil {
+					log.Printf("Headless library watcher configuration failed err=%v", err)
+				}
+			}()
 		}
 		a.configureLocalMetadata(settings.LocalMetadataEnabled)
-		backupCtx, backupCancel := context.WithCancel(ctx)
-		a.backupCancel = backupCancel
 		a.backupWG.Add(1)
 		go func() {
 			defer a.backupWG.Done()
