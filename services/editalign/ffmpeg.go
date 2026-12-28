@@ -56,6 +56,7 @@ func readHashSequence(ctx context.Context, ffmpegBin, path string, startMS, dura
 // consume 或读取出错时立即杀进程；ctx 取消时返回 ctx.Err()。错误里只带擦除路径后的 stderr 尾部。
 func runFFmpegStream(ctx context.Context, ffmpegBin, path string, args []string, frameBytes int, consume func([]byte) error) error {
 	command := exec.CommandContext(ctx, ffmpegBin, args...)
+	hideSubprocessWindow(command)
 	stdout, err := command.StdoutPipe()
 	if err != nil {
 		return ffmpegError("创建 ffmpeg 输出管道失败", err, "", path, ffmpegBin)

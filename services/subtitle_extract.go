@@ -190,6 +190,7 @@ func (s *SubtitleWorkbenchService) PreviewSubtitleExtraction(parent context.Cont
 		return nil, err
 	}
 	cmd := exec.CommandContext(ctx, ffmpeg, "-nostdin", "-v", "error", "-i", video.Path, "-map", "0:"+strconv.Itoa(request.TrackIndex), "-c:s", "srt", "-f", "srt", "pipe:1")
+	hideSubprocessWindow(cmd)
 	output := &boundedCapture{limit: subtitleparser.MaxEditorFileBytes}
 	diagnostic := &boundedCapture{limit: 4096}
 	cmd.Stdout = output

@@ -99,6 +99,7 @@ func startFaceWorkerProcess(ctx context.Context, runtime *FaceRuntime) (FaceWork
 	// （关 stdin 让它自己退，10 秒不退再 kill）。挂在分析的 ctx 上会在取消的那一刻
 	// SIGKILL，正在写的那一行响应就成了半截 JSON。
 	cmd := exec.Command(python, script)
+	hideSubprocessWindow(cmd)
 	cmd.Env = env
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
@@ -344,6 +345,7 @@ func extractFaceFrames(ctx context.Context, candidate faceMediaCandidate, dir st
 			"-q:v", strconv.Itoa(faceFrameQuality),
 			outPath,
 		)
+		hideSubprocessWindow(cmd)
 		if output, err := cmd.CombinedOutput(); err != nil {
 			warnings = append(warnings, fmt.Sprintf("第 %d 帧抽取失败: %v %s", index+1, err, truncateLogSnippet(string(output), 160)))
 			continue

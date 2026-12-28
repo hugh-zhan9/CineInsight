@@ -88,6 +88,7 @@ func extractPerceptualFrame(ctx context.Context, ffmpegBin, path, filter string,
 		args := append([]string{"-v", "warning", "-fflags", "+discardcorrupt"}, seekArgs...)
 		args = append(args, "-map", "0:V:0", "-frames:v", "1", "-vf", filter, "-c:v", "png", "-threads:v", "1", "-f", "image2pipe", "pipe:1")
 		command := exec.CommandContext(ctx, ffmpegBin, args...)
+		hideSubprocessWindow(command)
 		var stderr bytes.Buffer
 		command.Stderr = &stderr
 		frame, err := command.Output()

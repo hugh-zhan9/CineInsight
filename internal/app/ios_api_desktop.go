@@ -820,9 +820,49 @@ func (s *iosHTTPServer) handleDesktopDirectories(w http.ResponseWriter, r *http.
 	writeIOSJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
+const windowsDrivesSentinel = "__drives__"
+
 type desktopFSBrowseEntry struct {
 	Name string `json:"name"`
 	Path string `json:"path"`
+}
+
+func isASCIIAlpha(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
+}
+
+// normalizeWindowsDriveBrowsePath normalizes bare drive inputs like "d:" or "d:/" to "D:\".
+func normalizeWindowsDriveBrowsePath(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if len(trimmed) == 2 && isASCIIAlpha(trimmed[0]) && trimmed[1] == ':' {
+		return strings.ToUpper(trimmed[:1]) + `:\`
+	}
+	if len(trimmed) == 3 && isASCIIAlpha(trimmed[0]) && trimmed[1] == ':' && (trimmed[2] == '/' || trimmed[2] == '\\') {
+		return strings.ToUpper(trimmed[:1]) + `:\`
+	}
+	return trimmed
+}
+
+func parseLogicalDrivesMask(mask uint32) []string {
+	drives := make([]string, 0, 8)
+	for i := 0; i < 26; i++ {
+		if mask&(1<<uint(i)) != 0 {
+			drives = append(drives, fmt.Sprintf("%c:\\", 'A'+i))
+		}
+	}
+	return drives
+}
+
+func shouldSkipDesktopBrowseEntry(name string, isWindows bool) bool {
+	if name == "" || strings.HasPrefix(name, ".") {
+		return true
+	}
+	if isWindows {
+		if strings.HasPrefix(name, "$") || strings.EqualFold(name, "System Volume Information") {
+			return true
+		}
+	}
+	return false
 }
 
 func defaultBrowseDir() string {
@@ -841,9 +881,23 @@ func (s *iosHTTPServer) handleDesktopFSBrowse(w http.ResponseWriter, r *http.Req
 		return
 	}
 	target := strings.TrimSpace(r.URL.Query().Get("path"))
+	if isWindowsFSBrowse() && target == windowsDrivesSentinel {
+		entries, err := listWindowsLogicalDrives()
+		if err != nil {
+			writeIOSError(w, http.StatusInternalServerError, "drives_unreadable", "无法读取系统磁盘列表")
+			return
+		}
+		writeIOSJSON(w, http.StatusOK, map[string]any{
+			"current_path": "",
+			"parent_path":  "",
+			"entries":      entries,
+		})
+		return
+	}
 	if target == "" {
 		target = defaultBrowseDir()
 	}
+	target = normalizeBrowseTarget(target)
 	abs, err := filepath.Abs(filepath.Clean(target))
 	if err != nil {
 		writeIOSError(w, http.StatusBadRequest, "invalid_path", "无效的路径")
@@ -872,7 +926,7 @@ func (s *iosHTTPServer) handleDesktopFSBrowse(w http.ResponseWriter, r *http.Req
 	for _, entry := range dirEntries {
 		name := entry.Name()
 		// Skip hidden dotfiles/dotdirs (.ssh, .gnupg, .aws, .CineInsight, etc.)
-		if name == "" || strings.HasPrefix(name, ".") {
+		if shouldSkipDesktopBrowseEntry(name, isWindowsFSBrowse()) {
 			continue
 		}
 		childPath := filepath.Join(abs, name)
@@ -894,10 +948,7 @@ func (s *iosHTTPServer) handleDesktopFSBrowse(w http.ResponseWriter, r *http.Req
 		return strings.ToLower(entries[i].Name) < strings.ToLower(entries[j].Name)
 	})
 
-	parent := filepath.Dir(abs)
-	if parent == abs {
-		parent = ""
-	}
+	parent := parentBrowsePath(abs)
 	writeIOSJSON(w, http.StatusOK, map[string]any{
 		"current_path": abs,
 		"parent_path":  parent,

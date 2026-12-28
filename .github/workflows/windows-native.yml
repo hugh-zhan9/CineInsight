@@ -1,0 +1,394 @@
+name: Windows Native Client (Build, Test & Package)
+
+on:
+  push:
+    branches: [master, main, 'feat/windows-*']
+    tags: ['v*']
+    paths:
+      - 'windows/**'
+      - 'cmd/cineinsightd/**'
+      - 'internal/**'
+      - 'services/**'
+      - 'web/**'
+      - 'build/windows/**'
+      - '.github/workflows/windows-native.yml'
+  pull_request:
+    paths:
+      - 'windows/**'
+      - 'cmd/cineinsightd/**'
+      - 'internal/**'
+      - 'services/**'
+      - 'web/**'
+      - 'build/windows/**'
+      - '.github/workflows/windows-native.yml'
+  workflow_dispatch:
+    inputs:
+      bundle_media_runtimes:
+        description: 'Bundle libmpv-2.dll + ffmpeg.exe/ffprobe.exe into release packages'
+        type: boolean
+        default: true
+      version:
+        description: 'Override package version (e.g. 0.2.0; defaults to tag or 0.1.0)'
+        type: string
+        default: ''
+
+permissions:
+  contents: write
+
+concurrency:
+  group: windows-native-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build-test-package:
+    name: Windows x64 (Rust Iced + Go cineinsightd)
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve package version & runtime bundling mode
+        id: meta
+        run: |
+          $rawVer = "${{ github.event.inputs.version }}"
+          if ([string]::IsNullOrWhiteSpace($rawVer)) {
+            if ("${{ github.ref_type }}" -eq "tag" -and "${{ github.ref_name }}".StartsWith("v")) {
+              $rawVer = "${{ github.ref_name }}".TrimStart("v")
+            } else {
+              $rawVer = "0.1.0"
+            }
+          }
+          # NSIS VIProductVersion requires numeric X.Y.Z
+          if ($rawVer -notmatch '^\d+\.\d+\.\d+$') {
+            $nsisVer = "0.1.0"
+          } else {
+            $nsisVer = $rawVer
+          }
+          $bundle = "true"
+          if ("${{ github.event_name }}" -eq "workflow_dispatch" -and "${{ github.event.inputs.bundle_media_runtimes }}" -eq "false") {
+            $bundle = "false"
+          }
+          "version=$rawVer" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "nsis_version=$nsisVer" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "bundle_runtimes=$bundle" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          Write-Host "Version: $rawVer (NSIS: $nsisVer), Bundle Media Runtimes: $bundle"
+
+      # 1. Build STARVEIL Web SPA embedded inside cineinsightd.exe
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: web/package-lock.json
+
+      - name: Build embedded Web SPA (web/dist -> cmd/cineinsightd/webdist)
+        run: |
+          $ErrorActionPreference = "Stop"
+          $PSNativeCommandUseErrorActionPreference = $true
+          if (Test-Path "web/package.json") {
+            Push-Location web
+            try {
+              if (Test-Path "package-lock.json") { npm ci } else { npm install }
+              npm run build
+            } finally {
+              Pop-Location
+            }
+            if (Test-Path "web/dist") {
+              Remove-Item -Recurse -Force "cmd/cineinsightd/webdist" -ErrorAction SilentlyContinue
+              Copy-Item -Recurse -Force "web/dist" "cmd/cineinsightd/webdist"
+            }
+          }
+
+      # 2. Test & build pure-Go cineinsightd.exe (CGO_ENABLED=0)
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.23'
+
+      - name: Embed Windows icon & manifest and test/build cineinsightd.exe
+        run: |
+          $ErrorActionPreference = "Stop"
+          $PSNativeCommandUseErrorActionPreference = $true
+          New-Item -ItemType Directory -Force -Path "dist/stage", "dist/stage/bin", "dist/release" | Out-Null
+          $env:CGO_ENABLED = "0"
+          $env:GOOS = "windows"
+          $env:GOARCH = "amd64"
+          # Full pure-Go packages (CGO_ENABLED=0 matches the shipped cineinsightd.exe binary)
+          go test -v ./cmd/cineinsightd ./internal/appdata ./services/editalign
+          # Pure-Go Windows feature tests in packages whose legacy macOS tests depend on CGO go-sqlite3
+          go test -v ./internal/app -run '^(TestNormalizeWindowsDriveBrowsePath|TestParseLogicalDrivesMask|TestShouldSkipDesktopBrowseEntry)$'
+          go test -v ./services -run '^(TestResolveMediaBinaryPrefersExecutableAdjacentBeforePath|TestIsIgnorableRevealExitErrorForOS|TestWindowsRecycleCompanionInfoPathAndCleanup|TestWindowsRecycleRoundTrip|TestWindowsRecycleRefusesUnsafeTargets|TestWindowsRecycleRollback|TestWindowsRecycleConflictingRestore|TestWindowsRecycleSourceReplaced)$'
+          $manifest = if (Test-Path "build/windows/cineinsightd.exe.manifest") {
+            "build/windows/cineinsightd.exe.manifest"
+          } else {
+            "windows/assets/cineinsight.exe.manifest"
+          }
+          if (Test-Path "build/windows/icon.ico") {
+            python scripts/embed_windows_icon.py build/windows/icon.ico cmd/cineinsightd/rsrc_windows_amd64.syso $manifest
+          }
+          try {
+            go build -trimpath -ldflags="-s -w" -o dist/stage/cineinsightd.exe ./cmd/cineinsightd
+          } finally {
+            Remove-Item -Force "cmd/cineinsightd/rsrc_windows_amd64.syso" -ErrorAction SilentlyContinue
+          }
+          Get-Item dist/stage/cineinsightd.exe
+
+      # 3. Test, clippy & build Rust Native Desktop Client (MSVC)
+      - name: Setup Rust 1.93.1 (x86_64-pc-windows-msvc)
+        uses: dtolnay/rust-toolchain@1.93.1
+        with:
+          targets: x86_64-pc-windows-msvc
+          components: clippy
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: windows -> target
+
+      - name: Run Rust workspace unit tests & clippy (-D warnings)
+        run: |
+          $ErrorActionPreference = "Stop"
+          $PSNativeCommandUseErrorActionPreference = $true
+          cargo test --manifest-path windows/Cargo.toml --workspace --locked
+          cargo clippy --manifest-path windows/Cargo.toml --workspace --all-targets --locked -- -D warnings
+
+      - name: Build CineInsight.exe (release MSVC)
+        run: |
+          $ErrorActionPreference = "Stop"
+          $PSNativeCommandUseErrorActionPreference = $true
+          cargo build --manifest-path windows/Cargo.toml --release --locked --target x86_64-pc-windows-msvc -p cineinsight-app
+          Copy-Item -Force "windows/target/x86_64-pc-windows-msvc/release/CineInsight.exe" "dist/stage/CineInsight.exe"
+          Copy-Item -Force "windows/THIRD_PARTY_LICENSES.txt" "dist/stage/THIRD_PARTY_LICENSES.txt"
+          Get-Item dist/stage/CineInsight.exe
+
+      # 4. Cache & bundle optional libmpv-2.dll and FFmpeg (LGPL) runtimes
+      - name: Cache external media runtimes
+        if: steps.meta.outputs.bundle_runtimes == 'true'
+        id: media-cache
+        uses: actions/cache@v4
+        with:
+          path: dist/media-cache
+          key: win64-media-runtimes-mpv-ffmpeg-lgpl-v2
+
+      - name: Download & stage libmpv-2.dll and FFmpeg/ffprobe
+        if: steps.meta.outputs.bundle_runtimes == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $PSNativeCommandUseErrorActionPreference = $true
+          New-Item -ItemType Directory -Force -Path "dist/media-cache" | Out-Null
+
+          $headers = @{ "User-Agent" = "CineInsight-CI" }
+          if ($env:GH_TOKEN) { $headers["Authorization"] = "Bearer $($env:GH_TOKEN)" }
+
+          # 4a. libmpv-2.dll from shinchiro/mpv-winbuild-cmake (non-v3 x86_64 for broadest CPU compat)
+          $cachedMpv = "dist/media-cache/libmpv-2.dll"
+          if (-not (Test-Path $cachedMpv)) {
+            $release = Invoke-RestMethod -Uri "https://api.github.com/repos/shinchiro/mpv-winbuild-cmake/releases/latest" -Headers $headers
+            $asset = $release.assets | Where-Object {
+              $_.name -match '^mpv-dev-x86_64-\d{8}-git-[0-9a-f]+\.7z$'
+            } | Select-Object -First 1
+            if (-not $asset) {
+              $asset = $release.assets | Where-Object {
+                $_.name -like 'mpv-dev-x86_64-*.7z' -and $_.name -notlike '*-v3-*'
+              } | Select-Object -First 1
+            }
+            if (-not $asset) {
+              Write-Warning "Could not locate mpv-dev-x86_64-*.7z asset in shinchiro/mpv-winbuild-cmake latest release; continuing with graceful external-player degradation."
+            } else {
+              Write-Host "Downloading $($asset.name) from $($asset.browser_download_url)..."
+              $archive = Join-Path $env:RUNNER_TEMP $asset.name
+              $extractDir = Join-Path $env:RUNNER_TEMP "mpv-dev-extract"
+              Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $archive
+              Remove-Item -Recurse -Force $extractDir -ErrorAction SilentlyContinue
+              7z x $archive "-o$extractDir" -y | Out-Null
+              $dll = Get-ChildItem -Path $extractDir -Recurse -Filter "libmpv-2.dll" | Select-Object -First 1
+              if (-not $dll) {
+                $dll = Get-ChildItem -Path $extractDir -Recurse -Filter "mpv-2.dll" | Select-Object -First 1
+              }
+              if ($dll) {
+                Copy-Item -Force $dll.FullName $cachedMpv
+                Write-Host "Staged libmpv DLL ($($dll.Name), $([math]::Round($dll.Length / 1MB, 1)) MB)"
+              } else {
+                Write-Warning "Extracted archive did not contain libmpv-2.dll or mpv-2.dll."
+              }
+            }
+          }
+          if (Test-Path $cachedMpv) {
+            Copy-Item -Force $cachedMpv "dist/stage/libmpv-2.dll"
+          }
+
+          # 4b. ffmpeg.exe + ffprobe.exe from BtbN/FFmpeg-Builds latest LGPL release
+          $cachedFfmpeg = "dist/media-cache/ffmpeg.exe"
+          $cachedFfprobe = "dist/media-cache/ffprobe.exe"
+          if (-not (Test-Path $cachedFfmpeg) -or -not (Test-Path $cachedFfprobe)) {
+            $ffRelease = Invoke-RestMethod -Uri "https://api.github.com/repos/BtbN/FFmpeg-Builds/releases/tags/latest" -Headers $headers
+            $ffAsset = $ffRelease.assets |
+              Where-Object { $_.name -match '^ffmpeg-n(\d+\.\d+)-latest-win64-lgpl-\d+\.\d+\.zip$' } |
+              Sort-Object -Property { [version]([regex]::Match($_.name, '^ffmpeg-n(\d+\.\d+)-').Groups[1].Value) } -Descending |
+              Select-Object -First 1
+            if (-not $ffAsset) {
+              $ffAsset = $ffRelease.assets |
+                Where-Object { $_.name -eq 'ffmpeg-master-latest-win64-lgpl.zip' } |
+                Select-Object -First 1
+            }
+            if (-not $ffAsset) {
+              throw "Could not find a win64 LGPL zip asset in BtbN/FFmpeg-Builds latest release"
+            }
+            $ffZip = Join-Path $env:RUNNER_TEMP $ffAsset.name
+            $ffExtract = Join-Path $env:RUNNER_TEMP "ffmpeg-extract"
+            Write-Host "Downloading $($ffAsset.name) from $($ffAsset.browser_download_url)..."
+            Invoke-WebRequest -Uri $ffAsset.browser_download_url -OutFile $ffZip
+            Remove-Item -Recurse -Force $ffExtract -ErrorAction SilentlyContinue
+            Expand-Archive -Path $ffZip -DestinationPath $ffExtract -Force
+            $ffmpegExe = Get-ChildItem -Path $ffExtract -Recurse -Filter "ffmpeg.exe" | Select-Object -First 1
+            $ffprobeExe = Get-ChildItem -Path $ffExtract -Recurse -Filter "ffprobe.exe" | Select-Object -First 1
+            if ($ffmpegExe -and $ffprobeExe) {
+              Copy-Item -Force $ffmpegExe.FullName $cachedFfmpeg
+              Copy-Item -Force $ffprobeExe.FullName $cachedFfprobe
+            } else {
+              throw "FFmpeg archive did not contain expected ffmpeg.exe and ffprobe.exe"
+            }
+          }
+          Copy-Item -Force $cachedFfmpeg "dist/stage/bin/ffmpeg.exe"
+          Copy-Item -Force $cachedFfprobe "dist/stage/bin/ffprobe.exe"
+          Get-ChildItem -Recurse dist/stage
+
+      # 5. Live Windows Runner Smoke Test (daemon + shutdown-event + client --self-check + libmpv)
+      - name: Windows runner end-to-end smoke test
+        run: |
+          $ErrorActionPreference = "Stop"
+          $PSNativeCommandUseErrorActionPreference = $true
+          $eventName = "Local\CIStopSmoke"
+          $dataDir = Join-Path $env:RUNNER_TEMP "cineinsight-smoke-data"
+          New-Item -ItemType Directory -Force -Path $dataDir | Out-Null
+
+          # Pre-create manual-reset Win32 Event matching CineInsight.exe's DaemonSupervisor protocol
+          $stopEvent = New-Object System.Threading.EventWaitHandle($false, [System.Threading.EventResetMode]::ManualReset, $eventName)
+          $daemonProc = Start-Process -FilePath (Resolve-Path "dist/stage/cineinsightd.exe").Path `
+            -ArgumentList "--listen", "127.0.0.1:18090", "--ios-port", "-1", "--data-dir", $dataDir, "--shutdown-event", $eventName `
+            -PassThru -NoNewWindow
+
+          try {
+            $ready = $false
+            for ($i = 0; $i -lt 80; $i++) {
+              if ($daemonProc.HasExited) {
+                throw "cineinsightd.exe exited prematurely with code $($daemonProc.ExitCode)"
+              }
+              try {
+                $ping = Invoke-RestMethod -Uri "http://127.0.0.1:18090/api/ios/v1/ping" -TimeoutSec 2
+                if ($ping.ok -eq $true) {
+                  $ready = $true
+                  Write-Host "cineinsightd.exe ping OK: $($ping | ConvertTo-Json -Compress)"
+                  break
+                }
+              } catch {
+                Start-Sleep -Milliseconds 250
+              }
+            }
+            if (-not $ready) {
+              throw "Timed out waiting for cineinsightd.exe /api/ios/v1/ping"
+            }
+
+            # Run CineInsight.exe --self-check (DPAPI, SCM query, libmpv dynamic load, tiny-skia env)
+            $smokeJsonPath = (Join-Path (Resolve-Path "dist").Path "smoke.json")
+            $env:ICED_BACKEND = "tiny-skia"
+            $clientProc = Start-Process -FilePath (Resolve-Path "dist/stage/CineInsight.exe").Path `
+              -ArgumentList "--self-check", "--self-check-out", $smokeJsonPath `
+              -Wait -PassThru -NoNewWindow
+            if ($clientProc.ExitCode -ne 0) {
+              throw "CineInsight.exe --self-check failed with exit code $($clientProc.ExitCode)"
+            }
+            $smokeRaw = Get-Content -Raw $smokeJsonPath
+            Write-Host "Self-check JSON:`n$smokeRaw"
+            $smoke = $smokeRaw | ConvertFrom-Json
+            if ($smoke.ok -ne $true -or $smoke.dpapi_ok -ne $true) {
+              throw "Self-check reported ok=$($smoke.ok), dpapi_ok=$($smoke.dpapi_ok)"
+            }
+            if ((Test-Path "dist/stage/libmpv-2.dll") -and ($smoke.libmpv.available -ne $true)) {
+              throw "libmpv-2.dll was staged but --self-check failed to dynamically load it: $($smoke.libmpv.status_label)"
+            }
+
+            # Verify graceful Win32 Event shutdown completes cleanly within 10s with exit code 0
+            [void]$stopEvent.Set()
+            $exited = $daemonProc.WaitForExit(10000)
+            if (-not $exited) {
+              $daemonProc.Kill()
+              throw "cineinsightd.exe did not exit within 10s after signaling $eventName"
+            }
+            if ($daemonProc.ExitCode -ne 0) {
+              throw "cineinsightd.exe exited with non-zero code $($daemonProc.ExitCode) on graceful shutdown"
+            }
+            Write-Host "Graceful shutdown verified (exit code 0)."
+          } finally {
+            if (-not $daemonProc.HasExited) {
+              try { $daemonProc.Kill() } catch {}
+            }
+            $stopEvent.Dispose()
+          }
+
+      # 6. Package Portable ZIP & NSIS Installer
+      - name: Package Portable ZIP
+        run: |
+          $ErrorActionPreference = "Stop"
+          $ver = "${{ steps.meta.outputs.version }}"
+          $zipPath = "dist/release/CineInsight-$ver-windows-x64-portable.zip"
+          Compress-Archive -Path "dist/stage/*" -DestinationPath $zipPath -Force
+          Get-Item $zipPath
+
+      - name: Setup NSIS
+        uses: nsis-dev/setup-nsis@v1
+
+      - name: Build NSIS Installer
+        run: |
+          $ErrorActionPreference = "Stop"
+          $PSNativeCommandUseErrorActionPreference = $true
+          $ver = "${{ steps.meta.outputs.version }}"
+          $nsisVer = "${{ steps.meta.outputs.nsis_version }}"
+          $stageAbs = (Resolve-Path "dist/stage").Path
+          $iconAbs = (Resolve-Path "build/windows/icon.ico").Path
+          $outAbs = Join-Path (Resolve-Path "dist/release").Path "CineInsight-$ver-windows-x64-setup.exe"
+          makensis /V3 `
+            "/DAPP_VERSION=$nsisVer" `
+            "/DSTAGE_DIR=$stageAbs" `
+            "/DICON_FILE=$iconAbs" `
+            "/DOUT_FILE=$outAbs" `
+            "windows/installer/cineinsight.nsi"
+          Get-Item $outAbs
+
+      - name: Generate SHA256SUMS.txt
+        run: |
+          $ErrorActionPreference = "Stop"
+          $lines = Get-ChildItem "dist/release/*" -File | ForEach-Object {
+            $hash = (Get-FileHash -Algorithm SHA256 $_.FullName).Hash.ToLowerInvariant()
+            "$hash  $($_.Name)"
+          }
+          $lines | Out-File -FilePath "dist/release/SHA256SUMS.txt" -Encoding utf8NoBOM
+          Get-Content "dist/release/SHA256SUMS.txt"
+
+      - name: Upload Windows artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: cineinsight-windows-x64-${{ steps.meta.outputs.version }}
+          path: |
+            dist/release/CineInsight-*-windows-x64-portable.zip
+            dist/release/CineInsight-*-windows-x64-setup.exe
+            dist/release/SHA256SUMS.txt
+            dist/smoke.json
+
+      - name: Attach artifacts to GitHub Release (on v* tags)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/release/CineInsight-*-windows-x64-portable.zip
+            dist/release/CineInsight-*-windows-x64-setup.exe
+            dist/release/SHA256SUMS.txt

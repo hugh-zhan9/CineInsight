@@ -747,11 +747,13 @@ func (s *TrashService) RestoreFromTrash(trashPath string, targetPath string) err
 			_ = nativeRemovePath(targetPath)
 			return fmt.Errorf("清理回收站源文件失败: %w", err)
 		}
+		cleanupWindowsRecycleInfoCompanion(trashPath)
 		return nil
 	}
 	if err := s.copyToExclusiveAndDelete(trashPath, targetPath, info); err != nil {
 		return fmt.Errorf("恢复回收站文件失败: %w", err)
 	}
+	cleanupWindowsRecycleInfoCompanion(trashPath)
 	return nil
 }
 
@@ -2256,6 +2258,7 @@ func (s *TrashService) purgeOne(spec trashKindSpec, id uint) error {
 				}
 				return fmt.Errorf("清除文件失败: %w", err)
 			}
+			cleanupWindowsRecycleInfoCompanion(row.TrashPath)
 		case errors.Is(statErr, os.ErrNotExist):
 			// 卷离线时 stat 也报不存在：那不是「文件已消失」，不能据此硬删记录（Minor 3）。
 			if err := trashEntryUnavailable(row.OriginalPath, row.TrashPath); err != nil {

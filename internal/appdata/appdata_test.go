@@ -100,3 +100,57 @@ func TestResolveFailsLoudlyWhenTargetIsAFile(t *testing.T) {
 		t.Fatal("目标被同名文件占用时应当报错")
 	}
 }
+
+func TestResolveUsesEnvDataDirOverride(t *testing.T) {
+	customDir := filepath.Join(t.TempDir(), "custom-data")
+	t.Setenv(EnvDataDir, "  "+customDir+"  ")
+
+	got, err := Resolve()
+	if err != nil {
+		t.Fatalf("Resolve with %s failed: %v", EnvDataDir, err)
+	}
+	want, err := filepath.Abs(customDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != want {
+		t.Fatalf("Resolve() = %q, want %q", got, want)
+	}
+
+	// Existing directory is returned as-is.
+	if err := os.MkdirAll(customDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	got, err = Resolve()
+	if err != nil || got != want {
+		t.Fatalf("Resolve() on existing override = %q err=%v, want %q", got, err, want)
+	}
+}
+
+func TestResolveEnvDataDirFailsWhenOccupiedByFile(t *testing.T) {
+	filePath := filepath.Join(t.TempDir(), "not-a-dir")
+	if err := os.WriteFile(filePath, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(EnvDataDir, filePath)
+
+	if _, err := Resolve(); err == nil {
+		t.Fatal("expected error when CINEINSIGHT_DATA_DIR points to a file")
+	}
+}
+
+func TestResolveBlankEnvDataDirFallsBackToHome(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv(EnvDataDir, "   ")
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+
+	got, err := Resolve()
+	if err != nil {
+		t.Fatalf("Resolve with blank %s failed: %v", EnvDataDir, err)
+	}
+	want := filepath.Join(home, DirName)
+	if got != want {
+		t.Fatalf("Resolve() = %q, want %q", got, want)
+	}
+}

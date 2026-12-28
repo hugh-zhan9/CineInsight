@@ -57,6 +57,7 @@ func openPath(path string, isDir bool) error {
 			cmd = exec.Command("explorer", path)
 		} else {
 			cmd = exec.Command("cmd", "/c", "start", "", path)
+			hideSubprocessWindow(cmd)
 		}
 	case "linux":
 		cmd = exec.Command("xdg-open", path)
@@ -95,13 +96,25 @@ func revealPath(path string) error {
 	}
 }
 
+func isIgnorableRevealExitErrorForOS(goos string, err error) bool {
+	if goos != "windows" || err == nil {
+		return false
+	}
+	var exitErr *exec.ExitError
+	return errors.As(err, &exitErr) && exitErr.ExitCode() == 1
+}
+
 // runRevealCommand 等待进程退出以便把失败返回给调用方；这些命令都是即起即退的
-// 轻量启动器，等待不会卡住界面。
+// 轻量启动器，等待不会卡住界面。Windows 上 explorer /select 成功后常返回退出码 1，视为成功。
 func runRevealCommand(cmd *exec.Cmd) error {
 	if err := cmd.Start(); err != nil {
 		return err
 	}
-	return cmd.Wait()
+	err := cmd.Wait()
+	if err != nil && isIgnorableRevealExitError(err) {
+		return nil
+	}
+	return err
 }
 
 func (s *VideoService) dispatchFormalPlaybackFrom(db *gorm.DB, video *models.Video, random bool) (*PlaybackAttemptResult, error) {

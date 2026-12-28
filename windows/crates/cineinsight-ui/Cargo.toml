@@ -1,0 +1,11 @@
+[package]
+name = "cineinsight-ui"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+cineinsight-core.workspace = true
+iced.workspace = true
+serde.workspace = true

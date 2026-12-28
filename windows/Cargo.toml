@@ -1,0 +1,127 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/cineinsight-core",
+    "crates/cineinsight-win-sys",
+    "crates/cineinsight-player",
+    "crates/cineinsight-ui",
+    "crates/cineinsight-views-media",
+    "crates/cineinsight-views-manage",
+    "crates/cineinsight-app",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.92"
+license = "MIT"
+authors = ["CineInsight Contributors"]
+
+[workspace.dependencies]
+# Internal workspace crates
+cineinsight-core = { path = "crates/cineinsight-core" }
+cineinsight-win-sys = { path = "crates/cineinsight-win-sys" }
+cineinsight-player = { path = "crates/cineinsight-player" }
+cineinsight-ui = { path = "crates/cineinsight-ui" }
+cineinsight-views-media = { path = "crates/cineinsight-views-media" }
+cineinsight-views-manage = { path = "crates/cineinsight-views-manage" }
+
+# GUI & Async Runtime
+iced = { version = "0.14.0", default-features = false, features = [
+    "wgpu",
+    "tiny-skia",
+    "tokio",
+    "image",
+    "svg",
+    "canvas",
+    "qr_code",
+    "markdown",
+    "advanced",
+    "crisp",
+] }
+tokio = { version = "1.55.1", features = [
+    "rt-multi-thread",
+    "macros",
+    "net",
+    "io-util",
+    "time",
+    "sync",
+    "process",
+    "fs",
+] }
+futures = "0.3.34"
+
+# Networking, TLS Pinning (ring provider avoids aws-lc-sys NASM/CMake on MSVC) & Loopback Relay
+reqwest = { version = "0.13.5", default-features = false, features = [
+    "rustls-no-provider",
+    "json",
+    "stream",
+    "gzip",
+    "brotli",
+    "http2",
+] }
+rustls = { version = "0.23.49", default-features = false, features = [
+    "std",
+    "ring",
+    "tls12",
+] }
+rustls-platform-verifier = "0.7.1"
+hyper = { version = "1.13.1", features = ["server", "http1"] }
+hyper-util = { version = "0.1.22", features = ["tokio", "http1"] }
+http-body-util = "0.1.5"
+
+# Native OS, Dynamic libmpv & Pickers
+libloading = "0.9.1"
+tray-icon = "0.29.0"
+muda = "0.22.3"
+rfd = "0.18.0"
+windows-sys = { version = "0.101.0", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Dwm",
+    "Win32_Security_Cryptography",
+    "Win32_System_Registry",
+    "Win32_System_Services",
+    "Win32_System_Threading",
+    "Win32_UI_Shell",
+    "Win32_UI_Shell_Common",
+    "Win32_UI_WindowsAndMessaging",
+] }
+winresource = "0.1.34"
+
+# Serialization, Imaging & Utilities
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+image = { version = "0.25.10", default-features = false, features = [
+    "jpeg",
+    "png",
+    "webp",
+    "gif",
+    "bmp",
+    "ico",
+] }
+sha2 = "0.11.3"
+hex = "0.4.3"
+base64 = "0.23.1"
+lru = "0.19.2"
+url = "2.5.9"
+bytes = "1.12.2"
+rand = "0.10.5"
+chrono = { version = "0.4.46", features = ["serde"] }
+directories = "6.0.0"
+arboard = "3.7.0"
+thiserror = "2.0.27"
+tracing = "0.1.45"
+tracing-subscriber = { version = "0.3.24", features = ["env-filter", "fmt"] }
+
+# Disk-lean development profile
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = "symbols"

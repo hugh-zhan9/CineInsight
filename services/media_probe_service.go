@@ -149,6 +149,7 @@ func runLocalFFProbe(ctx context.Context, path string) ([]byte, string, error) {
 		"-print_format", "json",
 		path,
 	)
+	hideSubprocessWindow(cmd)
 	stdout := &boundedCapture{limit: mediaProbeMaxOutputBytes}
 	stderr := &boundedCapture{limit: mediaProbeMaxErrorBytes}
 	cmd.Stdout = stdout
@@ -167,13 +168,8 @@ func runLocalFFProbe(ctx context.Context, path string) ([]byte, string, error) {
 }
 
 func findFFProbeBinary() (string, error) {
-	if path, err := exec.LookPath("ffprobe"); err == nil {
+	if path, ok := resolveMediaBinary("ffprobe"); ok {
 		return path, nil
-	}
-	for _, path := range []string{"/opt/homebrew/bin/ffprobe", "/usr/local/bin/ffprobe"} {
-		if info, err := os.Stat(path); err == nil && info.Mode().IsRegular() {
-			return path, nil
-		}
 	}
 	return "", errors.New("ffprobe not found")
 }

@@ -171,6 +171,7 @@ func runFrameAtFFmpeg(ctx context.Context, binary, sourcePath string, seekSecond
 		"-vf", fmt.Sprintf("scale=%d:-2:flags=bicubic", width),
 		"-q:v", "4", "-f", "image2", "-c:v", "mjpeg", "pipe:1",
 	)
+	hideSubprocessWindow(cmd)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	stdout, err := cmd.StdoutPipe()

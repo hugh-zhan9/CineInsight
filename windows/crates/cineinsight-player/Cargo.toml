@@ -1,0 +1,15 @@
+[package]
+name = "cineinsight-player"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+cineinsight-core.workspace = true
+cineinsight-ui.workspace = true
+cineinsight-win-sys.workspace = true
+iced.workspace = true
+libloading.workspace = true
+tokio.workspace = true
+tracing.workspace = true

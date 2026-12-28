@@ -501,6 +501,7 @@ func readClipRGBFrame(ctx context.Context, path string, second float64, filter s
 		"-i", path, "-map", "0:V:0", "-frames:v", "1",
 		"-vf", filter+fmt.Sprintf("scale=%d:%d:flags=area", clipVerifySide, clipVerifySide),
 		"-pix_fmt", "rgb24", "-threads:v", "1", "-f", "rawvideo", "pipe:1")
+	hideSubprocessWindow(command)
 	var output bytes.Buffer
 	command.Stdout = &output
 	if err := command.Run(); err != nil {

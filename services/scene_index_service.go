@@ -734,6 +734,7 @@ func ffmpegSceneFramesScaled(ctx context.Context, sourcePath, dir string, interv
 		"-q:v", "3",
 		filepath.Join(dir, "f_%06d.jpg"),
 	)
+	hideSubprocessWindow(command)
 	output, runErr := command.CombinedOutput()
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
