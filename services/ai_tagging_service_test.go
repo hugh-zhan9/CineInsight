@@ -3,6 +3,7 @@ package services
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"math"
@@ -1343,5 +1344,93 @@ func TestOpenAICompatibleClientRetriesTransientBatchWithoutLosingProgress(t *tes
 	}
 	if authClient.AITaggingUsage().RequestCount != 1 {
 		t.Fatalf("401 must not retry, got %d requests", authClient.AITaggingUsage().RequestCount)
+	}
+}
+
+type selectiveFailTagClient struct {
+	mu       sync.Mutex
+	failID   uint
+	attempts map[uint]int
+}
+
+func (c *selectiveFailTagClient) AnalyzeTags(_ context.Context, req AITaggingRequest) ([]AITagSuggestion, error) {
+	c.mu.Lock()
+	if c.attempts == nil {
+		c.attempts = map[uint]int{}
+	}
+	c.attempts[req.Video.ID]++
+	c.mu.Unlock()
+	if req.Video.ID == c.failID {
+		return nil, errors.New("upstream 500")
+	}
+	return []AITagSuggestion{{
+		Label:               "动作",
+		Confidence:          models.AITagConfidenceHigh,
+		MatchType:           "existing_exact",
+		MatchedExistingName: "动作",
+	}}, nil
+}
+
+func TestTriggerDrainsAcrossMultipleBatchesWithoutLoopingFailedVideos(t *testing.T) {
+	setupVideoServiceTestDB(t)
+	if err := database.DB.Create(&models.Tag{Name: "动作", Color: "#3b82f6", Namespace: "genre"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	var ids []uint
+	for i := 0; i < 5; i++ {
+		p := filepath.Join(dir, fmt.Sprintf("v-%d.mp4", i))
+		if err := os.WriteFile(p, []byte("video"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		v := models.Video{Name: filepath.Base(p), Path: p, Directory: dir}
+		if err := database.DB.Create(&v).Error; err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, v.ID)
+	}
+
+	client := &selectiveFailTagClient{failID: ids[1]}
+	svc := NewAITaggingService()
+	svc.configProvider = fakeAITaggingConfigProvider{config: AITaggingConfig{
+		BaseURL:           "http://127.0.0.1:9999/v1",
+		APIKey:            "test-key",
+		Model:             "test-model",
+		ImagesPerRequest:  4,
+		SubtitleCharLimit: 1000,
+		StartupBatchSize:  2,
+	}}
+	svc.clientFactory = func(AITaggingConfig) AITaggingAIClient {
+		return client
+	}
+	reg := NewBackgroundTaskRegistry()
+	svc.SetBackgroundTaskRegistry(reg)
+	svc.Start(context.Background())
+	t.Cleanup(svc.StopAndWait)
+
+	if !svc.Trigger() {
+		t.Fatal("Trigger returned false")
+	}
+
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		var completed, failed int64
+		_ = database.DB.Model(&models.AITaggingState{}).Where("status = ?", models.AITaggingStateStatusCompleted).Count(&completed).Error
+		_ = database.DB.Model(&models.AITaggingState{}).Where("status = ?", models.AITaggingStateStatusFailed).Count(&failed).Error
+		if completed == 4 && failed == 1 && len(reg.Snapshot()) == 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for multi-batch drain: completed=%d failed=%d running=%v", completed, failed, reg.Snapshot())
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	client.mu.Lock()
+	defer client.mu.Unlock()
+	for _, id := range ids {
+		if client.attempts[id] != 1 {
+			t.Fatalf("video %d attempted %d times in single sweep, want 1", id, client.attempts[id])
+		}
 	}
 }

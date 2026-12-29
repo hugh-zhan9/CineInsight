@@ -761,7 +761,7 @@ func (a *App) taskCenterContentAnalysis(src *taskCenterSources) taskCenterKeySta
 		} else if remaining, rErr := aiTagRemainingVideoCount(); rErr != nil {
 			log.Printf("API GetTaskCenterSnapshot ai tagging remaining count err=%v", rErr)
 			src.warn("视频 AI 打标状态读取失败")
-		} else if int(summary.Completed)+failed+remaining > 0 {
+		} else if total := int(summary.Completed) + failed + remaining; total > 0 {
 			aiRun := &TaskLastRun{Succeeded: int(summary.Completed), Failed: failed, Remaining: remaining, Failures: []string{}}
 			if caLastRun != nil && !caLastRun.Cancelled {
 				aiRun.Succeeded += caLastRun.Succeeded
@@ -769,6 +769,9 @@ func (a *App) taskCenterContentAnalysis(src *taskCenterSources) taskCenterKeySta
 				aiRun.Failures = boundTaskFailures(caLastRun.Failures)
 			}
 			lastRun = aiRun
+			if progress == nil && running {
+				progress = runningProgress(running, int(summary.Completed)+failed, total)
+			}
 		}
 	}
 

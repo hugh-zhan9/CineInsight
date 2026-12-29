@@ -345,40 +345,61 @@ func (s *AITaggingService) runWorkerOnce(ctx context.Context) {
 		s.roundCancel = nil
 		s.roundMu.Unlock()
 	}()
-	config, err := s.configProvider.Load()
-	if err != nil {
-		log.Printf("[AITagging] config unavailable; background worker idle err=%v", err)
-		return
-	}
-	log.Printf("[AITagging] worker config model=%q images_per_request=%d subtitle_char_limit=%d startup_batch_size=%d",
-		config.Model,
-		config.ImagesPerRequest,
-		config.SubtitleCharLimit,
-		config.StartupBatchSize,
-	)
-	batchSize := config.StartupBatchSize
-	if batchSize <= 0 {
-		batchSize = defaultAITaggingStartupBatchSize
-	}
-	videos, err := s.findUntaggedVideos(batchSize)
-	if err != nil {
-		log.Printf("[AITagging] find untagged videos failed: %v", err)
-		return
-	}
-	if len(videos) == 0 {
-		return
-	}
+
 	s.workerMu.Lock()
 	registry := s.registry
 	s.workerMu.Unlock()
-	registry.Begin(BackgroundTaskContentAnalysis)
-	defer registry.End(BackgroundTaskContentAnalysis)
-	for _, video := range videos {
+	begun := false
+	defer func() {
+		if begun {
+			registry.End(BackgroundTaskContentAnalysis)
+		}
+	}()
+
+	var afterID uint
+	loggedConfig := false
+	for {
 		if roundCtx.Err() != nil {
 			return
 		}
-		if err := s.processVideoWithConfig(roundCtx, video, config); err != nil {
-			log.Printf("[AITagging] process video id=%d failed: %v", video.ID, err)
+		config, err := s.configProvider.Load()
+		if err != nil {
+			log.Printf("[AITagging] config unavailable; background worker idle err=%v", err)
+			return
+		}
+		if !loggedConfig {
+			log.Printf("[AITagging] worker config model=%q images_per_request=%d subtitle_char_limit=%d batch_size=%d",
+				config.Model,
+				config.ImagesPerRequest,
+				config.SubtitleCharLimit,
+				config.StartupBatchSize,
+			)
+			loggedConfig = true
+		}
+		batchSize := config.StartupBatchSize
+		if batchSize <= 0 {
+			batchSize = defaultAITaggingStartupBatchSize
+		}
+		videos, err := s.findUntaggedVideosAfter(afterID, batchSize)
+		if err != nil {
+			log.Printf("[AITagging] find untagged videos failed: %v", err)
+			return
+		}
+		if len(videos) == 0 {
+			return
+		}
+		if !begun {
+			registry.Begin(BackgroundTaskContentAnalysis)
+			begun = true
+		}
+		for _, video := range videos {
+			if roundCtx.Err() != nil {
+				return
+			}
+			afterID = video.ID
+			if err := s.processVideoWithConfig(roundCtx, video, config); err != nil {
+				log.Printf("[AITagging] process video id=%d failed: %v", video.ID, err)
+			}
 		}
 	}
 }
@@ -632,13 +653,21 @@ func hasNonAutomaticTags(tags []models.Tag, ruleInserted map[uint]bool) bool {
 }
 
 func (s *AITaggingService) findUntaggedVideos(limit int) ([]models.Video, error) {
+	return s.findUntaggedVideosAfter(0, limit)
+}
+
+func (s *AITaggingService) findUntaggedVideosAfter(afterID uint, limit int) ([]models.Video, error) {
 	var videos []models.Video
 	// 规则真正插入的标签不算人工标签（D-RA-04）。
 	ruleInserted, ruleArgs := automationRuleInsertedTagExists(AutomationMediaVideo, "video_tags.video_id", "video_tags.tag_id")
 	manualArgs := append(ruleArgs, models.AITaggingStateStatusPending, aiTaggingSkipReasonManualRetry)
-	err := database.DB.Model(&models.Video{}).
+	q := database.DB.Model(&models.Video{}).
 		Preload("Tags").
-		Where("is_stale = ?", false).
+		Where("is_stale = ?", false)
+	if afterID > 0 {
+		q = q.Where("videos.id > ?", afterID)
+	}
+	err := q.
 		// 规则 1：自动路径只打没有人工标签的视频；显式重新分析（规则 5）的视频例外。
 		Where(`(NOT EXISTS (
 			SELECT 1 FROM video_tags
