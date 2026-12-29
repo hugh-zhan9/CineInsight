@@ -194,7 +194,7 @@ private struct ConsoleMacContent: View {
 
                     let pairing = api.pairing
                     let currentHost = api.activeHost
-                    let isTailscale = pairing.tailnetHosts.contains(currentHost)
+                    let isTailscale = pairing.isTailnetHost(currentHost)
                     Text("\(isTailscale ? "Tailscale" : "局域网") · \(currentHost):\(pairing.port)")
                         .font(CinemaTheme.metadata(12))
                         .foregroundStyle(isTailscale ? CinemaTheme.amberBright : CinemaTheme.inkSecondary)

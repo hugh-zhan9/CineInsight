@@ -180,8 +180,15 @@ public final class APIClient {
         reselectGeneration &+= 1
         reselectTask?.cancel()
         reselectTask = nil
-        if pairing.host != trimmed {
-            pairing.host = trimmed
+        var updated = pairing
+        updated.host = trimmed
+        if PairingConfig.isPrivateOrLinkLocalLANIPv4(trimmed) {
+            updated.lanHosts = PairingConfig.mergeLanHosts(newHosts: [trimmed], existing: pairing.lanHosts)
+        } else if let local = PairingConfig.normalizedLocalHost(trimmed) {
+            updated.localHost = local
+        }
+        if updated != pairing {
+            pairing = updated
             onPairingUpdated?(pairing)
         }
         self.activeHost = trimmed
@@ -380,37 +387,36 @@ public final class APIClient {
         return await task.value
     }
 
-    private func performReselectHost() async -> Bool {
-        guard !isInvalidated, let session = pinnedSession else { return false }
-        let snapshotPairing = pairing
-        let candidates = PairingConfig.candidateHosts(primary: snapshotPairing.host, tailnet: snapshotPairing.tailnetHosts)
+    private struct ProbeSuccess: Sendable {
+        let host: String
+        let response: PingResponse
+        let elapsedMs: Int
+    }
 
-        let headers = authHeaders()
-        let probes: [(index: Int, host: String, url: URL)] = candidates.enumerated().compactMap { idx, host in
-            guard let url = URL(string: snapshotPairing.baseURLString(host: host) + "/api/ios/v1/ping") else { return nil }
-            return (idx, host, url)
-        }
-
-        struct ProbeSuccess: Sendable {
-            let host: String
-            let data: Data
-            let elapsedMs: Int
-        }
-
+    private func probeCandidates(
+        lanHosts: [String],
+        tailnetHosts: [String],
+        port: Int,
+        headers: [String: String],
+        session: URLSession,
+        timeout: TimeInterval = 3
+    ) async -> (winner: ProbeSuccess?, sawPairRequired: Bool, firstError: String?) {
         enum ProbeResult: Sendable {
             case success(ProbeSuccess)
             case pairRequired
             case failure(URLError?)
         }
 
-        var sawPairRequired = false
-        var firstError: String?
-        let winner = await withTaskGroup(of: (Int, ProbeResult).self, returning: ProbeSuccess?.self) { group in
-            for probe in probes {
+        var target = pairing
+        target.port = port
+        return await withTaskGroup(of: (Bool, ProbeResult).self) { group in
+            var remainingLAN = 0
+            for (index, host) in (lanHosts + tailnetHosts).enumerated() {
+                guard let url = URL(string: target.baseURLString(host: host) + "/api/ios/v1/ping") else { continue }
+                let isLAN = index < lanHosts.count
+                if isLAN { remainingLAN += 1 }
                 group.addTask {
-                    var request = URLRequest(url: probe.url)
-                    request.httpMethod = "GET"
-                    request.timeoutInterval = 3
+                    var request = URLRequest(url: url, timeoutInterval: timeout)
                     request.setValue("application/json", forHTTPHeaderField: "Accept")
                     for (key, value) in headers {
                         request.setValue(value, forHTTPHeaderField: key)
@@ -419,64 +425,98 @@ public final class APIClient {
                     do {
                         let (data, response) = try await session.data(for: request)
                         let status = (response as? HTTPURLResponse)?.statusCode
+                        let decoder = JSONDecoder()
                         if status == 403 {
-                            let envelope = try? JSONDecoder().decode(ErrorEnvelope.self, from: data)
+                            let envelope = try? decoder.decode(ErrorEnvelope.self, from: data)
                             let code = (envelope?.code ?? envelope?.error ?? "").lowercased()
                             if code.isEmpty || code == "pair_required" {
-                                return (probe.index, .pairRequired)
+                                return (isLAN, .pairRequired)
                             }
                         }
-                        guard let status, (200...299).contains(status) else {
-                            return (probe.index, .failure(nil))
-                        }
+                        guard let status, (200...299).contains(status) else { return (isLAN, .failure(nil)) }
+                        let ping = try decoder.decode(PingResponse.self, from: data)
+                        guard ping.ok else { return (isLAN, .failure(nil)) }
                         let elapsedMs = max(1, Int(((CFAbsoluteTimeGetCurrent() - start) * 1000.0).rounded()))
-                        return (probe.index, .success(ProbeSuccess(host: probe.host, data: data, elapsedMs: elapsedMs)))
+                        return (isLAN, .success(ProbeSuccess(host: host, response: ping, elapsedMs: elapsedMs)))
                     } catch {
-                        return (probe.index, .failure(error as? URLError))
+                        return (isLAN, .failure(error as? URLError))
                     }
                 }
             }
 
-            var failed = Set<Int>()
-            var hits: [Int: ProbeSuccess] = [:]
-            let orderedIndices = probes.map(\.index)
-            for await (idx, outcome) in group {
+            var tailnetWinner: ProbeSuccess?
+            var sawPairRequired = false
+            var firstError: String?
+            for await (isLAN, outcome) in group {
+                if isLAN { remainingLAN -= 1 }
                 switch outcome {
                 case .success(let hit):
-                    hits[idx] = hit
+                    if isLAN {
+                        group.cancelAll()
+                        return (hit, sawPairRequired, firstError)
+                    }
+                    if tailnetWinner == nil { tailnetWinner = hit }
                 case .pairRequired:
                     sawPairRequired = true
-                    failed.insert(idx)
                 case .failure(let error):
                     if firstError == nil, let error, error.code != .cancelled {
                         firstError = Self.describeURLError(error)
                     }
-                    failed.insert(idx)
                 }
-                for candidateIdx in orderedIndices {
-                    if let hit = hits[candidateIdx] {
-                        group.cancelAll()
-                        return hit
-                    }
-                    if !failed.contains(candidateIdx) {
-                        break
-                    }
+                if remainingLAN == 0, let tailnetWinner {
+                    group.cancelAll()
+                    return (tailnetWinner, sawPairRequired, firstError)
                 }
             }
-            return nil
+            return (nil, sawPairRequired, firstError)
+        }
+    }
+
+    private func performReselectHost() async -> Bool {
+        guard !isInvalidated, let session = pinnedSession else { return false }
+        let snapshotPairing = pairing
+        let headers = authHeaders()
+        var result = await probeCandidates(
+            lanHosts: snapshotPairing.lanCandidateHosts(), tailnetHosts: snapshotPairing.tailnetCandidateHosts(),
+            port: snapshotPairing.port, headers: headers, session: session
+        )
+        guard !Task.isCancelled, !isInvalidated else { return false }
+
+        if result.winner == nil, !result.sawPairRequired,
+           let discovered = await BonjourDiscovery.discover(fingerprint: snapshotPairing.fingerprint, timeout: 2.5) {
+            guard !Task.isCancelled, !isInvalidated else { return false }
+            // TXT metadata only identifies a candidate. The pinned HTTPS ping verifies it.
+            let probe = await probeCandidates(
+                lanHosts: [discovered.host], tailnetHosts: [], port: discovered.port, headers: headers, session: session
+            )
+            guard !Task.isCancelled, !isInvalidated else { return false }
+            result = (probe.winner, probe.sawPairRequired, probe.firstError ?? result.firstError)
+            if probe.winner != nil, discovered.port != pairing.port {
+                pairing.port = discovered.port
+                onPairingUpdated?(pairing)
+            }
         }
 
         guard !Task.isCancelled, !isInvalidated else { return false }
-        guard let winner else {
+        guard let winner = result.winner else {
             isConnected = false
             latencyMs = nil
-            lastError = sawPairRequired ? APIError.pairRequired.errorDescription : firstError ?? "无法连接到服务器"
+            lastError = result.sawPairRequired ? APIError.pairRequired.errorDescription : result.firstError ?? "无法连接到服务器"
             return false
         }
 
-        self.activeHost = winner.host
-        if let pingResponse = try? decoder.decode(PingResponse.self, from: winner.data) {
-            applyPingResponse(pingResponse, elapsedMs: winner.elapsedMs)
+        let viaTailnet = pairing.isTailnetHost(winner.host)
+        activeHost = winner.host
+        let learned = applyPingResponse(winner.response, elapsedMs: winner.elapsedMs)
+        if viaTailnet, !learned.isEmpty {
+            let upgrade = await probeCandidates(
+                lanHosts: learned, tailnetHosts: [], port: pairing.port, headers: headers, session: session, timeout: 1.5
+            )
+            guard !Task.isCancelled, !isInvalidated else { return false }
+            if let lan = upgrade.winner {
+                activeHost = lan.host
+                applyPingResponse(lan.response, elapsedMs: lan.elapsedMs)
+            }
         }
         return true
     }
@@ -514,6 +554,7 @@ public final class APIClient {
                 throw APIError.notPaired
             }
             let attemptedHost = self.activeHost
+            let attemptedPort = self.pairing.port
             let url = try buildURL(path: path, queryItems: queryItems)
             var request = URLRequest(url: url)
             request.httpMethod = method
@@ -539,13 +580,12 @@ public final class APIClient {
                     throw CancellationError()
                 }
                 if attempt == 0,
-                   Self.isHostSwitchableURLError(urlError.code, method: method),
-                   PairingConfig.candidateHosts(primary: pairing.host, tailnet: pairing.tailnetHosts).count > 1 {
+                   Self.isHostSwitchableURLError(urlError.code, method: method) {
                     let ok = await reselectHost()
                     guard !isInvalidated else {
                         throw CancellationError()
                     }
-                    if ok, self.activeHost != attemptedHost {
+                    if ok, self.activeHost != attemptedHost || self.pairing.port != attemptedPort {
                         continue
                     }
                 }
@@ -648,28 +688,20 @@ public final class APIClient {
 
     // MARK: - Auth & Health
 
-    internal func applyPingResponse(_ response: PingResponse, elapsedMs: Int) {
-        guard !isInvalidated else { return }
+    @discardableResult
+    internal func applyPingResponse(_ response: PingResponse, elapsedMs: Int) -> [String] {
+        guard !isInvalidated else { return [] }
         self.latencyMs = elapsedMs
         self.isConnected = response.ok
         self.pinRequired = response.pinRequired && !response.pinAuthenticated
         self.serverCapabilities = response.capabilities
         self.lastError = nil
-        var changed = false
-        if !response.serverName.isEmpty && pairing.serverName != response.serverName {
-            pairing.serverName = response.serverName
-            changed = true
-        }
-        let normalizedTailnet = response.tailnetHosts
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty }
-        if !normalizedTailnet.isEmpty && pairing.tailnetHosts != normalizedTailnet {
-            pairing.tailnetHosts = normalizedTailnet
-            changed = true
-        }
-        if changed {
+        let merged = pairing.mergingPingResponse(response, activeHost: activeHost)
+        if merged.config != pairing {
+            pairing = merged.config
             onPairingUpdated?(pairing)
         }
+        return merged.newlyLearnedLanHosts
     }
 
     public func ping() async throws -> PingResponse {

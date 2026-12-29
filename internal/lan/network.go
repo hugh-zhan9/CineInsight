@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"os"
 	"strings"
 )
 
@@ -24,6 +25,33 @@ var virtualInterfacePrefixes = []string{
 }
 
 var tailnetIPv4Prefix = netip.MustParsePrefix("100.64.0.0/10")
+
+// NormalizeLocalHost accepts a single DNS label with an optional .local suffix.
+func NormalizeLocalHost(hostname string) string {
+	host := strings.TrimSuffix(strings.TrimSpace(hostname), ".")
+	label, domain, qualified := strings.Cut(host, ".")
+	if qualified && !strings.EqualFold(domain, "local") {
+		return ""
+	}
+	if len(label) == 0 || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' {
+		return ""
+	}
+	for _, c := range label {
+		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-') {
+			return ""
+		}
+	}
+	return label + ".local"
+}
+
+// LocalHostname returns the machine's .local name, or "" if unavailable.
+func LocalHostname() string {
+	host, err := os.Hostname()
+	if err != nil {
+		return ""
+	}
+	return NormalizeLocalHost(host)
+}
 
 // RemoteAllowed reports whether remoteAddr is a loopback, private LAN, or link-local IP.
 func RemoteAllowed(remoteAddr string) bool {

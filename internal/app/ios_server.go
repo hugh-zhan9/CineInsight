@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"log"
 	"mime"
 	"net"
 	"net/http"
@@ -61,6 +62,7 @@ type iosHTTPServer struct {
 	mu                sync.RWMutex
 	server            *http.Server
 	listener          net.Listener
+	bonjour           *lan.BonjourAdvertiser
 	running           bool
 	lastErr           string
 	sseStop           chan struct{}
@@ -460,6 +462,7 @@ func (s *iosHTTPServer) Start(ctx context.Context) error {
 	s.lastErr = ""
 	s.sseStop = stopCh
 	s.sseOnce = sync.Once{}
+	port := s.port
 	s.mu.Unlock()
 
 	if ctx != nil && ctx.Done() != nil {
@@ -477,10 +480,39 @@ func (s *iosHTTPServer) Start(ctx context.Context) error {
 	go func() {
 		if err := srv.Serve(tlsListener); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			s.mu.Lock()
+			if s.server != srv {
+				s.mu.Unlock()
+				return
+			}
+			adv := s.bonjour
+			s.bonjour = nil
 			s.running = false
 			s.lastErr = err.Error()
 			s.mu.Unlock()
+			_ = adv.Close()
 		}
+	}()
+
+	go func() {
+		txt, err := lan.BuildIOSBonjourTXTRecord(s.identity.FingerprintSHA256)
+		if err != nil {
+			log.Printf("iOS Bonjour TXT record failed: %v", err)
+			return
+		}
+		adv, err := lan.StartBonjourAdvertise(iosServerName(), lan.IOSBonjourServiceType, port, txt)
+		if err != nil {
+			log.Printf("iOS Bonjour registration failed: %v", err)
+			return
+		}
+		// Stop or a restart may have overtaken the DNS-SD registration.
+		s.mu.Lock()
+		if !s.running || s.server != srv {
+			s.mu.Unlock()
+			_ = adv.Close()
+			return
+		}
+		s.bonjour = adv
+		s.mu.Unlock()
 	}()
 	return nil
 }
@@ -491,6 +523,8 @@ func (s *iosHTTPServer) Stop(ctx context.Context) error {
 	}
 	s.mu.Lock()
 	srv := s.server
+	adv := s.bonjour
+	s.bonjour = nil
 	s.server = nil
 	s.listener = nil
 	s.running = false
@@ -500,6 +534,7 @@ func (s *iosHTTPServer) Stop(ctx context.Context) error {
 		}
 	})
 	s.mu.Unlock()
+	_ = adv.Close()
 	if srv == nil {
 		return nil
 	}
@@ -914,6 +949,7 @@ func (s *iosHTTPServer) handlePing(w http.ResponseWriter, r *http.Request) {
 		"port":              port,
 		"pin_required":      pinRequired,
 		"pin_authenticated": pinAuthenticated,
+		"local_host":        lan.LocalHostname(),
 		"lan_hosts":         lanHosts,
 		"tailnet_hosts":     lan.TailnetIPv4Hosts(),
 		"server_time":       time.Now().UTC().Format(time.RFC3339),

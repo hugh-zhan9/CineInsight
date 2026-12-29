@@ -33,6 +33,8 @@ public struct PairingConfig: Codable, Equatable, Hashable, Sendable {
     public var fingerprint: String
     public var serverName: String
     public var tailnetHosts: [String]
+    public var lanHosts: [String]
+    public var localHost: String?
 
     enum CodingKeys: String, CodingKey {
         case host
@@ -41,6 +43,8 @@ public struct PairingConfig: Codable, Equatable, Hashable, Sendable {
         case fingerprint
         case serverName
         case tailnetHosts
+        case lanHosts
+        case localHost
     }
 
     public init(
@@ -49,7 +53,9 @@ public struct PairingConfig: Codable, Equatable, Hashable, Sendable {
         token: String,
         fingerprint: String,
         serverName: String,
-        tailnetHosts: [String] = []
+        tailnetHosts: [String] = [],
+        lanHosts: [String] = [],
+        localHost: String? = nil
     ) {
         self.host = host.trimmingCharacters(in: .whitespacesAndNewlines)
         self.port = port
@@ -59,6 +65,8 @@ public struct PairingConfig: Codable, Equatable, Hashable, Sendable {
         self.tailnetHosts = tailnetHosts
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
+        self.lanHosts = Self.mergeLanHosts(newHosts: lanHosts, existing: [])
+        self.localHost = Self.normalizedLocalHost(localHost)
     }
 
     public init(from decoder: Decoder) throws {
@@ -71,6 +79,8 @@ public struct PairingConfig: Codable, Equatable, Hashable, Sendable {
             .lowercased()
         self.serverName = try container.decode(String.self, forKey: .serverName)
         self.tailnetHosts = try container.decodeIfPresent([String].self, forKey: .tailnetHosts) ?? []
+        self.lanHosts = try container.decodeIfPresent([String].self, forKey: .lanHosts) ?? []
+        self.localHost = try container.decodeIfPresent(String.self, forKey: .localHost)
     }
 
     public var macID: String {
@@ -92,15 +102,108 @@ public struct PairingConfig: Codable, Equatable, Hashable, Sendable {
         URL(string: baseURLString)
     }
 
-    public static func candidateHosts(primary: String, tailnet: [String]) -> [String] {
+    private static func ipv4Octets(_ host: String) -> [UInt8]? {
+        let parts = host.split(separator: ".", omittingEmptySubsequences: false)
+        guard parts.count == 4 else { return nil }
+        var octets: [UInt8] = []
+        for part in parts {
+            guard let value = UInt8(part), String(value) == part else { return nil }
+            octets.append(value)
+        }
+        return octets
+    }
+
+    public static func isPrivateOrLinkLocalLANIPv4(_ host: String) -> Bool {
+        guard let ip = ipv4Octets(host) else { return false }
+        return ip[0] == 10 || (ip[0] == 172 && (16...31).contains(ip[1]))
+            || (ip[0] == 192 && ip[1] == 168) || (ip[0] == 169 && ip[1] == 254)
+    }
+
+    public static func isTailnetIPv4(_ host: String) -> Bool {
+        guard let ip = ipv4Octets(host) else { return false }
+        return ip[0] == 100 && (64...127).contains(ip[1])
+    }
+
+    public func isTailnetHost(_ host: String) -> Bool {
+        Self.isTailnetIPv4(host) || tailnetHosts.contains { $0.caseInsensitiveCompare(host) == .orderedSame }
+    }
+
+    private static func isDNSLabel(_ label: String) -> Bool {
+        (1...63).contains(label.utf8.count) && !label.hasPrefix("-") && !label.hasSuffix("-")
+            && label.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-") }
+    }
+
+    static func normalizedLocalHost(_ host: String?) -> String? {
+        guard var name = host?.trimmingCharacters(in: .whitespacesAndNewlines) else { return nil }
+        if name.hasSuffix(".") { name.removeLast() }
+        guard name.lowercased().hasSuffix(".local") else { return nil }
+        let label = String(name.dropLast(".local".count))
+        return isDNSLabel(label) ? "\(label).local" : nil
+    }
+
+    public static func inferredLocalHost(localHost: String?, serverName: String) -> String? {
+        if let name = normalizedLocalHost(localHost) { return name }
+        let label = serverName.trimmingCharacters(in: .whitespacesAndNewlines)
+        return isDNSLabel(label) ? "\(label).local" : nil
+    }
+
+    private static func uniqueHosts(_ hosts: [String]) -> [String] {
         var seen = Set<String>()
         var result: [String] = []
-        for raw in [primary] + tailnet {
+        for raw in hosts {
             let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmed.isEmpty, seen.insert(trimmed).inserted else { continue }
+            var key = trimmed.lowercased()
+            if key.hasSuffix(".local.") { key.removeLast() }
+            guard !trimmed.isEmpty, seen.insert(key).inserted else { continue }
             result.append(trimmed)
         }
         return result
+    }
+
+    public static func candidateHosts(primary: String, tailnet: [String]) -> [String] {
+        uniqueHosts([primary] + tailnet)
+    }
+
+    public static func mergeLanHosts(newHosts: [String], existing: [String], limit: Int = 6) -> [String] {
+        Array(uniqueHosts(newHosts + existing).filter(isPrivateOrLinkLocalLANIPv4).prefix(max(0, limit)))
+    }
+
+    public func lanCandidateHosts(extraLANHosts: [String] = []) -> [String] {
+        var candidates = [host] + lanHosts
+        if let local = Self.inferredLocalHost(localHost: localHost, serverName: serverName) {
+            candidates.append(local)
+        }
+        return Self.uniqueHosts(candidates + extraLANHosts).filter { !isTailnetHost($0) }
+    }
+
+    public func tailnetCandidateHosts() -> [String] {
+        Self.uniqueHosts((isTailnetHost(host) ? [host] : []) + tailnetHosts)
+    }
+
+    public func mergingPingResponse(_ response: PingResponse, activeHost: String) -> (config: PairingConfig, newlyLearnedLanHosts: [String]) {
+        var config = self
+        let name = response.serverName.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !name.isEmpty { config.serverName = name }
+        if let local = Self.normalizedLocalHost(response.localHost) { config.localHost = local }
+        let tailnet = Self.uniqueHosts(response.tailnetHosts)
+        if !tailnet.isEmpty { config.tailnetHosts = tailnet }
+
+        let validResponseLanHosts = Self.uniqueHosts(response.lanHosts).filter(Self.isPrivateOrLinkLocalLANIPv4)
+        let known = Set([host] + lanHosts)
+        let newlyLearned = validResponseLanHosts.filter { !known.contains($0) }
+        let activeIsLAN = Self.isPrivateOrLinkLocalLANIPv4(activeHost)
+        let primaryIsLAN = Self.isPrivateOrLinkLocalLANIPv4(host)
+        config.lanHosts = Self.mergeLanHosts(
+            newHosts: (activeIsLAN ? [activeHost] : []) + validResponseLanHosts,
+            existing: (primaryIsLAN ? [host] : []) + lanHosts
+        )
+        if activeIsLAN {
+            config.host = activeHost
+        } else if let first = validResponseLanHosts.first, !validResponseLanHosts.contains(host),
+                  primaryIsLAN || Self.normalizedLocalHost(host) != nil || isTailnetHost(host) {
+            config.host = first
+        }
+        return (config, newlyLearned)
     }
 
     /// Parses `cineinsight-ios://pair?host=<ip>&port=18445&token=<64-hex>&fp=<64-hex>&name=<name>`.

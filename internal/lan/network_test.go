@@ -6,8 +6,37 @@ import (
 	"net/http/httptest"
 	"net/netip"
 	"slices"
+	"strings"
 	"testing"
 )
+
+func TestNormalizeLocalHost(t *testing.T) {
+	maxLabel := strings.Repeat("a", 63)
+	for _, tc := range []struct{ host, want string }{
+		{"Mac-1", "Mac-1.local"},
+		{"a.", "a.local"},
+		{"mac.local", "mac.local"},
+		{"  My-Mac.LOCAL.\t", "My-Mac.local"},
+		{maxLabel, maxLabel + ".local"},
+		{maxLabel + "a.local", ""},
+		{"foo.corp.com", ""},
+		{"foo.corp.local", ""},
+		{"192.168.1.5", ""},
+		{"::1", ""},
+		{"-mac", ""},
+		{"mac-.local", ""},
+		{"my mac", ""},
+		{"my_mac", ""},
+		{"电脑.local", ""},
+		{".local", ""},
+		{"  ", ""},
+		{"", ""},
+	} {
+		if got := NormalizeLocalHost(tc.host); got != tc.want {
+			t.Errorf("NormalizeLocalHost(%q) = %q, want %q", tc.host, got, tc.want)
+		}
+	}
+}
 
 func TestRemoteAllowed(t *testing.T) {
 	cases := []struct {

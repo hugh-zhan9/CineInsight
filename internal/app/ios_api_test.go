@@ -220,7 +220,14 @@ func TestIOSIdentityLifecycleAndTLSFingerprint(t *testing.T) {
 	defer func() {
 		stopCtx, stopCancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer stopCancel()
-		_ = srv.Stop(stopCtx)
+		if err := srv.Stop(stopCtx); err != nil {
+			t.Errorf("stop ios server: %v", err)
+		}
+		srv.mu.RLock()
+		defer srv.mu.RUnlock()
+		if srv.running || srv.bonjour != nil {
+			t.Error("iOS server or Bonjour advertiser still active after Stop")
+		}
 	}()
 
 	client := &http.Client{
@@ -237,6 +244,13 @@ func TestIOSIdentityLifecycleAndTLSFingerprint(t *testing.T) {
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("HTTPS ping status=%d, want 200", resp.StatusCode)
+	}
+	var ping map[string]any
+	if err := json.NewDecoder(resp.Body).Decode(&ping); err != nil {
+		t.Fatal(err)
+	}
+	if host, ok := ping["local_host"].(string); !ok || host != lan.LocalHostname() {
+		t.Errorf("unexpected ping local_host: %#v", ping["local_host"])
 	}
 	if resp.TLS == nil || len(resp.TLS.PeerCertificates) == 0 {
 		t.Fatalf("expected peer certificate")

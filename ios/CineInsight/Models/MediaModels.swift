@@ -323,6 +323,8 @@ public struct ServerCapabilities: Codable, Hashable, Sendable {
 public struct PingResponse: Codable, Hashable, Sendable {
     public var ok: Bool
     public var serverName: String
+    public var port: Int
+    public var localHost: String
     public var version: String
     public var pinRequired: Bool
     public var pinAuthenticated: Bool
@@ -334,6 +336,8 @@ public struct PingResponse: Codable, Hashable, Sendable {
     public init(
         ok: Bool = true,
         serverName: String = "",
+        port: Int = 0,
+        localHost: String = "",
         version: String = "",
         pinRequired: Bool = false,
         pinAuthenticated: Bool = true,
@@ -344,6 +348,8 @@ public struct PingResponse: Codable, Hashable, Sendable {
     ) {
         self.ok = ok
         self.serverName = serverName
+        self.port = port
+        self.localHost = localHost
         self.version = version
         self.pinRequired = pinRequired
         self.pinAuthenticated = pinAuthenticated
@@ -356,6 +362,8 @@ public struct PingResponse: Codable, Hashable, Sendable {
     enum CodingKeys: String, CodingKey {
         case ok
         case serverName = "server_name"
+        case port
+        case localHost = "local_host"
         case version
         case pinRequired = "pin_required"
         case pinAuthenticated = "pin_authenticated"
@@ -369,6 +377,8 @@ public struct PingResponse: Codable, Hashable, Sendable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         ok = c.decodeBool(.ok, default: true)
         serverName = c.decodeString(.serverName)
+        port = c.decodeInt(.port)
+        localHost = c.decodeString(.localHost)
         version = c.decodeString(.version)
         pinRequired = c.decodeBool(.pinRequired)
         pinAuthenticated = c.decodeBool(.pinAuthenticated, default: !pinRequired)

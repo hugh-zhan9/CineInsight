@@ -91,19 +91,19 @@ public final class MacSession {
     public func handleWillEnterForeground() {
         guard isActive, !isInvalidated else { return }
         proxy.ensureListeningIfActive()
-        Task { @MainActor [weak self] in
-            guard let self, self.isActive, !self.isInvalidated else { return }
-            if await self.api.reselectHost(), !self.sse.isConnected {
-                self.sse.reconnect()
-            }
-        }
+        handleNetworkSatisfied()
     }
 
     public func handleNetworkSatisfied() {
         guard isActive, !isInvalidated else { return }
         Task { @MainActor [weak self] in
             guard let self, self.isActive, !self.isInvalidated else { return }
-            _ = await self.api.reselectHost()
+            let previousHost = self.api.activeHost
+            let previousPort = self.api.pairing.port
+            if await self.api.reselectHost(),
+               self.api.activeHost != previousHost || self.api.pairing.port != previousPort || !self.sse.isConnected {
+                self.sse.reconnect()
+            }
         }
     }
 }
@@ -135,6 +135,8 @@ public final class MacFleet {
     @ObservationIgnored private var failoverGeneration: UInt64 = 0
     @ObservationIgnored private var lastPathStatus: NWPath.Status?
     @ObservationIgnored private var lastInterfaceTypes: Set<NWInterface.InterfaceType> = []
+    @ObservationIgnored private var lastGateways: Set<String> = []
+    @ObservationIgnored private var lastInterfaceNames: Set<String> = []
     @ObservationIgnored private nonisolated(unsafe) var foregroundObserver: NSObjectProtocol?
 
     public var mode: ViewMode {
@@ -333,16 +335,7 @@ public final class MacFleet {
         // 1. Validate connectivity & TLS pinning before mutating any shared state.
         let (response, elapsedMs) = try await APIClient.probePing(for: config)
 
-        var resolvedConfig = config
-        if !response.serverName.isEmpty {
-            resolvedConfig.serverName = response.serverName
-        }
-        let normalizedTailnet = response.tailnetHosts
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty }
-        if !normalizedTailnet.isEmpty {
-            resolvedConfig.tailnetHosts = normalizedTailnet
-        }
+        let resolvedConfig = config.mergingPingResponse(response, activeHost: config.host).config
 
         // 2. Persist updated list to Keychain before committing in-memory state.
         var nextList = macList
@@ -359,7 +352,8 @@ public final class MacFleet {
             oldSession.invalidate(removeDiskCache: false)
         }
 
-        let newSession = makeSession(for: resolvedConfig, initialSessionToken: nil)
+        // Keep the verified endpoint active until a learned LAN address succeeds.
+        let newSession = makeSession(for: config, initialSessionToken: nil)
         newSession.api.applyPingResponse(response, elapsedMs: elapsedMs)
         sessions[resolvedConfig.macID] = newSession
         dismissedStatusIssues.removeValue(forKey: resolvedConfig.macID)
@@ -570,10 +564,8 @@ public final class MacFleet {
         hasStartedMonitoring = true
 
         pathMonitor.pathUpdateHandler = { [weak self] path in
-            let status = path.status
-            let types = Set(path.availableInterfaces.map(\.type))
             Task { @MainActor [weak self] in
-                self?.handlePathUpdate(status: status, interfaceTypes: types)
+                self?.handlePathUpdate(path)
             }
         }
         pathMonitor.start(queue: pathMonitorQueue)
@@ -593,21 +585,24 @@ public final class MacFleet {
         }
     }
 
-    private func handlePathUpdate(status: NWPath.Status, interfaceTypes: Set<NWInterface.InterfaceType>) {
+    private func handlePathUpdate(_ path: NWPath) {
+        let interfaceTypes = Set(path.availableInterfaces.map(\.type))
+        let gateways = Set(path.gateways.map(\.debugDescription))
+        let interfaceNames = Set(path.availableInterfaces.map(\.name))
         let previousStatus = lastPathStatus
-        let previousTypes = lastInterfaceTypes
-        lastPathStatus = status
+        let changed = previousStatus != path.status || lastInterfaceTypes != interfaceTypes
+            || lastGateways != gateways || lastInterfaceNames != interfaceNames
+        lastPathStatus = path.status
         lastInterfaceTypes = interfaceTypes
+        lastGateways = gateways
+        lastInterfaceNames = interfaceNames
 
-        guard status == .satisfied else { return }
-
-        if previousStatus == nil || previousStatus != .satisfied || previousTypes != interfaceTypes {
-            for session in activeSessions {
-                session.handleNetworkSatisfied()
-            }
-            if previousStatus != nil {
-                scheduleSingleModeFailoverCheck()
-            }
+        guard path.status == .satisfied, changed else { return }
+        for session in activeSessions {
+            session.handleNetworkSatisfied()
+        }
+        if previousStatus != nil {
+            scheduleSingleModeFailoverCheck()
         }
     }
 

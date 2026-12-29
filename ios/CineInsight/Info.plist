@@ -43,6 +43,10 @@
 		<key>NSAllowsArbitraryLoads</key>
 		<true/>
 	</dict>
+	<key>NSBonjourServices</key>
+	<array>
+		<string>_cineinsight._tcp</string>
+	</array>
 	<key>NSCameraUsageDescription</key>
 	<string>用于扫描析微影策服务器的配对二维码</string>
 	<key>NSLocalNetworkUsageDescription</key>
