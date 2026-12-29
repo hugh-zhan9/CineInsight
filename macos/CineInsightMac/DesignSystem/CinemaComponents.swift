@@ -242,39 +242,55 @@ struct CinemaFlowLayout: Layout {
     var lineSpacing: CGFloat = 8
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard !subviews.isEmpty else { return .zero }
         let maxWidth = proposal.width ?? .infinity
-        var x: CGFloat = 0
-        var y: CGFloat = 0
+        var currentRowWidth: CGFloat = 0
+        var maxRowWidth: CGFloat = 0
+        var totalHeight: CGFloat = 0
         var rowHeight: CGFloat = 0
 
         for subview in subviews {
-            let size = subview.sizeThatFits(.unspecified)
-            if x + size.width > maxWidth && x > 0 {
-                x = 0
-                y += rowHeight + lineSpacing
-                rowHeight = 0
+            let ideal = subview.sizeThatFits(.unspecified)
+            let itemWidth = maxWidth.isFinite ? min(ideal.width, maxWidth) : ideal.width
+            let needed = currentRowWidth > 0 ? (currentRowWidth + spacing + itemWidth) : itemWidth
+
+            if needed > maxWidth && currentRowWidth > 0 {
+                maxRowWidth = max(maxRowWidth, currentRowWidth)
+                totalHeight += rowHeight + lineSpacing
+                currentRowWidth = itemWidth
+                rowHeight = ideal.height
+            } else {
+                currentRowWidth = needed
+                rowHeight = max(rowHeight, ideal.height)
             }
-            x += size.width + spacing
-            rowHeight = max(rowHeight, size.height)
         }
-        return CGSize(width: min(maxWidth, x), height: y + rowHeight)
+        maxRowWidth = max(maxRowWidth, currentRowWidth)
+        totalHeight += rowHeight
+
+        let resolvedWidth = proposal.width ?? maxRowWidth
+        return CGSize(width: resolvedWidth, height: totalHeight)
     }
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard !subviews.isEmpty else { return }
         var x = bounds.minX
         var y = bounds.minY
         var rowHeight: CGFloat = 0
 
         for subview in subviews {
-            let size = subview.sizeThatFits(.unspecified)
-            if x + size.width > bounds.maxX && x > bounds.minX {
+            let ideal = subview.sizeThatFits(.unspecified)
+            let itemWidth = min(ideal.width, bounds.width)
+            if x > bounds.minX && x + itemWidth > bounds.maxX + 0.5 {
                 x = bounds.minX
                 y += rowHeight + lineSpacing
                 rowHeight = 0
             }
-            subview.place(at: CGPoint(x: x, y: y), proposal: ProposedViewSize(size))
-            x += size.width + spacing
-            rowHeight = max(rowHeight, size.height)
+            subview.place(
+                at: CGPoint(x: x, y: y),
+                proposal: ProposedViewSize(width: itemWidth, height: ideal.height)
+            )
+            x += itemWidth + spacing
+            rowHeight = max(rowHeight, ideal.height)
         }
     }
 }
@@ -523,76 +539,222 @@ struct VideoTagEditorSheet: View {
     @Environment(\.dismiss) private var dismiss
 
     @State private var allTags: [MediaTag] = []
-    @State private var newTagName: String = ""
-    @State private var filterText: String = ""
+    @State private var query: String = ""
     @State private var isBusy = false
+    @FocusState private var isInputFocused: Bool
 
-    private var filteredTags: [MediaTag] {
-        let q = filterText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard !q.isEmpty else { return allTags }
+    private var trimmedQuery: String {
+        query.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private var assignedIDs: Set<Int> {
+        Set(assignedTags.map(\.id))
+    }
+
+    private var exactMatchTag: MediaTag? {
+        let q = trimmedQuery.lowercased()
+        guard !q.isEmpty else { return nil }
+        return allTags.first { $0.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == q }
+    }
+
+    private var candidateTags: [MediaTag] {
+        let q = trimmedQuery.lowercased()
+        if q.isEmpty {
+            return allTags.filter { !assignedIDs.contains($0.id) }
+        }
         return allTags.filter { $0.name.lowercased().contains(q) }
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            HStack {
-                VStack(alignment: .leading, spacing: 2) {
+            // Header
+            HStack(alignment: .center, spacing: 12) {
+                VStack(alignment: .leading, spacing: 3) {
                     Text("编辑标签")
-                        .font(CinemaTheme.sectionTitle(18))
+                        .font(CinemaTheme.sectionTitle(17))
                         .foregroundStyle(CinemaTheme.inkPrimary)
                     Text(videoTitle)
                         .font(CinemaTheme.caption(12))
                         .foregroundStyle(CinemaTheme.inkSecondary)
                         .lineLimit(1)
                 }
+
                 Spacer()
-                Button("完成") { dismiss() }
-                    .keyboardShortcut(.defaultAction)
+
+                Button {
+                    dismiss()
+                } label: {
+                    Text("完成")
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundStyle(CinemaTheme.primaryButtonInk)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 6)
+                        .background(CinemaTheme.primaryButtonFill)
+                        .clipShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .keyboardShortcut(.cancelAction)
             }
 
-            HStack(spacing: 8) {
-                TextField("新建标签名称…", text: $newTagName)
-                    .textFieldStyle(.roundedBorder)
-                    .onSubmit { createAndAttachTag() }
-                Button("新建并添加") { createAndAttachTag() }
-                    .disabled(newTagName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isBusy)
-            }
+            // Unified Search-or-Create Input Bar (zero AppKit roundedBorder focus ring)
+            HStack(spacing: 9) {
+                Image(systemName: "magnifyingglass")
+                    .font(.system(size: 13.5, weight: .medium))
+                    .foregroundStyle(isInputFocused ? CinemaTheme.coralBright : CinemaTheme.inkSecondary)
 
-            TextField("筛选已有标签…", text: $filterText)
-                .textFieldStyle(.roundedBorder)
+                TextField("搜索或新建标签…", text: $query)
+                    .textFieldStyle(.plain)
+                    .focusEffectDisabled()
+                    .font(.system(size: 13.5))
+                    .foregroundStyle(CinemaTheme.inkPrimary)
+                    .focused($isInputFocused)
+                    .onSubmit { handleInputSubmit() }
 
-            ScrollView {
-                CinemaFlowLayout(spacing: 8, lineSpacing: 8) {
-                    ForEach(filteredTags) { tag in
-                        let isAssigned = assignedTags.contains(where: { $0.id == tag.id })
-                        Button {
-                            toggle(tag: tag, currentlyAssigned: isAssigned)
-                        } label: {
-                            HStack(spacing: 5) {
-                                Image(systemName: isAssigned ? "checkmark.circle.fill" : "circle")
-                                    .font(.system(size: 11))
-                                    .foregroundStyle(isAssigned ? CinemaTheme.canvas : CinemaTheme.inkSecondary)
-                                Text(tag.name)
-                                    .font(.system(size: 12.5, weight: .medium))
-                            }
-                            .padding(.horizontal, 11)
-                            .padding(.vertical, 6)
-                            .cinemaPill(active: isAssigned)
+                if !query.isEmpty {
+                    Button {
+                        query = ""
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.system(size: 13))
+                            .foregroundStyle(CinemaTheme.inkMuted)
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                if !trimmedQuery.isEmpty && exactMatchTag == nil {
+                    Button {
+                        createAndAttachTag(named: trimmedQuery)
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "plus")
+                                .font(.system(size: 10, weight: .bold))
+                            Text("新建")
+                                .font(.system(size: 11.5, weight: .semibold))
                         }
-                        .buttonStyle(.plain)
-                        .disabled(isBusy)
+                        .foregroundStyle(Color.white)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 4.5)
+                        .background(CinemaTheme.coral)
+                        .clipShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(isBusy)
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 9)
+            .background(CinemaTheme.surfaceElevated)
+            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .stroke(
+                        isInputFocused ? CinemaTheme.coralBright.opacity(0.6) : CinemaTheme.hairlineBright,
+                        lineWidth: 1
+                    )
+            )
+
+            // Zone 1: Currently Assigned Tags
+            if !assignedTags.isEmpty {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("已选 (\(assignedTags.count))")
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundStyle(CinemaTheme.inkMuted)
+
+                    CinemaFlowLayout(spacing: 7, lineSpacing: 7) {
+                        ForEach(assignedTags) { tag in
+                            CinemaTagChip(
+                                tag: tag,
+                                removable: true,
+                                onTap: {
+                                    guard !isBusy else { return }
+                                    toggle(tag: tag, currentlyAssigned: true)
+                                },
+                                onRemove: {
+                                    guard !isBusy else { return }
+                                    toggle(tag: tag, currentlyAssigned: true)
+                                }
+                            )
+                        }
                     }
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.vertical, 4)
+
+                Divider().overlay(CinemaTheme.hairline)
             }
-            .frame(minHeight: 200, maxHeight: 320)
+
+            // Zone 2: Available / Filtered Tags
+            VStack(alignment: .leading, spacing: 8) {
+                if !allTags.isEmpty {
+                    Text(trimmedQuery.isEmpty ? "可选标签" : "匹配标签")
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundStyle(CinemaTheme.inkMuted)
+                }
+
+                ScrollView(showsIndicators: false) {
+                    if candidateTags.isEmpty {
+                        VStack(spacing: 8) {
+                            if !trimmedQuery.isEmpty && exactMatchTag == nil {
+                                Button {
+                                    createAndAttachTag(named: trimmedQuery)
+                                } label: {
+                                    HStack(spacing: 6) {
+                                        Image(systemName: "plus.circle.fill")
+                                            .foregroundStyle(CinemaTheme.coralBright)
+                                        Text("创建并添加「\(trimmedQuery)」")
+                                            .font(.system(size: 13, weight: .medium))
+                                            .foregroundStyle(CinemaTheme.inkPrimary)
+                                    }
+                                    .padding(.horizontal, 14)
+                                    .padding(.vertical, 8)
+                                    .background(CinemaTheme.surfaceElevated)
+                                    .clipShape(Capsule())
+                                    .overlay(Capsule().stroke(CinemaTheme.coralBright.opacity(0.45), lineWidth: 1))
+                                }
+                                .buttonStyle(.plain)
+                                .disabled(isBusy)
+                            } else {
+                                Text(allTags.isEmpty ? "暂无标签，在上方输入回车即可创建" : "已全部添加")
+                                    .font(.system(size: 12.5))
+                                    .foregroundStyle(CinemaTheme.inkMuted)
+                            }
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 36)
+                    } else {
+                        CinemaFlowLayout(spacing: 8, lineSpacing: 8) {
+                            ForEach(candidateTags) { tag in
+                                let isAssigned = assignedIDs.contains(tag.id)
+                                TagCandidatePill(tag: tag, isAssigned: isAssigned, disabled: isBusy) {
+                                    toggle(tag: tag, currentlyAssigned: isAssigned)
+                                }
+                            }
+                        }
+                        .padding(.vertical, 2)
+                    }
+                }
+                .frame(minHeight: 160, maxHeight: 280)
+            }
         }
         .padding(22)
-        .frame(width: 480)
+        .frame(width: 500)
         .background(CinemaTheme.surface)
+        .onAppear {
+            isInputFocused = true
+        }
         .task {
             allTags = (try? await appState.api.fetchTags()) ?? []
+        }
+    }
+
+    private func handleInputSubmit() {
+        let name = trimmedQuery
+        guard !name.isEmpty, !isBusy else { return }
+        if let match = exactMatchTag {
+            if !assignedIDs.contains(match.id) {
+                toggle(tag: match, currentlyAssigned: false)
+            }
+            query = ""
+        } else {
+            createAndAttachTag(named: name)
         }
     }
 
@@ -617,8 +779,8 @@ struct VideoTagEditorSheet: View {
         }
     }
 
-    private func createAndAttachTag() {
-        let name = newTagName.trimmingCharacters(in: .whitespacesAndNewlines)
+    private func createAndAttachTag(named rawName: String) {
+        let name = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty else { return }
         isBusy = true
         Task {
@@ -632,12 +794,62 @@ struct VideoTagEditorSheet: View {
                 if !assignedTags.contains(where: { $0.id == created.id }) {
                     assignedTags.append(created)
                 }
-                newTagName = ""
+                query = ""
                 onChanged(assignedTags)
             } catch {
                 appState.showToast(error.localizedDescription, isError: true)
             }
         }
+    }
+}
+
+private struct TagCandidatePill: View {
+    let tag: MediaTag
+    let isAssigned: Bool
+    let disabled: Bool
+    let action: () -> Void
+
+    @State private var isHovered = false
+
+    var body: some View {
+        let tint = CinemaTheme.color(fromHex: tag.color)
+        Button(action: action) {
+            HStack(spacing: 6) {
+                if isAssigned {
+                    Image(systemName: "checkmark")
+                        .font(.system(size: 10, weight: .bold))
+                        .foregroundStyle(CinemaTheme.coralBright)
+                } else {
+                    Circle()
+                        .fill(tint)
+                        .frame(width: 6, height: 6)
+                }
+
+                Text(tag.name)
+                    .font(.system(size: 12.5, weight: isAssigned ? .semibold : .medium))
+                    .foregroundStyle(CinemaTheme.inkPrimary)
+                    .lineLimit(1)
+            }
+            .padding(.horizontal, 11)
+            .padding(.vertical, 6)
+            .background(
+                isAssigned
+                    ? CinemaTheme.coral.opacity(0.15)
+                    : (isHovered ? CinemaTheme.surfaceHighlight : CinemaTheme.surfaceElevated)
+            )
+            .clipShape(Capsule())
+            .overlay(
+                Capsule().stroke(
+                    isAssigned
+                        ? CinemaTheme.coralBright.opacity(0.5)
+                        : (isHovered ? CinemaTheme.hairlineBright : CinemaTheme.hairline),
+                    lineWidth: 1
+                )
+            )
+        }
+        .buttonStyle(.plain)
+        .disabled(disabled)
+        .onHover { isHovered = $0 }
     }
 }
 
