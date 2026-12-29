@@ -44,35 +44,23 @@
           </video>
 
           <!-- STARVEIL Post-Playback Random Recommendations Overlay -->
-          <div v-if="isEnded" class="ending-overlay" aria-label="播放结束推荐">
+          <div v-if="isEnded" class="ending-overlay" aria-label="随机推荐">
             <div class="ending-panel">
               <div class="ending-head">
-                <div class="ending-title-wrap">
-                  <Icon name="sparkles" :size="16" class="ending-sparkle" />
-                  <div>
-                    <div class="ending-title">接下来想看什么？</div>
-                    <div class="ending-sub">本片已播完 · 为你从片库随机挑选</div>
-                  </div>
-                </div>
-                <div class="ending-actions">
-                  <button
-                    type="button"
-                    class="ending-btn ending-btn-ghost"
-                    :disabled="endingLoading"
-                    @click="loadEndingRecommendations(false)"
-                  >
-                    <Icon name="refresh" :size="13" />
-                    换一批
-                  </button>
-                  <button type="button" class="ending-btn ending-btn-primary" @click="replayVideo">
-                    <Icon name="rotate" :size="13" />
-                    重播
-                  </button>
-                </div>
+                <div class="ending-title">随机推荐</div>
+                <button
+                  type="button"
+                  class="ending-btn ending-btn-ghost"
+                  :disabled="endingLoading"
+                  @click="loadEndingRecommendations(false)"
+                >
+                  <Icon name="refresh" :size="13" />
+                  换一批
+                </button>
               </div>
 
               <div v-if="endingLoading && endingItems.length === 0" class="ending-state">
-                正在挑选推荐影片…
+                加载中…
               </div>
               <div v-else-if="endingError && endingItems.length === 0" class="ending-state">
                 <span>{{ endingError }}</span>
@@ -85,7 +73,7 @@
                 </button>
               </div>
               <div v-else-if="endingItems.length === 0" class="ending-state">
-                片库中暂无其他可推荐的影片
+                暂无其他影片
               </div>
               <div v-else class="ending-grid">
                 <button
@@ -112,7 +100,6 @@
                     </span>
                   </div>
                   <div class="ending-card-title">{{ videoDisplayTitle(item.video) }}</div>
-                  <div v-if="item.reasons?.[0]" class="ending-card-reason">{{ item.reasons[0] }}</div>
                 </button>
               </div>
             </div>
@@ -947,14 +934,6 @@ function onVideoEnded() {
   loadEndingRecommendations(true)
 }
 
-function replayVideo() {
-  const el = videoEl.value
-  isEnded.value = false
-  if (!el) return
-  el.currentTime = 0
-  el.play?.().catch(() => {})
-}
-
 function endingResBadge(v) {
   const b = resolutionBadge(v?.width, v?.height)
   return b === '8K' || b === '4K' || b === '2K' || b === '1080p' ? b : ''
@@ -1320,75 +1299,41 @@ onBeforeUnmount(() => {
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  flex-wrap: wrap;
-}
-
-.ending-title-wrap {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-}
-
-.ending-sparkle {
-  color: #ff6b8a;
-  flex-shrink: 0;
 }
 
 .ending-title {
-  font-size: 16px;
+  font-size: 15px;
   font-weight: 700;
   color: #ffffff;
   line-height: 1.25;
 }
 
-.ending-sub {
-  font-size: 12px;
-  color: rgba(255, 255, 255, 0.58);
-  margin-top: 2px;
-}
-
-.ending-actions {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
 .ending-btn {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  height: 32px;
-  padding: 0 14px;
+  gap: 5px;
+  height: 30px;
+  padding: 0 12px;
   border-radius: 999px;
-  font-size: 12.5px;
+  font-size: 12px;
   font-weight: 650;
   cursor: pointer;
-  transition: opacity 0.14s ease, transform 0.14s ease;
+  transition: opacity 0.14s ease, background 0.14s ease;
 }
 
 .ending-btn:disabled {
-  opacity: 0.5;
+  opacity: 0.45;
   cursor: default;
 }
 
 .ending-btn-ghost {
   background: rgba(255, 255, 255, 0.10);
-  border: 1px solid rgba(255, 255, 255, 0.16);
+  border: 1px solid rgba(255, 255, 255, 0.15);
   color: #f5f6fa;
 }
 
 .ending-btn-ghost:hover:not(:disabled) {
   background: rgba(255, 255, 255, 0.16);
-}
-
-.ending-btn-primary {
-  background: #ffffff;
-  border: 1px solid #ffffff;
-  color: #0e1015;
-}
-
-.ending-btn-primary:hover {
-  opacity: 0.92;
 }
 
 .ending-state {
@@ -1488,14 +1433,6 @@ onBeforeUnmount(() => {
   font-size: 12.5px;
   font-weight: 600;
   color: #ffffff;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.ending-card-reason {
-  font-size: 11px;
-  color: rgba(255, 255, 255, 0.58);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;

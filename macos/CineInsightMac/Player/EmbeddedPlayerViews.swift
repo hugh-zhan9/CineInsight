@@ -847,61 +847,32 @@ struct CinemaPlayerOverlayView: View {
     // MARK: - Post-Playback Random Recommendations (STARVEIL End Screen)
 
     private var endingRecommendationsOverlay: some View {
-        VStack(alignment: .leading, spacing: 18) {
+        VStack(alignment: .leading, spacing: 14) {
             HStack(alignment: .center, spacing: 12) {
-                HStack(spacing: 9) {
-                    Image(systemName: "sparkles.tv")
-                        .font(.system(size: 16, weight: .semibold))
-                        .foregroundStyle(CinemaTheme.coralBright)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("接下来想看什么？")
-                            .font(.system(size: 17, weight: .bold))
-                            .foregroundStyle(Color.white)
-                        Text("本片已播完 · 为你从片库随机挑选")
-                            .font(.system(size: 12))
-                            .foregroundStyle(Color.white.opacity(0.58))
-                    }
-                }
+                Text("随机推荐")
+                    .font(.system(size: 15.5, weight: .bold))
+                    .foregroundStyle(Color.white)
 
                 Spacer(minLength: 12)
 
-                HStack(spacing: 10) {
-                    Button {
-                        Task { await loadEndingRecommendations(resetSeen: false) }
-                    } label: {
-                        HStack(spacing: 6) {
-                            Image(systemName: "arrow.triangle.2.circlepath")
-                                .font(.system(size: 12, weight: .semibold))
-                            Text("换一批")
-                                .font(.system(size: 12.5, weight: .semibold))
-                        }
-                        .foregroundStyle(Color.white.opacity(isLoadingEnding ? 0.5 : 0.92))
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 8)
-                        .background(Color.white.opacity(0.10))
-                        .clipShape(Capsule())
-                        .overlay(Capsule().stroke(Color.white.opacity(0.16), lineWidth: 1))
+                Button {
+                    Task { await loadEndingRecommendations(resetSeen: false) }
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "arrow.triangle.2.circlepath")
+                            .font(.system(size: 11.5, weight: .semibold))
+                        Text("换一批")
+                            .font(.system(size: 12, weight: .semibold))
                     }
-                    .buttonStyle(.plain)
-                    .disabled(isLoadingEnding)
-
-                    Button {
-                        replayCurrentVideo()
-                    } label: {
-                        HStack(spacing: 6) {
-                            Image(systemName: "arrow.counterclockwise")
-                                .font(.system(size: 12.5, weight: .bold))
-                            Text("重播")
-                                .font(.system(size: 13, weight: .bold))
-                        }
-                        .foregroundStyle(Color.black)
-                        .padding(.horizontal, 16)
-                        .padding(.vertical, 8)
-                        .background(Color.white)
-                        .clipShape(Capsule())
-                    }
-                    .buttonStyle(.plain)
+                    .foregroundStyle(Color.white.opacity(isLoadingEnding ? 0.45 : 0.9))
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+                    .background(Color.white.opacity(0.10))
+                    .clipShape(Capsule())
+                    .overlay(Capsule().stroke(Color.white.opacity(0.15), lineWidth: 1))
                 }
+                .buttonStyle(.plain)
+                .disabled(isLoadingEnding)
             }
 
             if isLoadingEnding && endingItems.isEmpty {
@@ -909,40 +880,44 @@ struct CinemaPlayerOverlayView: View {
                     ProgressView()
                         .controlSize(.small)
                         .tint(CinemaTheme.coralBright)
-                    Text("正在挑选推荐影片…")
+                    Text("加载中…")
                         .font(.system(size: 13))
-                        .foregroundStyle(Color.white.opacity(0.72))
+                        .foregroundStyle(Color.white.opacity(0.68))
                 }
-                .frame(maxWidth: .infinity, minHeight: 152)
+                .frame(maxWidth: .infinity)
+                .frame(height: 148)
             } else if let endingError, endingItems.isEmpty {
                 HStack(spacing: 12) {
                     Text(endingError)
                         .font(.system(size: 12.5))
                         .foregroundStyle(Color.white.opacity(0.72))
-                    Button("重试推荐") {
+                    Button("重试") {
                         Task { await loadEndingRecommendations(resetSeen: false) }
                     }
                     .buttonStyle(.bordered)
                     .tint(CinemaTheme.coralBright)
                 }
-                .frame(maxWidth: .infinity, minHeight: 132)
+                .frame(maxWidth: .infinity)
+                .frame(height: 132)
             } else if endingItems.isEmpty {
-                Text("片库中暂无其他可推荐的影片")
+                Text("暂无其他影片")
                     .font(.system(size: 13))
-                    .foregroundStyle(Color.white.opacity(0.62))
-                    .frame(maxWidth: .infinity, minHeight: 120)
+                    .foregroundStyle(Color.white.opacity(0.58))
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 120)
             } else {
                 HStack(alignment: .top, spacing: 14) {
                     ForEach(endingItems) { item in
-                        PostPlayRecommendationCard(item: item) {
+                        PostPlayRecommendationCard(video: item.video) {
                             selectRecommendedVideo(item.video)
                         }
                     }
                 }
             }
         }
-        .padding(22)
-        .frame(maxWidth: 780)
+        .padding(18)
+        .frame(maxWidth: 760)
+        .fixedSize(horizontal: false, vertical: true)
         .background(
             ZStack {
                 Color(red: 0.055, green: 0.063, blue: 0.086).opacity(0.86)
@@ -950,12 +925,12 @@ struct CinemaPlayerOverlayView: View {
             }
         )
         .environment(\.colorScheme, .dark)
-        .clipShape(RoundedRectangle(cornerRadius: CinemaTheme.radiusXL, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: CinemaTheme.radiusLG, style: .continuous))
         .overlay(
-            RoundedRectangle(cornerRadius: CinemaTheme.radiusXL, style: .continuous)
+            RoundedRectangle(cornerRadius: CinemaTheme.radiusLG, style: .continuous)
                 .stroke(Color.white.opacity(0.14), lineWidth: 1)
         )
-        .shadow(color: Color.black.opacity(0.58), radius: 28, y: 12)
+        .shadow(color: Color.black.opacity(0.55), radius: 26, y: 10)
     }
 
     private func resetStateForCurrentRequest() {
@@ -1473,34 +1448,18 @@ struct CinemaPlayerOverlayView: View {
 // MARK: - Post-Playback Recommendation Card
 
 private struct PostPlayRecommendationCard: View {
-    let item: TonightItem
+    let video: VideoCard
     let onSelect: () -> Void
 
     @State private var isHovered = false
 
-    private var subtitleText: String {
-        if let reason = item.reasons.first, !reason.isEmpty {
-            return reason
-        }
-        var parts: [String] = []
-        if item.video.year > 0 {
-            parts.append(String(item.video.year))
-        }
-        let tagNames = item.video.cleanDisplayTags.prefix(2).map(\.name)
-        if !tagNames.isEmpty {
-            parts.append(tagNames.joined(separator: " · "))
-        }
-        return parts.joined(separator: " · ")
-    }
-
     var body: some View {
-        let video = item.video
         Button(action: onSelect) {
-            VStack(alignment: .leading, spacing: 8) {
-                ZStack(alignment: .bottomLeading) {
-                    Color.clear
-                        .aspectRatio(16.0 / 9.0, contentMode: .fit)
-                        .overlay {
+            VStack(alignment: .leading, spacing: 7) {
+                Color.clear
+                    .aspectRatio(16.0 / 9.0, contentMode: .fit)
+                    .overlay {
+                        ZStack {
                             RemoteAsyncImage(path: video.landscapeThumbPath, contentMode: .fill) {
                                 ZStack {
                                     Color.white.opacity(0.06)
@@ -1509,76 +1468,59 @@ private struct PostPlayRecommendationCard: View {
                                         .foregroundStyle(Color.white.opacity(0.36))
                                 }
                             }
-                        }
-                        .clipped()
 
-                    LinearGradient(
-                        colors: [.clear, Color.black.opacity(0.76)],
-                        startPoint: .center,
-                        endPoint: .bottom
-                    )
+                            LinearGradient(
+                                colors: [.clear, Color.black.opacity(0.72)],
+                                startPoint: .center,
+                                endPoint: .bottom
+                            )
 
-                    if video.isHighDefBadgeWorthShowing {
-                        VStack {
-                            HStack {
+                            if video.isHighDefBadgeWorthShowing {
                                 CinemaMetaBadge(
                                     text: video.resolutionBadge,
                                     highlighted: video.resolutionBadge == "4K" || video.resolutionBadge == "8K"
                                 )
-                                Spacer()
+                                .padding(8)
+                                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                             }
-                            .padding(8)
-                            Spacer()
-                        }
-                    }
 
-                    if isHovered {
-                        ZStack {
-                            Color.black.opacity(0.24)
-                            Image(systemName: "play.fill")
-                                .font(.system(size: 13, weight: .bold))
-                                .foregroundStyle(Color.black)
-                                .frame(width: 36, height: 36)
-                                .background(Color.white)
-                                .clipShape(Circle())
-                                .shadow(color: Color.black.opacity(0.35), radius: 8, y: 2)
-                        }
-                    }
+                            if isHovered {
+                                Color.black.opacity(0.22)
+                                Image(systemName: "play.fill")
+                                    .font(.system(size: 13, weight: .bold))
+                                    .foregroundStyle(Color.black)
+                                    .frame(width: 36, height: 36)
+                                    .background(Color.white)
+                                    .clipShape(Circle())
+                                    .shadow(color: Color.black.opacity(0.35), radius: 8, y: 2)
+                            }
 
-                    HStack {
-                        Spacer()
-                        if video.duration > 0 {
-                            Text(video.formattedDuration)
-                                .font(CinemaTheme.metadata(10.5))
-                                .foregroundStyle(Color.white.opacity(0.94))
-                                .padding(.horizontal, 6)
-                                .padding(.vertical, 2)
-                                .background(Color.black.opacity(0.68))
-                                .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+                            if video.duration > 0 {
+                                Text(video.formattedDuration)
+                                    .font(CinemaTheme.metadata(10.5))
+                                    .foregroundStyle(Color.white.opacity(0.94))
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 2)
+                                    .background(Color.black.opacity(0.68))
+                                    .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+                                    .padding(8)
+                                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
+                            }
                         }
                     }
-                    .padding(8)
-                }
-                .clipShape(RoundedRectangle(cornerRadius: CinemaTheme.radiusMD, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: CinemaTheme.radiusMD, style: .continuous)
-                        .stroke(
-                            isHovered ? CinemaTheme.coralBright.opacity(0.75) : Color.white.opacity(0.12),
-                            lineWidth: isHovered ? 1.5 : 1
-                        )
-                )
+                    .clipShape(RoundedRectangle(cornerRadius: CinemaTheme.radiusMD, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: CinemaTheme.radiusMD, style: .continuous)
+                            .stroke(
+                                isHovered ? CinemaTheme.coralBright.opacity(0.75) : Color.white.opacity(0.12),
+                                lineWidth: isHovered ? 1.5 : 1
+                            )
+                    )
 
                 Text(video.effectiveTitle)
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(Color.white)
                     .lineLimit(1)
-
-                if !subtitleText.isEmpty {
-                    Text(subtitleText)
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(Color.white.opacity(0.58))
-                        .lineLimit(1)
-                }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .contentShape(Rectangle())
