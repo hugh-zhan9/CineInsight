@@ -180,6 +180,7 @@
       v-if="activeVideoId"
       :video-id="activeVideoId"
       @close="onDetailClosed"
+      @open-video="openVideo"
       @updated="onVideoUpdated"
       @trashed="onVideoTrashed"
       @toast="pushToast"

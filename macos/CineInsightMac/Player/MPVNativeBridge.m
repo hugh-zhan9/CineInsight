@@ -473,6 +473,9 @@ static void mpvRenderUpdateCallback(void *ctx) {
     }
 
     _lastErrorText = @"";
+    const char *autoSid = "auto";
+    fn_mpv_set_property(_mpv, "sid", MPV_FORMAT_STRING, &autoSid);
+
     const char *target = pathOrURL.UTF8String;
     int code = 0;
     if (startSeconds > 1.0 && isfinite(startSeconds)) {
@@ -498,8 +501,23 @@ static void mpvRenderUpdateCallback(void *ctx) {
     return YES;
 }
 
+- (BOOL)rewindIfAtEOF {
+    if (!_mpv) return NO;
+    int eof = 0;
+    if (fn_mpv_get_property(_mpv, "eof-reached", MPV_FORMAT_FLAG, &eof) >= 0 && eof != 0) {
+        const char *seekArgs[] = {"seek", "0", "absolute", NULL};
+        fn_mpv_command(_mpv, seekArgs);
+        int paused = 0;
+        fn_mpv_set_property(_mpv, "pause", MPV_FORMAT_FLAG, &paused);
+        [_glView requestRender];
+        return YES;
+    }
+    return NO;
+}
+
 - (void)play {
     if (!_mpv) return;
+    if ([self rewindIfAtEOF]) return;
     int paused = 0;
     fn_mpv_set_property(_mpv, "pause", MPV_FORMAT_FLAG, &paused);
 }
@@ -512,6 +530,7 @@ static void mpvRenderUpdateCallback(void *ctx) {
 
 - (void)togglePause {
     if (!_mpv) return;
+    if ([self rewindIfAtEOF]) return;
     const char *args[] = {"cycle", "pause", NULL};
     fn_mpv_command(_mpv, args);
 }

@@ -197,6 +197,15 @@ struct CinemaPlayerOverlayView: View {
     @State private var isScrubbing: Bool = false
     @State private var scrubDraft: Double = 0
     @State private var playbackError: String?
+    @State private var isEOF: Bool = false
+    @State private var suppressEOFUntil: Date = .distantPast
+
+    // Post-playback random recommendations (STARVEIL end screen)
+    @State private var endingItems: [TonightItem] = []
+    @State private var isLoadingEnding: Bool = false
+    @State private var endingError: String?
+    @State private var seenEndingIDs: Set<Int> = []
+    @State private var endingLoadGeneration: Int = 0
 
     // HUD, Bookmarks, Track Popovers & 1-Click Quick Subtitle Generation
     @State private var hudVisible: Bool = true
@@ -259,8 +268,11 @@ struct CinemaPlayerOverlayView: View {
                     .contentShape(Rectangle())
                     .onTapGesture(count: 2) { toggleWindowFullscreen() }
                     .onTapGesture {
-                        mpvHandle.togglePause()
-                        bumpHUD()
+                        if !isEOF {
+                            togglePlayOrReplay()
+                        } else {
+                            bumpHUD()
+                        }
                     }
                     .onContinuousHover { phase in
                         if case .active = phase {
@@ -270,13 +282,22 @@ struct CinemaPlayerOverlayView: View {
             }
 
             // Buffering indicator
-            if isBuffering {
+            if isBuffering && !isEOF {
                 ProgressView()
                     .controlSize(.large)
                     .tint(CinemaTheme.coralBright)
                     .padding(18)
                     .background(Color.black.opacity(0.62))
                     .clipShape(Circle())
+            }
+
+            // Post-playback random recommendations overlay
+            if isEOF && (playbackError == nil || playbackError?.isEmpty == true) {
+                endingRecommendationsOverlay
+                    .padding(.top, 66)
+                    .padding(.bottom, useAVKitFallback ? 66 : 108)
+                    .padding(.horizontal, 28)
+                    .transition(.opacity.combined(with: .scale(scale: 0.98)))
             }
 
             // Error notice
@@ -310,12 +331,12 @@ struct CinemaPlayerOverlayView: View {
                     bottomTransportBar
                 }
             }
-            .opacity(hudVisible || isPaused || isScrubbing || isPopoverOpen ? 1 : 0)
+            .opacity(hudVisible || isPaused || isEOF || isScrubbing || isPopoverOpen ? 1 : 0)
             .animation(.easeInOut(duration: 0.22), value: hudVisible)
+            .animation(.easeOut(duration: 0.2), value: isEOF)
         }
         .task(id: request.id) {
-            duration = request.duration
-            position = request.startSeconds
+            resetStateForCurrentRequest()
             await prepareAndLoadMedia()
             await syncSubtitleGenStatus(hotLoadIfReady: true)
         }
@@ -467,6 +488,10 @@ struct CinemaPlayerOverlayView: View {
                     isScrubbing = editing
                     if !editing {
                         position = scrubDraft
+                        if duration > 0 && scrubDraft < max(0, duration - 0.3) {
+                            isEOF = false
+                            suppressEOFUntil = Date().addingTimeInterval(0.6)
+                        }
                         mpvHandle.seekAbsolute(scrubDraft)
                         Task { await reportProgressNow(force: true) }
                     }
@@ -483,14 +508,17 @@ struct CinemaPlayerOverlayView: View {
                 // Playback controls
                 HStack(spacing: 10) {
                     iconControl("gobackward.10") {
+                        if isEOF {
+                            isEOF = false
+                            suppressEOFUntil = Date().addingTimeInterval(0.6)
+                        }
                         mpvHandle.seekRelative(-10)
                         bumpHUD()
                     }
                     Button {
-                        mpvHandle.togglePause()
-                        bumpHUD()
+                        togglePlayOrReplay()
                     } label: {
-                        Image(systemName: isPaused ? "play.fill" : "pause.fill")
+                        Image(systemName: isEOF ? "arrow.counterclockwise" : (isPaused ? "play.fill" : "pause.fill"))
                             .font(.system(size: 15, weight: .bold))
                             .foregroundStyle(Color.black)
                             .frame(width: 38, height: 38)
@@ -498,6 +526,7 @@ struct CinemaPlayerOverlayView: View {
                             .clipShape(Circle())
                     }
                     .buttonStyle(.plain)
+                    .help(isEOF ? "重播" : (isPaused ? "播放" : "暂停"))
 
                     iconControl("goforward.10") {
                         mpvHandle.seekRelative(10)
@@ -815,6 +844,248 @@ struct CinemaPlayerOverlayView: View {
         .buttonStyle(.plain)
     }
 
+    // MARK: - Post-Playback Random Recommendations (STARVEIL End Screen)
+
+    private var endingRecommendationsOverlay: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            HStack(alignment: .center, spacing: 12) {
+                HStack(spacing: 9) {
+                    Image(systemName: "sparkles.tv")
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(CinemaTheme.coralBright)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("接下来想看什么？")
+                            .font(.system(size: 17, weight: .bold))
+                            .foregroundStyle(Color.white)
+                        Text("本片已播完 · 为你从片库随机挑选")
+                            .font(.system(size: 12))
+                            .foregroundStyle(Color.white.opacity(0.58))
+                    }
+                }
+
+                Spacer(minLength: 12)
+
+                HStack(spacing: 10) {
+                    Button {
+                        Task { await loadEndingRecommendations(resetSeen: false) }
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: "arrow.triangle.2.circlepath")
+                                .font(.system(size: 12, weight: .semibold))
+                            Text("换一批")
+                                .font(.system(size: 12.5, weight: .semibold))
+                        }
+                        .foregroundStyle(Color.white.opacity(isLoadingEnding ? 0.5 : 0.92))
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 8)
+                        .background(Color.white.opacity(0.10))
+                        .clipShape(Capsule())
+                        .overlay(Capsule().stroke(Color.white.opacity(0.16), lineWidth: 1))
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(isLoadingEnding)
+
+                    Button {
+                        replayCurrentVideo()
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: "arrow.counterclockwise")
+                                .font(.system(size: 12.5, weight: .bold))
+                            Text("重播")
+                                .font(.system(size: 13, weight: .bold))
+                        }
+                        .foregroundStyle(Color.black)
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 8)
+                        .background(Color.white)
+                        .clipShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+
+            if isLoadingEnding && endingItems.isEmpty {
+                HStack(spacing: 10) {
+                    ProgressView()
+                        .controlSize(.small)
+                        .tint(CinemaTheme.coralBright)
+                    Text("正在挑选推荐影片…")
+                        .font(.system(size: 13))
+                        .foregroundStyle(Color.white.opacity(0.72))
+                }
+                .frame(maxWidth: .infinity, minHeight: 152)
+            } else if let endingError, endingItems.isEmpty {
+                HStack(spacing: 12) {
+                    Text(endingError)
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(Color.white.opacity(0.72))
+                    Button("重试推荐") {
+                        Task { await loadEndingRecommendations(resetSeen: false) }
+                    }
+                    .buttonStyle(.bordered)
+                    .tint(CinemaTheme.coralBright)
+                }
+                .frame(maxWidth: .infinity, minHeight: 132)
+            } else if endingItems.isEmpty {
+                Text("片库中暂无其他可推荐的影片")
+                    .font(.system(size: 13))
+                    .foregroundStyle(Color.white.opacity(0.62))
+                    .frame(maxWidth: .infinity, minHeight: 120)
+            } else {
+                HStack(alignment: .top, spacing: 14) {
+                    ForEach(endingItems) { item in
+                        PostPlayRecommendationCard(item: item) {
+                            selectRecommendedVideo(item.video)
+                        }
+                    }
+                }
+            }
+        }
+        .padding(22)
+        .frame(maxWidth: 780)
+        .background(
+            ZStack {
+                Color(red: 0.055, green: 0.063, blue: 0.086).opacity(0.86)
+                Rectangle().fill(.ultraThinMaterial).opacity(0.35)
+            }
+        )
+        .environment(\.colorScheme, .dark)
+        .clipShape(RoundedRectangle(cornerRadius: CinemaTheme.radiusXL, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: CinemaTheme.radiusXL, style: .continuous)
+                .stroke(Color.white.opacity(0.14), lineWidth: 1)
+        )
+        .shadow(color: Color.black.opacity(0.58), radius: 28, y: 12)
+    }
+
+    private func resetStateForCurrentRequest() {
+        isPrepared = false
+        duration = request.duration
+        position = request.startSeconds
+        isPaused = false
+        isBuffering = false
+        playbackError = nil
+        isEOF = false
+        suppressEOFUntil = Date().addingTimeInterval(0.5)
+        endingLoadGeneration += 1
+        endingItems = []
+        endingError = nil
+        isLoadingEnding = false
+        seenEndingIDs = [request.videoID]
+        subtitleTracks = []
+        audioTracks = []
+        activeSubtitleID = 0
+        activeAudioID = 0
+        didHotLoadGeneratedSRT = false
+        subGenQueueStatus = ""
+        subGenLastError = ""
+        lastReportedPos = -1
+        lastReportedAt = .distantPast
+        if let tmp = tempRemoteSRTURL {
+            try? FileManager.default.removeItem(at: tmp)
+            tempRemoteSRTURL = nil
+        }
+    }
+
+    private func togglePlayOrReplay() {
+        if isEOF {
+            replayCurrentVideo()
+            return
+        }
+        if useAVKitFallback {
+            if let avPlayer {
+                if avPlayer.timeControlStatus == .paused {
+                    avPlayer.play()
+                    isPaused = false
+                } else {
+                    avPlayer.pause()
+                    isPaused = true
+                }
+            }
+        } else {
+            mpvHandle.togglePause()
+        }
+        bumpHUD()
+    }
+
+    private func replayCurrentVideo() {
+        isEOF = false
+        isPaused = false
+        position = 0
+        suppressEOFUntil = Date().addingTimeInterval(0.8)
+        if useAVKitFallback {
+            avPlayer?.seek(to: .zero)
+            avPlayer?.play()
+        } else {
+            mpvHandle.play()
+        }
+        bumpHUD()
+    }
+
+    private func selectRecommendedVideo(_ card: VideoCard) {
+        appState.libraryRefreshToken += 1
+        if appState.activeDetailVideoID != nil {
+            appState.activeDetailVideoID = card.id
+        }
+        appState.playVideo(
+            id: card.id,
+            title: card.effectiveTitle,
+            startSeconds: card.isResumable ? card.watchPosition : 0,
+            duration: card.duration,
+            forceEmbedded: true
+        )
+    }
+
+    private func loadEndingRecommendations(resetSeen: Bool) async {
+        let currentID = request.videoID
+        endingLoadGeneration += 1
+        let gen = endingLoadGeneration
+        if resetSeen {
+            seenEndingIDs = [currentID]
+        } else {
+            seenEndingIDs.insert(currentID)
+        }
+
+        isLoadingEnding = true
+        endingError = nil
+        defer {
+            if gen == endingLoadGeneration {
+                isLoadingEnding = false
+            }
+        }
+
+        do {
+            var fetched = try await appState.api.refreshTonight(
+                excludeIDs: Array(seenEndingIDs),
+                limit: 3
+            )
+            guard !Task.isCancelled, gen == endingLoadGeneration else { return }
+
+            // If we exhausted unseen items on "换一批", wrap around while still excluding current video.
+            if fetched.isEmpty && seenEndingIDs.count > 1 {
+                seenEndingIDs = [currentID]
+                fetched = try await appState.api.refreshTonight(
+                    excludeIDs: [currentID],
+                    limit: 3
+                )
+                guard !Task.isCancelled, gen == endingLoadGeneration else { return }
+            }
+
+            var deduped: [TonightItem] = []
+            var batchIDs: Set<Int> = [currentID]
+            for item in fetched where item.video.id > 0 && !batchIDs.contains(item.video.id) {
+                batchIDs.insert(item.video.id)
+                seenEndingIDs.insert(item.video.id)
+                deduped.append(item)
+                if deduped.count == 3 { break }
+            }
+            endingItems = deduped
+        } catch {
+            guard !Task.isCancelled, gen == endingLoadGeneration else { return }
+            endingError = "推荐暂时未能加载：\(error.localizedDescription)"
+        }
+    }
+
     // MARK: - Loading, Subtitle Hot-Loading & Telemetry
 
     private func prepareAndLoadMedia() async {
@@ -996,7 +1267,12 @@ struct CinemaPlayerOverlayView: View {
                 if !isScrubbing { position = snap.position }
                 if snap.duration > 0 { duration = snap.duration }
                 let justPaused = !isPaused && snap.paused
+                let wasEOF = isEOF
+                let effectiveEOF = snap.eofReached && Date() >= suppressEOFUntil
+                let justReachedEOF = !wasEOF && effectiveEOF
+
                 isPaused = snap.paused
+                isEOF = effectiveEOF
                 isBuffering = snap.buffering
                 volume = snap.volume
                 isMuted = snap.muted
@@ -1011,9 +1287,14 @@ struct CinemaPlayerOverlayView: View {
                     subtitleTracks = all.filter { $0.type == "sub" }
                     audioTracks = all.filter { $0.type == "audio" }
                 }
-                if snap.eofReached || justPaused {
-                    await reportProgressNow(force: true, completed: snap.eofReached)
-                } else if Date().timeIntervalSince(lastReportedAt) >= 10 {
+                if justReachedEOF {
+                    hudVisible = true
+                    Task { await loadEndingRecommendations(resetSeen: true) }
+                    await reportProgressNow(force: true, completed: true)
+                    appState.libraryRefreshToken += 1
+                } else if justPaused && !effectiveEOF {
+                    await reportProgressNow(force: true, completed: false)
+                } else if !effectiveEOF && Date().timeIntervalSince(lastReportedAt) >= 10 {
                     await reportProgressNow(force: false)
                 }
             } else if let avPlayer {
@@ -1022,13 +1303,22 @@ struct CinemaPlayerOverlayView: View {
                 if let dur = avPlayer.currentItem?.duration.seconds, dur.isFinite && dur > 0 {
                     duration = dur
                 }
-                isPaused = avPlayer.timeControlStatus == .paused
-                if Date().timeIntervalSince(lastReportedAt) >= 10 {
+                let nowPaused = avPlayer.timeControlStatus == .paused
+                let reachedEnd = duration > 0.5 && nowPaused && pos >= duration - 0.25 && Date() >= suppressEOFUntil
+                let justReachedEOF = !isEOF && reachedEnd
+                isPaused = nowPaused
+                isEOF = reachedEnd
+                if justReachedEOF {
+                    hudVisible = true
+                    Task { await loadEndingRecommendations(resetSeen: true) }
+                    await reportProgressNow(force: true, completed: true)
+                    appState.libraryRefreshToken += 1
+                } else if !reachedEnd && Date().timeIntervalSince(lastReportedAt) >= 10 {
                     await reportProgressNow(force: false)
                 }
             }
 
-            if hudVisible && !isPaused && !isScrubbing && !isPopoverOpen && Date().timeIntervalSince(lastInteractionAt) > 3.2 {
+            if hudVisible && !isPaused && !isEOF && !isScrubbing && !isPopoverOpen && Date().timeIntervalSince(lastInteractionAt) > 3.2 {
                 hudVisible = false
             }
         }
@@ -1133,13 +1423,16 @@ struct CinemaPlayerOverlayView: View {
                 closePlayer()
                 return nil
             case 49: // Space
-                if !useAVKitFallback {
-                    mpvHandle.togglePause()
-                    bumpHUD()
+                if !useAVKitFallback || isEOF {
+                    togglePlayOrReplay()
                     return nil
                 }
             case 123: // Left arrow
                 if !useAVKitFallback {
+                    if isEOF {
+                        isEOF = false
+                        suppressEOFUntil = Date().addingTimeInterval(0.6)
+                    }
                     mpvHandle.seekRelative(-10)
                     bumpHUD()
                     return nil
@@ -1173,6 +1466,128 @@ struct CinemaPlayerOverlayView: View {
         if let monitor = keyMonitor {
             NSEvent.removeMonitor(monitor)
             keyMonitor = nil
+        }
+    }
+}
+
+// MARK: - Post-Playback Recommendation Card
+
+private struct PostPlayRecommendationCard: View {
+    let item: TonightItem
+    let onSelect: () -> Void
+
+    @State private var isHovered = false
+
+    private var subtitleText: String {
+        if let reason = item.reasons.first, !reason.isEmpty {
+            return reason
+        }
+        var parts: [String] = []
+        if item.video.year > 0 {
+            parts.append(String(item.video.year))
+        }
+        let tagNames = item.video.cleanDisplayTags.prefix(2).map(\.name)
+        if !tagNames.isEmpty {
+            parts.append(tagNames.joined(separator: " · "))
+        }
+        return parts.joined(separator: " · ")
+    }
+
+    var body: some View {
+        let video = item.video
+        Button(action: onSelect) {
+            VStack(alignment: .leading, spacing: 8) {
+                ZStack(alignment: .bottomLeading) {
+                    Color.clear
+                        .aspectRatio(16.0 / 9.0, contentMode: .fit)
+                        .overlay {
+                            RemoteAsyncImage(path: video.landscapeThumbPath, contentMode: .fill) {
+                                ZStack {
+                                    Color.white.opacity(0.06)
+                                    Image(systemName: "film")
+                                        .font(.system(size: 20, weight: .light))
+                                        .foregroundStyle(Color.white.opacity(0.36))
+                                }
+                            }
+                        }
+                        .clipped()
+
+                    LinearGradient(
+                        colors: [.clear, Color.black.opacity(0.76)],
+                        startPoint: .center,
+                        endPoint: .bottom
+                    )
+
+                    if video.isHighDefBadgeWorthShowing {
+                        VStack {
+                            HStack {
+                                CinemaMetaBadge(
+                                    text: video.resolutionBadge,
+                                    highlighted: video.resolutionBadge == "4K" || video.resolutionBadge == "8K"
+                                )
+                                Spacer()
+                            }
+                            .padding(8)
+                            Spacer()
+                        }
+                    }
+
+                    if isHovered {
+                        ZStack {
+                            Color.black.opacity(0.24)
+                            Image(systemName: "play.fill")
+                                .font(.system(size: 13, weight: .bold))
+                                .foregroundStyle(Color.black)
+                                .frame(width: 36, height: 36)
+                                .background(Color.white)
+                                .clipShape(Circle())
+                                .shadow(color: Color.black.opacity(0.35), radius: 8, y: 2)
+                        }
+                    }
+
+                    HStack {
+                        Spacer()
+                        if video.duration > 0 {
+                            Text(video.formattedDuration)
+                                .font(CinemaTheme.metadata(10.5))
+                                .foregroundStyle(Color.white.opacity(0.94))
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(Color.black.opacity(0.68))
+                                .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+                        }
+                    }
+                    .padding(8)
+                }
+                .clipShape(RoundedRectangle(cornerRadius: CinemaTheme.radiusMD, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: CinemaTheme.radiusMD, style: .continuous)
+                        .stroke(
+                            isHovered ? CinemaTheme.coralBright.opacity(0.75) : Color.white.opacity(0.12),
+                            lineWidth: isHovered ? 1.5 : 1
+                        )
+                )
+
+                Text(video.effectiveTitle)
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(Color.white)
+                    .lineLimit(1)
+
+                if !subtitleText.isEmpty {
+                    Text(subtitleText)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(Color.white.opacity(0.58))
+                        .lineLimit(1)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering in
+            withAnimation(.easeOut(duration: 0.14)) {
+                isHovered = hovering
+            }
         }
     }
 }

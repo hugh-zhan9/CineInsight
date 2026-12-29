@@ -28,8 +28,10 @@
             :poster="mediaUrl.videoPoster(video.id, 'poster')"
             @loadedmetadata="onVideoLoaded"
             @timeupdate="onTimeUpdate"
+            @play="onVideoPlay"
+            @seeking="onVideoSeeking"
             @pause="flushProgress(false)"
-            @ended="flushProgress(true)"
+            @ended="onVideoEnded"
           >
             <track
               v-if="subtitleVttUrl"
@@ -40,6 +42,81 @@
               default
             />
           </video>
+
+          <!-- STARVEIL Post-Playback Random Recommendations Overlay -->
+          <div v-if="isEnded" class="ending-overlay" aria-label="播放结束推荐">
+            <div class="ending-panel">
+              <div class="ending-head">
+                <div class="ending-title-wrap">
+                  <Icon name="sparkles" :size="16" class="ending-sparkle" />
+                  <div>
+                    <div class="ending-title">接下来想看什么？</div>
+                    <div class="ending-sub">本片已播完 · 为你从片库随机挑选</div>
+                  </div>
+                </div>
+                <div class="ending-actions">
+                  <button
+                    type="button"
+                    class="ending-btn ending-btn-ghost"
+                    :disabled="endingLoading"
+                    @click="loadEndingRecommendations(false)"
+                  >
+                    <Icon name="refresh" :size="13" />
+                    换一批
+                  </button>
+                  <button type="button" class="ending-btn ending-btn-primary" @click="replayVideo">
+                    <Icon name="rotate" :size="13" />
+                    重播
+                  </button>
+                </div>
+              </div>
+
+              <div v-if="endingLoading && endingItems.length === 0" class="ending-state">
+                正在挑选推荐影片…
+              </div>
+              <div v-else-if="endingError && endingItems.length === 0" class="ending-state">
+                <span>{{ endingError }}</span>
+                <button
+                  type="button"
+                  class="ending-btn ending-btn-ghost"
+                  @click="loadEndingRecommendations(false)"
+                >
+                  重试
+                </button>
+              </div>
+              <div v-else-if="endingItems.length === 0" class="ending-state">
+                片库中暂无其他可推荐的影片
+              </div>
+              <div v-else class="ending-grid">
+                <button
+                  v-for="item in endingItems"
+                  :key="item.video.id"
+                  type="button"
+                  class="ending-card"
+                  @click="selectEndingVideo(item.video.id)"
+                >
+                  <div class="ending-thumb-wrap">
+                    <img
+                      :src="mediaUrl.videoPoster(item.video.id, 'thumb')"
+                      :alt="videoDisplayTitle(item.video)"
+                      class="ending-thumb"
+                    />
+                    <span v-if="endingResBadge(item.video)" class="ending-res">
+                      {{ endingResBadge(item.video) }}
+                    </span>
+                    <span v-if="item.video.duration" class="ending-dur tabular">
+                      {{ formatDuration(item.video.duration) }}
+                    </span>
+                    <span class="ending-play-pill">
+                      <Icon name="play" :size="13" />
+                    </span>
+                  </div>
+                  <div class="ending-card-title">{{ videoDisplayTitle(item.video) }}</div>
+                  <div v-if="item.reasons?.[0]" class="ending-card-reason">{{ item.reasons[0] }}</div>
+                </button>
+              </div>
+            </div>
+          </div>
         </div>
 
         <!-- Content Body -->
@@ -480,7 +557,7 @@ const props = defineProps({
   videoId: { type: Number, required: true },
 })
 
-const emit = defineEmits(['close', 'updated', 'trashed', 'toast'])
+const emit = defineEmits(['close', 'open-video', 'updated', 'trashed', 'toast'])
 
 const videoEl = ref(null)
 const loading = ref(true)
@@ -522,6 +599,15 @@ let qaActiveRequestId = ''
 let pollTimer = null
 let lastProgressSentAt = 0
 let restoredPosition = false
+let autoPlayOnNextLoad = false
+
+// Post-playback random recommendations state
+const isEnded = ref(false)
+const endingItems = ref([])
+const endingLoading = ref(false)
+const endingError = ref('')
+let seenEndingIds = new Set()
+let endingGen = 0
 
 const tiers = [
   { value: 'economy', label: '省流' },
@@ -790,6 +876,12 @@ async function loadAll() {
   loading.value = true
   loadError.value = ''
   restoredPosition = false
+  isEnded.value = false
+  endingItems.value = []
+  endingError.value = ''
+  endingLoading.value = false
+  endingGen += 1
+  seenEndingIds = new Set([Number(props.videoId)])
   trashArmed.value = false
   clearQA()
   qaPrep.value = null
@@ -823,6 +915,100 @@ function onVideoLoaded() {
   if (pos > 3 && !video.value.watched && (!el.duration || pos < el.duration - 5)) {
     el.currentTime = pos
   }
+  if (autoPlayOnNextLoad) {
+    autoPlayOnNextLoad = false
+    el.play?.().catch(() => {})
+  }
+}
+
+function onVideoPlay() {
+  const el = videoEl.value
+  if (isEnded.value && el) {
+    const dur = Number(el.duration) || 0
+    if (dur > 0 && el.currentTime >= dur - 0.25) {
+      el.currentTime = 0
+    }
+  }
+  isEnded.value = false
+}
+
+function onVideoSeeking() {
+  const el = videoEl.value
+  if (!el || !isEnded.value) return
+  const dur = Number(el.duration) || 0
+  if (dur > 0 && el.currentTime < dur - 0.4) {
+    isEnded.value = false
+  }
+}
+
+function onVideoEnded() {
+  isEnded.value = true
+  flushProgress(true)
+  loadEndingRecommendations(true)
+}
+
+function replayVideo() {
+  const el = videoEl.value
+  isEnded.value = false
+  if (!el) return
+  el.currentTime = 0
+  el.play?.().catch(() => {})
+}
+
+function endingResBadge(v) {
+  const b = resolutionBadge(v?.width, v?.height)
+  return b === '8K' || b === '4K' || b === '2K' || b === '1080p' ? b : ''
+}
+
+async function loadEndingRecommendations(resetSeen = false) {
+  const currentId = Number(video.value?.id || props.videoId)
+  if (!currentId) return
+  const gen = ++endingGen
+  if (resetSeen) {
+    seenEndingIds = new Set([currentId])
+  } else {
+    seenEndingIds.add(currentId)
+  }
+  endingLoading.value = true
+  endingError.value = ''
+  try {
+    let res = await api.refreshTonight(Array.from(seenEndingIds), 3)
+    if (gen !== endingGen) return
+    let rows = Array.isArray(res?.items) ? res.items : []
+    if (rows.length === 0 && seenEndingIds.size > 1) {
+      seenEndingIds = new Set([currentId])
+      res = await api.refreshTonight([currentId], 3)
+      if (gen !== endingGen) return
+      rows = Array.isArray(res?.items) ? res.items : []
+    }
+    const batch = new Set([currentId])
+    const deduped = []
+    for (const item of rows) {
+      const vid = Number(item?.video?.id)
+      if (!vid || batch.has(vid)) continue
+      batch.add(vid)
+      seenEndingIds.add(vid)
+      deduped.push(item)
+      if (deduped.length === 3) break
+    }
+    endingItems.value = deduped
+  } catch (err) {
+    if (gen === endingGen) {
+      endingError.value = err?.message || '推荐暂时未能加载'
+    }
+  } finally {
+    if (gen === endingGen) {
+      endingLoading.value = false
+    }
+  }
+}
+
+function selectEndingVideo(nextId) {
+  const id = Number(nextId)
+  if (!id || id === Number(props.videoId)) return
+  autoPlayOnNextLoad = true
+  isEnded.value = false
+  emit('open-video', id)
 }
 
 function onTimeUpdate() {
@@ -857,6 +1043,7 @@ async function flushProgress(completed) {
 function seekToMs(ms) {
   const el = videoEl.value
   if (!el) return
+  isEnded.value = false
   el.currentTime = Math.max(0, (Number(ms) || 0) / 1000)
   el.play?.().catch(() => {})
   el.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
@@ -1091,6 +1278,7 @@ onBeforeUnmount(() => {
 }
 
 .player-stage {
+  position: relative;
   background: #000;
   aspect-ratio: 16 / 9;
   max-height: 460px;
@@ -1099,6 +1287,224 @@ onBeforeUnmount(() => {
   align-items: center;
   justify-content: center;
   border-bottom: 1px solid var(--border-hairline);
+}
+
+.ending-overlay {
+  position: absolute;
+  inset: 0 0 46px 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 18px 24px;
+  background: linear-gradient(180deg, rgba(8, 10, 15, 0.78) 0%, rgba(8, 10, 15, 0.56) 100%);
+  backdrop-filter: blur(10px);
+  z-index: 4;
+}
+
+.ending-panel {
+  width: 100%;
+  max-width: 760px;
+  padding: 18px 20px;
+  border-radius: 18px;
+  background: rgba(14, 16, 22, 0.88);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  box-shadow: 0 20px 48px rgba(0, 0, 0, 0.58);
+  color: #f5f6fa;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.ending-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.ending-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.ending-sparkle {
+  color: #ff6b8a;
+  flex-shrink: 0;
+}
+
+.ending-title {
+  font-size: 16px;
+  font-weight: 700;
+  color: #ffffff;
+  line-height: 1.25;
+}
+
+.ending-sub {
+  font-size: 12px;
+  color: rgba(255, 255, 255, 0.58);
+  margin-top: 2px;
+}
+
+.ending-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.ending-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 14px;
+  border-radius: 999px;
+  font-size: 12.5px;
+  font-weight: 650;
+  cursor: pointer;
+  transition: opacity 0.14s ease, transform 0.14s ease;
+}
+
+.ending-btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.ending-btn-ghost {
+  background: rgba(255, 255, 255, 0.10);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  color: #f5f6fa;
+}
+
+.ending-btn-ghost:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.16);
+}
+
+.ending-btn-primary {
+  background: #ffffff;
+  border: 1px solid #ffffff;
+  color: #0e1015;
+}
+
+.ending-btn-primary:hover {
+  opacity: 0.92;
+}
+
+.ending-state {
+  min-height: 110px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  font-size: 13px;
+  color: rgba(255, 255, 255, 0.68);
+}
+
+.ending-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.ending-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  text-align: left;
+  min-width: 0;
+  color: #f5f6fa;
+  cursor: pointer;
+}
+
+.ending-thumb-wrap {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  border-radius: 10px;
+  overflow: hidden;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  transition: border-color 0.15s ease, transform 0.15s ease;
+}
+
+.ending-card:hover .ending-thumb-wrap {
+  border-color: rgba(255, 107, 138, 0.78);
+  transform: translateY(-2px);
+}
+
+.ending-thumb {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.ending-res {
+  position: absolute;
+  top: 6px;
+  left: 6px;
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: rgba(11, 12, 16, 0.76);
+  border: 1px solid rgba(255, 107, 138, 0.45);
+  color: #ff6b8a;
+  font-size: 10.5px;
+  font-weight: 700;
+}
+
+.ending-dur {
+  position: absolute;
+  right: 6px;
+  bottom: 6px;
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: rgba(11, 12, 16, 0.78);
+  color: rgba(255, 255, 255, 0.94);
+  font-size: 10.5px;
+  font-weight: 600;
+}
+
+.ending-play-pill {
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  width: 34px;
+  height: 34px;
+  border-radius: 999px;
+  background: #ffffff;
+  color: #0e1015;
+  display: grid;
+  place-items: center;
+  opacity: 0;
+  transition: opacity 0.15s ease;
+  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.4);
+}
+
+.ending-card:hover .ending-play-pill {
+  opacity: 1;
+}
+
+.ending-card-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: #ffffff;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ending-card-reason {
+  font-size: 11px;
+  color: rgba(255, 255, 255, 0.58);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@media (max-width: 680px) {
+  .ending-grid {
+    grid-template-columns: 1fr;
+  }
 }
 
 .player-video {

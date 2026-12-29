@@ -426,6 +426,18 @@ impl MpvEngine {
         }
         core.last_error.clear();
 
+        let c_sid = CString::new("sid").unwrap();
+        let c_auto = CString::new("auto").unwrap();
+        let mut auto_ptr = c_auto.as_ptr();
+        unsafe {
+            (self.lib.mpv_set_property)(
+                core.mpv,
+                c_sid.as_ptr(),
+                MPV_FORMAT_STRING,
+                &mut auto_ptr as *mut *const c_char as *mut c_void,
+            );
+        }
+
         let c_cmd = CString::new("loadfile").unwrap();
         let c_target = CString::new(target).map_err(|_| "无效的媒体路径".to_string())?;
         let c_replace = CString::new("replace").unwrap();
@@ -472,9 +484,37 @@ impl MpvEngine {
         Ok(())
     }
 
+    fn rewind_if_at_eof_locked(&self, mpv: *mut MpvHandle) -> bool {
+        if !self.get_flag_prop(mpv, "eof-reached") {
+            return false;
+        }
+        let c_seek = CString::new("seek").unwrap();
+        let c_zero = CString::new("0").unwrap();
+        let c_abs = CString::new("absolute").unwrap();
+        let args: [*const c_char; 4] = [c_seek.as_ptr(), c_zero.as_ptr(), c_abs.as_ptr(), null()];
+        unsafe {
+            (self.lib.mpv_command)(mpv, args.as_ptr());
+        }
+        let mut flag: c_int = 0;
+        let c_prop = CString::new("pause").unwrap();
+        unsafe {
+            (self.lib.mpv_set_property)(
+                mpv,
+                c_prop.as_ptr(),
+                MPV_FORMAT_FLAG,
+                &mut flag as *mut c_int as *mut c_void,
+            );
+        }
+        self.wake.notify_force_redraw();
+        true
+    }
+
     pub fn set_paused(&self, paused: bool) {
         let Ok(core) = self.core.lock() else { return };
         if core.mpv.is_null() {
+            return;
+        }
+        if !paused && self.rewind_if_at_eof_locked(core.mpv) {
             return;
         }
         let mut flag: c_int = if paused { 1 } else { 0 };
@@ -490,6 +530,15 @@ impl MpvEngine {
     }
 
     pub fn toggle_pause(&self) {
+        {
+            let Ok(core) = self.core.lock() else { return };
+            if core.mpv.is_null() {
+                return;
+            }
+            if self.rewind_if_at_eof_locked(core.mpv) {
+                return;
+            }
+        }
         self.run_command(&["cycle", "pause"]);
     }
 
@@ -988,6 +1037,60 @@ mod tests {
         let snap = engine.snapshot_telemetry(true);
         assert_eq!(snap.error_message, "");
         assert!((snap.volume - 100.0).abs() < 1.0);
+
+        // Regression test for keep-open=yes EOF replay: when a clip reaches eof-reached=true,
+        // both toggle_pause() and set_paused(false) must rewind to 0 and resume playback.
+        let tmp_mp4 = std::env::temp_dir().join(format!(
+            "cineinsight_mpv_eof_regression_{}.mp4",
+            std::process::id()
+        ));
+        let gen_ok = std::process::Command::new("ffmpeg")
+            .args([
+                "-y",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=c=black:s=320x180:d=0.6",
+                "-c:v",
+                "libx264",
+                "-pix_fmt",
+                "yuv420p",
+            ])
+            .arg(&tmp_mp4)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+
+        if gen_ok && tmp_mp4.is_file() {
+            engine
+                .load_file(&tmp_mp4.to_string_lossy(), 0.0)
+                .expect("load synthetic clip");
+            let mut hit_eof = false;
+            for _ in 0..60 {
+                std::thread::sleep(std::time::Duration::from_millis(40));
+                if engine.snapshot_telemetry(false).eof_reached {
+                    hit_eof = true;
+                    break;
+                }
+            }
+            assert!(hit_eof, "clip must reach eof-reached=true with keep-open=yes");
+
+            engine.toggle_pause();
+            let mut replayed = false;
+            for _ in 0..40 {
+                std::thread::sleep(std::time::Duration::from_millis(40));
+                let st = engine.snapshot_telemetry(false);
+                if !st.eof_reached && !st.paused && st.position < 0.55 {
+                    replayed = true;
+                    break;
+                }
+            }
+            let _ = std::fs::remove_file(&tmp_mp4);
+            assert!(replayed, "toggle_pause at EOF must rewind to 0 and unpause");
+        }
+
         drop(engine);
     }
 }
