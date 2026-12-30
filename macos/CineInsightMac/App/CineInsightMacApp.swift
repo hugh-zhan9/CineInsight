@@ -49,6 +49,8 @@ struct WindowDragStrip: NSViewRepresentable {
 }
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
+    static let mainWindowID = "main"
+
     @MainActor var openMainWindowHandler: (() -> Void)?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -60,10 +62,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        if !flag {
-            openOrFocusMainWindow()
-        }
-        return true
+        // Returning true would make SwiftUI open a window of its own beside the one opened here.
+        openOrFocusMainWindow()
+        return false
     }
 
     func applicationWillTerminate(_ notification: Notification) {
@@ -74,8 +75,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func openOrFocusMainWindow() {
         NSApp.activate(ignoringOtherApps: true)
         if let existing = NSApp.windows.first(where: {
-            $0.canBecomeMain && $0.isVisible && !$0.className.contains("StatusBar")
+            $0.identifier?.rawValue == Self.mainWindowID && ($0.isVisible || $0.isMiniaturized)
         }) {
+            if existing.isMiniaturized {
+                existing.deminiaturize(nil)
+            }
             existing.makeKeyAndOrderFront(nil)
             return
         }
@@ -91,14 +95,14 @@ struct CineInsightMacApp: App {
     @Environment(\.openSettings) private var openSettings
 
     var body: some Scene {
-        WindowGroup("析微影策", id: "main") {
+        Window("析微影策", id: AppDelegate.mainWindowID) {
             ContentView()
                 .environment(appState)
                 .frame(minWidth: 1060, minHeight: 700)
                 .background(SeamlessWindowConfigurator())
                 .onAppear {
                     appDelegate.openMainWindowHandler = {
-                        openWindow(id: "main")
+                        openWindow(id: AppDelegate.mainWindowID)
                     }
                 }
         }
@@ -154,7 +158,7 @@ struct CineInsightMacApp: App {
             MenuBarContentView(
                 openMain: {
                     NSApp.activate(ignoringOtherApps: true)
-                    openWindow(id: "main")
+                    openWindow(id: AppDelegate.mainWindowID)
                 },
                 openPrefs: {
                     NSApp.activate(ignoringOtherApps: true)
