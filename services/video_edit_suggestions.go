@@ -225,9 +225,9 @@ func (s *VideoEditService) compareCutWindows(ctx context.Context, sc *editSource
 		var failedNeighbor uint
 		for i, v := range videos {
 			d := durations[i]
-			start, window := int64(0), min(d, 600000)
+			start, window := int64(0), min(d/2, 600_000)
 			if kind == "outro" {
-				window = min(d, 300000)
+				window = min(d/2, 300_000)
 				start = d - window
 			}
 			seq, err := s.readHashes(ctx, bin, v.Path, start, window, editAnalysisStepMS)
@@ -279,10 +279,6 @@ func (s *VideoEditService) compareCutWindows(ctx context.Context, sc *editSource
 		}
 		for _, m := range matches {
 			if m.SourceID != sc.video.ID || m.Status != editalign.IntroDetected || m.EndMS <= m.StartMS {
-				continue
-			}
-			// 短片的首尾窗口可能重叠，同一段不能同时建议为片头和片尾。
-			if m.StartMS >= durations[0]-300000 && m.EndMS <= 600000 && (kind == "intro") != (m.StartMS+m.EndMS < durations[0]) {
 				continue
 			}
 			found[kind] = EditCutSuggestion{Kind: kind, StartMS: m.StartMS, EndMS: m.EndMS, Source: "episodes", MatchedWith: m.MatchedWith}

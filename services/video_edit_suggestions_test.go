@@ -45,6 +45,52 @@ func TestVideoEditCutSuggestionsEpisodes(t *testing.T) {
 	}
 }
 
+func TestVideoEditCutSuggestionsShortEpisodes(t *testing.T) {
+	ffmpeg, _ := requireEditFFmpeg(t)
+	s := newRealEditService(t)
+	dir := t.TempDir()
+	// 母带前两段各 20 秒的运动画面分别作片头、片尾，其余画面每集独占。
+	master := makeAnalysisMaster(t, ffmpeg, dir, 280)
+	episodes := []struct {
+		duration, introStart int64
+		id                   uint
+	}{
+		{duration: 108000, introStart: 3000},
+		{duration: 120000, introStart: 5000},
+		{duration: 132000, introStart: 7000},
+	}
+	offset := int64(40000)
+	for i, ep := range episodes {
+		end := offset + ep.duration - 40000
+		path := makeAnalysisCut(t, ffmpeg, dir, master, fmt.Sprintf("Short.S01E%02d", i+1), "160:90", []analysisSpan{
+			{fromMS: offset, toMS: offset + ep.introStart},
+			{fromMS: 0, toMS: 20000},
+			{fromMS: offset + ep.introStart, toMS: end - 5000},
+			{fromMS: 20000, toMS: 40000},
+			{fromMS: end - 5000, toMS: end},
+		})
+		episodes[i].id = insertEditVideo(t, path).ID
+		offset = end
+	}
+	for i, ep := range episodes {
+		t.Run(fmt.Sprintf("episode%d", i+1), func(t *testing.T) {
+			got, err := s.CutSuggestions(context.Background(), ep.id)
+			if err != nil || len(got.Suggestions) != 2 {
+				t.Fatalf("expected both intro and outro: %+v %v", got, err)
+			}
+			for j, kind := range []string{"intro", "outro"} {
+				suggestion := got.Suggestions[j]
+				if suggestion.Kind != kind || suggestion.Source != "episodes" {
+					t.Fatalf("unexpected suggestion: %+v", suggestion)
+				}
+				start := []int64{ep.introStart, ep.duration - 25000}[j]
+				requireWithin(t, kind+" start", suggestion.StartMS, start, 1000)
+				requireWithin(t, kind+" end", suggestion.EndMS, start+20000, 1000)
+			}
+		})
+	}
+}
+
 func TestVideoEditCutSuggestionsChaptersAndAmbiguity(t *testing.T) {
 	s, m := newFakeEditService(t)
 	dir := t.TempDir()
