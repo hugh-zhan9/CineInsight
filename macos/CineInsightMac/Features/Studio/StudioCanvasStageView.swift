@@ -238,7 +238,7 @@ struct StudioCanvasStageView: View {
                     if moved {
                         session.endCropGesture()
                     } else {
-                        session.isDraggingCrop = false
+                        session.cancelCropGestureWithoutChange()
                         session.selectCropHandle(handle)
                     }
                 }
@@ -471,7 +471,7 @@ struct StudioCanvasStageView: View {
                     }
                 }
 
-                Spacer(minLength: 12)
+                Spacer(minLength: 8)
 
                 StudioChipButton(title: "放大到这里") {
                     session.zoomToSelectedCutEdge()
@@ -482,6 +482,8 @@ struct StudioCanvasStageView: View {
                 }
             }
         }
+        // Item 6: Compact centered panel tightly hugging the two 208pt tiles + 10pt gap (426pt) instead of full stage width
+        .frame(width: 426)
         .padding(12)
         .background(CinemaTheme.surface.opacity(0.96))
         .clipShape(RoundedRectangle(cornerRadius: CinemaTheme.radiusLG, style: .continuous))

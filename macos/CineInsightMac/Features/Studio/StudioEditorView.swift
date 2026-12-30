@@ -16,21 +16,26 @@ struct StudioEditorView: View {
             CinemaTheme.canvas.ignoresSafeArea()
 
             VStack(spacing: 0) {
-                editorTopBar
-                Divider().overlay(CinemaTheme.hairline)
+                // Item 2: Keep top bar and status banners above StudioInspectorView's ScrollView
+                // so buttons in the right 268pt column remain visible and receive clicks.
+                VStack(spacing: 0) {
+                    editorTopBar
+                    Divider().overlay(CinemaTheme.hairline)
 
-                if session.sourceChangedNotice != nil {
-                    sourceChangedBanner
-                    Divider().overlay(CinemaTheme.hairline)
-                }
+                    if session.sourceChangedNotice != nil {
+                        sourceChangedBanner
+                        Divider().overlay(CinemaTheme.hairline)
+                    }
 
-                if let closeFail = session.pendingCloseFailure {
-                    closeBlockedBanner(closeFail)
-                    Divider().overlay(CinemaTheme.hairline)
-                } else if case .failed(let message, let isConflict) = session.saveState {
-                    saveConflictBanner(message: message, isConflict: isConflict)
-                    Divider().overlay(CinemaTheme.hairline)
+                    if let closeFail = session.pendingCloseFailure {
+                        closeBlockedBanner(closeFail)
+                        Divider().overlay(CinemaTheme.hairline)
+                    } else if case .failed(let message, let isConflict) = session.saveState {
+                        saveConflictBanner(message: message, isConflict: isConflict)
+                        Divider().overlay(CinemaTheme.hairline)
+                    }
                 }
+                .zIndex(1)
 
                 if session.isOpening {
                     loadingState
@@ -193,6 +198,7 @@ struct StudioEditorView: View {
         .padding(.horizontal, 18)
         .padding(.vertical, 9)
         .background(CinemaTheme.coral.opacity(0.12))
+        .background(CinemaTheme.canvas)
     }
 
     private func closeBlockedBanner(_ failure: StudioPendingCloseFailure) -> some View {
@@ -219,6 +225,7 @@ struct StudioEditorView: View {
         .padding(.horizontal, 18)
         .padding(.vertical, 9)
         .background(CinemaTheme.crimson.opacity(failure.isConflict ? 0.14 : 0.10))
+        .background(CinemaTheme.canvas)
     }
 
     private func saveConflictBanner(message: String, isConflict: Bool) -> some View {
@@ -242,6 +249,7 @@ struct StudioEditorView: View {
         .padding(.horizontal, 18)
         .padding(.vertical, 9)
         .background(CinemaTheme.crimson.opacity(isConflict ? 0.12 : 0.08))
+        .background(CinemaTheme.canvas)
     }
 
     // MARK: - Loading & Error States
@@ -287,10 +295,10 @@ struct StudioEditorView: View {
     private func installKeyMonitor() {
         removeKeyMonitor()
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp]) { event in
-            // Rule 2: On Left/Right arrow keyUp, clear queued pending steps immediately so releasing stops movement
+            // Item 3: On Left/Right arrow keyUp, clear only auto-repeat steps so discrete taps always finish
             if event.type == .keyUp {
                 if event.keyCode == 123 || event.keyCode == 124 {
-                    session.cancelPendingFrameSteps()
+                    session.clearRepeatFrameSteps()
                 }
                 return event
             }
@@ -315,22 +323,29 @@ struct StudioEditorView: View {
                 return event
             }
 
-            let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+            // Item 1: Inspect only real shortcut modifiers (⌘/⌥/⌃/⇧), ignoring .numericPad, .function, .capsLock
+            var mods: StudioKeyModifiers = []
+            if event.modifierFlags.contains(.command) { mods.insert(.command) }
+            if event.modifierFlags.contains(.option) { mods.insert(.option) }
+            if event.modifierFlags.contains(.control) { mods.insert(.control) }
+            if event.modifierFlags.contains(.shift) { mods.insert(.shift) }
 
-            // ⌘Z / ⇧⌘Z Undo / Redo
-            if flags == .command && event.charactersIgnoringModifiers?.lowercased() == "z" {
+            guard let action = StudioKeyShortcutResolver.resolve(
+                keyCode: event.keyCode,
+                charactersIgnoringModifiers: event.charactersIgnoringModifiers,
+                modifiers: mods
+            ) else {
+                return event
+            }
+
+            switch action {
+            case .undo:
                 session.undo()
                 return nil
-            }
-            if flags == [.command, .shift] && event.charactersIgnoringModifiers?.lowercased() == "z" {
+            case .redo:
                 session.redo()
                 return nil
-            }
-
-            guard flags.isEmpty else { return event }
-
-            switch event.keyCode {
-            case 53: // Esc
+            case .escape:
                 if session.selectedCutEdge != nil || session.selectedCropHandle != nil || session.pendingTimelineSelection != nil || session.selectedCutIndex != nil {
                     session.clearCutEdgeSelection()
                     session.selectCropHandle(nil)
@@ -344,39 +359,37 @@ struct StudioEditorView: View {
                 }
                 session.closeCleanly(onFinished: onClose)
                 return nil
-            case 49: // Space -> play/pause
+            case .togglePlay:
                 session.togglePlay()
                 return nil
-            case 123: // Left arrow
+            case .arrowLeft:
                 if session.selectedCutEdge != nil {
-                    session.nudgeSelectedCutEdge(direction: -1)
+                    session.nudgeSelectedCutEdge(direction: -1, isRepeat: event.isARepeat)
                 } else if session.selectedCropHandle != nil {
                     session.nudgeSelectedCropEdge(dxSteps: -1, dySteps: 0)
                 } else {
-                    session.stepFrame(direction: -1)
+                    session.stepFrame(direction: -1, isRepeat: event.isARepeat)
                 }
                 return nil
-            case 124: // Right arrow
+            case .arrowRight:
                 if session.selectedCutEdge != nil {
-                    session.nudgeSelectedCutEdge(direction: 1)
+                    session.nudgeSelectedCutEdge(direction: 1, isRepeat: event.isARepeat)
                 } else if session.selectedCropHandle != nil {
                     session.nudgeSelectedCropEdge(dxSteps: 1, dySteps: 0)
                 } else {
-                    session.stepFrame(direction: 1)
+                    session.stepFrame(direction: 1, isRepeat: event.isARepeat)
                 }
                 return nil
-            case 126: // Up arrow
+            case .arrowUp:
                 if session.selectedCropHandle != nil {
                     session.nudgeSelectedCropEdge(dxSteps: 0, dySteps: -1)
                     return nil
                 }
-            case 125: // Down arrow
+            case .arrowDown:
                 if session.selectedCropHandle != nil {
                     session.nudgeSelectedCropEdge(dxSteps: 0, dySteps: 1)
                     return nil
                 }
-            default:
-                break
             }
             return event
         }

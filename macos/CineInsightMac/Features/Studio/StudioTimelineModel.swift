@@ -279,6 +279,125 @@ struct StudioFramePositionCache: Equatable, Sendable {
     }
 }
 
+// MARK: - Keyboard Shortcut Resolver (Item 1: Ignore .numericPad, .function, .capsLock)
+
+struct StudioKeyModifiers: OptionSet, Equatable, Sendable {
+    let rawValue: UInt
+
+    static let command = StudioKeyModifiers(rawValue: 1 << 0)
+    static let option  = StudioKeyModifiers(rawValue: 1 << 1)
+    static let control = StudioKeyModifiers(rawValue: 1 << 2)
+    static let shift   = StudioKeyModifiers(rawValue: 1 << 3)
+}
+
+enum StudioShortcutAction: Equatable, Sendable {
+    case undo
+    case redo
+    case escape
+    case togglePlay
+    case arrowLeft
+    case arrowRight
+    case arrowUp
+    case arrowDown
+}
+
+enum StudioKeyShortcutResolver {
+    static func resolve(
+        keyCode: UInt16,
+        charactersIgnoringModifiers: String?,
+        modifiers: StudioKeyModifiers
+    ) -> StudioShortcutAction? {
+        let lower = charactersIgnoringModifiers?.lowercased()
+        if modifiers == .command && lower == "z" {
+            return .undo
+        }
+        if modifiers == [.command, .shift] && lower == "z" {
+            return .redo
+        }
+        guard modifiers.isEmpty else { return nil }
+        switch keyCode {
+        case 53: return .escape
+        case 49: return .togglePlay
+        case 123: return .arrowLeft
+        case 124: return .arrowRight
+        case 126: return .arrowUp
+        case 125: return .arrowDown
+        default: return nil
+        }
+    }
+}
+
+// MARK: - Frame Step Queue (Item 3: Clear Only Auto-Repeat Steps on KeyUp, Never Drop Discrete Taps)
+
+struct StudioFrameStepQueue: Equatable, Sendable {
+    private(set) var discreteSteps: Int = 0
+    private(set) var repeatSteps: Int = 0
+
+    var totalPendingSteps: Int { discreteSteps + repeatSteps }
+    var isEmpty: Bool { discreteSteps == 0 && repeatSteps == 0 }
+
+    mutating func enqueue(direction: Int, isRepeat: Bool) {
+        guard direction != 0 else { return }
+        let step = direction > 0 ? 1 : -1
+        if isRepeat {
+            if repeatSteps != 0 && (repeatSteps > 0) != (step > 0) {
+                repeatSteps = 0
+            }
+            repeatSteps += step
+        } else {
+            if repeatSteps != 0 && (repeatSteps > 0) != (step > 0) {
+                repeatSteps = 0
+            }
+            discreteSteps += step
+        }
+    }
+
+    /// On keyUp, discard only unexecuted auto-repeat steps; discrete taps always finish.
+    mutating func clearRepeatStepsOnKeyUp() {
+        repeatSteps = 0
+    }
+
+    mutating func clearAll() {
+        discreteSteps = 0
+        repeatSteps = 0
+    }
+
+    /// Consumes up to `maxSteps` toward `totalPendingSteps`, draining discrete steps before repeat steps.
+    @discardableResult
+    mutating func consume(maxSteps: Int) -> Int {
+        guard maxSteps > 0 else { return 0 }
+        // Reconcile opposite-sign pending counts first so totalPendingSteps and buckets stay aligned
+        if discreteSteps != 0 && repeatSteps != 0 && (discreteSteps > 0) != (repeatSteps > 0) {
+            let net = discreteSteps + repeatSteps
+            if abs(discreteSteps) >= abs(repeatSteps) {
+                discreteSteps = net
+                repeatSteps = 0
+            } else {
+                discreteSteps = 0
+                repeatSteps = net
+            }
+        }
+        guard totalPendingSteps != 0 else { return 0 }
+        let dir = totalPendingSteps > 0 ? 1 : -1
+        var remaining = min(maxSteps, abs(totalPendingSteps))
+        var consumed = 0
+
+        if discreteSteps != 0 && (discreteSteps > 0) == (dir > 0) {
+            let take = min(remaining, abs(discreteSteps))
+            discreteSteps -= dir * take
+            remaining -= take
+            consumed += dir * take
+        }
+        if remaining > 0 && repeatSteps != 0 && (repeatSteps > 0) == (dir > 0) {
+            let take = min(remaining, abs(repeatSteps))
+            repeatSteps -= dir * take
+            remaining -= take
+            consumed += dir * take
+        }
+        return consumed
+    }
+}
+
 // MARK: - Edit-Version Serial Save State Machine (Pure, Network-Independent)
 
 struct StudioSaveFailure: Equatable, Sendable {
@@ -635,9 +754,12 @@ struct StudioTimelineModel: Equatable, Sendable {
     // MARK: - Undo / Redo
 
     mutating func pushUndoSnapshot() {
-        let snap = currentSnapshot
-        if undoStack.last == snap { return }
-        undoStack.append(snap)
+        pushUndoSnapshot(currentSnapshot)
+    }
+
+    mutating func pushUndoSnapshot(_ snapshot: StudioEditSnapshot) {
+        if undoStack.last == snapshot { return }
+        undoStack.append(snapshot)
         if undoStack.count > maxHistory {
             undoStack.removeFirst(undoStack.count - maxHistory)
         }
@@ -779,7 +901,6 @@ struct StudioTimelineModel: Equatable, Sendable {
         recordUndo: Bool = false
     ) -> Int64? {
         guard removeRanges.indices.contains(cutIndex) else { return nil }
-        if recordUndo { pushUndoSnapshot() }
         let minSpan = max(1, minCutDurationMS)
         let prevEnd = cutIndex > 0 ? removeRanges[cutIndex - 1].endMS : 0
         let nextStart = cutIndex + 1 < removeRanges.count ? removeRanges[cutIndex + 1].startMS : durationMS
@@ -794,15 +915,53 @@ struct StudioTimelineModel: Equatable, Sendable {
             let clamped = max(prevEnd, min(upper, toMS))
             cut.startMS = clamped
         }
-        removeRanges[cutIndex] = cut
-        hasModifiedTime = true
-        legacyKeepRange = nil
+        if cut != removeRanges[cutIndex] {
+            if recordUndo { pushUndoSnapshot() }
+            removeRanges[cutIndex] = cut
+            hasModifiedTime = true
+            legacyKeepRange = nil
+        }
         return isEnd ? cut.endMS : cut.startMS
     }
 
     /// Finalizes edge edits by merging any cuts that became touching/overlapping.
     mutating func normalizeCutsAfterEdit() {
         removeRanges = Self.normalizeRemoveRanges(removeRanges, durationMS: durationMS)
+    }
+
+    /// Matches backend `editEstimatePlan` (`services/video_edit_plan.go`):
+    /// duration × bitrate (clamped to 2–80 Mbps) + AAC audio bitrate, with NO crop area scaling.
+    static func estimatedOutputBytes(
+        sourceSize: Int64,
+        durationMS: Int64,
+        keptDurationMS: Int64,
+        videoBitRate: Int64,
+        audioChannels: [Int],
+        mode: String
+    ) -> Int64 {
+        guard durationMS > 0, keptDurationMS > 0 else { return 0 }
+        let oneMB: Int64 = 1 << 20
+        if mode == "fast" {
+            guard sourceSize > 0 else { return 0 }
+            let bytes = Double(sourceSize) * Double(keptDurationMS) / Double(durationMS)
+            return Int64(bytes) + oneMB
+        }
+        var effectiveVideoBitRate = videoBitRate
+        if effectiveVideoBitRate <= 0 && sourceSize > 0 {
+            effectiveVideoBitRate = sourceSize * 8 * 1000 / durationMS
+        }
+        guard effectiveVideoBitRate > 0 else { return 0 }
+        let minBitRate: Int64 = 2_000_000
+        let maxBitRate: Int64 = 80_000_000
+        let clampedVideoBitRate = min(max(effectiveVideoBitRate, minBitRate), maxBitRate)
+
+        let audioBits: Double = audioChannels.reduce(0.0) { acc, channels in
+            let rate = max(96_000, min(512_000, 64_000 * channels))
+            return acc + Double(rate)
+        }
+        let seconds = Double(keptDurationMS) / 1000.0
+        let videoBytes = Double(clampedVideoBitRate) / 8.0 * seconds
+        return Int64((videoBytes + audioBits / 8.0 * seconds) * 1.05) + oneMB
     }
 
     // MARK: - Zoom Span, Filmstrip Tile Count, Placement & Edge Auto-Pan
@@ -1131,7 +1290,6 @@ struct StudioTimelineModel: Equatable, Sendable {
         minSize: Int = 2,
         recordUndo: Bool = true
     ) {
-        if recordUndo { pushUndoSnapshot() }
         let base = cropRect
         let maxW = displayWidth & ~1
         let maxH = displayHeight & ~1
@@ -1157,6 +1315,7 @@ struct StudioTimelineModel: Equatable, Sendable {
 
         let updated = StudioCropRect(x: left, y: top, width: right - left, height: bottom - top)
         if updated != base {
+            if recordUndo { pushUndoSnapshot() }
             aspectRatio = .free
             cropRect = updated
         }

@@ -75,10 +75,12 @@ struct StudioTimelineView: View {
                 session.zoomIn()
             }
 
-            if session.model.viewport.isZoomedIn {
-                StudioChipButton(title: "看全片") {
-                    session.zoomToFitAll()
-                }
+            // Item 5: Always keep '看全片' in layout (dimmed/disabled when unzoomed) so '+', slider, '−' never shift
+            StudioChipButton(
+                title: "看全片",
+                isDisabled: !session.model.viewport.isZoomedIn
+            ) {
+                session.zoomToFitAll()
             }
 
             StudioChipButton(title: "看剪后效果", active: session.previewResultOnly) {
@@ -392,16 +394,24 @@ struct StudioTimelineView: View {
                     }
                 }
 
-                // Playhead needle (in overlay or bounded so ZStack stays strictly 66pt)
+                // Playhead needle (Item 9: white fill with dark outline so protruding top/bottom stay visible in light & dark modes)
                 let headNorm = vp.normalizedX(forMS: session.currentMS)
                 if headNorm >= 0 && headNorm <= 1 {
                     let hx = CGFloat(headNorm) * w
                     ZStack(alignment: .top) {
                         Rectangle()
                             .fill(Color.white)
-                            .frame(width: 2, height: h + 12)
+                            .overlay(
+                                Rectangle()
+                                    .stroke(Color.black.opacity(0.65), lineWidth: 1)
+                            )
+                            .frame(width: 3, height: h + 12)
                         RoundedRectangle(cornerRadius: 3, style: .continuous)
                             .fill(Color.white)
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 3, style: .continuous)
+                                    .stroke(Color.black.opacity(0.65), lineWidth: 1)
+                            )
                             .frame(width: 12, height: 9)
                             .offset(y: -3)
                     }
@@ -561,6 +571,7 @@ struct StudioTimelineView: View {
                     if moved {
                         session.endCutEdgeDrag()
                     } else {
+                        session.cancelCutEdgeDragWithoutChange()
                         session.selectCutEdge(cutIndex: cutIndex, isEnd: isEnd)
                     }
                 }

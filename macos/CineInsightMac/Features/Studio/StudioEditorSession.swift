@@ -134,13 +134,17 @@ final class StudioEditorSession {
     @ObservationIgnored private var sourceRefreshTask: Task<Void, Never>?
     @ObservationIgnored private var sourceRefreshTaskToken: Int = 0
 
-    // Serial accumulated frame-stepping state (Rules 2, 5)
+    // Serial accumulated frame-stepping state (Items 3 & 4)
     private enum FrameStepTarget: Equatable {
         case playhead
         case cutEdge(StudioSelectedCutEdge)
     }
     @ObservationIgnored private var pendingStepTarget: FrameStepTarget?
-    @ObservationIgnored private var pendingStepDelta: Int = 0
+    @ObservationIgnored private var frameStepQueue = StudioFrameStepQueue()
+
+    // Lazy pre-drag undo snapshots (Item 7: only push undo if drag actually changes state)
+    @ObservationIgnored private var pendingCropDragSnapshot: StudioEditSnapshot?
+    @ObservationIgnored private var pendingCutEdgeDragSnapshot: StudioEditSnapshot?
 
     // Detect-crop coordination (Rule 4)
     @ObservationIgnored private var userEditedCropDuringDetection: Bool = false
@@ -196,11 +200,18 @@ final class StudioEditorSession {
     }
 
     var estimatedOutputBytes: Int64 {
-        guard let src = source, src.size > 0, model.durationMS > 0 else { return 0 }
-        let durRatio = Double(model.keptDurationMS) / Double(model.durationMS)
-        let areaRatio = Double(model.cropRect.width * model.cropRect.height) /
-            Double(max(1, model.displayWidth * model.displayHeight))
-        return Int64((Double(src.size) * durRatio * areaRatio).rounded())
+        guard let src = source, model.durationMS > 0 else { return 0 }
+        let effectiveMode = (model.isFullFrame && model.hasTimeCuts && workingMode == VideoEditMode.fast)
+            ? VideoEditMode.fast
+            : VideoEditMode.precise
+        return StudioTimelineModel.estimatedOutputBytes(
+            sourceSize: src.size,
+            durationMS: model.durationMS,
+            keptDurationMS: model.keptDurationMS,
+            videoBitRate: src.video?.bitRate ?? 0,
+            audioChannels: src.audio.map(\.channels),
+            mode: effectiveMode
+        )
     }
 
     var hasPendingUnsavedWork: Bool {
@@ -258,7 +269,9 @@ final class StudioEditorSession {
         isCancellingDetectCrop = false
         userEditedCropDuringDetection = false
         pendingStepTarget = nil
-        pendingStepDelta = 0
+        frameStepQueue.clearAll()
+        pendingCropDragSnapshot = nil
+        pendingCutEdgeDragSnapshot = nil
         showExportSheet = false
 
         player.shutdown()
@@ -414,7 +427,9 @@ final class StudioEditorSession {
         framePrefetchTask?.cancel(); framePrefetchTask = nil
         suggestionsTask?.cancel(); suggestionsTask = nil
         pendingStepTarget = nil
-        pendingStepDelta = 0
+        frameStepQueue.clearAll()
+        pendingCropDragSnapshot = nil
+        pendingCutEdgeDragSnapshot = nil
 
         filmstrip = nil
         frameCatalog = .empty
@@ -517,34 +532,34 @@ final class StudioEditorSession {
         }
     }
 
-    // MARK: - Frame Stepping with 18s Cache, Prefetch, Key-Up Clear & EOF Clamp (Rules 2, 5, 6)
+    // MARK: - Frame Stepping with 18s Cache, Prefetch, Repeat-Only KeyUp Clear & Immediate Cut Dirtying (Items 3 & 4)
 
-    func stepFrame(direction: Int) {
+    func stepFrame(direction: Int, isRepeat: Bool = false) {
         guard direction != 0 else { return }
         player.pause()
-        enqueueFrameStep(target: .playhead, direction: direction)
+        enqueueFrameStep(target: .playhead, direction: direction, isRepeat: isRepeat)
     }
 
-    func nudgeSelectedCutEdge(direction: Int) {
+    func nudgeSelectedCutEdge(direction: Int, isRepeat: Bool = false) {
         guard direction != 0, let edge = selectedCutEdge, model.removeRanges.indices.contains(edge.cutIndex) else { return }
         player.pause()
-        enqueueFrameStep(target: .cutEdge(edge), direction: direction)
+        enqueueFrameStep(target: .cutEdge(edge), direction: direction, isRepeat: isRepeat)
     }
 
-    /// Rule 2: Called on arrow keyUp so releasing a held key stops further stepping immediately
-    /// (any already in-flight HTTP request is allowed to complete and populate the cache).
-    func cancelPendingFrameSteps() {
-        pendingStepDelta = 0
+    /// Item 3: On arrow keyUp, clear ONLY unexecuted auto-repeat steps; discrete tap steps always complete.
+    func clearRepeatFrameSteps() {
+        frameStepQueue.clearRepeatStepsOnKeyUp()
     }
 
-    private func enqueueFrameStep(target: FrameStepTarget, direction: Int) {
+    private func enqueueFrameStep(target: FrameStepTarget, direction: Int, isRepeat: Bool) {
         if pendingStepTarget == target {
-            pendingStepDelta += direction
+            frameStepQueue.enqueue(direction: direction, isRepeat: isRepeat)
         } else {
             frameStepTask?.cancel()
             frameStepTask = nil
             pendingStepTarget = target
-            pendingStepDelta = direction
+            frameStepQueue.clearAll()
+            frameStepQueue.enqueue(direction: direction, isRepeat: isRepeat)
         }
 
         if frameStepTask == nil {
@@ -567,8 +582,12 @@ final class StudioEditorSession {
         var finalMS = currentMS
 
         drainLoop: while generation == sessionGeneration && frameStepTaskToken == taskToken && !Task.isCancelled {
-            guard let target = pendingStepTarget, pendingStepDelta != 0 else { break }
-            let steps = pendingStepDelta
+            guard let target = pendingStepTarget, !frameStepQueue.isEmpty else { break }
+            let steps = frameStepQueue.totalPendingSteps
+            guard steps != 0 else {
+                frameStepQueue.clearAll()
+                break
+            }
             let dir = steps > 0 ? 1 : -1
 
             let anchorMS: Int64
@@ -577,15 +596,15 @@ final class StudioEditorSession {
                 anchorMS = currentMS
             case .cutEdge(let edge):
                 guard model.removeRanges.indices.contains(edge.cutIndex) else {
-                    pendingStepDelta = 0
+                    frameStepQueue.clearAll()
                     break drainLoop
                 }
                 anchorMS = edge.isEnd ? model.removeRanges[edge.cutIndex].endMS : model.removeRanges[edge.cutIndex].startMS
             }
 
-            // Fast path 1: independent 18s frame-position cache (Rule 2)
+            // Fast path 1: independent 18s frame-position cache
             if let localTargetMS = stepInLocalCaches(from: anchorMS, steps: steps) {
-                pendingStepDelta -= steps
+                _ = frameStepQueue.consume(maxSteps: abs(steps))
                 if applySteppedPosition(localTargetMS, for: target, recordUndo: !movedCutEdge) {
                     if case .cutEdge = target { movedCutEdge = true }
                     finalMS = localTargetMS
@@ -596,7 +615,7 @@ final class StudioEditorSession {
 
             // Fast path 2: if multi-step exits cache, consume 1 local step while still inside cache
             if abs(steps) > 1, let singleLocalMS = stepInLocalCaches(from: anchorMS, steps: dir) {
-                pendingStepDelta -= dir
+                _ = frameStepQueue.consume(maxSteps: 1)
                 if applySteppedPosition(singleLocalMS, for: target, recordUndo: !movedCutEdge) {
                     if case .cutEdge = target { movedCutEdge = true }
                     finalMS = singleLocalMS
@@ -605,11 +624,11 @@ final class StudioEditorSession {
                 continue
             }
 
-            // Server path: consume 1 step serially per request, clamping at_ms <= duration - 1 (Rule 6)
-            pendingStepDelta -= dir
+            // Server path: consume 1 step serially per request, clamping at_ms <= duration - 1
+            _ = frameStepQueue.consume(maxSteps: 1)
 
             guard let api, let project, let source else {
-                pendingStepDelta = 0
+                frameStepQueue.clearAll()
                 break
             }
 
@@ -635,21 +654,20 @@ final class StudioEditorSession {
             } catch {
                 guard generation == sessionGeneration else { return }
                 _ = handlePossibleSourceChanged(error)
-                pendingStepDelta = 0
+                frameStepQueue.clearAll()
                 break
             }
         }
 
         guard generation == sessionGeneration, frameStepTaskToken == taskToken, !Task.isCancelled else { return }
         ensureTimeVisible(finalMS)
-        // Rule 2: Fetch full still frame & cut-pair frames ONLY after stepping stops
+        // Fetch full still frame & cut-pair frames ONLY after stepping stops
         requestPausedStillFrame(atMS: finalMS)
         if movedCutEdge {
             if let edge = selectedCutEdge, model.removeRanges.indices.contains(edge.cutIndex) {
                 let edgeMS = edge.isEnd ? model.removeRanges[edge.cutIndex].endMS : model.removeRanges[edge.cutIndex].startMS
                 loadCutEdgePairFrames(atMS: edgeMS)
             }
-            markEditedAndScheduleSave()
         }
     }
 
@@ -713,6 +731,7 @@ final class StudioEditorSession {
             return true
         case .cutEdge(let edge):
             guard model.removeRanges.indices.contains(edge.cutIndex) else { return false }
+            let before = model.removeRanges
             if let moved = model.moveCutEdge(
                 cutIndex: edge.cutIndex,
                 isEnd: edge.isEnd,
@@ -721,7 +740,12 @@ final class StudioEditorSession {
             ) {
                 currentMS = moved
                 player.seekExact(toMS: moved, keepPaused: true)
-                return true
+                // Item 4: Immediately mark edited on every real cut-edge move so cancellation/exit never drops it
+                if model.removeRanges != before {
+                    markEditedAndScheduleSave()
+                    return true
+                }
+                return false
             }
             return false
         }
@@ -787,7 +811,8 @@ final class StudioEditorSession {
     func beginCutEdgeDrag(cutIndex: Int, isEnd: Bool) {
         guard model.removeRanges.indices.contains(cutIndex) else { return }
         player.pause()
-        model.pushUndoSnapshot()
+        // Item 7: Capture pre-drag snapshot without pushing until removeRanges actually changes
+        pendingCutEdgeDragSnapshot = model.currentSnapshot
         selectedCropHandle = nil
         selectedCutIndex = nil
         pendingTimelineSelection = nil
@@ -798,14 +823,28 @@ final class StudioEditorSession {
 
     func updateCutEdgeDrag(toMS ms: Int64) {
         guard let edge = selectedCutEdge else { return }
+        let before = model.removeRanges
         if let updated = model.moveCutEdge(cutIndex: edge.cutIndex, isEnd: edge.isEnd, toMS: ms, recordUndo: false) {
+            if model.removeRanges != before, let snap = pendingCutEdgeDragSnapshot {
+                model.pushUndoSnapshot(snap)
+                pendingCutEdgeDragSnapshot = nil
+            }
             currentMS = updated
             player.seekExact(toMS: updated, keepPaused: true)
         }
     }
 
+    func cancelCutEdgeDragWithoutChange() {
+        pendingCutEdgeDragSnapshot = nil
+    }
+
     func endCutEdgeDrag() {
-        guard let edge = selectedCutEdge else { return }
+        guard let edge = selectedCutEdge else {
+            pendingCutEdgeDragSnapshot = nil
+            return
+        }
+        let didChange = (pendingCutEdgeDragSnapshot == nil)
+        pendingCutEdgeDragSnapshot = nil
         let edgeMS = model.removeRanges.indices.contains(edge.cutIndex)
             ? (edge.isEnd ? model.removeRanges[edge.cutIndex].endMS : model.removeRanges[edge.cutIndex].startMS)
             : currentMS
@@ -819,7 +858,9 @@ final class StudioEditorSession {
             selectedCutEdge = nil
             requestPausedStillFrame(atMS: currentMS)
         }
-        markEditedAndScheduleSave()
+        if didChange {
+            markEditedAndScheduleSave()
+        }
     }
 
     func zoomToSelectedCutEdge() {
@@ -830,32 +871,55 @@ final class StudioEditorSession {
         requestFilmstrip(immediate: true)
     }
 
-    // MARK: - Crop Editing
+    // MARK: - Crop Editing (Item 7: Lazy Undo Push Only on Real Mutation)
 
     func beginCropGesture(handle: StudioCropHandle?) {
         player.pause()
         selectedCutEdge = nil
         selectedCropHandle = handle
         isDraggingCrop = true
-        model.pushUndoSnapshot()
+        pendingCropDragSnapshot = model.currentSnapshot
         if currentStillImage == nil {
             requestPausedStillFrame(atMS: currentMS)
         }
     }
 
     func updateCropMove(from base: StudioCropRect, deltaX: Int, deltaY: Int) {
-        if isDetectingCrop { userEditedCropDuringDetection = true }
+        let before = model.cropRect
         model.moveCrop(from: base, deltaX: deltaX, deltaY: deltaY)
+        if model.cropRect != before {
+            if let snap = pendingCropDragSnapshot {
+                model.pushUndoSnapshot(snap)
+                pendingCropDragSnapshot = nil
+            }
+            if isDetectingCrop { userEditedCropDuringDetection = true }
+        }
     }
 
     func updateCropResize(from base: StudioCropRect, handle: StudioCropHandle, deltaX: Int, deltaY: Int) {
-        if isDetectingCrop { userEditedCropDuringDetection = true }
+        let before = model.cropRect
         model.resizeCrop(from: base, handle: handle, deltaX: deltaX, deltaY: deltaY)
+        if model.cropRect != before {
+            if let snap = pendingCropDragSnapshot {
+                model.pushUndoSnapshot(snap)
+                pendingCropDragSnapshot = nil
+            }
+            if isDetectingCrop { userEditedCropDuringDetection = true }
+        }
+    }
+
+    func cancelCropGestureWithoutChange() {
+        isDraggingCrop = false
+        pendingCropDragSnapshot = nil
     }
 
     func endCropGesture() {
+        let didChange = (pendingCropDragSnapshot == nil)
+        pendingCropDragSnapshot = nil
         isDraggingCrop = false
-        markEditedAndScheduleSave()
+        if didChange {
+            markEditedAndScheduleSave()
+        }
     }
 
     func selectCropHandle(_ handle: StudioCropHandle?) {
@@ -1033,6 +1097,9 @@ final class StudioEditorSession {
     func detectBlackBars(toast: @escaping (String, Bool) -> Void) {
         guard !isDetectingCrop, sourceChangedNotice == nil, let api, let project, let source else { return }
         let gen = sessionGeneration
+
+        // Item 6: Collapse cut-edge comparison panel so it does not cover the bottom black bar result
+        clearCutEdgeSelection()
 
         // Rule 4a: Immediately suspend auto-save & cancel debounce BEFORE any await or confirmed=false PUT
         isDetectingCrop = true
@@ -1814,6 +1881,10 @@ final class StudioEditorSession {
             let saved = await self.flushSavesNow()
             if saved {
                 self.pendingCloseFailure = nil
+                // Item 10: If user exited while detectBlackBars was running on an untouched empty draft, delete it
+                if self.isUntouchedEmptyDraft {
+                    await self.cleanupEmptyDraftBeforeConfirmedExit()
+                }
                 let finish = self.pendingCloseCallback
                 self.pendingCloseCallback = nil
                 self.shutdownImmediately()

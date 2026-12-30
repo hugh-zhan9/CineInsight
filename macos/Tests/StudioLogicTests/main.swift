@@ -603,6 +603,167 @@ do {
     expectEqual(StudioTimelineModel.clampedFramePositionRequestMS(-50, durationMS: 60_000), 0, "negative ms clamps to 0")
 }
 
+// MARK: - 15. Keyboard Shortcut Modifier Resolution (Item 1)
+
+do {
+    // Arrow keys with empty shortcut modifiers (after ignoring .numericPad / .function / .capsLock)
+    expectEqual(StudioKeyShortcutResolver.resolve(keyCode: 123, charactersIgnoringModifiers: "\u{F702}", modifiers: []), .arrowLeft, "unmodified left arrow resolves")
+    expectEqual(StudioKeyShortcutResolver.resolve(keyCode: 124, charactersIgnoringModifiers: "\u{F703}", modifiers: []), .arrowRight, "unmodified right arrow resolves")
+    expectEqual(StudioKeyShortcutResolver.resolve(keyCode: 126, charactersIgnoringModifiers: "\u{F700}", modifiers: []), .arrowUp, "unmodified up arrow resolves")
+    expectEqual(StudioKeyShortcutResolver.resolve(keyCode: 125, charactersIgnoringModifiers: "\u{F701}", modifiers: []), .arrowDown, "unmodified down arrow resolves")
+
+    // Real modifier combos on arrow keys must be ignored
+    expectEqual(StudioKeyShortcutResolver.resolve(keyCode: 124, charactersIgnoringModifiers: "\u{F703}", modifiers: [.option]), nil, "Option+Right ignored")
+    expectEqual(StudioKeyShortcutResolver.resolve(keyCode: 123, charactersIgnoringModifiers: "\u{F702}", modifiers: [.command]), nil, "Command+Left ignored")
+    expectEqual(StudioKeyShortcutResolver.resolve(keyCode: 124, charactersIgnoringModifiers: "\u{F703}", modifiers: [.shift]), nil, "Shift+Right ignored")
+
+    // ⌘Z and ⇧⌘Z work with both lowercase 'z' and uppercase 'Z' (Caps Lock on)
+    expectEqual(StudioKeyShortcutResolver.resolve(keyCode: 6, charactersIgnoringModifiers: "z", modifiers: [.command]), .undo, "⌘z -> undo")
+    expectEqual(StudioKeyShortcutResolver.resolve(keyCode: 6, charactersIgnoringModifiers: "Z", modifiers: [.command]), .undo, "⌘Z with CapsLock -> undo")
+    expectEqual(StudioKeyShortcutResolver.resolve(keyCode: 6, charactersIgnoringModifiers: "Z", modifiers: [.command, .shift]), .redo, "⇧⌘Z -> redo")
+    expectEqual(StudioKeyShortcutResolver.resolve(keyCode: 6, charactersIgnoringModifiers: "z", modifiers: [.command, .shift]), .redo, "⇧⌘z -> redo")
+}
+
+// MARK: - 16. Discrete Tap vs Auto-Repeat Frame Step Queue (Item 3)
+
+do {
+    // Case A: 3 rapid discrete taps (each followed by keyUp) must execute all 3 steps with zero loss
+    var q = StudioFrameStepQueue()
+    for _ in 0..<3 {
+        q.enqueue(direction: 1, isRepeat: false)
+        q.clearRepeatStepsOnKeyUp()
+    }
+    expectEqual(q.discreteSteps, 3, "3 discrete taps preserved across keyUps")
+    expectEqual(q.repeatSteps, 0, "no repeat steps")
+    var executed = 0
+    while !q.isEmpty {
+        executed += q.consume(maxSteps: 1)
+    }
+    expectEqual(executed, 3, "3 discrete taps execute exactly 3 frames")
+
+    // Case B: Hold key (1 initial tap + 20 auto-repeats), execute 4 steps, then release -> stops immediately at 4
+    q.clearAll()
+    q.enqueue(direction: 1, isRepeat: false)
+    for _ in 0..<20 {
+        q.enqueue(direction: 1, isRepeat: true)
+    }
+    expectEqual(q.totalPendingSteps, 21, "1 tap + 20 repeats queued")
+    var executedHold = 0
+    for _ in 0..<4 {
+        executedHold += q.consume(maxSteps: 1)
+    }
+    expectEqual(executedHold, 4, "4 steps executed while holding")
+    expectEqual(q.discreteSteps, 0, "initial tap already consumed")
+    expectEqual(q.repeatSteps, 17, "17 repeats remain before release")
+    q.clearRepeatStepsOnKeyUp()
+    expect(q.isEmpty, "all unexecuted repeats cleared on keyUp")
+    expectEqual(q.totalPendingSteps, 0, "no more movement after release")
+
+    // Case C: Mixed — 3 discrete taps then 20 repeats; 1 step executed before keyUp -> remaining 2 discrete taps still finish, 20 repeats dropped
+    q.clearAll()
+    q.enqueue(direction: 1, isRepeat: false)
+    q.enqueue(direction: 1, isRepeat: false)
+    q.enqueue(direction: 1, isRepeat: false)
+    for _ in 0..<20 {
+        q.enqueue(direction: 1, isRepeat: true)
+    }
+    var executedMixed = 0
+    executedMixed += q.consume(maxSteps: 1)
+    q.clearRepeatStepsOnKeyUp()
+    expectEqual(q.repeatSteps, 0, "20 repeats cleared on keyUp")
+    expectEqual(q.discreteSteps, 2, "2 unexecuted discrete taps preserved")
+    while !q.isEmpty {
+        executedMixed += q.consume(maxSteps: 1)
+    }
+    expectEqual(executedMixed, 3, "executed = 1 already run + 2 remaining discrete taps = 3, zero repeats run after keyUp")
+
+    // Case D: Opposite-direction tap cancels stale repeat backlog
+    q.clearAll()
+    for _ in 0..<10 {
+        q.enqueue(direction: 1, isRepeat: true)
+    }
+    q.enqueue(direction: -1, isRepeat: false)
+    expectEqual(q.repeatSteps, 0, "reversing direction drops old repeats")
+    expectEqual(q.discreteSteps, -1, "new discrete reverse tap queued")
+}
+
+// MARK: - 17. No-Op Boundary Nudges / Lazy Undo (Item 7)
+
+do {
+    var m = StudioTimelineModel(durationMS: 60_000, displayWidth: 1920, displayHeight: 1080)
+    // Nudging left edge left when already at x=0 is a no-op and must not push an empty undo snapshot
+    m.nudgeCropEdge(handle: .left, dxSteps: -1, dySteps: 0, recordUndo: true)
+    expect(!m.canUndo, "no-op crop nudge at boundary does not push empty undo entry")
+
+    // Real nudge pushes exactly one undo snapshot
+    m.nudgeCropEdge(handle: .left, dxSteps: 1, dySteps: 0, recordUndo: true)
+    expect(m.canUndo, "real crop nudge pushes undo entry")
+    expectEqual(m.cropRect.x, 2, "left edge moved by 2px")
+
+    // No-op cut edge move at boundary must not push empty undo snapshot
+    var m2 = StudioTimelineModel(
+        durationMS: 60_000,
+        displayWidth: 1920,
+        displayHeight: 1080,
+        initialRemoveRanges: [StudioTimeRange(startMS: 0, endMS: 10_000)]
+    )
+    expect(!m2.canUndo, "clean cut model starts with canUndo=false")
+    _ = m2.moveCutEdge(cutIndex: 0, isEnd: false, toMS: 0, recordUndo: true)
+    expect(!m2.canUndo, "no-op cut edge move at 0ms does not push empty undo entry")
+}
+
+// MARK: - 18. Output Size Estimate Matches Backend editEstimatePlan (Item 8)
+
+do {
+    // Precise mode: matches Go editEstimatePlan = int64((videoBytes + audioBits/8*seconds)*1.05) + 1<<20
+    // Video 6 Mbps, 1 stereo audio track (128 kbps), 60s kept -> no area reduction!
+    let fullBytes = StudioTimelineModel.estimatedOutputBytes(
+        sourceSize: 50_000_000,
+        durationMS: 60_000,
+        keptDurationMS: 60_000,
+        videoBitRate: 6_000_000,
+        audioChannels: [2],
+        mode: "precise"
+    )
+    let expectedPrecise = Int64(((6_000_000.0 / 8.0 * 60.0) + (128_000.0 / 8.0 * 60.0)) * 1.05) + (1 << 20)
+    expectEqual(fullBytes, expectedPrecise, "precise estimate matches Go editEstimatePlan formula exactly")
+
+    // Half duration cuts size proportionally (minus fixed 1MB container overhead)
+    let halfDurBytes = StudioTimelineModel.estimatedOutputBytes(
+        sourceSize: 50_000_000,
+        durationMS: 60_000,
+        keptDurationMS: 30_000,
+        videoBitRate: 6_000_000,
+        audioChannels: [2],
+        mode: "precise"
+    )
+    let expectedHalf = Int64(((6_000_000.0 / 8.0 * 30.0) + (128_000.0 / 8.0 * 30.0)) * 1.05) + (1 << 20)
+    expectEqual(halfDurBytes, expectedHalf, "half duration matches Go editEstimatePlan exactly")
+
+    // Bitrate clamping to [2 Mbps, 80 Mbps] when stream bitrate is missing or extreme
+    let lowClamp = StudioTimelineModel.estimatedOutputBytes(
+        sourceSize: 500_000,
+        durationMS: 60_000,
+        keptDurationMS: 60_000,
+        videoBitRate: 0,
+        audioChannels: [1],
+        mode: "precise"
+    )
+    let expectedLowClamp = Int64(((2_000_000.0 / 8.0 * 60.0) + (96_000.0 / 8.0 * 60.0)) * 1.05) + (1 << 20)
+    expectEqual(lowClamp, expectedLowClamp, "low bitrate clamped to 2 Mbps and mono audio clamped to 96 kbps")
+
+    // Fast mode: sourceSize * kept / duration + 1MB
+    let fastBytes = StudioTimelineModel.estimatedOutputBytes(
+        sourceSize: 100_000_000,
+        durationMS: 100_000,
+        keptDurationMS: 80_000,
+        videoBitRate: 6_000_000,
+        audioChannels: [2],
+        mode: "fast"
+    )
+    expectEqual(fastBytes, 80_000_000 + (1 << 20), "fast estimate matches Go editEstimatePlan")
+}
+
 if failures > 0 {
     fputs("StudioLogicTests: \(failures) failed out of \(checks) assertions\n", stderr)
     exit(1)

@@ -45,7 +45,11 @@ xcrun swiftc -O -target arm64-apple-macos15.0 \
   "$ROOT_DIR/macos/CineInsightMac/Features/Studio/StudioTimelineModel.swift" \
   "$ROOT_DIR/macos/CineInsightMac/Features/Studio/StudioPlayerController.swift" \
   "$ROOT_DIR/macos/CineInsightMac/Features/Studio/StudioEditorSession.swift" \
+  "$ROOT_DIR/macos/CineInsightMac/Features/Studio/StudioCanvasStageView.swift" \
   "$ROOT_DIR/macos/CineInsightMac/Features/Studio/StudioTimelineView.swift" \
+  "$ROOT_DIR/macos/CineInsightMac/Features/Studio/StudioInspectorView.swift" \
+  "$ROOT_DIR/macos/CineInsightMac/Features/Studio/StudioExportSheetView.swift" \
+  "$ROOT_DIR/macos/CineInsightMac/Features/Studio/StudioEditorView.swift" \
   "$ROOT_DIR/macos/Tests/StudioHitTestCheck/main.swift" \
   -o "$TMP_DIR/StudioHitTestCheck"
 
