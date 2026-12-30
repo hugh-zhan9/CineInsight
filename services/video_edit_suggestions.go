@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"gorm.io/gorm"
@@ -70,7 +71,12 @@ func (s *VideoEditService) CutSuggestions(ctx context.Context, videoID uint) (*E
 			return nil, err
 		}
 		if len(neighbors) > 0 {
-			if err := s.compareCutWindows(ctx, sc, neighbors, found); err != nil {
+			hasChapter := len(found) > 0
+			err = s.compareCutWindows(ctx, sc, neighbors, found)
+			if ctx.Err() != nil {
+				err = ctx.Err()
+			}
+			if errors.Is(err, context.Canceled) || (err != nil && !hasChapter) {
 				return nil, err
 			}
 		}
@@ -170,8 +176,11 @@ func (s *VideoEditService) compareCutWindows(ctx context.Context, sc *editSource
 	durations := []int64{sc.probe.DurationMS}
 	for _, v := range neighbors {
 		probe, err := s.probeEditSource(ctx, v.Path)
-		if err != nil {
-			return editError("probe_failed", "无法探测参照视频")
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if err != nil || probe.Video == nil {
+			continue
 		}
 		if probe.DurationMS*4 >= durations[0]*3 && probe.DurationMS*4 <= durations[0]*5 {
 			videos = append(videos, v)
@@ -186,6 +195,7 @@ func (s *VideoEditService) compareCutWindows(ctx context.Context, sc *editSource
 			continue
 		}
 		sources := make([]editalign.Source, 0, len(videos))
+		var failedNeighbor uint
 		for i, v := range videos {
 			d := durations[i]
 			start, window := int64(0), min(d, 600000)
@@ -194,15 +204,51 @@ func (s *VideoEditService) compareCutWindows(ctx context.Context, sc *editSource
 				start = d - window
 			}
 			seq, err := s.readHashes(ctx, bin, v.Path, start, window, editAnalysisStepMS)
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
 			if err != nil {
+				if i != 0 {
+					continue
+				}
+				if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+					return err
+				}
 				return editError("analysis_failed", "读取画面指纹失败")
 			}
 			seq.StartMS = start
-			sources = append(sources, editalign.Source{ID: v.ID, DurationMS: d, Hashes: seq, Frames: s.grayReader(bin, v.Path, 32)})
+			read := s.grayReader(bin, v.Path, 32)
+			source := editalign.Source{ID: v.ID, DurationMS: d, Hashes: seq, Frames: read}
+			if i != 0 {
+				source.Frames = func(ctx context.Context, start, duration int64) ([]editalign.GrayFrame, error) {
+					frames, err := read(ctx, start, duration)
+					if err != nil {
+						failedNeighbor = v.ID
+					}
+					return frames, err
+				}
+			}
+			sources = append(sources, source)
 		}
-		matches, err := s.detectIntros(ctx, sources, editalign.IntroOptions{})
-		if err != nil {
-			return editError("analysis_failed", "片头片尾比对失败")
+		// 指纹读完后参照文件仍可能离线。细化切点失败时剔除该参照，只比较余下的来源。
+		var matches []editalign.IntroResult
+		for len(sources) >= 2 {
+			failedNeighbor = 0
+			matches, err = s.detectIntros(ctx, sources, editalign.IntroOptions{})
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			if err == nil {
+				break
+			}
+			if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+				return err
+			}
+			if failedNeighbor == 0 {
+				return editError("analysis_failed", "片头片尾比对失败")
+			}
+			sources = slices.DeleteFunc(sources, func(v editalign.Source) bool { return v.ID == failedNeighbor })
+			matches = nil
 		}
 		for _, m := range matches {
 			if m.SourceID != sc.video.ID || m.Status != editalign.IntroDetected || m.EndMS <= m.StartMS {

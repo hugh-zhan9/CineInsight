@@ -260,7 +260,13 @@ func (s *iosHTTPServer) handleVideoEdit(w http.ResponseWriter, r *http.Request, 
 		reply(svc.Filmstrip(ctx, id, start, end, count, width))
 	case "GET videos/{id}/cut-suggestions":
 		if visible(id) {
-			reply(svc.CutSuggestions(ctx, id))
+			result, err := svc.CutSuggestions(ctx, id)
+			if err != nil {
+				reply(nil, err)
+				return
+			}
+			// 比对用尽时限时，服务仍可返回已确认的章节。
+			writeIOSJSON(w, http.StatusOK, result)
 		}
 	default:
 		writeIOSError(w, 404, "not_found", "接口不存在")

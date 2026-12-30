@@ -2,6 +2,7 @@ package services
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"testing"
@@ -119,5 +120,88 @@ func TestVideoEditCutSuggestionsStaleChapters(t *testing.T) {
 	got, err := s.CutSuggestions(context.Background(), v.ID)
 	if err != nil || len(got.Suggestions) != 1 || got.Suggestions[0] != (EditCutSuggestion{Kind: "outro", StartMS: 8000, EndMS: 9000, Source: "chapter"}) {
 		t.Fatalf("stale: %+v %v", got, err)
+	}
+}
+
+func TestVideoEditCutSuggestionsBadNeighbors(t *testing.T) {
+	s, m := newFakeEditService(t)
+	dir := t.TempDir()
+	current := m.addFakeSource(t, dir, "Series.S01E10.mkv", 1200000)
+	offline := m.addFakeSource(t, dir, "Series.S01E09.mkv", 1200000)
+	broken := m.addFakeSource(t, dir, "Series.S01E11.mkv", 1200000)
+	lost := m.addFakeSource(t, dir, "Series.S01E12.mkv", 1200000)
+	good := m.addFakeSource(t, dir, "Series.S01E08.mkv", 1200000)
+	delete(m.probes, offline.Path)
+	s.grayReader = func(_, path string, _ int) editalign.GrayFrameReader {
+		return func(context.Context, int64, int64) ([]editalign.GrayFrame, error) {
+			if path == lost.Path {
+				return nil, errors.New("drive disconnected")
+			}
+			return nil, nil
+		}
+	}
+	var failCurrent error
+	s.readHashes = func(_ context.Context, _, path string, start, dur, step int64) (editalign.Sequence, error) {
+		switch path {
+		case offline.Path:
+			t.Fatal("unprobeable source compared")
+		case broken.Path:
+			return editalign.Sequence{}, errors.New("corrupt frames")
+		case current.Path:
+			if failCurrent != nil {
+				return editalign.Sequence{}, failCurrent
+			}
+		}
+		return editalign.Sequence{StartMS: start, StepMS: step}, nil
+	}
+	s.detectIntros = func(ctx context.Context, src []editalign.Source, _ editalign.IntroOptions) ([]editalign.IntroResult, error) {
+		for _, v := range src {
+			if _, err := v.Frames(ctx, 0, 1000); err != nil {
+				return nil, err
+			}
+		}
+		if len(src) != 2 || src[0].ID != current.ID || src[1].ID != good.ID {
+			t.Fatalf("bad comparison group: %+v", src)
+		}
+		if src[0].Hashes.StartMS == 0 {
+			return []editalign.IntroResult{{SourceID: current.ID, Status: editalign.IntroUndetected}}, nil
+		}
+		return []editalign.IntroResult{{SourceID: current.ID, Status: editalign.IntroDetected, StartMS: 1100000, EndMS: 1150000, MatchedWith: 1}}, nil
+	}
+	ctx := context.Background()
+	got, err := s.CutSuggestions(ctx, current.ID)
+	if err != nil || len(got.Suggestions) != 1 || got.Suggestions[0].Kind != "outro" || got.Suggestions[0].MatchedWith != 1 {
+		t.Fatalf("healthy match lost: %+v %v", got, err)
+	}
+	failCurrent = errors.New("corrupt current")
+	if _, err := s.CutSuggestions(ctx, current.ID); VideoEditErrorCode(err) != "analysis_failed" {
+		t.Fatal(err)
+	}
+	size, mod, err := editFileFingerprint(current.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	chapters := `[{"title":"OP","start_ms":0,"end_ms":60000}]`
+	if err := database.DB.Create(&models.VideoTechnicalMetadata{VideoID: current.ID, SuccessfulSourceSize: &size, SuccessfulSourceModTimeNS: &mod, ChaptersJSON: &chapters}).Error; err != nil {
+		t.Fatal(err)
+	}
+	for _, failure := range []error{failCurrent, context.DeadlineExceeded, nil} {
+		failCurrent = failure
+		if failure == nil {
+			delete(m.probes, good.Path)
+		}
+		got, err = s.CutSuggestions(ctx, current.ID)
+		if err != nil || len(got.Suggestions) != 1 || got.Suggestions[0] != (EditCutSuggestion{Kind: "intro", Source: "chapter", EndMS: 60000}) {
+			t.Fatalf("lost chapter: %+v %v", got, err)
+		}
+	}
+	run, cancel := context.WithCancel(ctx)
+	defer cancel()
+	s.readHashes = func(context.Context, string, string, int64, int64, int64) (editalign.Sequence, error) {
+		cancel()
+		return editalign.Sequence{}, context.Canceled
+	}
+	if got, err := s.CutSuggestions(run, current.ID); !errors.Is(err, context.Canceled) || got != nil {
+		t.Fatalf("client cancelled: %+v %v", got, err)
 	}
 }

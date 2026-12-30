@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -312,5 +313,60 @@ func TestVideoEditHTTPErrorPrivacy(t *testing.T) {
 		if rec.Code != tc.code || !strings.Contains(rec.Body.String(), tc.want) || strings.Contains(rec.Body.String(), "/private") {
 			t.Fatalf("%d %s", rec.Code, rec.Body)
 		}
+	}
+}
+
+func TestVideoEditHTTPCutSuggestionsTimeout(t *testing.T) {
+	h := newIOSTestHarness(t)
+	if out, err := exec.Command("ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "color=s=160x90:r=5:d=10", "-c:v", "libx264", h.video.Path).CombinedOutput(); err != nil {
+		t.Fatalf("%v %s", err, out)
+	}
+	collection := models.MediaCollection{Name: "Show", NormalizedName: "show"}
+	if err := database.DB.Create(&collection).Error; err != nil {
+		t.Fatal(err)
+	}
+	other := models.Video{Name: "other.mp4", Path: filepath.Join(h.scanDir, "other.mp4"), Duration: 10}
+	if err := database.DB.Create(&other).Error; err != nil {
+		t.Fatal(err)
+	}
+	for i, id := range []uint{h.video.ID, other.ID} {
+		if err := database.DB.Create(&models.CollectionVideo{CollectionID: collection.ID, VideoID: id, Position: i + 1}).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := h.app.mediaWorkSlot.Acquire(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	defer h.app.mediaWorkSlot.Release()
+	web := h.server.WebHandler(newWebTestFS())
+	request := func() *httptest.ResponseRecorder {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		req := httptest.NewRequestWithContext(ctx, "GET", fmt.Sprintf("%svideos/%d/cut-suggestions", editAPI, h.video.ID), nil)
+		req.RemoteAddr, req.Host = "127.0.0.1:8000", "127.0.0.1:18090"
+		rec := httptest.NewRecorder()
+		web.ServeHTTP(rec, req)
+		if ctx.Err() != context.DeadlineExceeded {
+			t.Fatal("did not wait for occupied slot")
+		}
+		return rec
+	}
+	if rec := request(); rec.Code != 504 || !strings.Contains(rec.Body.String(), "video_edit_timeout") {
+		t.Fatalf("%d %s", rec.Code, rec.Body)
+	}
+	stat, err := os.Stat(h.video.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	size, mod := stat.Size(), stat.ModTime().UnixNano()
+	chapters := `[{"title":"OP","start_ms":0,"end_ms":1000}]`
+	if err := database.DB.Create(&models.VideoTechnicalMetadata{VideoID: h.video.ID, SuccessfulSourceSize: &size, SuccessfulSourceModTimeNS: &mod, ChaptersJSON: &chapters}).Error; err != nil {
+		t.Fatal(err)
+	}
+	rec := request()
+	var got services.EditCutSuggestions
+	decodeTestJSON(t, rec, &got)
+	if rec.Code != 200 || len(got.Suggestions) != 1 || got.Suggestions[0] != (services.EditCutSuggestion{Kind: "intro", Source: "chapter", EndMS: 1000}) {
+		t.Fatalf("%d %s", rec.Code, rec.Body)
 	}
 }
