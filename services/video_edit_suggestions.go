@@ -1,6 +1,7 @@
 package services
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -129,36 +130,62 @@ func cutNeighbors(db *gorm.DB, sc *editSourceCtx) ([]models.Video, error) {
 		return nil, err
 	}
 	d := float64(sc.probe.DurationMS) / 1000
-	q := db.Where("id <> ? AND is_stale = ? AND (duration = 0 OR duration BETWEEN ? AND ?)", sc.video.ID, false, d*.75, d*1.25).Order("id")
+	q := db.Model(&models.Video{}).Where("videos.id <> ? AND is_stale = ? AND (duration = 0 OR duration BETWEEN ? AND ?)", sc.video.ID, false, d*.75, d*1.25)
 	parse := func(path string) ParsedEpisode {
 		return ParseEpisodeFromFileName(strings.TrimSuffix(filepath.Base(path), filepath.Ext(path)))
 	}
-	var target ParsedEpisode
+	target := parse(sc.path)
 	if len(ids) > 0 {
-		q = q.Where("id IN (?)", db.Model(&models.CollectionVideo{}).Select("video_id").Where("collection_id IN ?", ids)).Limit(4)
+		// 同属多个作品集时，每个视频只取一次，按最近的作品集内距离排序。
+		q = q.Joins("JOIN collection_videos peer ON peer.video_id = videos.id").
+			Joins("JOIN collection_videos origin ON origin.collection_id = peer.collection_id AND origin.video_id = ?", sc.video.ID).
+			Where("peer.collection_id IN ?", ids).Group("videos.id, videos.path").
+			Order("MIN(ABS(peer.position - origin.position))")
 	} else {
-		target = parse(sc.path)
 		if !target.OK {
 			return nil, nil
 		}
 		q = q.Where("directory = ?", filepath.Dir(sc.path))
 	}
 	var candidates []models.Video
-	if err := q.Select("id", "path").Find(&candidates).Error; err != nil {
+	if err := q.Select("videos.id", "videos.path").Order("videos.id").Find(&candidates).Error; err != nil {
 		return nil, err
 	}
-	var result []models.Video
+	type neighbor struct {
+		video           models.Video
+		group, distance int
+	}
+	ranked := make([]neighbor, 0, len(candidates))
 	for _, v := range candidates {
-		if len(ids) == 0 {
-			ep := parse(v.Path)
-			if !ep.OK || ep.NormalizedSeries != target.NormalizedSeries || (*ep.Episode == *target.Episode && (ep.Season == nil || target.Season == nil || *ep.Season == *target.Season)) {
+		ep := parse(v.Path)
+		if len(ids) == 0 && (!ep.OK || ep.NormalizedSeries != target.NormalizedSeries) {
+			continue
+		}
+		entry := neighbor{video: v}
+		if target.OK && ep.OK {
+			differentSeason := target.Season != nil && ep.Season != nil && *target.Season != *ep.Season
+			if !differentSeason && *target.Episode == *ep.Episode {
 				continue
 			}
+			if differentSeason {
+				entry.group = 1
+			}
+			entry.distance = absInt(*target.Episode - *ep.Episode)
+		} else {
+			// 未知集数沿用查询得到的作品集顺序。
+			entry.group = 2
 		}
-		result = append(result, v)
-		if len(result) == 4 {
-			break
+		ranked = append(ranked, entry)
+	}
+	slices.SortStableFunc(ranked, func(a, b neighbor) int {
+		if a.group != b.group {
+			return cmp.Compare(a.group, b.group)
 		}
+		return cmp.Compare(a.distance, b.distance)
+	})
+	var result []models.Video
+	for _, entry := range ranked[:min(len(ranked), 4)] {
+		result = append(result, entry.video)
 	}
 	return result, nil
 }

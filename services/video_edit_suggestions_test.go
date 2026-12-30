@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 
 	"video-master/database"
@@ -203,5 +205,83 @@ func TestVideoEditCutSuggestionsBadNeighbors(t *testing.T) {
 	}
 	if got, err := s.CutSuggestions(run, current.ID); !errors.Is(err, context.Canceled) || got != nil {
 		t.Fatalf("client cancelled: %+v %v", got, err)
+	}
+}
+
+func TestVideoEditCutNeighborsSeasonAndVersions(t *testing.T) {
+	s, m := newFakeEditService(t)
+	dir := t.TempDir()
+	// 片库先导入第一季和远集，最近的同季剧集最后导入。
+	names := []string{"S01E01", "S01E02", "S01E03", "S01E04", "S03E10.1080p", "S03E10", "S03E30", "S03E07", "S03E11", "S03E12"}
+	var videos []models.Video
+	for _, name := range names {
+		videos = append(videos, m.addFakeSource(t, dir, "Show."+name+".mkv", 1200000))
+	}
+	sc, err := s.editFrameSource(context.Background(), videos[5].ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := func(want ...uint) {
+		t.Helper()
+		got, err := cutNeighbors(database.DB, sc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var ids []uint
+		for _, v := range got {
+			ids = append(ids, v.ID)
+		}
+		if !slices.Equal(ids, want) {
+			t.Fatalf("neighbors %v want %v", ids, want)
+		}
+	}
+	check(videos[8].ID, videos[9].ID, videos[7].ID, videos[6].ID)
+	collection := models.MediaCollection{Name: "Show", NormalizedName: "show"}
+	if err := database.DB.Create(&collection).Error; err != nil {
+		t.Fatal(err)
+	}
+	for i, v := range videos {
+		if err := database.DB.Create(&models.CollectionVideo{CollectionID: collection.ID, VideoID: v.ID, Position: i + 1}).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	check(videos[8].ID, videos[9].ID, videos[7].ID, videos[6].ID)
+	// 同季只有三集可用时才补入另一季。
+	if err := database.DB.Delete(&videos[6]).Error; err != nil {
+		t.Fatal(err)
+	}
+	got, err := cutNeighbors(database.DB, sc)
+	if err != nil || len(got) != 4 || got[0].ID != videos[8].ID || got[1].ID != videos[9].ID || got[2].ID != videos[7].ID || !strings.Contains(got[3].Path, "Show.S01E") {
+		t.Fatalf("cross-season: %+v %v", got, err)
+	}
+}
+
+func TestVideoEditCutNeighborsCollectionPosition(t *testing.T) {
+	s, m := newFakeEditService(t)
+	dir := t.TempDir()
+	collection := models.MediaCollection{Name: "Anthology", NormalizedName: "anthology"}
+	if err := database.DB.Create(&collection).Error; err != nil {
+		t.Fatal(err)
+	}
+	byPosition := map[int]uint{}
+	for _, pos := range []int{1, 2, 3, 4, 50, 46, 53, 48, 51} {
+		v := m.addFakeSource(t, dir, fmt.Sprintf("film%d.mkv", pos), 1200000)
+		byPosition[pos] = v.ID
+		if err := database.DB.Create(&models.CollectionVideo{CollectionID: collection.ID, VideoID: v.ID, Position: pos}).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	sc, err := s.editFrameSource(context.Background(), byPosition[50])
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := cutNeighbors(database.DB, sc)
+	if err != nil || len(got) != 4 {
+		t.Fatalf("neighbors: %+v %v", got, err)
+	}
+	for i, pos := range []int{51, 48, 53, 46} {
+		if got[i].ID != byPosition[pos] {
+			t.Fatalf("expected position %d at index %d, got %s", pos, i, got[i].Path)
+		}
 	}
 }
