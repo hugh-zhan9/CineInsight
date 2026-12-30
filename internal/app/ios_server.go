@@ -547,6 +547,9 @@ func (s *iosHTTPServer) Stop(ctx context.Context) error {
 
 func (s *iosHTTPServer) Handler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if rejectRemoteVideoEdit(w, r) {
+			return
+		}
 		if !lan.RemoteAllowed(r.RemoteAddr) && !lan.TailnetRemoteAllowed(r.RemoteAddr) {
 			writeIOSError(w, http.StatusForbidden, "lan_only", "仅允许局域网访问")
 			return
@@ -579,7 +582,7 @@ func (s *iosHTTPServer) WebHandler(webFS fs.FS) http.Handler {
 			return
 		}
 		r = r.WithContext(context.WithValue(r.Context(), iosListenerModeKey{}, "web"))
-		if !validateWebMutationGuards(w, r) {
+		if !validateWebMutationGuards(w, r) || rejectRemoteVideoEdit(w, r) {
 			return
 		}
 		if iosPINExemptPath(r.URL) {
@@ -737,6 +740,8 @@ func (s *iosHTTPServer) dispatch(w http.ResponseWriter, r *http.Request) {
 		s.handleAuthStatus(w, r)
 	case route == "auth":
 		s.handleAuth(w, r)
+	case strings.HasPrefix(route, "video-edit/"):
+		s.handleVideoEdit(w, r, strings.TrimPrefix(route, "video-edit/"))
 	case route == "events":
 		s.handleEventsSSE(w, r)
 
@@ -942,6 +947,12 @@ func (s *iosHTTPServer) handlePing(w http.ResponseWriter, r *http.Request) {
 	if port == 0 {
 		port = lan.IOSViewerPort
 	}
+	capabilities := s.iosCapabilities()
+	capabilities["video_edit"] = false
+	if s.app != nil && videoEditLocal(r) {
+		_, err := s.app.videoEditService()
+		capabilities["video_edit"] = err == nil
+	}
 	writeIOSJSON(w, http.StatusOK, map[string]any{
 		"ok":                true,
 		"server_name":       iosServerName(),
@@ -953,7 +964,7 @@ func (s *iosHTTPServer) handlePing(w http.ResponseWriter, r *http.Request) {
 		"lan_hosts":         lanHosts,
 		"tailnet_hosts":     lan.TailnetIPv4Hosts(),
 		"server_time":       time.Now().UTC().Format(time.RFC3339),
-		"capabilities":      s.iosCapabilities(),
+		"capabilities":      capabilities,
 	})
 }
 
@@ -1120,6 +1131,11 @@ func (s *iosHTTPServer) handleEventsSSE(w http.ResponseWriter, r *http.Request) 
 	}
 	defer cancel()
 
+	var edit videoEditSubscriber
+	if s.app != nil && videoEditLocal(r) {
+		defer s.app.subscribeVideoEdit(&edit)()
+	}
+
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("Connection", "keep-alive")
@@ -1166,6 +1182,10 @@ func (s *iosHTTPServer) handleEventsSSE(w http.ResponseWriter, r *http.Request) 
 			return
 		case <-stopCh:
 			return
+		case <-edit.ready:
+			if !writeSSE("video_edit_state", s.app.nextVideoEdit(&edit)) {
+				return
+			}
 		case ev, open := <-ch:
 			if !open {
 				return

@@ -116,6 +116,8 @@ type App struct {
 	playbackProxies     *services.PlaybackProxyService
 	enhancement         *services.EnhancementService
 	enhancementModels   *services.EnhancementModelInstaller
+	videoEditEventsMu   sync.Mutex
+	editSubscribers     map[*videoEditSubscriber]struct{}
 	videoEdit           *services.VideoEditService // 视频工作台导出（合并、去片头、高清替换），共享 mediaWorkSlot
 	iinaProgress        *services.IINAProgressService
 	semanticIndex       *services.SemanticIndexService
@@ -682,6 +684,7 @@ func (a *App) wireStartupHooks(emit func(event string, data any)) {
 	})
 	if a.videoEdit != nil {
 		a.videoEdit.SetEventEmitter(func(event services.VideoEditStateEvent) {
+			a.publishVideoEdit(event)
 			emitTaskState(videoEditStateEvent, event)
 		})
 	}

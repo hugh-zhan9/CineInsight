@@ -207,6 +207,7 @@ type EditProjectView struct {
 
 // EditProjectSummary 是项目列表的一行。
 type EditProjectSummary struct {
+	VideoIDs       []uint     `json:"video_ids"`
 	ID             uint       `json:"id"`
 	Kind           string     `json:"kind"`
 	Title          string     `json:"title"`
@@ -496,8 +497,13 @@ func (s *VideoEditService) ListProjectsBefore(ctx context.Context, beforeID uint
 				errorCode, errorMessage = item.ErrorCode, item.ErrorMessage
 			}
 		}
+		recipe, err := parseEditRecipe(project.RecipeJSON)
+		if err != nil {
+			return nil, err
+		}
 		summaries = append(summaries, EditProjectSummary{
-			ID: project.ID, Kind: project.Kind, Title: project.Title, Status: project.Status,
+			VideoIDs: editRecipeVideoIDs(recipe),
+			ID:       project.ID, Kind: project.Kind, Title: project.Title, Status: project.Status,
 			Revision: project.Revision, Mode: project.Mode, ItemCount: len(projectItems), CompletedCount: completed,
 			Progress: editItemsProgress(projectItems), ErrorCode: errorCode, ErrorMessage: errorMessage,
 			CreatedAt: project.CreatedAt, UpdatedAt: project.UpdatedAt, FinishedAt: project.FinishedAt,

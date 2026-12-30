@@ -40,6 +40,7 @@ type HeadlessDaemon struct {
 	ListenAddr string
 	IOSPort    int
 
+	cancelWeb   context.CancelFunc
 	webServer   *http.Server
 	webListener net.Listener
 	closeOnce   sync.Once
@@ -115,7 +116,9 @@ func StartHeadless(ctx context.Context, cfg HeadlessConfig) (*HeadlessDaemon, er
 	actualAddr := ln.Addr().String()
 	webAPI.SetWebLoopbackBypass(isLoopbackListenAddr(actualAddr))
 
+	webCtx, cancelWeb := context.WithCancel(ctx)
 	webSrv := &http.Server{
+		BaseContext:       func(net.Listener) context.Context { return webCtx },
 		Handler:           webAPI.WebHandler(webFS),
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       90 * time.Second,
@@ -151,6 +154,7 @@ func StartHeadless(ctx context.Context, cfg HeadlessConfig) (*HeadlessDaemon, er
 		API:         webAPI,
 		ListenAddr:  actualAddr,
 		IOSPort:     iosPort,
+		cancelWeb:   cancelWeb,
 		webServer:   webSrv,
 		webListener: ln,
 	}, nil
@@ -172,6 +176,9 @@ func (d *HeadlessDaemon) Shutdown(ctx context.Context) error {
 		}
 		if d.API != nil {
 			d.API.CloseSSE()
+		}
+		if d.cancelWeb != nil {
+			d.cancelWeb()
 		}
 		if d.webServer != nil {
 			if err := d.webServer.Shutdown(ctx); err != nil {

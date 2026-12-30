@@ -10,6 +10,9 @@ import (
 	"strings"
 
 	"video-master/models"
+
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 // EditCropRect 是转正、方形像素画布上的固定裁剪框，单位为像素。
@@ -54,6 +57,65 @@ type EditCropResult struct {
 	SourceVersion string        `json:"source_version"`
 }
 
+type EditOpenResult struct {
+	Project *EditProjectView     `json:"project"`
+	Source  *EditPreflightSource `json:"source"`
+	Created bool                 `json:"created"`
+}
+
+// OpenCrop 在事务外探测媒体。SQLite 写库以 BEGIN IMMEDIATE 开事务，
+// PostgreSQL 锁定视频行，使同一视频的草稿查询和创建串行。
+func (s *VideoEditService) OpenCrop(ctx context.Context, videoID uint) (*EditOpenResult, error) {
+	source, err := s.readCropSource(ctx, videoID)
+	if err != nil {
+		return nil, err
+	}
+	db, err := editDB(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var project models.VideoEditProject
+	created := false
+	err = db.Transaction(func(tx *gorm.DB) error {
+		var v models.Video
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&v, videoID).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return editError("source_missing", "视频不存在或已删除")
+			}
+			return err
+		}
+		q := tx.Where("kind = ? AND status = ?", models.VideoEditKindCrop, models.VideoEditStatusDraft)
+		if tx.Dialector.Name() == "postgres" {
+			q = q.Where("jsonb_array_length(recipe_json::jsonb #> '{crop,items}') = 1 AND recipe_json::jsonb #>> '{crop,items,0,video_id}' = ?", fmt.Sprint(videoID))
+		} else {
+			q = q.Where("json_array_length(recipe_json, '$.crop.items') = 1 AND json_extract(recipe_json, '$.crop.items[0].video_id') = ?", videoID)
+		}
+		if err := q.Order("updated_at DESC, id DESC").Limit(1).Find(&project).Error; err != nil || project.ID != 0 {
+			return err
+		}
+		recipe, err := defaultEditRecipe(models.VideoEditKindCrop, []uint{videoID})
+		if err != nil {
+			return err
+		}
+		recipe.Crop.Items[0].Rect = &EditCropRect{Width: source.DisplayWidth, Height: source.DisplayHeight}
+		recipe.Crop.Items[0].SourceVersion = source.SourceVersion
+		raw, err := encodeEditRecipe(recipe)
+		if err != nil {
+			return err
+		}
+		project = models.VideoEditProject{Kind: models.VideoEditKindCrop, Title: clampEditTitle(editVideoDisplayName(v)), Status: models.VideoEditStatusDraft, Revision: 1, Mode: models.VideoEditModePrecise, RecipeJSON: raw, AcknowledgedJSON: "[]"}
+		created = true
+		return tx.Create(&project).Error
+	})
+	if err != nil {
+		return nil, err
+	}
+	if created {
+		s.emit(VideoEditStateEvent{ProjectID: project.ID, Status: project.Status})
+	}
+	return &EditOpenResult{Project: buildEditProjectView(project, nil), Source: source, Created: created}, nil
+}
+
 // CropSource 只读取当前裁剪素材的显示信息，不依赖黑边分析或导出预检。
 func (s *VideoEditService) CropSource(ctx context.Context, projectID, videoID uint) (*EditPreflightSource, error) {
 	project, err := loadEditProject(ctx, projectID)
@@ -76,6 +138,10 @@ func (s *VideoEditService) CropSource(ctx context.Context, projectID, videoID ui
 	if !member {
 		return nil, editError("crop_invalid", "来源不属于当前裁剪项目")
 	}
+	return s.readCropSource(ctx, videoID)
+}
+
+func (s *VideoEditService) readCropSource(ctx context.Context, videoID uint) (*EditPreflightSource, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, editCropSourceReadError(err)
 	}

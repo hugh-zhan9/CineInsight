@@ -430,7 +430,9 @@ func validateTrackChoices(tracks EditTrackChoices) error {
 	return check(tracks.Subtitle, EditTrackChoiceNone, "字幕轨")
 }
 
-// editRecipeVideoIDs 返回配方引用的全部视频（按配方顺序去重）。
+// VideoIDs 返回配方引用的全部视频（按配方顺序去重）。
+func (r EditRecipe) VideoIDs() []uint { return editRecipeVideoIDs(r) }
+
 func editRecipeVideoIDs(recipe EditRecipe) []uint {
 	ids := []uint{}
 	seen := map[uint]bool{}
