@@ -15,7 +15,7 @@
 ### 2.33 视频工作台：合并、去片头与高清替换（2026-10-10）
 - **固定黑边裁剪（2026-10-29，D-MW-CROP）:** 第四类任务 `crop`，1–200部、每片固定裁剪框，可选一个保留时间区间；用户已确认无动态黑边。行菜单“裁剪画面…”/批量栏“批量裁剪画面”，多点检测建议、拖动/像素调整、自由及9:16/16:9/1:1比例、不同时间点的原画面叠层与裁剪结果预览。2026-11-04 起采用[直接裁剪导出](../loopx/design/2026-10-10-media-workbench/视频编辑合同.md#crop-direct-export)：自动读取单项尺寸、检测可选、无常规勾选、导出自动预检，边框放大镜及实时结果小窗常驻可用。以转正和SAR归一化后的显示画布为坐标，按实际裁剪尺寸重新编码输出，不补回黑边；快速模式拒绝。配方含source_version绑定预览来源，检测前后/预检/编码继续校验指纹。复用原有项目/CAS/分析取消/媒体槽/发布/恢复，无新增表；精细逐帧定位通过只读 NavigateEditFrame，成品可建立版本组。详见[裁剪合同](../../docs/loopx/design/2026-10-10-media-workbench/视频编辑合同.md#fixed-crop)。
 - **所有权:** `VideoEditService`（`services/video_edit_*.go`）拥有配方、冻结计划、执行日志与工作目录；纯计算的片头识别/分段对齐在`services/editalign`（不访问数据库）。表`video_edit_projects`（kind/status/revision/mode/recipe_json/analysis_json/acknowledged_json）与`video_edit_items`（每个导出项一行：冻结`plan_json`、phase、progress、`publish_target`/`staged_size`/`work_dir`、`output_video_id`逻辑引用无外键）。配方只在draft可改，`expected_revision` CAS，冲突返回`edit_project_conflict`。
-- **三种任务:** merge（2–50个来源，规格不同须选规格来源）、trim_intro（1–200项，统一区间可逐项调整，≥2项可自动识别重复片头，全部确认才可导出）、hd_replace（长版为主时间线，自动对齐给出等长分段，逐段确认，音频默认长版可逐段切HD，字幕沿长版时间线；未覆盖区间保留长版画面并按比例缩放加黑边）。精确模式（默认）逐段重编码为统一规格mkv片段再concat；快速模式仅在所有映射流参数一致、无填充与缩放时可选，预检给出实际关键帧切点。HDR与SDR混合拒绝；macOS用VideoToolbox，其他平台libx264/libx265，缺失报`encoder_unavailable`，不静默替换。
+- **三种任务:** merge（2–500个来源，规格不同须选规格来源）、trim_intro（1–200项，统一区间可逐项调整，≥2项可自动识别重复片头，全部确认才可导出）、hd_replace（长版为主时间线，自动对齐给出等长分段，逐段确认，音频默认长版可逐段切HD，字幕沿长版时间线；未覆盖区间保留长版画面并按比例缩放加黑边）。精确模式（默认）逐段重编码为统一规格mkv片段再concat；快速模式仅在所有映射流参数一致、无填充与缩放时可选，预检给出实际关键帧切点。HDR与SDR混合拒绝；macOS用VideoToolbox，其他平台libx264/libx265，缺失报`encoder_unavailable`，不静默替换。
 - **轨道/字幕:** 按语言+序号映射，无法对应列为冲突，须显式选`stream`/`silence`/`none`/`drop`；内嵌字幕随片段走、mkv字体附件去重附加；同名旁挂`.srt`按时间线重写为成品旁的新文件，其他旁挂格式只警告。预检的全部警告须在`acknowledged_warnings`里确认才可排队（快速模式警告键含切点哈希，切点变了须重新确认）。
 - **执行与发布:** 单worker、每项取共享`MediaWorkSlot`、登记表键`video_edit`（任务中心共26个key），有排队/运行项时退出先确认；维护前停止并标中断。来源size/mtime在编码前后各核一次（`source_changed`/`source_missing`），statfs空间不足报`disk_full`。工作目录`<输出目录>/.cineinsight-edit-<itemID>/`（点开头，扫描与监听忽略）。发布在`lockLibraryPaths`内选不冲突的名字（视频、同名.srt或库记录被占用时依次` (2)`…` (99)`，否则`output_conflict`），先写`publish_target`/`staged_size`再rename，单事务建`videos`行并同步短视频标签；事务失败把文件移回工作目录。启动时running/queued→interrupted，rename后崩溃的项按大小核对后补做入库。不建同源关系、不复制元数据。失败/中断/部分成功可“继续未完成项”（重新预检冻结）；任意项目可“复制为新草稿”（`DuplicateEditProject`）。
 - **入口与清理:** 顶栏工具组“视频工作台”页面与命令面板；片库批量栏“合并为新视频”“批量去片头”，行菜单“高清替换…”。切点与分段首尾帧走`/preview/frame/{id}?ms=&w=`。完成项“预览成品”打开详情抽屉；勾选“确认成品无误”后才出现“清理原片…”，回到片库走既有删除确认与废纸篓（总是弹确认，不受“删除前确认”设置影响）；编辑服务从不删除来源。去片头与高清替换成品可“与原片建立版本组”。事件`video-edit-state`只带ID/状态/进度。合同与验证见[视频编辑合同](../../docs/loopx/design/2026-10-10-media-workbench/视频编辑合同.md)。
@@ -66,3 +66,13 @@
 原容器整片裁剪的预检按已映射音轨冻结容器兼容方案：原容器导出兼容配置支持的编码直接复制（不改采样率和音频包），其余音轨单独转为该容器的兼容编码；不支持原声道数时明确提示选择，不自动混音或丢轨。画面仍因裁剪重新编码。预检的 1 秒样片只忽略经探测确认在样片结束后才起播的音轨，不修改正式导出计划；正式导出逐轨校验音频编码、声道数和轨道数量。空间预检按复制音轨的来源码率（无已知码率时保守使用来源体积）及转换音轨的兼容编码码率估算。旧冻结计划和精确裁剪片段不变。
 
 本轮实现及合成素材/双库验证已完成，具体范围、既有失败和未实测设备见[执行记录](../loopx/plans/2026-11-11-library-crop-automation.md)。
+
+### 2026-12-30 原生 macOS 客户端：剪一部片（第一期）
+
+- **范围:** 原生端用一个剪辑页完成「裁画面 + 去掉多段 + 片头片尾建议 + 导出」，不再按任务类型分入口。设计与分期见[原生视频工作台设计](../loopx/design/2026-12-29-native-video-studio/需求设计文档.md)，接口见[接口约定](../loopx/design/2026-12-29-native-video-studio/接口约定.md)。整季处理与合并（第二期）、换高清（第三期）尚未接入原生端。
+- **所有权不变:** 仍由 `VideoEditService` 拥有草稿、预检、队列、发布与恢复；`/api/ios/v1/video-edit/*` 与 SSE `video_edit_state` 只是薄适配，且只对本机直连开放（其余返回 403 `video_edit_local_only`）。所有带 `capabilities` 的响应都含 `video_edit`，为 false 时客户端隐藏全部入口；只在 `ping` 里给值会被后续 `auth/status` 覆盖。
+- **去掉多段:** `crop.items[].remove_ranges` 与旧的 `range` 互斥。`remove_ranges` 非空时一律另存新视频，原文件不动；只裁画面才允许替换原文件。
+- **时间都以真实帧为准:** `frame-position` 返回前后各 9 秒的真实帧时间，客户端据此逐帧走动；胶片放大到帧级时每格对应一帧。不得用平均帧率推算上一帧或下一帧，读不到就提示读不到。
+- **片头片尾建议:** 先看章节标记，再与同季前后集做画面比对，首尾窗口各不超过片长一半。只是建议，由用户确认后才去掉；读不出的参照集跳过，不影响其余结果。
+- **保存:** 客户端所有草稿保存走同一条串行通道，用递增编辑版本判断是否还有未保存内容；识别黑边期间暂停自动保存，超时、取消或离开时先取消服务端分析。
+- **验证:** `bash scripts/test_macos_studio_logic.sh`（纯逻辑与离屏点击）；Go 侧为 `go test ./services ./services/editalign ./internal/app -run 'VideoEdit|Edit'`。离屏测试不能代替真实窗口：方向键自带功能键标记、标题栏安全区遮挡这两类问题只有在完整界面里才会出现。
