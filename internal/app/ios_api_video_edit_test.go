@@ -23,6 +23,56 @@ import (
 
 const editAPI = "/api/ios/v1/video-edit/"
 
+func TestVideoEditCapabilities(t *testing.T) {
+	h := newIOSTestHarness(t)
+	web := h.server.WebHandler(newWebTestFS())
+	const token = "test-access-token"
+	h.server.SetWebAccessToken(token)
+	if err := h.app.shortFeedService.SetShortFeedPIN("123456"); err != nil {
+		t.Fatal(err)
+	}
+
+	check := func(t *testing.T, rec *httptest.ResponseRecorder, want bool) {
+		t.Helper()
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status %d", rec.Code)
+		}
+		var body struct {
+			Capabilities map[string]bool `json:"capabilities"`
+		}
+		decodeTestJSON(t, rec, &body)
+		if got, ok := body.Capabilities["video_edit"]; !ok || got != want {
+			t.Errorf("want video_edit=%t, got capabilities=%v", want, body.Capabilities)
+		}
+	}
+	for _, tc := range []struct {
+		name, method, path string
+		body               any
+	}{
+		{"ping", "GET", "ping", nil},
+		{"status", "GET", "auth/status", nil},
+		{"access-token", "POST", "auth", map[string]string{"access_token": token}},
+		{"pin", "POST", "auth", map[string]string{"pin": "123456"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := iosAPIPrefix + tc.path
+			check(t, doWebReq(t, web, tc.method, path, "127.0.0.1:50001", tc.body, nil, nil), true)
+			check(t, doWebReq(t, web, tc.method, path, "192.168.1.50:50001", tc.body, nil, nil), false)
+			check(t, h.do(tc.method, path, tc.body, nil), false)
+		})
+	}
+	t.Run("without-pin-service", func(t *testing.T) {
+		// 未配置 PIN 服务时，远程 Web 请求仍要求访问令牌；配对手机可走这个成功分支。
+		h.app.shortFeedService = nil
+		path := iosAPIPrefix + "auth"
+		body := map[string]string{}
+		check(t, doWebReq(t, web, "POST", path, "127.0.0.1:50001", body, nil, nil), true)
+		check(t, h.do("POST", path, body, nil), false)
+	})
+	h.app.videoEdit = nil
+	check(t, doWebReq(t, web, "GET", iosAPIPrefix+"auth/status", "127.0.0.1:50001", nil, nil, nil), false)
+}
+
 func TestVideoEditHTTPAccess(t *testing.T) {
 	h := newIOSTestHarness(t)
 	web := h.server.WebHandler(newWebTestFS())

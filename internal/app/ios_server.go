@@ -896,12 +896,17 @@ func (s *iosHTTPServer) dispatch(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (s *iosHTTPServer) iosCapabilities() map[string]bool {
+func (s *iosHTTPServer) iosCapabilities(r *http.Request) map[string]bool {
 	semanticAvailable := false
 	sceneAvailable := false
 	btEnabled := false
 	enhancementAvailable := false
+	videoEditAvailable := false
 	if s.app != nil {
+		if videoEditLocal(r) {
+			_, err := s.app.videoEditService()
+			videoEditAvailable = err == nil
+		}
 		if svc := s.app.semanticIndexService(); svc != nil {
 			semanticAvailable = svc.Status().Available
 		}
@@ -922,6 +927,7 @@ func (s *iosHTTPServer) iosCapabilities() map[string]bool {
 		"scene_search":          sceneAvailable,
 		"bt_enabled":            btEnabled,
 		"enhancement_available": enhancementAvailable,
+		"video_edit":            videoEditAvailable,
 	}
 }
 
@@ -947,12 +953,6 @@ func (s *iosHTTPServer) handlePing(w http.ResponseWriter, r *http.Request) {
 	if port == 0 {
 		port = lan.IOSViewerPort
 	}
-	capabilities := s.iosCapabilities()
-	capabilities["video_edit"] = false
-	if s.app != nil && videoEditLocal(r) {
-		_, err := s.app.videoEditService()
-		capabilities["video_edit"] = err == nil
-	}
 	writeIOSJSON(w, http.StatusOK, map[string]any{
 		"ok":                true,
 		"server_name":       iosServerName(),
@@ -964,7 +964,7 @@ func (s *iosHTTPServer) handlePing(w http.ResponseWriter, r *http.Request) {
 		"lan_hosts":         lanHosts,
 		"tailnet_hosts":     lan.TailnetIPv4Hosts(),
 		"server_time":       time.Now().UTC().Format(time.RFC3339),
-		"capabilities":      capabilities,
+		"capabilities":      s.iosCapabilities(r),
 	})
 }
 
@@ -1015,7 +1015,7 @@ func (s *iosHTTPServer) handleAuthStatus(w http.ResponseWriter, r *http.Request)
 		"login_locked":   loginLocked,
 		"locked_until":   lockedUntil,
 		"server_name":    iosServerName(),
-		"capabilities":   s.iosCapabilities(),
+		"capabilities":   s.iosCapabilities(r),
 	})
 }
 
@@ -1068,7 +1068,7 @@ func (s *iosHTTPServer) handleAuth(w http.ResponseWriter, r *http.Request) {
 			"ok":            true,
 			"authenticated": true,
 			"session_token": token,
-			"capabilities":  s.iosCapabilities(),
+			"capabilities":  s.iosCapabilities(r),
 		})
 		return
 	}
@@ -1086,7 +1086,7 @@ func (s *iosHTTPServer) handleAuth(w http.ResponseWriter, r *http.Request) {
 			"ok":            true,
 			"authenticated": true,
 			"session_token": "",
-			"capabilities":  s.iosCapabilities(),
+			"capabilities":  s.iosCapabilities(r),
 		})
 		return
 	}
@@ -1110,7 +1110,7 @@ func (s *iosHTTPServer) handleAuth(w http.ResponseWriter, r *http.Request) {
 		"ok":            true,
 		"authenticated": true,
 		"session_token": token,
-		"capabilities":  s.iosCapabilities(),
+		"capabilities":  s.iosCapabilities(r),
 	})
 }
 
