@@ -25,8 +25,25 @@ type EditFramePosition struct {
 	AtMS int64 `json:"at_ms"`
 }
 
-// NavigateFrame 读取局部实际PTS，避免用平均帧率推算可变帧率素材。
+// EditFrameWindow 供原生端连续走帧，窗口以请求时间为中心。
+type EditFrameWindow struct {
+	EditFramePosition
+	WindowStartMS int64   `json:"window_start_ms"`
+	WindowEndMS   int64   `json:"window_end_ms"`
+	FrameTimesMS  []int64 `json:"frame_times_ms"`
+}
+
+// NavigateFrame 保持 Wails 的单帧返回结构。
 func (s *VideoEditService) NavigateFrame(ctx context.Context, request EditFrameRequest) (*EditFramePosition, error) {
+	window, err := s.NavigateFrameWindow(ctx, request)
+	if err != nil {
+		return nil, err
+	}
+	return &window.EditFramePosition, nil
+}
+
+// NavigateFrameWindow 使用同一次局部 PTS 探测定位目标帧并截取连续帧时间。
+func (s *VideoEditService) NavigateFrameWindow(ctx context.Context, request EditFrameRequest) (*EditFrameWindow, error) {
 	if request.AtMS < 0 || request.Direction < -1 || request.Direction > 1 || request.SourceVersion == "" {
 		return nil, editError("frame_invalid", "帧定位参数无效")
 	}
@@ -73,7 +90,15 @@ func (s *VideoEditService) NavigateFrame(ctx context.Context, request EditFrameR
 		return nil, editError("frame_unavailable", "局部窗口未读到相邻帧，请调整时间点后重试")
 	}
 	index = max(0, min(len(times)-1, target))
-	return &EditFramePosition{AtMS: times[index]}, nil
+	// 探测范围前后各 10 秒，返回范围各留 1 秒余量，避开关键帧定位和 B 帧重排的边缘。
+	windowStart := max(request.AtMS-9_000, 0)
+	windowEnd := min(request.AtMS+9_000, sc.probe.DurationMS)
+	lo := sort.Search(len(times), func(i int) bool { return times[i] >= windowStart })
+	hi := sort.Search(len(times), func(i int) bool { return times[i] > windowEnd })
+	return &EditFrameWindow{
+		EditFramePosition: EditFramePosition{AtMS: times[index]},
+		WindowStartMS:     windowStart, WindowEndMS: windowEnd, FrameTimesMS: times[lo:hi],
+	}, nil
 }
 
 // readEditFrameTimes 为逐帧定位有界读取局部实际PTS。

@@ -168,7 +168,7 @@ func (s *iosHTTPServer) handleVideoEdit(w http.ResponseWriter, r *http.Request, 
 			return
 		}
 		req.ProjectID = id
-		reply(svc.NavigateFrame(ctx, req))
+		reply(svc.NavigateFrameWindow(ctx, req))
 	case "POST projects/{id}/cancel":
 		if svc.MemoryStatus().AnalyzingProjectID == id {
 			reply(ok, svc.CancelAnalysis(ctx, id))

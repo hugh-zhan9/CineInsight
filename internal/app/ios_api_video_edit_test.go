@@ -192,7 +192,19 @@ func TestVideoEditHTTPProjectsAndEvents(t *testing.T) {
 		}
 	}
 	call("GET", video+"/cut-suggestions", nil, 200)
-	call("GET", video+"/filmstrip?start_ms=0&end_ms=1000&count=4&w=160", nil, 200)
+	strip := call("GET", video+"/filmstrip?start_ms=0&end_ms=1000&count=4&w=160", nil, 200)
+	var film struct {
+		Frames []map[string]int64 `json:"frames"`
+	}
+	decodeTestJSON(t, strip, &film)
+	if len(film.Frames) != 4 {
+		t.Fatalf("filmstrip frames: %v", film.Frames)
+	}
+	for _, frame := range film.Frames {
+		if _, ok := frame["at_ms"]; !ok || len(frame) != 1 {
+			t.Fatalf("unexpected filmstrip frame fields: %v", frame)
+		}
+	}
 	for _, bad := range []string{"count=0&w=100", "count=41&w=160", "count=1&w=63", "count=1&w=321"} {
 		rec := call("GET", video+"/filmstrip?start_ms=0&end_ms=1000&"+bad, nil, 400)
 		if !strings.Contains(rec.Body.String(), "invalid_filmstrip") {
@@ -202,6 +214,20 @@ func TestVideoEditHTTPProjectsAndEvents(t *testing.T) {
 	pos := call("POST", project+"/frame-position", map[string]any{"video_id": h.video.ID, "source_version": result.Source.SourceVersion, "at_ms": 0, "direction": 1}, 200)
 	if !strings.Contains(pos.Body.String(), `"at_ms":40`) {
 		t.Fatal(pos.Body.String())
+	}
+	var window struct {
+		Start *int64  `json:"window_start_ms"`
+		End   int64   `json:"window_end_ms"`
+		Times []int64 `json:"frame_times_ms"`
+	}
+	decodeTestJSON(t, pos, &window)
+	if window.Start == nil || *window.Start != 0 || window.End != 4000 || len(window.Times) != 100 {
+		t.Fatalf("frame window: %s", pos.Body)
+	}
+	for i, ms := range window.Times {
+		if ms != int64(i)*40 {
+			t.Fatalf("frame %d: %d ms", i, ms)
+		}
 	}
 	var duplicate services.EditProjectView
 	decodeTestJSON(t, call("POST", project+"/duplicate", nil, 200), &duplicate)
