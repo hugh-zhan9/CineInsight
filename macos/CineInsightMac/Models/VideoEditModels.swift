@@ -1258,14 +1258,35 @@ struct VideoEditOpenResponse: Decodable, Sendable {
 
 struct EditFramePosition: Decodable, Equatable, Sendable {
     let atMS: Int64
+    let windowStartMS: Int64?
+    let windowEndMS: Int64?
+    let frameTimesMS: [Int64]?
 
     enum CodingKeys: String, CodingKey {
         case atMS = "at_ms"
+        case windowStartMS = "window_start_ms"
+        case windowEndMS = "window_end_ms"
+        case frameTimesMS = "frame_times_ms"
+    }
+
+    init(
+        atMS: Int64,
+        windowStartMS: Int64? = nil,
+        windowEndMS: Int64? = nil,
+        frameTimesMS: [Int64]? = nil
+    ) {
+        self.atMS = atMS
+        self.windowStartMS = windowStartMS
+        self.windowEndMS = windowEndMS
+        self.frameTimesMS = frameTimesMS
     }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         atMS = c.decodeInt64(.atMS)
+        windowStartMS = c.decodeOptionalInt64(.windowStartMS)
+        windowEndMS = c.decodeOptionalInt64(.windowEndMS)
+        frameTimesMS = try? c.decodeIfPresent([Int64].self, forKey: .frameTimesMS)
     }
 }
 

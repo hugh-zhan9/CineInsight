@@ -479,6 +479,130 @@ do {
     expect(StudioTimelineModel.edgeAutoPanDeltaMS(pointerX: 820, trackWidth: 800, visibleSpanMS: 10_000) > 0, "pointer past right edge pans right")
 }
 
+// MARK: - 13. Serial Save Coordinator State Machine (Rule 3: Edit During PUT, Double Edit, Edit After Failure)
+
+do {
+    // Scenario A: Edit during in-flight PUT, then immediately attempt close
+    var sm = StudioSaveCoordinatorState()
+    expect(sm.canCloseWithoutPrompt, "fresh state can close cleanly")
+    let v1 = sm.markEdited()
+    expectEqual(v1, 1, "first edit version is 1")
+    expect(sm.hasUnsavedEdits && !sm.canCloseWithoutPrompt, "dirty state cannot close without saving")
+
+    let sent1 = sm.beginSave()
+    expectEqual(sent1, 1, "beginSave claims version 1")
+    expect(sm.isSaving, "save is in flight")
+    expectEqual(sm.beginSave(), nil, "concurrent PUT must be rejected while in flight")
+
+    // User edits again while PUT v1 is still in flight (before 350ms debounce fires)
+    let v2 = sm.markEdited()
+    expectEqual(v2, 2, "edit during PUT bumps version to 2")
+
+    // PUT v1 completes -> must STILL recognize v2 as unsaved!
+    let needsMore = sm.completeSaveSuccess(sentVersion: 1)
+    expect(needsMore, "completion of v1 while editVersion is 2 must request another save")
+    expect(sm.hasUnsavedEdits, "v2 must remain unsaved after v1 completes")
+    expect(!sm.canCloseWithoutPrompt, "immediate close must NOT skip saving v2")
+
+    let sent2 = sm.beginSave()
+    expectEqual(sent2, 2, "second save claims version 2")
+    let after2 = sm.completeSaveSuccess(sentVersion: 2)
+    expect(!after2, "no more saves needed after v2 succeeds")
+    expect(!sm.hasUnsavedEdits && sm.canCloseWithoutPrompt, "clean after v2 completes")
+
+    // Scenario B: Two edits while PUT is in flight -> coalesced into single follow-up PUT
+    sm.markEdited() // v3
+    let sent3 = sm.beginSave()
+    expectEqual(sent3, 3, "beginSave claims v3")
+    sm.markEdited() // v4
+    sm.markEdited() // v5
+    expectEqual(sm.beginSave(), nil, "no concurrent PUT during two mid-flight edits")
+    expect(sm.completeSaveSuccess(sentVersion: 3), "after v3 completes, v5 still needs saving")
+    let sent5 = sm.beginSave()
+    expectEqual(sent5, 5, "two mid-flight edits coalesce into v5")
+    expect(!sm.completeSaveSuccess(sentVersion: 5), "clean after v5 completes")
+    expect(sm.canCloseWithoutPrompt, "can close cleanly after coalesced save")
+
+    // Scenario C: Save fails (conflict), then user edits again
+    sm.markEdited() // v6
+    let sent6 = sm.beginSave()
+    expectEqual(sent6, 6, "beginSave claims v6")
+    sm.completeSaveFailure(sentVersion: 6, message: "conflict", isConflict: true)
+    expect(sm.hasUnsavedEdits, "failed save keeps hasUnsavedEdits true")
+    expectEqual(sm.lastFailure?.isConflict, true, "conflict failure recorded")
+    expect(!sm.canCloseWithoutPrompt, "failed save blocks silent close")
+
+    let v7 = sm.markEdited() // edit after failure
+    expectEqual(v7, 7, "edit after failure bumps version to 7")
+    expectEqual(sm.lastFailure, nil, "new edit clears stale failure banner")
+    expect(sm.hasUnsavedEdits, "still unsaved after editing post-failure")
+    let sent7 = sm.beginSave()
+    expectEqual(sent7, 7, "next save claims v7")
+    expect(!sm.completeSaveSuccess(sentVersion: 7), "clean after v7 succeeds")
+    expect(sm.canCloseWithoutPrompt, "cleanly closable after recovery")
+
+    // Suspend / resume (used during detect-crop)
+    sm.suspendAutoSave()
+    sm.markEdited() // v8
+    expect(!sm.needsSave, "auto-save suppressed while suspended")
+    expect(sm.resumeAutoSave(), "resuming surfaces pending edit v8")
+    expect(sm.needsSave, "needsSave is true after resume")
+}
+
+// MARK: - 14. Frame-Position 18s Window Cache, Prefetch & EOF Clamp (Rules 2, 6)
+
+do {
+    var cache = StudioFramePositionCache.empty
+    expect(cache.isEmpty, "frame-position cache starts empty")
+
+    // Decode new frame-position response format
+    let jsonWithWindow = """
+    {"at_ms":93500,"window_start_ms":84500,"window_end_ms":102500,"frame_times_ms":[93458,93500,93542,93583]}
+    """
+    let pos = try JSONDecoder().decode(EditFramePosition.self, from: Data(jsonWithWindow.utf8))
+    expectEqual(pos.atMS, 93500, "at_ms decoded")
+    expectEqual(pos.windowStartMS, 84500, "window_start_ms decoded")
+    expectEqual(pos.windowEndMS, 102500, "window_end_ms decoded")
+    expectEqual(pos.frameTimesMS?.count, 4, "frame_times_ms decoded")
+
+    // Legacy response without window fields still decodes cleanly
+    let legacyJSON = """
+    {"at_ms":93500}
+    """
+    let legacyPos = try JSONDecoder().decode(EditFramePosition.self, from: Data(legacyJSON.utf8))
+    expectEqual(legacyPos.atMS, 93500, "legacy at_ms decoded")
+    expectEqual(legacyPos.frameTimesMS, nil, "legacy response leaves frameTimesMS nil")
+
+    // Populate cache & step locally
+    cache.update(windowStartMS: 84_500, windowEndMS: 102_500, frameTimesMS: [93_458, 93_500, 93_542, 93_583])
+    expectEqual(cache.stepFrame(from: 93_500, steps: 1), 93_542, "step +1 inside 18s cache")
+    expectEqual(cache.stepFrame(from: 93_500, steps: -1), 93_458, "step -1 inside 18s cache")
+    expectEqual(cache.stepFrame(from: 93_500, steps: 2), 93_583, "step +2 inside 18s cache")
+
+    // Prefetch triggers near window boundary when more video remains, not at video ends
+    expect(!cache.needsPrefetch(atMS: 93_500, direction: 1, durationMS: 200_000), "center of window does not prefetch")
+    expect(cache.needsPrefetch(atMS: 100_500, direction: 1, durationMS: 200_000), "within 2.5s of right window edge triggers prefetch")
+    expect(!cache.needsPrefetch(atMS: 100_500, direction: 1, durationMS: 102_500), "no prefetch when window already reaches EOF")
+    expect(cache.needsPrefetch(atMS: 86_000, direction: -1, durationMS: 200_000), "within 2.5s of left window edge triggers prefetch")
+
+    // Overlapping window merges cleanly
+    cache.update(windowStartMS: 100_000, windowEndMS: 118_000, frameTimesMS: [102_500, 102_542])
+    expectEqual(cache.windowStartMS, 84_500, "merged window retains earlier start")
+    expectEqual(cache.windowEndMS, 118_000, "merged window extends to new end")
+    expectEqual(cache.stepFrame(from: 93_583, steps: 1), 102_500, "stepping crosses merged seam locally")
+
+    // Clear resets cache completely (Rule 9)
+    cache.clear()
+    expect(cache.isEmpty, "clear empties frame-position cache")
+
+    // EOF clamp for frame-position requests (Rule 6)
+    expectEqual(StudioTimelineModel.clampedFramePositionRequestMS(60_000, durationMS: 60_000), 59_999, "EOF clamped to duration - 1ms")
+    expectEqual(StudioTimelineModel.clampedFramePositionRequestMS(65_000, durationMS: 60_000), 59_999, "past-EOF clamped to duration - 1ms")
+    expectEqual(StudioTimelineModel.clampedFramePositionRequestMS(12_345, durationMS: 60_000), 12_345, "interior ms unchanged")
+    expectEqual(StudioTimelineModel.clampedFramePositionRequestMS(0, durationMS: 1), 0, "1ms video clamps safely to 0")
+    expectEqual(StudioTimelineModel.clampedFramePositionRequestMS(-50, durationMS: 60_000), 0, "negative ms clamps to 0")
+}
+
 if failures > 0 {
     fputs("StudioLogicTests: \(failures) failed out of \(checks) assertions\n", stderr)
     exit(1)

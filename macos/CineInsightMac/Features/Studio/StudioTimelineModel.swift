@@ -206,6 +206,161 @@ struct StudioExactFrameCatalog: Equatable, Sendable {
     }
 }
 
+// MARK: - Frame-Position Window Cache (Independent of Filmstrip, 18s Exact Windows)
+
+struct StudioFramePositionCache: Equatable, Sendable {
+    private(set) var windowStartMS: Int64 = 0
+    private(set) var windowEndMS: Int64 = 0
+    private(set) var frameTimesMS: [Int64] = []
+
+    static let empty = StudioFramePositionCache()
+
+    var isEmpty: Bool { frameTimesMS.isEmpty }
+
+    mutating func clear() {
+        windowStartMS = 0
+        windowEndMS = 0
+        frameTimesMS = []
+    }
+
+    /// Updates cache with an exhaustive `[windowStartMS, windowEndMS]` window from `frame-position`.
+    /// Merges seamlessly when overlapping/touching the previous window (capped to avoid unbounded growth).
+    mutating func update(windowStartMS newStart: Int64, windowEndMS newEnd: Int64, frameTimesMS newFrames: [Int64]) {
+        guard newEnd >= newStart, !newFrames.isEmpty else { return }
+        let sortedNew = Self.sortedUnique(newFrames)
+
+        if !frameTimesMS.isEmpty && newStart <= windowEndMS + 1 && newEnd >= windowStartMS - 1 {
+            let mergedStart = min(windowStartMS, newStart)
+            let mergedEnd = max(windowEndMS, newEnd)
+            let mergedFrames = Self.sortedUnique(frameTimesMS + sortedNew)
+            if mergedFrames.count <= 3000 {
+                windowStartMS = mergedStart
+                windowEndMS = mergedEnd
+                frameTimesMS = mergedFrames
+                return
+            }
+        }
+
+        windowStartMS = newStart
+        windowEndMS = newEnd
+        frameTimesMS = sortedNew
+    }
+
+    func stepFrame(from currentMS: Int64, steps: Int, toleranceMS: Int64 = 2) -> Int64? {
+        guard !frameTimesMS.isEmpty else { return nil }
+        let catalog = StudioExactFrameCatalog(
+            windowStartMS: windowStartMS,
+            windowEndMS: windowEndMS,
+            frameTimesMS: frameTimesMS,
+            isExhaustive: true
+        )
+        return catalog.stepFrame(from: currentMS, steps: steps, toleranceMS: toleranceMS)
+    }
+
+    /// True when stepping in `direction` approaches the edge of the cached window and more video remains.
+    func needsPrefetch(atMS ms: Int64, direction: Int, durationMS: Int64, marginMS: Int64 = 2_500) -> Bool {
+        guard !frameTimesMS.isEmpty, durationMS > 0 else { return false }
+        if direction > 0 {
+            return windowEndMS < durationMS && (windowEndMS - ms) <= marginMS
+        } else if direction < 0 {
+            return windowStartMS > 0 && (ms - windowStartMS) <= marginMS
+        }
+        return false
+    }
+
+    private static func sortedUnique(_ values: [Int64]) -> [Int64] {
+        let sorted = values.sorted()
+        var unique: [Int64] = []
+        unique.reserveCapacity(sorted.count)
+        for v in sorted where unique.last != v {
+            unique.append(v)
+        }
+        return unique
+    }
+}
+
+// MARK: - Edit-Version Serial Save State Machine (Pure, Network-Independent)
+
+struct StudioSaveFailure: Equatable, Sendable {
+    let message: String
+    let isConflict: Bool
+}
+
+/// Coordinates single-channel serial PUT saves using a monotonic `editVersion`.
+/// Guarantees edits made while a PUT is in flight are never cleared when that PUT finishes.
+struct StudioSaveCoordinatorState: Equatable, Sendable {
+    private(set) var editVersion: UInt64 = 0
+    private(set) var savedVersion: UInt64 = 0
+    private(set) var inFlightVersion: UInt64? = nil
+    private(set) var isSuspended: Bool = false
+    private(set) var lastFailure: StudioSaveFailure? = nil
+
+    var hasUnsavedEdits: Bool { editVersion > savedVersion }
+    var isSaving: Bool { inFlightVersion != nil }
+    var needsSave: Bool { hasUnsavedEdits && inFlightVersion == nil && !isSuspended }
+    var canCloseWithoutPrompt: Bool { !hasUnsavedEdits && inFlightVersion == nil && lastFailure == nil }
+
+    mutating func resetClean() {
+        editVersion = 0
+        savedVersion = 0
+        inFlightVersion = nil
+        isSuspended = false
+        lastFailure = nil
+    }
+
+    @discardableResult
+    mutating func markEdited() -> UInt64 {
+        editVersion += 1
+        lastFailure = nil
+        return editVersion
+    }
+
+    mutating func suspendAutoSave() {
+        isSuspended = true
+    }
+
+    /// Resumes auto-save and returns true if unsaved edits now need to be flushed.
+    @discardableResult
+    mutating func resumeAutoSave() -> Bool {
+        isSuspended = false
+        return needsSave
+    }
+
+    /// Claims the single in-flight save slot and snapshots the current `editVersion`.
+    /// Returns nil if another save is already in flight or nothing needs saving.
+    mutating func beginSave(forceEvenIfClean: Bool = false) -> UInt64? {
+        guard inFlightVersion == nil else { return nil }
+        guard forceEvenIfClean || hasUnsavedEdits else { return nil }
+        lastFailure = nil
+        let version = editVersion
+        inFlightVersion = version
+        return version
+    }
+
+    /// Marks the in-flight save of `sentVersion` as succeeded.
+    /// Returns `true` if newer edits arrived during the PUT (`editVersion > savedVersion`) and another save is needed.
+    @discardableResult
+    mutating func completeSaveSuccess(sentVersion: UInt64) -> Bool {
+        guard inFlightVersion == sentVersion else { return hasUnsavedEdits }
+        savedVersion = max(savedVersion, sentVersion)
+        inFlightVersion = nil
+        return hasUnsavedEdits
+    }
+
+    /// Marks the in-flight save as failed. Does NOT advance `savedVersion` so edits remain dirty.
+    mutating func completeSaveFailure(sentVersion: UInt64, message: String, isConflict: Bool) {
+        guard inFlightVersion == sentVersion else { return }
+        inFlightVersion = nil
+        lastFailure = StudioSaveFailure(message: message, isConflict: isConflict)
+    }
+
+    /// Releases the in-flight slot if cancelled without mutating `savedVersion`.
+    mutating func completeSaveCancelled(sentVersion: UInt64) {
+        guard inFlightVersion == sentVersion else { return }
+        inFlightVersion = nil
+    }
+}
+
 // MARK: - Time Formatting (Always Clock or Milliseconds; Never Fabricated Frame Numbers)
 
 enum StudioTimeFormatting {
@@ -664,6 +819,13 @@ struct StudioTimelineModel: Equatable, Sendable {
         let frames = max(1, targetFrames)
         let span = Int64((Double(frames) / safeFPS * 1000.0).rounded())
         return max(1, min(dur, span))
+    }
+
+    /// Clamps `at_ms` sent to `POST /frame-position` to `[0, max(0, durationMS - 1)]`
+    /// so requesting from EOF (`currentMS == durationMS`) does not return `frame_invalid`.
+    static func clampedFramePositionRequestMS(_ ms: Int64, durationMS: Int64) -> Int64 {
+        let upper = max(0, durationMS - 1)
+        return max(0, min(upper, ms))
     }
 
     /// Computes filmstrip request tile count (1..40) from window frame count and track width.
