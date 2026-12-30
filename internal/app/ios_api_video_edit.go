@@ -221,6 +221,29 @@ func (s *iosHTTPServer) handleVideoEdit(w http.ResponseWriter, r *http.Request, 
 		}
 	case "POST items/{id}/recover":
 		reply(svc.RetryReplacementRecovery(ctx, id))
+	case "GET videos/{id}/still":
+		if !visible(id) {
+			return
+		}
+		q := r.URL.Query()
+		ms, err := strconv.ParseInt(q.Get("ms"), 10, 64)
+		var width int
+		if err == nil && q.Has("w") {
+			width, err = strconv.Atoi(q.Get("w"))
+		}
+		if err != nil || (q.Has("w") && width == 0) {
+			writeIOSError(w, http.StatusBadRequest, "frame_invalid", "静帧参数无效")
+			return
+		}
+		frame, err := svc.Still(ctx, id, ms, width)
+		if err != nil {
+			reply(nil, err)
+			return
+		}
+		w.Header().Set("Content-Type", "image/jpeg")
+		w.Header().Set("X-Frame-Width", strconv.Itoa(frame.Width))
+		w.Header().Set("X-Frame-Height", strconv.Itoa(frame.Height))
+		w.Write(frame.JPEG)
 	case "GET videos/{id}/filmstrip":
 		if !visible(id) {
 			return

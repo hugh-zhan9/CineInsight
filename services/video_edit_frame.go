@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"os"
 	"slices"
 	"sort"
 	"strconv"
@@ -141,4 +142,75 @@ func (s *VideoEditService) editFrameSource(ctx context.Context, id uint) (*editS
 		return nil, editError(pre.Errors[0].Code, "%s", pre.Errors[0].Message)
 	}
 	return sources[id], nil
+}
+
+type EditStill struct {
+	Width, Height int
+	JPEG          []byte
+}
+
+// Still 按容器起点准确 seek，保留原帧的亮度边界。width 为 0 时使用显示画布原尺寸。
+func (s *VideoEditService) Still(ctx context.Context, videoID uint, ms int64, width int) (*EditStill, error) {
+	if ms < 0 || (width != 0 && width < 64) {
+		return nil, editError("frame_invalid", "静帧参数无效")
+	}
+	if err := s.cropSourceSlot.Acquire(ctx); err != nil {
+		return nil, err
+	}
+	defer s.cropSourceSlot.Release()
+	sc, err := s.editFrameSource(ctx, videoID)
+	if err != nil {
+		return nil, err
+	}
+	w, h := editDisplaySize(sc.probe.Video)
+	if ms > sc.probe.DurationMS || w == 0 || width > w {
+		return nil, editError("frame_invalid", "静帧时间或宽度超出范围")
+	}
+	if width != 0 {
+		h = max(2, 2*int(math.Round(float64(width*h)/float64(2*w))))
+		w = width
+	}
+	binary, err := s.findFFmpeg()
+	if err != nil {
+		return nil, err
+	}
+	decode := func(at int64) (string, error) {
+		raw, _, err := s.runOutput(ctx, binary, []string{"-nostdin", "-v", "error", "-threads", "2", "-filter_threads", "1",
+			"-ss", editSeconds(at), "-i", sc.path, "-map", fmt.Sprintf("0:%d", sc.probe.Video.Index),
+			"-vf", fmt.Sprintf("scale=%d:%d:flags=lanczos,setsar=1", w, h),
+			"-frames:v", "1", "-threads", "1", "-c:v", "mjpeg", "-q:v", "1", "-pix_fmt", "yuvj444p", "-f", "mjpeg", "pipe:1"})
+		if ctx.Err() != nil {
+			return "", ctx.Err()
+		}
+		if err != nil {
+			return "", editError("frame_unavailable", "无法读取静帧")
+		}
+		return raw, nil
+	}
+	var raw string
+	if ms < sc.probe.DurationMS {
+		raw, err = decode(ms)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if raw == "" {
+		// 时间点位于末帧之后，按与逐帧定位相同的向下取整规则定位末帧。
+		times, err := s.readEditFrameTimes(ctx, sc, sc.probe.DurationMS)
+		if err != nil {
+			return nil, err
+		}
+		raw, err = decode(times[len(times)-1])
+		if err != nil {
+			return nil, err
+		}
+		if raw == "" {
+			return nil, editError("frame_unavailable", "无法读取最后一帧")
+		}
+	}
+	current, err := editSourceFileInfo(sc.path)
+	if err != nil || !os.SameFile(current, sc.fileInfo) || current.Size() != sc.size || current.ModTime().UnixNano() != sc.modTimeNS {
+		return nil, editError("source_changed", "静帧读取期间来源发生变化")
+	}
+	return &EditStill{Width: w, Height: h, JPEG: []byte(raw)}, nil
 }

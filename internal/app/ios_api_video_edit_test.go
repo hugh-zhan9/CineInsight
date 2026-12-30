@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"image/jpeg"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -49,6 +50,9 @@ func TestVideoEditHTTPAccess(t *testing.T) {
 				t.Fatal(ping.Body.String())
 			}
 			if !tc.local {
+				if still := req(fmt.Sprintf("%svideos/%d/still?ms=0", editAPI, h.video.ID)); still.Code != 403 || !strings.Contains(still.Body.String(), "video_edit_local_only") {
+					t.Fatalf("still %d %s", still.Code, still.Body)
+				}
 				delete(headers, "X-CineInsight-iOS")
 				if unpaired := req(editAPI + "status"); unpaired.Code != 403 || !strings.Contains(unpaired.Body.String(), "video_edit_local_only") {
 					t.Fatalf("unpaired: %d %s", unpaired.Code, unpaired.Body)
@@ -174,6 +178,18 @@ func TestVideoEditHTTPProjectsAndEvents(t *testing.T) {
 		t.Fatalf("projects: %+v", listed)
 	}
 	call("GET", project, nil, 200)
+	still := call("GET", video+"/still?ms=4000", nil, 200)
+	if still.Header().Get("Content-Type") != "image/jpeg" || still.Header().Get("Cache-Control") != "no-store" || still.Header().Get("X-Frame-Width") != "160" || still.Header().Get("X-Frame-Height") != "90" || strings.Contains(fmt.Sprint(still.Header()), h.scanDir) {
+		t.Fatal(still.Header())
+	}
+	if img, err := jpeg.Decode(still.Body); err != nil || img.Bounds().Dx() != 160 || img.Bounds().Dy() != 90 {
+		t.Fatalf("invalid still %v", err)
+	}
+	for _, q := range []string{"ms=-1", "ms=4001", "ms=0&w=63", "ms=0&w=161", "ms=0&w=0", "ms=0&w="} {
+		if rec := call("GET", video+"/still?"+q, nil, 400); !strings.Contains(rec.Body.String(), "frame_invalid") {
+			t.Fatal(rec.Body.String())
+		}
+	}
 	call("GET", video+"/cut-suggestions", nil, 200)
 	call("GET", video+"/filmstrip?start_ms=0&end_ms=1000&count=4&w=160", nil, 200)
 	for _, bad := range []string{"count=0&w=100", "count=41&w=160", "count=1&w=63", "count=1&w=321"} {
