@@ -45,10 +45,17 @@ NS_ASSUME_NONNULL_BEGIN
      startSeconds:(double)startSeconds
             error:(NSError * _Nullable * _Nullable)error;
 
+/// Loads media and optionally keeps playback paused after load.
+- (BOOL)loadMedia:(NSString *)pathOrURL
+     startSeconds:(double)startSeconds
+      startPaused:(BOOL)startPaused
+            error:(NSError * _Nullable * _Nullable)error;
+
 - (void)play;
 - (void)pause;
 - (void)togglePause;
 - (void)seekAbsolute:(double)seconds;
+- (void)seekAbsoluteExact:(double)seconds;
 - (void)seekRelative:(double)deltaSeconds;
 - (void)setVolume:(double)volume0To100;
 - (void)setMuted:(BOOL)muted;

@@ -260,3 +260,61 @@ final class LocalMediaRelay: @unchecked Sendable {
         }
     }
 }
+
+struct ResolvedMediaTarget {
+    let localPath: String?
+    let target: String
+    let relay: LocalMediaRelay?
+}
+
+enum MediaTargetResolutionError: LocalizedError {
+    case unavailable
+    case relayFailed(String)
+
+    var errorDescription: String? {
+        switch self {
+        case .unavailable:
+            return "无法解析视频播放地址"
+        case .relayFailed(let detail):
+            return "启动加密媒体中继失败：\(detail)"
+        }
+    }
+}
+
+/// Shared media target resolver used by both the main cinema player and the studio editor.
+@MainActor
+func resolvePlayableMediaTarget(
+    videoID: Int,
+    api: APIClient,
+    profile: ServerProfile
+) async throws -> ResolvedMediaTarget {
+    if profile.isLocal,
+       let local = try? await api.fetchVideoLocalInfo(id: videoID),
+       local.exists,
+       !local.path.isEmpty,
+       FileManager.default.fileExists(atPath: local.path) {
+        return ResolvedMediaTarget(localPath: local.path, target: local.path, relay: nil)
+    }
+
+    guard let streamURL = api.endpointURL(path: "/api/ios/v1/media/video/\(videoID)") else {
+        throw MediaTargetResolutionError.unavailable
+    }
+
+    let headers = api.authHeaders()
+    if profile.useTLS || !headers.isEmpty {
+        let relay = LocalMediaRelay(
+            upstreamURL: streamURL,
+            headers: headers,
+            session: api.sessionForStreaming()
+        )
+        do {
+            let localRelayURL = try await relay.start()
+            return ResolvedMediaTarget(localPath: nil, target: localRelayURL.absoluteString, relay: relay)
+        } catch {
+            relay.stop()
+            throw MediaTargetResolutionError.relayFailed(error.localizedDescription)
+        }
+    }
+
+    return ResolvedMediaTarget(localPath: nil, target: streamURL.absoluteString, relay: nil)
+}
