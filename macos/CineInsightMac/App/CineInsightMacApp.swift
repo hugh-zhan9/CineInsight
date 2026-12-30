@@ -69,32 +69,56 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         let state = AppState.shared
-        guard state.api.isConnected, state.api.capabilities.videoEdit else {
+        let hasOpenEditor = state.activeStudioSession != nil
+        let shouldCheckExports = state.api.isConnected && state.api.capabilities.videoEdit
+        guard hasOpenEditor || shouldCheckExports else {
             return .terminateNow
         }
 
         Task { @MainActor in
-            let hasActiveExport: Bool
-            if let status = try? await state.api.fetchVideoEditStatus() {
-                hasActiveExport = status.hasActiveExport
-            } else {
-                hasActiveExport = state.activeVideoEditCount > 0
+            // 1. Flush any unsaved studio editor changes before quitting (Rule E.16 / A.1)
+            if let session = state.activeStudioSession {
+                let saved = await session.flushForExternalExit()
+                if !saved {
+                    NSApp.activate(ignoringOtherApps: true)
+                    let saveAlert = NSAlert()
+                    saveAlert.alertStyle = .warning
+                    saveAlert.messageText = "当前剪辑还有未保存的修改，确定要退出吗？"
+                    saveAlert.informativeText = "刚才未能把修改保存到草稿。现在退出会丢失这些未保存的修改。"
+                    saveAlert.addButton(withTitle: "返回处理")
+                    saveAlert.addButton(withTitle: "放弃修改并退出")
+                    if saveAlert.runModal() != .alertSecondButtonReturn {
+                        NSApp.reply(toApplicationShouldTerminate: false)
+                        return
+                    }
+                }
             }
 
-            guard hasActiveExport else {
-                NSApp.reply(toApplicationShouldTerminate: true)
-                return
+            // 2. Check active exports with ~3s timeout, falling back to local count (Rule E.16)
+            if shouldCheckExports {
+                let hasActiveExport: Bool
+                if let status = try? await state.api.fetchVideoEditStatus(timeout: 3) {
+                    hasActiveExport = status.hasActiveExport
+                } else {
+                    hasActiveExport = state.activeVideoEditCount > 0
+                }
+
+                if hasActiveExport {
+                    NSApp.activate(ignoringOtherApps: true)
+                    let alert = NSAlert()
+                    alert.alertStyle = .warning
+                    alert.messageText = "正在导出视频，确定要退出吗？"
+                    alert.informativeText = "现在退出会中断正在进行的导出。关闭窗口不会中断导出，你可以先关闭窗口让它在后台完成。"
+                    alert.addButton(withTitle: "继续导出")
+                    alert.addButton(withTitle: "仍然退出")
+                    if alert.runModal() != .alertSecondButtonReturn {
+                        NSApp.reply(toApplicationShouldTerminate: false)
+                        return
+                    }
+                }
             }
 
-            NSApp.activate(ignoringOtherApps: true)
-            let alert = NSAlert()
-            alert.alertStyle = .warning
-            alert.messageText = "正在导出视频，确定要退出吗？"
-            alert.informativeText = "现在退出会中断正在进行的导出。关闭窗口不会中断导出，你可以先关闭窗口让它在后台完成。"
-            alert.addButton(withTitle: "继续导出")
-            alert.addButton(withTitle: "仍然退出")
-            let response = alert.runModal()
-            NSApp.reply(toApplicationShouldTerminate: response == .alertSecondButtonReturn)
+            NSApp.reply(toApplicationShouldTerminate: true)
         }
         return .terminateLater
     }

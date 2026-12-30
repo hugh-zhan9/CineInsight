@@ -446,19 +446,37 @@ struct StudioHubView: View {
         .background(CinemaTheme.surface)
     }
 
-    // MARK: - Data Loading & SSE
+    // MARK: - Data Loading & SSE (Rule E.17: preserve loaded pagination range & use /status for badge)
 
     private func reloadAll(silent: Bool) async {
         if !silent {
             isLoading = true
             loadError = nil
         }
+        let targetCount = silent ? max(pageSize, summaries.count) : pageSize
         do {
-            let resp = try await appState.api.fetchVideoEditProjects(beforeID: nil, limit: pageSize)
-            summaries = resp.projects
-            hasMore = resp.projects.count >= pageSize
+            var collected: [EditProjectSummary] = []
+            var seenIDs: Set<Int> = []
+            var beforeID: Int? = nil
+            var moreAvailable = false
+
+            while collected.count < targetCount {
+                let resp = try await appState.api.fetchVideoEditProjects(beforeID: beforeID, limit: pageSize)
+                for item in resp.projects where !seenIDs.contains(item.id) {
+                    seenIDs.insert(item.id)
+                    collected.append(item)
+                }
+                moreAvailable = resp.projects.count >= pageSize
+                if !moreAvailable || resp.projects.isEmpty {
+                    break
+                }
+                beforeID = resp.projects.last?.id
+            }
+
+            summaries = collected
+            hasMore = moreAvailable
             loadError = nil
-            updateActiveCount()
+            await appState.refreshVideoEditStatusCount()
         } catch is CancellationError {
             return
         } catch {
@@ -479,7 +497,6 @@ struct StudioHubView: View {
             let newItems = resp.projects.filter { !existingIDs.contains($0.id) }
             summaries.append(contentsOf: newItems)
             hasMore = resp.projects.count >= pageSize
-            updateActiveCount()
         } catch {
             appState.showToast("加载更多失败：\(error.localizedDescription)", isError: true)
         }
@@ -492,20 +509,16 @@ struct StudioHubView: View {
                 summaries[idx].status = ev.status
             }
             summaries[idx].progress = ev.progress
-            updateActiveCount()
 
-            if ev.status != oldStatus && !VideoEditProjectStatus.isActiveWork(ev.status) {
-                Task { await reloadAll(silent: true) }
+            if ev.status != oldStatus {
+                Task { await appState.refreshVideoEditStatusCount() }
+                if !VideoEditProjectStatus.isActiveWork(ev.status) {
+                    Task { await reloadAll(silent: true) }
+                }
             }
         } else {
             Task { await reloadAll(silent: true) }
         }
-    }
-
-    private func updateActiveCount() {
-        appState.activeVideoEditCount = summaries.filter {
-            VideoEditProjectStatus.isActiveExport($0.status)
-        }.count
     }
 
     // MARK: - Actions
@@ -616,7 +629,7 @@ struct StudioHubView: View {
         do {
             try await appState.api.deleteVideoEditProject(id: item.id)
             summaries.removeAll { $0.id == item.id }
-            updateActiveCount()
+            await appState.refreshVideoEditStatusCount()
             appState.showToast("已删除记录")
         } catch {
             appState.showToast("删除失败：\(error.localizedDescription)", isError: true)
