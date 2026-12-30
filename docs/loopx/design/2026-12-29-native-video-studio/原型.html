@@ -1,0 +1,246 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>body{margin:0}[hidden]{display:none!important}</style>
+<title>剪辑台原型</title>
+<meta name="claude:search" content="CineInsight 原生 Mac 客户端剪辑功能的可点击界面原型。可以采用自动找到的片头片尾、在时间轴上拖选要去掉的片段、拖动画面裁剪框，切换合并、整季去片头片尾、换成高清和剪辑页等界面。深色影院风格的视频编辑器线框与交互演示。">
+<meta name="claude:viewport-fit-sides" content="cover">
+<style>
+/* Layout: 一句说明 + 场景切换 + 一个仿真的 Mac 窗口；取值照搬 CinemaTheme 深色令牌 */
+:root{--canvas:#0E1015;--surface:#161921;--elev:#1E222C;--high:#292E3B;--ink:#F7F9FC;--ink2:#99A3B5;--ink3:#7b8598;--line:rgba(255,255,255,.075);--line2:rgba(255,255,255,.15);--coral:#F43F5E;--coral2:#FB5678;--ok:#34D399;--bad:#EF4444;--page:#090a0e;--font:-apple-system,BlinkMacSystemFont,"SF Pro Text","PingFang SC","Microsoft YaHei",sans-serif;color-scheme:dark}
+*{box-sizing:border-box}
+body{background:var(--page);color:var(--ink);font:13.5px/1.55 var(--font);padding-block:26px 48px;padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px))}
+.wrap{max-width:1320px;margin:0 auto;display:grid;gap:16px}
+h1{font-size:24px;margin:0;letter-spacing:-.01em}
+.lead{margin:0;color:var(--ink2);max-width:62ch}
+button{font:inherit;color:inherit;border:0;background:none;cursor:pointer;padding:0}
+button:focus-visible,[tabindex]:focus-visible{outline:2px solid var(--coral2);outline-offset:2px}
+button:disabled{opacity:.4;cursor:default}
+.scenes{display:flex;flex-wrap:wrap;gap:8px}
+.pill{height:30px;padding:0 14px;border-radius:99px;background:var(--elev);border:1px solid var(--line);font-weight:500;font-size:12.5px;white-space:nowrap}
+.pill:hover:not(:disabled){background:var(--high)}
+.pill.on{background:#fff;color:var(--canvas);border-color:transparent}
+.chip{height:26px;padding:0 11px;border-radius:99px;font-size:12px;color:var(--ink2);border:1px solid var(--line)}
+.chip:hover{color:var(--ink)}
+.chip.on{background:rgba(244,63,94,.14);color:var(--coral2);border-color:transparent;font-weight:600}
+.cta{height:32px;padding:0 18px;border-radius:99px;background:#fff;color:var(--canvas);font-weight:650;font-size:13px}
+.cta:hover:not(:disabled){background:#e4e7ee}
+.scroll{overflow-x:auto;border-radius:14px}
+.win{min-width:1040px;height:760px;background:var(--canvas);border:1px solid var(--line2);border-radius:14px;overflow:hidden;display:flex;flex-direction:column;position:relative}
+.bar{height:54px;flex:none;display:flex;align-items:center;gap:12px;padding:0 18px;border-bottom:1px solid var(--line)}
+.lights{display:flex;gap:8px;margin-right:8px}.lights i{width:12px;height:12px;border-radius:50%;background:#ff5f57}.lights i:nth-child(2){background:#febc2e}.lights i:nth-child(3){background:#28c840}
+.bar .name{font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.sub{color:var(--ink2);font-size:12px}.num{font-variant-numeric:tabular-nums}
+.sp{flex:1}
+.body{flex:1;min-height:0;display:flex}
+.main{flex:1;min-width:0;display:flex;flex-direction:column}
+.side{width:264px;flex:none;border-left:1px solid var(--line);padding:18px;display:flex;flex-direction:column;gap:20px;overflow:auto}
+.side h3{margin:0 0 9px;font-size:13.5px}
+.row{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.between{justify-content:space-between}
+.stage{flex:1;min-height:0;display:grid;place-items:center;padding:18px;background:#08090c;position:relative}
+.view{position:relative;height:100%;max-width:100%;aspect-ratio:16/9;border-radius:6px;overflow:hidden}
+canvas{display:block;width:100%;height:100%}
+.crop{position:absolute;box-shadow:0 0 0 2000px rgba(0,0,0,.55);outline:1.5px solid #fff;cursor:move;touch-action:none}
+.crop b{position:absolute;width:14px;height:14px;background:#fff;border-radius:3px;margin:-7px;touch-action:none}
+.icon{width:32px;height:32px;border-radius:50%;display:grid;place-items:center;color:var(--ink)}
+.icon:hover:not(:disabled){background:var(--elev)}
+.icon svg{width:17px;height:17px;fill:currentColor}
+.crop i{position:absolute;touch-action:none}.crop i[data-c="l"],.crop i[data-c="r"]{top:14px;bottom:14px;width:14px;margin-left:-7px;cursor:ew-resize}.crop i[data-c="t"],.crop i[data-c="b"]{left:14px;right:14px;height:14px;margin-top:-7px;cursor:ns-resize}
+.crop i.on::after{content:"";position:absolute;background:var(--coral2)}.crop i.on[data-c="l"]::after,.crop i.on[data-c="r"]::after{left:6px;width:2px;top:-14px;bottom:-14px}.crop i.on[data-c="t"]::after,.crop i.on[data-c="b"]::after{top:6px;height:2px;left:-14px;right:-14px}
+.loupe{position:absolute;width:190px;border-radius:12px;overflow:hidden;border:1px solid var(--line2);background:var(--surface);z-index:8;box-shadow:0 10px 30px rgba(0,0,0,.55);pointer-events:none}.loupe canvas{height:150px;image-rendering:pixelated}.loupe p{margin:0;padding:6px 10px;font-size:12px;text-align:center}
+.pair{position:absolute;bottom:14px;left:50%;transform:translateX(-50%);z-index:9;background:var(--surface);border:1px solid var(--line2);border-radius:14px;padding:12px;display:grid;gap:9px;box-shadow:0 10px 30px rgba(0,0,0,.55)}.pair figure{margin:0;width:208px}.pair .th{height:117px;border-radius:7px;overflow:hidden}.pair .x .th{outline:2px solid var(--coral);opacity:.75}.pair figcaption{font-size:12px;color:var(--ink2);margin-top:5px}
+.mapbar{height:12px;border-radius:4px;background:var(--elev);position:relative;margin:2px 0 6px;cursor:pointer;touch-action:none;overflow:hidden}.mapbar i{position:absolute;top:0;bottom:0;background:rgba(244,63,94,.5)}.mapbar b{position:absolute;top:0;bottom:0;border:1.5px solid #fff;border-radius:4px;background:rgba(255,255,255,.12);min-width:8px}
+.sug{position:absolute;top:0;bottom:0;border:1.5px dashed #fff;border-radius:6px;pointer-events:none;background:rgba(8,9,12,.35)}
+.srow{padding:9px 0;border-bottom:1px solid var(--line);display:grid;gap:5px}.srow:last-of-type{border-bottom:0}.srow .look{background:none;border:0;padding:0;color:inherit;font:inherit;text-align:left;cursor:pointer}.srow p{margin:0;font-size:12px}
+.ep.two{grid-template-columns:64px 1fr 1fr}.ep.two>span{display:flex;align-items:center;gap:8px;min-width:0}.ep.two .mini{flex:1;min-width:30px}.ep.two .num{white-space:nowrap}
+.edge{position:absolute;top:-4px;bottom:-4px;width:16px;margin-left:-8px;cursor:ew-resize;z-index:4;touch-action:none}.edge::after{content:"";position:absolute;left:6px;width:4px;top:0;bottom:0;border-radius:3px;background:#fff}.edge.on::after{background:var(--coral2)}
+input[type=range]{accent-color:#fff;width:130px}
+.trans{height:46px;flex:none;display:flex;align-items:center;gap:6px;padding:0 18px;border-top:1px solid var(--line)}
+.tl{flex:none;padding:4px 18px 18px;user-select:none}
+.ruler{height:18px;position:relative;color:var(--ink3);font-size:10.5px}.ruler span{position:absolute;transform:translateX(-50%)}.ruler span:first-child{transform:none}.ruler span:last-child{transform:translateX(-100%)}
+.strip{position:relative;height:66px;border-radius:8px;cursor:crosshair;touch-action:none}
+.strip>canvas{border-radius:8px}
+.gone{position:absolute;top:0;bottom:0;background:repeating-linear-gradient(135deg,rgba(9,10,14,.9) 0 6px,rgba(30,34,44,.9) 6px 12px);cursor:pointer;border-inline:1px solid var(--line2)}
+.gone.sel{border:2px solid var(--coral)}
+.pick{position:absolute;top:-2px;bottom:-2px;border:2px solid var(--coral);background:rgba(244,63,94,.18);border-radius:4px}
+.pop{position:absolute;bottom:calc(100% + 8px);left:50%;transform:translateX(-50%);display:flex;gap:4px;background:var(--high);border:1px solid var(--line2);padding:5px;border-radius:99px;white-space:nowrap;z-index:5}
+.pop button{padding:5px 12px;border-radius:99px;font-size:12.5px;font-weight:600}.pop button:hover{background:rgba(255,255,255,.12)}
+.head{position:absolute;top:-6px;bottom:-6px;width:2px;background:#fff;pointer-events:none;margin-left:-1px}.head::before{content:"";position:absolute;top:-4px;left:-5px;width:12px;height:10px;border-radius:3px;background:#fff}
+.cut{display:flex;align-items:center;justify-content:space-between;padding:7px 0;border-bottom:1px solid var(--line);font-size:12.5px}
+.link{color:var(--ink2);font-size:12px}.link:hover{color:var(--ink)}
+.kv{display:grid;grid-template-columns:auto 1fr;gap:6px 14px;font-size:12.5px}.kv span:nth-child(odd){color:var(--ink2)}.kv span:nth-child(even){text-align:right}
+.sheetbg{position:absolute;inset:0;background:rgba(5,6,9,.66);display:grid;place-items:center;z-index:20}
+.sheet{width:480px;background:var(--surface);border:1px solid var(--line2);border-radius:16px;padding:24px;display:grid;gap:18px}
+.sheet h2{margin:0;font-size:18px}
+.opt{display:flex;gap:11px;padding:12px;border:1px solid var(--line);border-radius:12px;text-align:left;width:100%}.opt.on{border-color:var(--coral);background:rgba(244,63,94,.08)}
+.dot{width:15px;height:15px;border-radius:50%;border:2px solid var(--ink3);flex:none;margin-top:3px}.on>.dot{border:4.5px solid var(--coral)}
+.note{display:flex;gap:9px;font-size:12.5px;color:var(--ink2)}.note::before{content:"!";flex:none;width:17px;height:17px;border-radius:50%;background:var(--high);color:var(--ink);display:grid;place-items:center;font-size:11px;font-weight:700;margin-top:1px}
+.toast{position:absolute;top:64px;left:50%;transform:translateX(-50%);background:var(--high);border:1px solid var(--line2);border-radius:99px;padding:8px 18px;z-index:30;font-size:12.5px}
+.cards{display:flex;gap:0;align-items:center;overflow-x:auto;padding:14px 18px 20px;border-top:1px solid var(--line)}
+.seg{width:156px;flex:none;cursor:grab}.seg .th{height:88px;border-radius:10px;overflow:hidden;border:2px solid transparent}.seg.on .th{border-color:var(--coral)}
+.seg p{margin:7px 0 0;font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.seam{width:36px;height:36px;flex:none;margin:0 7px 26px;border-radius:50%;background:var(--elev);display:grid;place-items:center}.seam:hover,.seam.on{background:var(--high)}.seam.on{outline:2px solid var(--coral)}.seam svg{width:13px;height:13px;fill:currentColor}
+.ep{display:grid;grid-template-columns:128px 1fr 118px;gap:14px;align-items:center;padding:9px 18px;border-bottom:1px solid var(--line);width:100%;text-align:left}.ep:hover{background:var(--surface)}.ep.on{background:var(--elev)}
+.mini{height:26px;border-radius:5px;position:relative;overflow:hidden;background:var(--high)}
+.mini i{position:absolute;top:0;bottom:0;background:rgba(244,63,94,.55)}
+.grp{padding:14px 18px 7px;color:var(--ink2);font-size:12px}
+.lane{position:relative;height:40px;border-radius:7px;background:var(--elev);overflow:hidden}.lane button{position:absolute;top:0;bottom:0;border-radius:5px;font-size:11.5px;overflow:hidden;white-space:nowrap;border:1.5px solid transparent}
+.m{background:rgba(52,211,153,.24)}.w{background:rgba(244,63,94,.24)}.lane button.on{border-color:#fff}
+.lab{width:64px;flex:none;color:var(--ink2);font-size:12px}
+.split{position:absolute;top:0;bottom:0;width:2px;background:#fff;cursor:ew-resize;touch-action:none}.split::after{content:"";position:absolute;top:50%;left:-13px;width:28px;height:28px;margin-top:-14px;border-radius:50%;background:#fff}
+.tag{position:absolute;top:10px;padding:3px 10px;border-radius:99px;background:rgba(0,0,0,.62);font-size:11.5px}
+.job{display:grid;grid-template-columns:148px 1fr auto;gap:16px;align-items:center;padding:12px 0;border-bottom:1px solid var(--line)}.job .th{height:83px;border-radius:10px;overflow:hidden}
+.job p{margin:0}.prog{height:4px;border-radius:9px;background:var(--high);margin-top:9px;max-width:420px}.prog i{display:block;height:100%;border-radius:9px;background:var(--coral)}
+.page{overflow:auto;padding:24px 36px;flex:1}.page h2{font-size:20px;margin:0}.page h3{margin:26px 0 4px;font-size:13.5px;color:var(--ink2)}
+.why{display:grid;gap:4px;color:var(--ink2);max-width:80ch;margin:0}
+.why b{color:var(--ink)}
+@media (max-width:600px){.win{height:680px}}
+</style>
+<div class="wrap">
+  <h1>剪辑台</h1>
+  <p class="lead">可以直接点和拖。片名、画面都是示例。虚线框是自动找到的片头片尾，点「去掉」才会剪。看边界：点胶片上斜纹旁的白色竖条，会并排显示切口两侧的画面；点画面白框的边，会出现放大镜。两处都能用方向键微调。</p>
+  <div class="scenes" id="scenes" role="tablist"></div>
+  <div class="scroll"><div class="win" id="win"></div></div>
+  <p class="why" id="why"></p>
+</div>
+<script>
+const $=(s,r=document)=>r.querySelector(s),$$=(s,r=document)=>[...r.querySelectorAll(s)];
+const I={play:'<svg viewBox="0 0 16 16"><path d="M4 2.5v11l9-5.500z"/></svg>',pause:'<svg viewBox="0 0 16 16"><path d="M4 2.500h3v11H4zM9 2.500h3v11H9z"/></svg>',prev:'<svg viewBox="0 0 16 16"><path d="M11 3v10L5 8zM3 3h1.600v10H3z"/></svg>',next:'<svg viewBox="0 0 16 16"><path d="M5 3v10l6-5zM11.400 3H13v10h-1.600z"/></svg>',undo:'<svg viewBox="0 0 16 16"><path d="M6 2 2 6l4 4V7.200h3.500a2.400 2.400 0 0 1 0 4.800H5v1.800h4.500a4.200 4.200 0 0 0 0-8.400H6z"/></svg>',back:'<svg viewBox="0 0 16 16"><path d="M10.500 2 4.500 8l6 6 1.300-1.300L7.100 8l4.700-4.700z"/></svg>'};
+const ff=s=>{const f=Math.round(s*24);return fmt(Math.floor(f/24))+' '+String(f%24).padStart(2,'0')+'帧'};
+const fmt=s=>{s=Math.max(0,s);const h=s/3600|0,m=(s%3600)/60|0,x=s%60|0;return (h?h+':':'')+String(m).padStart(2,'0')+':'+String(x).padStart(2,'0')};
+function scene(c,t,o={}){const w=c.width=o.w||640,h=c.height=o.h||360,g=c.getContext('2d'),hue=(o.hue??210)+t*50,bar=o.bars?h*.12:0;
+ const s=g.createLinearGradient(0,0,0,h);s.addColorStop(0,`hsl(${hue},38%,${14+t*16}%)`);s.addColorStop(.62,`hsl(${hue+30},46%,${34+t*18}%)`);s.addColorStop(1,`hsl(${hue-10},30%,12%)`);g.fillStyle=s;g.fillRect(0,0,w,h);
+ g.fillStyle=`hsla(${hue+60},70%,82%,.9)`;g.beginPath();g.arc(w*(.18+t*.62),h*(.42-Math.sin(t*3.100)*.16),h*.065,0,7);g.fill();
+ for(let k=0;k<3;k++){g.fillStyle=`hsl(${hue-8},${26-k*4}%,${20-k*6}%)`;g.beginPath();g.moveTo(0,h);for(let x=0;x<=w;x+=w/40)g.lineTo(x,h*(.6+k*.11)-Math.sin(x/w*(5+k*2)+t*7+k*2)*h*.055);g.lineTo(w,h);g.fill()}
+ if(o.title){g.fillStyle='rgba(0,0,0,.45)';g.fillRect(0,0,w,h);g.fillStyle='#fff';g.font=`600 ${h*.11}px -apple-system,sans-serif`;g.textAlign='center';g.fillText('片 头',w/2,h*.55)}
+ if(o.credits){g.fillStyle='#050507';g.fillRect(0,0,w,h);for(let k=0;k<7;k++){const y=h*(.2+k*.1);g.fillStyle='rgba(255,255,255,.75)';g.fillRect(w*.3+(k*37%40)/640*w,y,w*.14,h*.018);g.fillRect(w*.53,y,w*(.1+(k*23%50)/640),h*.018)}}
+ if(o.blur){g.filter=`blur(${h/90}px)`;g.drawImage(c,0,0);g.filter='none'}
+ if(bar){g.fillStyle='#000';g.fillRect(0,0,w,bar);g.fillRect(0,h-bar,w,bar)}}
+function film(c,o={}){const n=o.n||14,w=c.width=1200,h=c.height=80,g=c.getContext('2d'),t=document.createElement('canvas');for(let i=0;i<n;i++){scene(t,i/n,{w:160,h:90,...o,title:o.intro&&i/n>=o.intro[0]&&i/n<o.intro[1]});g.drawImage(t,i*w/n,0,w/n-1,h)}}
+const lights='<div class="lights"><i></i><i></i><i></i></div>';
+let toastT;function toast(m){$('.toast')?.remove();const d=document.createElement('div');d.className='toast';d.textContent=m;d.setAttribute('role','status');$('#win').append(d);clearTimeout(toastT);toastT=setTimeout(()=>d.remove(),2600)}
+function drag(el,fn,end){el.addEventListener('pointerdown',e=>{if(e.button)return;e.preventDefault();e.stopPropagation();el.setPointerCapture(e.pointerId);const mv=v=>fn(v,e);const up=v=>{el.removeEventListener('pointermove',mv);end&&end(v,e)};el.addEventListener('pointermove',mv);el.addEventListener('pointerup',up,{once:true})})}
+
+/* —— 1 单片 —— */
+const DUR=7122,FPS=24,MIN=12/FPS,SW=94;let view=[0,DUR];let st={cuts:[],no:[],edge:null,ce:null,lit:false,crop:{x:0,y:0,w:1,h:1},t:600,sel:null,ratio:'自由',result:false},hist=[],playing=null;
+const CR=[6720,7040],op=t=>({bars:1,title:t<SW-.001,credits:t>=CR[0]&&t<CR[1]});
+const SUG=[{k:'片头',r:[0,93.5],why:'和同一作品集里另外 3 部的开头相同'},{k:'片尾',r:[...CR],why:'文件自带的章节标着片尾。后面还有 01:22 画面，会留下'}];
+const sugs=()=>SUG.filter(x=>!st.no.includes(x.k)&&!st.cuts.some(([a,b])=>a<x.r[1]&&b>x.r[0]));
+const snap=()=>hist.push(JSON.stringify({cuts:st.cuts,crop:st.crop,ratio:st.ratio}));
+const kept=()=>DUR-st.cuts.reduce((a,[s,e])=>a+e-s,0);
+function addCut(a,b){st.cuts.push([a,b]);st.cuts.sort((x,y)=>x[0]-y[0]);const r=[];for(const c of st.cuts){const l=r[r.length-1];l&&c[0]<=l[1]?l[1]=Math.max(l[1],c[1]):r.push([...c])}st.cuts=r}
+function single(w){w.innerHTML=`<div class="bar">${lights}<button class="icon" aria-label="返回" data-go="desk">${I.back}</button><span class="name">海边的第七天.mkv</span><span class="sub">已自动保存</span><span class="sp"></span><button class="icon" id="undo" aria-label="撤销">${I.undo}</button><button class="cta" id="exp">导出…</button></div>
+<div class="body"><div class="main"><div class="stage"><div class="view" id="view"><canvas id="pic"></canvas><div class="crop" id="crop" tabindex="0" aria-label="裁剪框"><i data-c="l" style="left:0"></i><i data-c="r" style="left:100%"></i><i data-c="t" style="top:0"></i><i data-c="b" style="top:100%"></i><b style="left:0;top:0;cursor:nwse-resize" data-c="lt"></b><b style="left:100%;top:0;cursor:nesw-resize" data-c="rt"></b><b style="left:0;top:100%;cursor:nesw-resize" data-c="lb"></b><b style="left:100%;top:100%;cursor:nwse-resize" data-c="rb"></b></div></div><div id="aid"></div></div>
+<div class="trans"><button class="icon" id="pf" aria-label="上一帧">${I.prev}</button><button class="icon" id="play" aria-label="播放">${I.play}</button><button class="icon" id="nf" aria-label="下一帧">${I.next}</button><span class="num" id="now"></span><span class="sub num">/ ${fmt(DUR)}</span><span class="sp"></span><button class="icon" id="zo" aria-label="缩小时间轴">−</button><input type="range" id="zoom" min="0" max="100" aria-label="时间轴缩放"><button class="icon" id="zi" aria-label="放大时间轴">+</button><button class="chip" id="zall">看全片</button><button class="chip" id="res">看剪后效果</button></div>
+<div class="tl"><div class="mapbar" id="map"></div><div class="ruler num" id="ruler"></div><div class="strip" id="strip"><canvas id="film"></canvas><div id="over"></div><div class="head" id="head"></div></div></div></div>
+<aside class="side"><section><h3>画面</h3><div class="row" id="ratios"></div><div class="row between" style="margin-top:12px"><button class="pill" id="auto">识别黑边</button><button class="link" id="full">恢复整幅</button></div><button class="chip" id="lit" style="margin-top:10px">提亮暗部</button><p class="sub num" id="size" style="margin:10px 0 0"></p></section>
+<section id="sugs"><h3>找到的片头片尾</h3><div id="sug"></div></section><section><h3>去掉的片段</h3><div id="cuts"></div></section><section><h3>剪完</h3><div class="kv num" id="sum"></div></section></aside></div>`;
+ $('#ratios').innerHTML=['自由','16:9','9:16','1:1'].map(r=>`<button class="chip" data-r="${r}">${r}</button>`).join('');
+ const v=$('#view'),s=$('#strip');let pick=null;
+ function pic(){scene($('#pic'),st.t/DUR,{w:960,h:540,...op(st.t)});$('#pic').style.filter=st.lit?'brightness(2.6) contrast(1.15)':''}
+ const pc=t=>(t-view[0])/(view[1]-view[0])*100;
+ const setView=(mid,span,keep=.5)=>{span=Math.max(MIN,Math.min(DUR,span));let a=Math.max(0,Math.min(DUR-span,mid-span*keep));view=[a,a+span];tiles();draw()};
+ const spanOf=v=>DUR*Math.pow(MIN/DUR,v/100);
+ function tiles(){const span=view[1]-view[0],n=Math.max(1,Math.min(14,Math.round(span*FPS))),c=$('#film'),W=c.width=1200,H=c.height=80,g=c.getContext('2d'),k=document.createElement('canvas');for(let i=0;i<n;i++){const t=Math.round((view[0]+i*span/n)*FPS)/FPS;scene(k,t/DUR,{w:160,h:90,...op(t)});g.drawImage(k,i*W/n,0,W/n-1,H)}
+  $('#ruler').innerHTML=[0,.25,.5,.75,1].map(p=>{const t=view[0]+span*p;return `<span style="left:${p*100}%">${span<60?ff(t):fmt(t)}</span>`}).join('');$('#zoom').value=Math.log(span/DUR)/Math.log(MIN/DUR)*100}
+ function aid(){const a=$('#aid');a.innerHTML='';if(st.edge){const [i,k]=st.edge,c=st.cuts[i];if(!c)return;const t=c[k],pre=k===1,d=document.createElement('div');d.className='pair';
+   d.innerHTML=`<div class="row" style="flex-wrap:nowrap;gap:10px"><figure class="${pre?'x':''}"><div class="th"><canvas></canvas></div><figcaption>${pre?'去掉的最后一帧':'留下的最后一帧'}</figcaption></figure><figure class="${pre?'':'x'}"><div class="th"><canvas></canvas></div><figcaption>${pre?'留下的第一帧':'去掉的第一帧'}</figcaption></figure></div><div class="row between"><span class="row"><button class="icon" data-n="-1" aria-label="往前一帧">${I.prev}</button><b class="num">${ff(t)}</b><button class="icon" data-n="1" aria-label="往后一帧">${I.next}</button></span><span class="row"><button class="chip" data-z>放大到这里</button><button class="pill" data-done>好了</button></span></div>`;a.append(d);
+   $$('canvas',d).forEach((q,j)=>{const x=t+(j-1)/FPS;scene(q,Math.max(0,x)/DUR,{w:416,h:234,...op(x)})});
+   d.onclick=e=>{const n=e.target.closest('[data-n]');if(n)nudge(+n.dataset.n);else if(e.target.closest('[data-z]'))setView(st.cuts[st.edge[0]][st.edge[1]],14/FPS);else if(e.target.closest('[data-done]')){st.edge=null;draw()}}}
+  else if(st.ce&&!st.result){const c=st.crop,k=st.ce,d=document.createElement('div');d.className='loupe';const X=k.includes('l')?c.x:k.includes('r')?c.x+c.w:c.x+c.w/2,Y=k.includes('t')?c.y:k.includes('b')?c.y+c.h:c.y+c.h/2,p=$('#pic'),sg=$('.stage').getBoundingClientRect(),vr=v.getBoundingClientRect();
+   const px={l:['左边',c.x*1920],r:['右边',(1-c.x-c.w)*1920],t:['上边',c.y*1080],b:['下边',(1-c.y-c.h)*1080]};d.innerHTML=`<canvas width="190" height="150"></canvas><p class="num">${[...k].map(q=>px[q][0]+' '+Math.round(px[q][1]/2)*2+' px').join('，')}</p>`;
+   let L=vr.left-sg.left+X*vr.width+(X>.5?-216:26),T=vr.top-sg.top+Y*vr.height+(Y>.5?-196:18);d.style.left=Math.max(6,Math.min(sg.width-200,L))+'px';d.style.top=Math.max(6,Math.min(sg.height-190,T))+'px';a.append(d);
+   const g=$('canvas',d).getContext('2d'),w=190/8,h=150/8;g.imageSmoothingEnabled=false;g.fillStyle='#000';g.fillRect(0,0,190,150);if(st.lit)g.filter='brightness(2.6) contrast(1.15)';g.drawImage(p,X*960-w/2,Y*540-h/2,w,h,0,0,190,150);g.filter='none';g.fillStyle='#FB5678';if(/[lr]/.test(k))g.fillRect(94,0,2,150);if(/[tb]/.test(k))g.fillRect(0,74,190,2)}}
+ const nudge=n=>{const [i,k]=st.edge,c=st.cuts[i];snap();c[k]=Math.max(k?c[0]+1/FPS:0,Math.min(k?DUR:c[1]-1/FPS,Math.round(c[k]*FPS+n)/FPS));st.t=c[k];if(c[k]<view[0]||c[k]>view[1])setView(c[k],view[1]-view[0]);pic();draw()};
+ const nudgeCrop=(dx,dy)=>{const c=st.crop,k=st.ce,x=dx*2/1920,y=dy*2/1080;snap();if(k.includes('l')){const q=Math.max(0,Math.min(c.x+c.w-.05,c.x+x));c.w+=c.x-q;c.x=q}if(k.includes('r'))c.w=Math.max(.05,Math.min(1-c.x,c.w+x));if(k.includes('t')){const q=Math.max(0,Math.min(c.y+c.h-.05,c.y+y));c.h+=c.y-q;c.y=q}if(k.includes('b'))c.h=Math.max(.05,Math.min(1-c.y,c.h+y));st.ratio='自由';draw()};
+ document.onkeydown=e=>{if(!$('#strip')||$('.sheetbg')||e.target.type==='range')return;const d={ArrowLeft:[-1,0],ArrowRight:[1,0],ArrowUp:[0,-1],ArrowDown:[0,1]}[e.key];if(e.key==='Escape'){st.edge=st.ce=null;draw()}else if(d&&(st.edge||st.ce||d[0])){e.preventDefault();st.edge?d[0]&&nudge(d[0]):st.ce?nudgeCrop(...d):go(Math.round(st.t*FPS+d[0])/FPS)}};
+ function draw(){const c=st.crop,b=$('#crop');b.style.cssText=`left:${c.x*100}%;top:${c.y*100}%;width:${c.w*100}%;height:${c.h*100}%;${st.result?'outline:0;box-shadow:0 0 0 2000px #08090c;pointer-events:none':''}`;$$('#crop b,#crop i').forEach(x=>{x.hidden=st.result;x.classList.toggle('on',st.ce===x.dataset.c)});$('#lit').classList.toggle('on',st.lit);
+  $('#res').classList.toggle('on',st.result);$('#now').textContent=ff(st.t);const hp=pc(st.t);$('#head').hidden=hp<0||hp>100;$('#head').style.left=hp+'%';$('#map').innerHTML=st.cuts.map(([a,e])=>`<i style="left:${a/DUR*100}%;width:${(e-a)/DUR*100}%"></i>`).join('')+`<b style="left:${view[0]/DUR*100}%;width:${(view[1]-view[0])/DUR*100}%"></b>`;$('#zall').hidden=view[1]-view[0]>DUR-1;aid();const cl=q=>Math.max(0,Math.min(100,pc(q)));
+  $$('#ratios .chip').forEach(x=>x.classList.toggle('on',x.dataset.r===st.ratio));
+  $('#over').innerHTML=st.cuts.map(([a,e],i)=>e<view[0]||a>view[1]?'':`<div class="gone ${st.sel===i?'sel':''}" data-i="${i}" title="点一下可恢复" style="left:${cl(a)}%;width:${cl(e)-cl(a)}%">${st.sel===i?'<div class="pop" style="left:max(50%,70px)"><button data-back="'+i+'">恢复这段</button></div>':''}</div>${[a,e].map((q,k)=>q<=0||q>=DUR||q<view[0]||q>view[1]?'':`<div class="edge ${st.edge&&st.edge[0]===i&&st.edge[1]===k?'on':''}" data-i="${i}" data-k="${k}" style="left:${pc(q)}%"></div>`).join('')}`).join('')+(pick?`<div class="pick" style="left:${cl(pick[0])}%;width:${cl(pick[1])-cl(pick[0])}%">${pick.done?'<div class="pop"><button data-p="cut">去掉这段</button><button data-p="keep">只留这段</button></div>':''}</div>`:'');
+  const g=sugs();$('#sugs').hidden=!g.length;$('#sug').innerHTML=g.map(x=>`<div class="srow"><button class="look" data-look="${x.k}" aria-label="查看${x.k}的边界"><b>${x.k}</b> <span class="num">${fmt(x.r[0])} – ${fmt(x.r[1])}</span></button><p class="sub">${x.why}</p><div class="row"><button class="pill" data-take="${x.k}">去掉</button><button class="link" data-no="${x.k}">不用</button></div></div>`).join('')+(g.length>1?'<button class="chip" data-take="*" style="margin-top:8px">两处都去掉</button>':'');
+  $('#over').innerHTML+=g.filter(x=>x.r[1]>view[0]&&x.r[0]<view[1]).map(x=>`<div class="sug" style="left:${cl(x.r[0])}%;width:${cl(x.r[1])-cl(x.r[0])}%"></div>`).join('');
+  $('#cuts').innerHTML=st.cuts.map(([a,e],i)=>`<div class="cut num"><span>${ff(a)} – ${ff(e)}</span><button class="link" data-back="${i}">恢复</button></div>`).join('')||'<p class="sub" style="margin:0">还没有。在胶片上拖一段即可。</p>';
+  const W=Math.round(c.w*1920/2)*2,H=Math.round(c.h*1080/2)*2;$('#size').textContent=c.w>.999&&c.h>.999?'整幅 1920 × 1080':`裁成 ${W} × ${H}`;
+  $('#sum').innerHTML=`<span>时长</span><span>${fmt(kept())}</span><span>画面</span><span>${W} × ${H}</span><span>大小约</span><span>${(kept()/DUR*c.w*c.h*6.2).toFixed(1)} GB</span>`;$('#undo').disabled=!hist.length}
+ const go=t=>{st.t=Math.max(0,Math.min(DUR,t));pic();draw()};
+ const at=e=>{const r=s.getBoundingClientRect();return Math.round(Math.max(0,Math.min(DUR,view[0]+(e.clientX-r.left)/r.width*(view[1]-view[0])))*FPS)/FPS};
+ s.addEventListener('click',e=>{const p=e.target.dataset.p,b=e.target.dataset.back;if(p){snap();p==='cut'?addCut(pick[0],pick[1]):(st.cuts=[],pick[0]>0&&addCut(0,pick[0]),pick[1]<DUR&&addCut(pick[1],DUR));pick=null;draw()}else if(b!==undefined)back(+b)});
+ const back=i=>{snap();st.cuts.splice(i,1);st.sel=st.edge=null;draw()};
+ s.addEventListener('pointerdown',e=>{if(e.target.closest('.pop'))return;st.ce=null;const ed=e.target.closest('.edge');if(ed){const i=+ed.dataset.i,k=+ed.dataset.k;snap();st.edge=[i,k];pick=null;const c=st.cuts[i],mv=v=>{c[k]=Math.max(k?c[0]+1/FPS:0,Math.min(k?DUR:c[1]-1/FPS,at(v)));st.t=c[k];pic();draw()};addEventListener('pointermove',mv);addEventListener('pointerup',()=>removeEventListener('pointermove',mv),{once:true});draw();return}st.edge=null;const g=e.target.closest('.gone'),a=at(e);pick=null;st.sel=null;let moved=false;const mv=v=>{const b=at(v);if(moved||Math.abs(b-a)>(view[1]-view[0])*.006){moved=true;pick=[Math.min(a,b),Math.max(a,b)];st.t=b;pic();draw()}};const up=()=>{removeEventListener('pointermove',mv);if(moved)pick.done=true;else if(g)st.sel=+g.dataset.i;if(!moved)go(a);draw()};addEventListener('pointermove',mv);addEventListener('pointerup',up,{once:true})});
+ $('#cuts').onclick=e=>{const b=e.target.dataset.back;b!==undefined&&back(+b)};
+ $('#sug').onclick=e=>{const b=e.target.closest('button');if(!b)return;const d=b.dataset;if(d.take){snap();const l=sugs().filter(x=>d.take==='*'||x.k===d.take);l.forEach(x=>addCut(...x.r));pick=null;if(l.length===1){const x=l[0],i=st.cuts.findIndex(c=>c[0]===x.r[0]);if(i>=0){st.edge=[i,x.k==='片头'?1:0];st.t=st.cuts[i][st.edge[1]]}}pic();draw()}else if(d.no){st.no.push(d.no);draw()}else if(d.look){const x=SUG.find(q=>q.k===d.look);st.t=x.k==='片头'?x.r[1]:x.r[0];setView(st.t,14);pic();draw()}};
+ const setR=(r)=>{st.ratio=r;if(r==='自由')return;const [a,b]=r.split(':').map(Number),k=a/b*9/16;let w=1,h=w/k;if(h>1){h=1;w=k}st.crop={x:(1-w)/2,y:(1-h)/2,w,h}};
+ $('#ratios').onclick=e=>{const r=e.target.dataset.r;if(r){snap();setR(r);draw()}};
+ $('#auto').onclick=()=>{snap();st.ratio='自由';st.crop={x:0,y:.12,w:1,h:.76};draw();toast('找到上下黑边，已框好')};
+ $('#full').onclick=()=>{snap();st.ratio='自由';st.crop={x:0,y:0,w:1,h:1};draw()};
+ const mid=()=>st.t>=view[0]&&st.t<=view[1]?st.t:(view[0]+view[1])/2;
+ $('#zoom').oninput=e=>setView(mid(),spanOf(+e.target.value));$('#zi').onclick=()=>setView(mid(),(view[1]-view[0])/3);$('#zo').onclick=()=>setView(mid(),(view[1]-view[0])*3);$('#zall').onclick=()=>setView(0,DUR);
+ s.addEventListener('wheel',e=>{e.preventDefault();const r=s.getBoundingClientRect(),q=(e.clientX-r.left)/r.width,sp=view[1]-view[0];if(e.ctrlKey||e.metaKey)setView(view[0]+q*sp,sp*Math.exp(e.deltaY*.012),q);else setView((view[0]+view[1])/2+(e.deltaX||e.deltaY)/r.width*sp,sp)},{passive:false});
+ $('#map').onpointerdown=e=>{const r=$('#map').getBoundingClientRect(),mv=v=>setView((v.clientX-r.left)/r.width*DUR,view[1]-view[0]);mv(e);addEventListener('pointermove',mv);addEventListener('pointerup',()=>removeEventListener('pointermove',mv),{once:true})};
+ $('#lit').onclick=()=>{st.lit=!st.lit;pic();draw()};
+ $('#res').onclick=()=>{st.edge=st.ce=null;st.result=!st.result;draw()};
+ $('#undo').onclick=()=>{st.edge=null;const h=hist.pop();h&&Object.assign(st,JSON.parse(h));pick=null;draw()};
+ let base;const start=()=>{base={...st.crop};snap()};
+ const box=$('#crop');box.addEventListener('pointerdown',start,true);
+ drag(box,(m,e)=>{const r=v.getBoundingClientRect(),dx=(m.clientX-e.clientX)/r.width,dy=(m.clientY-e.clientY)/r.height;st.crop={...base,x:Math.max(0,Math.min(1-base.w,base.x+dx)),y:Math.max(0,Math.min(1-base.h,base.y+dy))};draw()});
+ $$('#crop b,#crop i').forEach(b=>b.addEventListener('pointerdown',()=>{st.edge=null;st.ce=b.dataset.c;draw()}));
+ $$('#crop b,#crop i').forEach(b=>drag(b,(m,e)=>{const r=v.getBoundingClientRect(),k=b.dataset.c,q={...base},dx=(m.clientX-e.clientX)/r.width,dy=(m.clientY-e.clientY)/r.height,x2=base.x+base.w,y2=base.y+base.h;
+  let L=base.x,T=base.y,R=x2,B=y2;if(k.includes('l'))L=Math.max(0,Math.min(x2-.08,L+dx));if(k.includes('r'))R=Math.min(1,Math.max(L+.08,R+dx));if(k.includes('t'))T=Math.max(0,Math.min(y2-.08,T+dy));if(k.includes('b'))B=Math.min(1,Math.max(T+.08,B+dy));st.ratio='自由';st.crop={x:L,y:T,w:R-L,h:B-T};draw()}));
+ $('#pf').onclick=()=>go(st.t-1/24);$('#nf').onclick=()=>go(st.t+1/24);
+ $('#play').onclick=()=>{if(playing){clearInterval(playing);playing=null}else playing=setInterval(()=>{if(!$('#strip')){clearInterval(playing);playing=null;return}let t=st.t+12;const c=st.cuts.find(([a,b])=>t>=a&&t<b);if(c)t=c[1];if(t>=DUR)t=0;go(t)},60);$('#play').innerHTML=playing?I.pause:I.play;$('#play').setAttribute('aria-label',playing?'暂停':'播放')};
+ $('#exp').onclick=()=>sheet();pic();tiles();draw()}
+function sheet(){const cropped=st.crop.w<.999||st.crop.h<.999,whole=!st.cuts.length;let mode=whole&&cropped?'rep':'new';const d=document.createElement('div');d.className='sheetbg';
+ const r=()=>{d.innerHTML=`<div class="sheet" role="dialog" aria-label="导出"><h2>导出《海边的第七天》</h2><div class="kv num"><span>时长</span><span>${fmt(DUR)} → ${fmt(kept())}</span><span>画面</span><span>${Math.round(st.crop.w*960)*2} × ${Math.round(st.crop.h*540)*2}</span><span>大小约</span><span>${(kept()/DUR*st.crop.w*st.crop.h*6.2).toFixed(1)} GB，磁盘可用 812 GB</span></div>
+ <div style="display:grid;gap:8px"><button class="opt ${mode==='new'?'on':''}" data-m="new"><span class="dot"></span><span><b>另存为新视频</b><br><span class="sub">原片不动</span></span></button><button class="opt ${mode==='rep'?'on':''}" data-m="rep" ${whole&&cropped?'':'disabled'}><span class="dot"></span><span><b>替换原文件</b><br><span class="sub">${whole&&cropped?'原文件会被换掉，文件名、标签和观看记录都保留':'只有不剪时长、只裁画面时可用'}</span></span></button></div>
+ ${cropped?'<p class="note" style="margin:0">片内有一条内嵌字幕，裁掉画面后位置可能偏移。</p>':''}<div class="row" style="justify-content:flex-end"><button class="pill" data-x>取消</button><button class="cta" data-ok>${mode==='rep'?'导出并替换':'导出'}</button></div></div>`};
+ r();d.onclick=e=>{const m=e.target.closest('[data-m]');if(m&&!m.disabled){mode=m.dataset.m;r()}else if(e.target===d||e.target.closest('[data-x]'))d.remove();else if(e.target.closest('[data-ok]')){d.remove();show('desk');toast('已开始导出，可以继续看片')}};$('#win').append(d);$('[data-ok]',d).focus()}
+
+/* —— 2 合并 —— */
+let segs=[['旅行 01.mov',84,20],['旅行 02.mov',132,90],['旅行 03.mov',61,160],['旅行 04.mov',205,280],['旅行 05.mov',47,330]],mSel=['seam',0];
+function merge(w){const tot=segs.reduce((a,s)=>a+s[1],0);w.innerHTML=`<div class="bar">${lights}<button class="icon" aria-label="返回" data-go="desk">${I.back}</button><span class="name">合并 ${segs.length} 段</span><span class="sub num">共 ${fmt(tot)}</span><span class="sp"></span><button class="cta" data-exp>导出…</button></div><div class="body"><div class="main"><div class="stage"><div class="view"><canvas id="mp"></canvas><span class="tag" style="left:10px">${mSel[0]==='seam'?`接缝：${segs[mSel[1]][0]} 接 ${segs[mSel[1]+1][0]}`:segs[mSel[1]][0]}</span></div></div><div class="trans"><button class="icon" aria-label="播放">${I.play}</button><span class="sub">${mSel[0]==='seam'?'播放接缝前后各 3 秒':'播放这一段'}</span></div><div class="cards" id="cards"></div></div>
+<aside class="side"><section><h3>排列</h3><div class="row"><button class="chip" data-s="name">按文件名</button><button class="chip" data-s="dur">按时长</button><button class="chip" data-s="rev">倒过来</button></div></section><section><h3>画面大小</h3><button class="opt on"><span class="dot"></span><span><b class="num">1920 × 1080</b><br><span class="sub">其中 4 段是这个尺寸</span></span></button><p class="sub" style="margin:9px 0 0">「旅行 03」是竖屏，两侧会留黑边。</p></section><section><h3>带上</h3><label class="row"><input type="checkbox" id="ch" checked>每段一个章节</label><label class="row" style="margin-top:8px"><input type="checkbox" id="tg" checked>原片的标签和作品集</label></section></aside></div>`;
+ $('#cards').innerHTML=segs.map((s,i)=>`<div class="seg ${mSel[0]==='seg'&&mSel[1]===i?'on':''}" draggable="true" data-i="${i}" tabindex="0" aria-label="${s[0]}，第 ${i+1} 段，左右方向键可移动"><div class="th"><canvas></canvas></div><p>${i+1}. ${s[0]} <span class="sub num">${fmt(s[1])}</span></p></div>${i<segs.length-1?`<button class="seam ${mSel[0]==='seam'&&mSel[1]===i?'on':''}" data-j="${i}" aria-label="试播第 ${i+1} 处接缝">${I.play}</button>`:''}`).join('');
+ $$('#cards canvas').forEach((c,i)=>scene(c,.4,{w:320,h:180,hue:segs[i][2]}));scene($('#mp'),mSel[0]==='seam'?.95:.4,{w:960,h:540,hue:segs[mSel[1]][2]});
+ let f;$$('.seg').forEach(e=>{e.ondragstart=()=>f=+e.dataset.i;e.ondragover=v=>v.preventDefault();e.ondrop=()=>{const x=segs.splice(f,1)[0];segs.splice(+e.dataset.i,0,x);mSel=['seg',+e.dataset.i];merge(w)};e.onclick=()=>{mSel=['seg',+e.dataset.i];merge(w)};e.onkeydown=v=>{const i=+e.dataset.i,j=i+(v.key==='ArrowRight'?1:v.key==='ArrowLeft'?-1:0);if(j!==i&&segs[j]){[segs[i],segs[j]]=[segs[j],segs[i]];mSel=['seg',j];merge(w);$$('.seg')[j].focus()}}});
+ $$('.seam').forEach(e=>e.onclick=()=>{mSel=['seam',+e.dataset.j];merge(w)});
+ $$('[data-s]').forEach(b=>b.onclick=()=>{b.dataset.s==='rev'?segs.reverse():segs.sort((a,c)=>b.dataset.s==='dur'?a[1]-c[1]:a[0].localeCompare(c[0]));merge(w)})}
+
+/* —— 3 去片头片尾 —— */
+const ED=2700,EW={a:600,b:300},EN={a:'片头',b:'片尾'};
+let eps=[['01',[62,152],[205,295]],['02',[48,138],[190,280]],['03',[75,165],[207,297]],['04',null,[198,288]],['05',[51,141],[201,291]],['06',[90,180],[209,299]],['07',[44,134],null],['08',[66,156],[196,286]]].map(([n,a,b])=>({n:`第 ${n} 集`,a,b})),eSel=3,eK='a',use={a:true,b:true};
+function intro(w){const off=k=>k==='b'?ED-EW.b:0,ks=['a','b'].filter(k=>use[k]),bad=e=>ks.some(k=>e[k]===null),miss=eps.filter(bad).length,n=eps.filter(e=>ks.some(k=>Array.isArray(e[k]))).length;if(!use[eK])eK=ks[0]||'a';
+ const cell=(e,k)=>{const r=e[k];return !use[k]?'<span class="sub">不处理</span>':`<span><span class="mini">${Array.isArray(r)?`<i style="left:${r[0]/EW[k]*100}%;width:${(r[1]-r[0])/EW[k]*100}%"></i>`:''}</span><span class="sub num">${r===null?'没找到':r==='no'?'不剪':fmt(off(k)+r[0])+' – '+fmt(off(k)+r[1])}</span></span>`};
+ const row=(e,i)=>`<button class="ep two ${i===eSel?'on':''}" data-e="${i}"><span>${e.n}</span>${cell(e,'a')}${cell(e,'b')}</button>`,cur=eps[eSel],r=cur[eK],R=Array.isArray(r),pct=x=>x/EW[eK]*100;
+ w.innerHTML=`<div class="bar">${lights}<button class="icon" aria-label="返回" data-go="desk">${I.back}</button><span class="name">《雾港》去片头片尾</span><span class="sub">8 集</span><button class="chip ${use.a?'on':''}" data-u="a" aria-pressed="${use.a}">片头</button><button class="chip ${use.b?'on':''}" data-u="b" aria-pressed="${use.b}">片尾</button><span class="sp"></span>${miss?`<span class="sub">还有 ${miss} 集要处理</span>`:''}<button class="cta" data-exp ${miss||!n?'disabled':''}>导出 ${n} 集…</button></div><div class="body"><div class="main" style="overflow:auto"><div class="ep two sub" style="cursor:default;border:0"><span></span><span>开头 10 分钟</span><span>结尾 5 分钟</span></div>${miss?`<div class="grp">需要你看一下</div>${eps.map((e,i)=>bad(e)?row(e,i):'').join('')}`:''}<div class="grp">都处理好了</div>${eps.map((e,i)=>bad(e)?'':row(e,i)).join('')}</div>
+<aside class="side" style="width:400px"><div class="row between"><b>${cur.n}</b><span class="row">${ks.map(k=>`<button class="chip ${eK===k?'on':''}" data-k="${k}">${EN[k]}</button>`).join('')}</span></div><div style="aspect-ratio:16/9;border-radius:8px;overflow:hidden"><canvas id="ec"></canvas></div><div class="strip" id="es" style="height:52px"><canvas id="ef"></canvas>${R?`<div class="pick" style="left:${pct(r[0])}%;width:${pct(r[1]-r[0])}%"></div>`:''}</div><p class="sub" style="margin:0">${R?`红框是要去掉的${EN[eK]}，拖一段可以重选。`:r==='no'?`这一集保留${EN[eK]}。在胶片上拖一段可以改成去掉。`:`这一集没有和其他集相同的${EN[eK]}。在胶片上拖出要去掉的部分，或者不剪。`}</p><div class="row">${R?`<button class="pill">试播切口</button><button class="pill" data-no>不剪${EN[eK]}</button>`:r===null?`<button class="pill" data-no>这集不剪${EN[eK]}</button>`:''}</div></aside></div>`;
+ scene($('#ec'),eK==='a'?.1:.9,{w:640,h:360,hue:250,title:R&&eK==='a',credits:R&&eK==='b'});const c=$('#ef'),W=c.width=1200,H=c.height=80,g=c.getContext('2d'),q=document.createElement('canvas');for(let i=0;i<9;i++){const x=(i+.5)/9*EW[eK],h=R&&x>=r[0]&&x<r[1];scene(q,(eK==='a'?0:.8)+i/45,{w:160,h:90,hue:250,title:h&&eK==='a',credits:h&&eK==='b'});g.drawImage(q,i*W/9,0,W/9-1,H)}
+ $$('[data-e]').forEach(b=>b.onclick=()=>{eSel=+b.dataset.e;const m=ks.find(k=>eps[eSel][k]===null);if(m)eK=m;intro(w)});$$('[data-k]').forEach(b=>b.onclick=()=>{eK=b.dataset.k;intro(w)});
+ $$('[data-u]').forEach(b=>b.onclick=()=>{use[b.dataset.u]=!use[b.dataset.u];intro(w)});
+ $('[data-no]')?.addEventListener('click',()=>{cur[eK]='no';intro(w)});
+ const s=$('#es'),at=e=>{const b=s.getBoundingClientRect();return Math.max(0,Math.min(EW[eK],(e.clientX-b.left)/b.width*EW[eK]))};s.onpointerdown=e=>{const a=at(e);const up=v=>{const b=at(v);if(Math.abs(a-b)>5){cur[eK]=[Math.min(a,b),Math.max(a,b)];intro(w)}};addEventListener('pointerup',up,{once:true})}}
+
+/* —— 4 高清 —— */
+let hs=[[0,31,1,'自动对上'],[34,58,1,'自动对上'],[58,66,0,'对得不太准'],[70,100,1,'自动对上']],hSel=2,cut=.5;
+function hd(w){const bad=hs.filter(s=>!s[2]).length,s=hs[hSel],cover=hs.filter(x=>x[2]).reduce((a,x)=>a+x[1]-x[0],0);w.innerHTML=`<div class="bar">${lights}<button class="icon" aria-label="返回" data-go="desk">${I.back}</button><span class="name">《长夜》换成高清画面</span><span class="sp"></span>${bad?`<span class="sub">还有 ${bad} 段要看</span>`:''}<button class="cta" data-exp ${bad?'disabled':''}>导出…</button></div><div class="body"><div class="main"><div class="stage"><div class="view" id="hv"><canvas id="ha"></canvas><div id="clip" style="position:absolute;inset:0"><canvas id="hb"></canvas></div><span class="tag" style="left:10px">现在的长版</span><span class="tag" style="right:10px">高清版</span><div class="split" id="sp" tabindex="0" aria-label="对比分割线"></div></div></div><div class="trans"><button class="icon" aria-label="播放">${I.play}</button><span class="sub">两边同步播放，拖中间的线对比</span></div>
+<div class="tl" style="display:grid;gap:7px;padding-top:12px"><div class="row" style="flex-wrap:nowrap"><span class="lab">长版</span><div class="lane" style="flex:1"><canvas id="hf"></canvas></div></div><div class="row" style="flex-wrap:nowrap"><span class="lab">高清</span><div class="lane" style="flex:1">${hs.map((x,i)=>`<button class="${x[2]?'m':'w'} ${i===hSel?'on':''}" data-h="${i}" style="left:${x[0]}%;width:${x[1]-x[0]}%">${x[2]?'':'要看'}</button>`).join('')}</div></div><p class="sub" style="margin:0 0 0 72px">绿色会换成高清，空白处保留长版画面。</p></div></div>
+<aside class="side"><section><h3>这一段</h3><div class="kv num"><span>位置</span><span>${fmt(s[0]*80)} – ${fmt(s[1]*80)}</span><span>状态</span><span>${s[2]?'已对上':s[3]}</span></div></section>${s[2]?'':'<section><h3>左右差多少</h3><div class="row"><button class="pill">早一帧</button><button class="pill">晚一帧</button></div><p class="sub">画面重合了就点「对上了」。</p><div class="row"><button class="pill" data-yes>对上了</button><button class="link" data-no>这段不换</button></div></section>'}<section><h3>声音</h3><div class="row"><button class="chip on">用长版</button><button class="chip">用高清版</button></div></section><section><h3>换完</h3><div class="kv num"><span>高清占比</span><span>${cover}%</span><span>画面</span><span>1920 × 1080</span></div></section></aside></div>`;
+ const t=(s[0]+s[1])/200;scene($('#ha'),t,{w:960,h:540,hue:30,blur:1});scene($('#hb'),t,{w:960,h:540,hue:30});film($('#hf'),{hue:30,blur:1});
+ const mv=()=>{$('#clip').style.clipPath=`inset(0 0 0 ${cut*100}%)`;$('#sp').style.left=cut*100+'%'};mv();
+ drag($('#sp'),m=>{const r=$('#hv').getBoundingClientRect();cut=Math.max(.03,Math.min(.97,(m.clientX-r.left)/r.width));mv()});$('#sp').onkeydown=e=>{cut+=e.key==='ArrowRight'?.03:e.key==='ArrowLeft'?-.03:0;cut=Math.max(.03,Math.min(.97,cut));mv()};
+ $$('.chip',w).forEach(c=>c.onclick=()=>{$$('.chip',w).forEach(x=>x.classList.toggle('on',x===c))});
+ $$('[data-h]').forEach(b=>b.onclick=()=>{hSel=+b.dataset.h;hd(w)});$('[data-yes]')?.addEventListener('click',()=>{hs[hSel][2]=1;hd(w)});$('[data-no]')?.addEventListener('click',()=>{hs.splice(hSel,1);hSel=0;hd(w)})}
+
+/* —— 5 剪辑页 —— */
+function desk(w){w.innerHTML=`<div class="bar">${lights}<span class="sub" style="font-size:13.5px">首页　片库　图库　探索　专题　榜单</span><span class="sp"></span><span class="chip on" style="display:grid;place-items:center">剪辑 · 1</span></div><div class="page"><h2>剪辑</h2><h3>正在导出</h3>
+<div class="job"><div class="th"><canvas></canvas></div><div><p><b>海边的第七天</b></p><p class="sub num">剪短、裁黑边 · 还要约 6 分钟</p><div class="prog"><i style="width:38%"></i></div></div><button class="pill" data-t="已取消导出，剪辑内容还在草稿里">取消</button></div>
+<h3>没做完的</h3><div class="job"><div class="th"><canvas></canvas></div><div><p><b>旅行 01 等 5 段</b></p><p class="sub">合并 · 昨天 21:14</p></div><button class="pill" data-go="merge">继续</button></div>
+<div class="job"><div class="th"><canvas></canvas></div><div><p><b>长夜</b></p><p class="sub">换成高清 · 还有 1 段要看</p></div><button class="pill" data-go="hd">继续</button></div>
+<h3>做好的</h3><div class="job"><div class="th"><canvas></canvas></div><div><p><b>雾港 第 01–08 集</b></p><p class="sub">去片头 · 8 集全部完成 · 原片还在</p></div><div class="row"><button class="pill" data-t="打开成品播放">播放</button><button class="pill" data-t="已和原片放进同一版本组">和原片归为一组</button><button class="pill" data-t="会先弹出确认，再移到废纸篓">清理原片…</button></div></div></div>`;
+ [210,20,30,250].forEach((h,i)=>scene($$('.job canvas')[i],.35+i*.1,{w:320,h:180,hue:h}));$$('[data-t]').forEach(b=>b.onclick=()=>toast(b.dataset.t))}
+
+const S={single:['剪一部片',single,'<b>从哪进来：</b>影片详情的「剪辑」，或卡片右键「剪辑」。<b>比旧版少了什么：</b>不用建项目、不用点预检；剪片段和裁黑边在同一屏，只转码一次。'],merge:['合并几段',merge,'<b>从哪进来：</b>片库多选后点「合并」。<b>怎么用：</b>拖卡片排顺序，点两张卡片中间的圆钮直接试播接缝。'],intro:['整季去片头片尾',intro,'<b>从哪进来：</b>片库多选后点「去片头片尾」。<b>怎么用：</b>打开就自动比对各集，找出相同的片头和片尾。没找到的集排在最前面，其余不用逐集确认。'],hd:['换成高清',hd,'<b>从哪进来：</b>影片右键「换成高清画面」，再选高清版。<b>怎么用：</b>自动对齐，只看红色那几段；拖中间的线直接对比。'],desk:['剪辑页',desk,'<b>从哪进来：</b>右上角图标。<b>放什么：</b>正在导出、没做完的、做好的。草稿自动保存，点「继续」接着剪。']};
+function show(k){clearInterval(playing);playing=null;$$('#scenes button').forEach(b=>{b.classList.toggle('on',b.dataset.k===k);b.setAttribute('aria-selected',b.dataset.k===k)});$('#why').innerHTML=S[k][2];const w=$('#win');w.innerHTML='';S[k][1](w)}
+$('#scenes').innerHTML=Object.entries(S).map(([k,v])=>`<button class="pill" role="tab" data-k="${k}">${v[0]}</button>`).join('');
+$('#scenes').onclick=e=>e.target.dataset.k&&show(e.target.dataset.k);
+$('#win').addEventListener('click',e=>{const g=e.target.closest('[data-go]');if(g)return show(g.dataset.go);if(e.target.closest('[data-exp]')){show('desk');toast('已开始导出，可以继续看片')}});
+show('single');
+</script>
