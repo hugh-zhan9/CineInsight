@@ -127,6 +127,7 @@ final class AppState {
 
     // Player & global overlays
     var activePlayer: PlayerLaunchRequest?
+    var activeStudioEditor: StudioEditorRequest?
     var toast: ToastMessage?
     var showAuthSheet: Bool = false
     var isWindowFullScreen: Bool = false
@@ -261,6 +262,7 @@ final class AppState {
     func selectProfile(_ profile: ServerProfile, tokenOverride: String? = nil) {
         activeProfile = profile
         activeDetailVideoID = nil
+        activeStudioEditor = nil
         UserDefaults.standard.set(profile.id, forKey: Self.activeProfileIDKey)
         api.switchProfile(profile, tokenOverride: tokenOverride)
         Task {
@@ -411,6 +413,11 @@ final class AppState {
 
     func openVideoDetail(videoID: Int) {
         activeDetailVideoID = videoID
+    }
+
+    func openStudioEditor(videoID: Int, projectID: Int? = nil, title: String = "") {
+        guard api.capabilities.videoEdit else { return }
+        activeStudioEditor = StudioEditorRequest(videoID: videoID, projectID: projectID, title: title)
     }
 
     func openBTSearch(query: String) {

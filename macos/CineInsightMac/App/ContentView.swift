@@ -60,6 +60,15 @@ struct ContentView: View {
             topNavigationBar
                 .zIndex(20)
 
+            // Studio Single-Video Editor Full-Window Overlay (preserves underlying library scroll state)
+            if let studioRequest = appState.activeStudioEditor {
+                StudioEditorView(request: studioRequest) {
+                    appState.activeStudioEditor = nil
+                }
+                .transition(.opacity)
+                .zIndex(45)
+            }
+
             // Embedded Native libmpv Cinema Player Stage
             if let playerRequest = appState.activePlayer {
                 CinemaPlayerOverlayView(request: playerRequest) {

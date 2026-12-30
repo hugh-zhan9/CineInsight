@@ -477,6 +477,14 @@ struct VideoPosterCard: View {
 
             Divider()
 
+            if appState.api.capabilities.videoEdit {
+                Button {
+                    appState.openStudioEditor(videoID: video.id, title: video.effectiveTitle)
+                } label: {
+                    Label("剪辑…", systemImage: "scissors")
+                }
+            }
+
             Button {
                 Task { await appState.startOneClickContentAnalysis(videoID: video.id) }
             } label: {
