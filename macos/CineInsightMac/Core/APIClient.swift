@@ -8,6 +8,7 @@ enum APIError: LocalizedError, Sendable {
     case tokenRequired
     case pairRequired
     case httpStatus(Int, String, String)
+    case requestTimeout(String)
     case networkError(String)
 
     var errorDescription: String? {
@@ -24,9 +25,39 @@ enum APIError: LocalizedError, Sendable {
             if !message.isEmpty { return message }
             if !code.isEmpty { return "请求失败（HTTP \(status): \(code)）" }
             return "服务端错误（HTTP \(status)）"
+        case .requestTimeout(let detail):
+            return detail.isEmpty ? "请求超时" : detail
         case .networkError(let detail):
             return detail.isEmpty ? "网络连接失败" : detail
         }
+    }
+
+    var httpStatusCode: Int? {
+        if case .httpStatus(let status, _, _) = self { return status }
+        return nil
+    }
+
+    var errorCode: String? {
+        if case .httpStatus(_, let code, _) = self, !code.isEmpty { return code }
+        return nil
+    }
+
+    var isTimeout: Bool {
+        switch self {
+        case .requestTimeout:
+            return true
+        case .httpStatus(let status, let code, _):
+            return status == 504 || code == VideoEditErrorCode.timeout
+        default:
+            return false
+        }
+    }
+
+    var isConflict: Bool {
+        if case .httpStatus(let status, let code, _) = self {
+            return status == 409 || code == VideoEditErrorCode.projectConflict
+        }
+        return false
     }
 }
 
@@ -82,6 +113,7 @@ final class APIClient {
     @ObservationIgnored private var sessionToken: String
     @ObservationIgnored private var apiSession: URLSession!
     @ObservationIgnored private var streamSession: URLSession!
+    @ObservationIgnored private var longRequestSession: URLSession!
     @ObservationIgnored private let decoder = JSONDecoder()
     @ObservationIgnored private let encoder = JSONEncoder()
     @ObservationIgnored let imageCache = RemoteImageCache()
@@ -128,6 +160,7 @@ final class APIClient {
     private func rebuildSessions() {
         apiSession?.invalidateAndCancel()
         streamSession?.invalidateAndCancel()
+        longRequestSession?.invalidateAndCancel()
 
         let delegate = TLSPinningDelegate(expectedFingerprint: profile.fingerprint)
 
@@ -148,10 +181,23 @@ final class APIClient {
         sCfg.httpShouldSetCookies = true
         sCfg.httpCookieAcceptPolicy = .always
         streamSession = URLSession(configuration: sCfg, delegate: delegate, delegateQueue: nil)
+
+        let lCfg = URLSessionConfiguration.default
+        lCfg.timeoutIntervalForRequest = 630
+        lCfg.timeoutIntervalForResource = 660
+        lCfg.waitsForConnectivity = false
+        lCfg.requestCachePolicy = .reloadIgnoringLocalCacheData
+        lCfg.httpShouldSetCookies = true
+        lCfg.httpCookieAcceptPolicy = .always
+        longRequestSession = URLSession(configuration: lCfg, delegate: delegate, delegateQueue: nil)
     }
 
     func sessionForStreaming() -> URLSession {
         streamSession
+    }
+
+    func sessionForLongRequest() -> URLSession {
+        longRequestSession
     }
 
     func authHeaders() -> [String: String] {
@@ -190,7 +236,9 @@ final class APIClient {
         path: String,
         queryItems: [URLQueryItem] = [],
         body: AnyEncodableBody? = nil,
-        timeout: TimeInterval? = nil
+        timeout: TimeInterval? = nil,
+        session: URLSession? = nil,
+        disconnectOnTimeout: Bool = true
     ) async throws -> (Data, HTTPURLResponse) {
         guard let url = endpointURL(path: path, queryItems: queryItems) else {
             throw APIError.invalidURL
@@ -209,15 +257,19 @@ final class APIClient {
             request.httpBody = try encoder.encode(body)
         }
 
+        let targetSession = session ?? apiSession!
         let data: Data
         let response: URLResponse
         do {
-            (data, response) = try await apiSession.data(for: request)
+            (data, response) = try await targetSession.data(for: request)
         } catch let cancel as CancellationError {
             throw cancel
         } catch let urlErr as URLError {
             if urlErr.code == .cancelled { throw CancellationError() }
             let msg = describeURLError(urlErr)
+            if urlErr.code == .timedOut && !disconnectOnTimeout {
+                throw APIError.requestTimeout(msg)
+            }
             lastError = msg
             isConnected = false
             throw APIError.networkError(msg)
@@ -257,8 +309,62 @@ final class APIClient {
         }
 
         let err = APIError.httpStatus(http.statusCode, code, message)
-        lastError = err.errorDescription
+        if !err.isTimeout || disconnectOnTimeout {
+            lastError = err.errorDescription
+        }
         throw err
+    }
+
+    func performCustomJSON<Body: Encodable, Response: Decodable>(
+        method: String = "GET",
+        path: String,
+        queryItems: [URLQueryItem] = [],
+        body: Body? = nil,
+        timeout: TimeInterval,
+        useLongSession: Bool = false,
+        disconnectOnTimeout: Bool = false
+    ) async throws -> Response {
+        let encoded = body.map { AnyEncodableBody($0) }
+        let (data, _) = try await performRaw(
+            method: method,
+            path: path,
+            queryItems: queryItems,
+            body: encoded,
+            timeout: timeout,
+            session: useLongSession ? longRequestSession : apiSession,
+            disconnectOnTimeout: disconnectOnTimeout
+        )
+        do {
+            return try decoder.decode(Response.self, from: data)
+        } catch {
+            let msg = "解析响应失败：\(error.localizedDescription)"
+            throw APIError.networkError(msg)
+        }
+    }
+
+    func performCustomJSON<Response: Decodable>(
+        method: String = "GET",
+        path: String,
+        queryItems: [URLQueryItem] = [],
+        timeout: TimeInterval,
+        useLongSession: Bool = false,
+        disconnectOnTimeout: Bool = false
+    ) async throws -> Response {
+        let (data, _) = try await performRaw(
+            method: method,
+            path: path,
+            queryItems: queryItems,
+            body: nil,
+            timeout: timeout,
+            session: useLongSession ? longRequestSession : apiSession,
+            disconnectOnTimeout: disconnectOnTimeout
+        )
+        do {
+            return try decoder.decode(Response.self, from: data)
+        } catch {
+            let msg = "解析响应失败：\(error.localizedDescription)"
+            throw APIError.networkError(msg)
+        }
     }
 
     private func requestJSON<T: Decodable>(

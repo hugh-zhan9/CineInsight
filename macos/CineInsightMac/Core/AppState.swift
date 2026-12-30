@@ -120,6 +120,10 @@ final class AppState {
     var tasksRefreshToken: Int = 0
     var activeTaskCount: Int = 0
     var pendingInboxCount: Int = 0
+    var lastVideoEditEvent: VideoEditStateEvent?
+    var videoEditEventToken: Int = 0
+    var videoEditReconnectToken: Int = 0
+    var activeVideoEditCount: Int = 0
 
     // Player & global overlays
     var activePlayer: PlayerLaunchRequest?
@@ -182,9 +186,23 @@ final class AppState {
             case .tasks(let ev):
                 self.activeTaskCount = ev.activeCount
                 self.tasksRefreshToken += 1
+            case .videoEditState(let ev):
+                self.lastVideoEditEvent = ev
+                self.videoEditEventToken += 1
+                if ev.status == VideoEditProjectStatus.completed || ev.itemStatus == VideoEditProjectStatus.completed {
+                    Task {
+                        await self.api.imageCache.clear()
+                        self.libraryRefreshToken += 1
+                    }
+                }
             case .heartbeat:
                 break
             }
+        }
+
+        self.sse.onConnected = { [weak self] in
+            guard let self else { return }
+            self.videoEditReconnectToken += 1
         }
 
         NotificationCenter.default.addObserver(
