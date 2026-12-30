@@ -4,11 +4,10 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
-
-	"video-master/models"
 )
 
 // EditFrameRequest 按项目来源与指纹定位真实相邻帧；direction 为 -1/0/1。
@@ -38,31 +37,17 @@ func (s *VideoEditService) NavigateFrame(ctx context.Context, request EditFrameR
 	if err != nil {
 		return nil, err
 	}
-	member := false
-	if project.Kind == models.VideoEditKindCrop && recipe.Crop != nil {
-		for _, item := range recipe.Crop.Items {
-			if item.VideoID == request.VideoID {
-				member = true
-				break
-			}
-		}
+	if !slices.Contains(editRecipeVideoIDs(recipe), request.VideoID) {
+		return nil, editError("frame_invalid", "来源不属于当前项目")
 	}
-	if !member {
-		return nil, editError("frame_invalid", "来源不属于当前裁剪项目")
-	}
-	if err := s.slot.Acquire(ctx); err != nil {
+	if err := s.cropSourceSlot.Acquire(ctx); err != nil {
 		return nil, err
 	}
-	defer s.slot.Release()
-	pre := &EditPreflight{}
-	sources, err := s.collectEditSources(ctx, pre, []uint{request.VideoID})
+	defer s.cropSourceSlot.Release()
+	sc, err := s.editFrameSource(ctx, request.VideoID)
 	if err != nil {
 		return nil, err
 	}
-	if len(pre.Errors) > 0 {
-		return nil, editError(pre.Errors[0].Code, "%s", pre.Errors[0].Message)
-	}
-	sc := sources[request.VideoID]
 	if request.SourceVersion != editCropSourceVersion(sc.size, sc.modTimeNS) {
 		return nil, editError("source_changed", "来源已变化，请重新读取画面")
 	}
@@ -103,6 +88,9 @@ func (s *VideoEditService) readEditFrameTimes(ctx context.Context, sc *editSourc
 	probeCtx, cancel := context.WithTimeout(ctx, videoEditProbeTimeout)
 	defer cancel()
 	stdout, _, err := s.runOutput(probeCtx, binary, []string{"-v", "error", "-threads", "2", "-select_streams", "V:0", "-show_entries", "frame=best_effort_timestamp_time", "-read_intervals", interval, "-of", "csv=p=0", sc.path})
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
 	if err != nil {
 		return nil, editError("frame_unavailable", "逐帧定位失败，请重新选择时间点")
 	}
@@ -141,4 +129,16 @@ func editFrameTimes(raw string, startSeconds float64, durationMS int64) []int64 
 		}
 	}
 	return unique
+}
+
+func (s *VideoEditService) editFrameSource(ctx context.Context, id uint) (*editSourceCtx, error) {
+	pre := &EditPreflight{}
+	sources, err := s.collectEditSources(ctx, pre, []uint{id})
+	if err != nil {
+		return nil, err
+	}
+	if len(pre.Errors) > 0 {
+		return nil, editError(pre.Errors[0].Code, "%s", pre.Errors[0].Message)
+	}
+	return sources[id], nil
 }
