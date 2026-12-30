@@ -1,0 +1,797 @@
+import Foundation
+
+// MARK: - Time Range [startMS, endMS)
+
+struct StudioTimeRange: Codable, Equatable, Hashable, Sendable {
+    var startMS: Int64
+    var endMS: Int64
+
+    var durationMS: Int64 { max(0, endMS - startMS) }
+    var isValid: Bool { startMS >= 0 && endMS > startMS }
+}
+
+// MARK: - Crop Rect & Aspect Ratio
+
+struct StudioCropRect: Codable, Equatable, Hashable, Sendable {
+    var x: Int
+    var y: Int
+    var width: Int
+    var height: Int
+
+    var right: Int { x + width }
+    var bottom: Int { y + height }
+
+    static func fullFrame(width: Int, height: Int) -> StudioCropRect {
+        let evenW = max(2, width & ~1)
+        let evenH = max(2, height & ~1)
+        return StudioCropRect(x: 0, y: 0, width: evenW, height: evenH)
+    }
+
+    func isFullFrame(displayWidth: Int, displayHeight: Int) -> Bool {
+        let evenW = max(2, displayWidth & ~1)
+        let evenH = max(2, displayHeight & ~1)
+        return x == 0 && y == 0 && width == evenW && height == evenH
+    }
+}
+
+enum StudioCropAspectRatio: String, CaseIterable, Equatable, Hashable, Sendable, Identifiable {
+    case free = "自由"
+    case ratio16x9 = "16:9"
+    case ratio9x16 = "9:16"
+    case ratio1x1 = "1:1"
+
+    var id: String { rawValue }
+    var title: String { rawValue }
+
+    var numericRatio: Double? {
+        switch self {
+        case .free: return nil
+        case .ratio16x9: return 16.0 / 9.0
+        case .ratio9x16: return 9.0 / 16.0
+        case .ratio1x1: return 1.0
+        }
+    }
+}
+
+enum StudioCropHandle: String, CaseIterable, Equatable, Hashable, Sendable {
+    case left = "l"
+    case right = "r"
+    case top = "t"
+    case bottom = "b"
+    case topLeft = "lt"
+    case topRight = "rt"
+    case bottomLeft = "lb"
+    case bottomRight = "rb"
+
+    var affectsLeft: Bool { self == .left || self == .topLeft || self == .bottomLeft }
+    var affectsRight: Bool { self == .right || self == .topRight || self == .bottomRight }
+    var affectsTop: Bool { self == .top || self == .topLeft || self == .topRight }
+    var affectsBottom: Bool { self == .bottom || self == .bottomLeft || self == .bottomRight }
+    var isCorner: Bool { (affectsLeft || affectsRight) && (affectsTop || affectsBottom) }
+}
+
+// MARK: - Stage Coordinate Fitting
+
+struct StudioDisplayBox: Equatable, Sendable {
+    var x: Double
+    var y: Double
+    var width: Double
+    var height: Double
+}
+
+// MARK: - Real Frame Index & Time Formatting
+
+struct StudioExactFrameCatalog: Equatable, Sendable {
+    var windowStartMS: Int64
+    var windowEndMS: Int64
+    /// Sorted real frame timestamps in milliseconds within [windowStartMS, windowEndMS].
+    var frameTimesMS: [Int64]
+    /// True only when every real frame in the window is present (not subsampled).
+    var isExhaustive: Bool
+
+    static let empty = StudioExactFrameCatalog(
+        windowStartMS: 0,
+        windowEndMS: 0,
+        frameTimesMS: [],
+        isExhaustive: false
+    )
+
+    /// Returns the 0-based frame index within `atMS`'s whole second ONLY if real contiguous
+    /// frames cover from the start of that second through `atMS` and `atMS` matches a real frame.
+    func frameIndexInSecond(for atMS: Int64, toleranceMS: Int64 = 2) -> Int? {
+        guard isExhaustive, !frameTimesMS.isEmpty, atMS >= 0 else { return nil }
+        let secStart = (atMS / 1000) * 1000
+        let secEnd = secStart + 1000
+        guard windowStartMS <= secStart, atMS <= windowEndMS else { return nil }
+
+        var countInSecond = 0
+        for ts in frameTimesMS {
+            if ts < secStart { continue }
+            if ts >= secEnd { break }
+            if abs(ts - atMS) <= toleranceMS {
+                return countInSecond
+            }
+            if ts > atMS + toleranceMS {
+                return nil
+            }
+            countInSecond += 1
+        }
+        return nil
+    }
+}
+
+enum StudioTimeFormatting {
+    static func formatClock(ms: Int64) -> String {
+        let clamped = max(0, ms)
+        let totalSec = clamped / 1000
+        let hours = totalSec / 3600
+        let minutes = (totalSec % 3600) / 60
+        let seconds = totalSec % 60
+        if hours > 0 {
+            return String(format: "%d:%02d:%02d", hours, minutes, seconds)
+        }
+        return String(format: "%02d:%02d", minutes, seconds)
+    }
+
+    static func formatMilliseconds(ms: Int64) -> String {
+        let clamped = max(0, ms)
+        let millis = clamped % 1000
+        return String(format: "%@.%03d", formatClock(ms: clamped), Int(millis))
+    }
+
+    /// Formats `ms` as `MM:SS FF帧` when an exact real frame index is known, otherwise `MM:SS.mmm`.
+    /// Never fabricates frame numbers from an average FPS.
+    static func formatFrameOrMilliseconds(ms: Int64, catalog: StudioExactFrameCatalog?) -> String {
+        let clamped = max(0, ms)
+        if let catalog, let frameIdx = catalog.frameIndexInSecond(for: clamped) {
+            return String(format: "%@ %02d帧", formatClock(ms: clamped), frameIdx)
+        }
+        return formatMilliseconds(ms: clamped)
+    }
+}
+
+// MARK: - Timeline Viewport (Zoom & Pan)
+
+struct StudioTimelineViewport: Equatable, Sendable {
+    var durationMS: Int64
+    var visibleStartMS: Int64
+    var visibleEndMS: Int64
+    var minSpanMS: Int64
+
+    init(durationMS: Int64, minSpanMS: Int64 = 500) {
+        let dur = max(1, durationMS)
+        self.durationMS = dur
+        self.minSpanMS = max(1, min(dur, minSpanMS))
+        self.visibleStartMS = 0
+        self.visibleEndMS = dur
+    }
+
+    var visibleSpanMS: Int64 { max(1, visibleEndMS - visibleStartMS) }
+    var isZoomedIn: Bool { visibleSpanMS < durationMS }
+
+    /// Normalized zoom level in [0, 1]: 0 = full duration, 1 = max zoom (minSpanMS).
+    var zoomLevel: Double {
+        guard durationMS > minSpanMS else { return 0 }
+        let ratio = Double(visibleSpanMS) / Double(durationMS)
+        let minRatio = Double(minSpanMS) / Double(durationMS)
+        let level = log(max(minRatio, min(1.0, ratio))) / log(minRatio)
+        return max(0, min(1, level))
+    }
+
+    func spanMS(forZoomLevel level: Double) -> Int64 {
+        let clamped = max(0, min(1, level))
+        guard durationMS > minSpanMS else { return durationMS }
+        let span = Double(durationMS) * pow(Double(minSpanMS) / Double(durationMS), clamped)
+        return max(minSpanMS, min(durationMS, Int64(span.rounded())))
+    }
+
+    mutating func zoom(aroundAnchorMS anchorMS: Int64, newSpanMS: Int64, anchorFraction: Double = 0.5) {
+        let clampedSpan = max(minSpanMS, min(durationMS, newSpanMS))
+        let frac = max(0, min(1, anchorFraction))
+        let rawStart = Double(anchorMS) - Double(clampedSpan) * frac
+        let clampedStart = max(0, min(durationMS - clampedSpan, Int64(rawStart.rounded())))
+        visibleStartMS = clampedStart
+        visibleEndMS = clampedStart + clampedSpan
+    }
+
+    mutating func setZoomLevel(_ level: Double, anchorMS: Int64, anchorFraction: Double = 0.5) {
+        zoom(aroundAnchorMS: anchorMS, newSpanMS: spanMS(forZoomLevel: level), anchorFraction: anchorFraction)
+    }
+
+    mutating func pan(byDeltaMS deltaMS: Int64) {
+        let span = visibleSpanMS
+        let nextStart = max(0, min(durationMS - span, visibleStartMS + deltaMS))
+        visibleStartMS = nextStart
+        visibleEndMS = nextStart + span
+    }
+
+    mutating func pan(toCenterMS centerMS: Int64) {
+        let span = visibleSpanMS
+        let nextStart = max(0, min(durationMS - span, centerMS - span / 2))
+        visibleStartMS = nextStart
+        visibleEndMS = nextStart + span
+    }
+
+    mutating func zoomToFitAll() {
+        visibleStartMS = 0
+        visibleEndMS = durationMS
+    }
+
+    mutating func zoomToTime(_ centerMS: Int64, spanMS: Int64) {
+        zoom(aroundAnchorMS: centerMS, newSpanMS: spanMS, anchorFraction: 0.5)
+    }
+
+    func normalizedX(forMS ms: Int64) -> Double {
+        Double(ms - visibleStartMS) / Double(visibleSpanMS)
+    }
+
+    func timeMS(forNormalizedX x: Double) -> Int64 {
+        let clamped = max(0, min(1, x))
+        let ms = Double(visibleStartMS) + clamped * Double(visibleSpanMS)
+        return max(0, min(durationMS, Int64(ms.rounded())))
+    }
+}
+
+// MARK: - Undo Snapshot & Timeline Model
+
+struct StudioEditSnapshot: Equatable, Sendable {
+    var cropRect: StudioCropRect
+    var aspectRatio: StudioCropAspectRatio
+    var removeRanges: [StudioTimeRange]
+    var hasModifiedTime: Bool
+    var legacyKeepRange: StudioTimeRange?
+}
+
+struct StudioTimelineModel: Equatable, Sendable {
+    let durationMS: Int64
+    let displayWidth: Int
+    let displayHeight: Int
+
+    var cropRect: StudioCropRect
+    var aspectRatio: StudioCropAspectRatio
+    var removeRanges: [StudioTimeRange]
+    /// Preserves legacy `range` untouched until user modifies time.
+    var legacyKeepRange: StudioTimeRange?
+    var hasModifiedTime: Bool
+    var viewport: StudioTimelineViewport
+
+    private(set) var undoStack: [StudioEditSnapshot] = []
+    private(set) var redoStack: [StudioEditSnapshot] = []
+    private let maxHistory: Int = 100
+
+    init(
+        durationMS: Int64,
+        displayWidth: Int,
+        displayHeight: Int,
+        initialCropRect: StudioCropRect? = nil,
+        initialRemoveRanges: [StudioTimeRange]? = nil,
+        legacyKeepRange: StudioTimeRange? = nil,
+        minZoomSpanMS: Int64 = 500
+    ) {
+        let safeDur = max(1, durationMS)
+        let evenW = max(2, displayWidth & ~1)
+        let evenH = max(2, displayHeight & ~1)
+        self.durationMS = safeDur
+        self.displayWidth = evenW
+        self.displayHeight = evenH
+
+        let fallbackCrop = StudioCropRect.fullFrame(width: evenW, height: evenH)
+        if let rect = initialCropRect {
+            self.cropRect = Self.clampAndSnapRect(rect, displayWidth: evenW, displayHeight: evenH, minSize: 2)
+        } else {
+            self.cropRect = fallbackCrop
+        }
+        self.aspectRatio = .free
+
+        if let legacy = legacyKeepRange, legacy.isValid {
+            self.legacyKeepRange = legacy
+            self.removeRanges = Self.removeRangesFromLegacyKeepRange(
+                startMS: legacy.startMS,
+                endMS: legacy.endMS,
+                durationMS: safeDur
+            )
+            self.hasModifiedTime = false
+        } else {
+            self.legacyKeepRange = nil
+            self.removeRanges = Self.normalizeRemoveRanges(initialRemoveRanges ?? [], durationMS: safeDur)
+            self.hasModifiedTime = !(self.removeRanges.isEmpty)
+        }
+        self.viewport = StudioTimelineViewport(durationMS: safeDur, minSpanMS: minZoomSpanMS)
+    }
+
+    var isFullFrame: Bool {
+        cropRect.isFullFrame(displayWidth: displayWidth, displayHeight: displayHeight)
+    }
+
+    var hasTimeCuts: Bool {
+        !removeRanges.isEmpty
+    }
+
+    /// True if there is any actual crop or time cut to export.
+    var hasExportableEdits: Bool {
+        !isFullFrame || hasTimeCuts
+    }
+
+    var canReplaceOriginal: Bool {
+        !isFullFrame && !hasTimeCuts
+    }
+
+    var canUndo: Bool { !undoStack.isEmpty }
+    var canRedo: Bool { !redoStack.isEmpty }
+
+    var keptRanges: [StudioTimeRange] {
+        Self.keptRanges(durationMS: durationMS, removeRanges: removeRanges)
+    }
+
+    var keptDurationMS: Int64 {
+        keptRanges.reduce(0) { $0 + $1.durationMS }
+    }
+
+    var isAllRemoved: Bool {
+        keptDurationMS <= 0
+    }
+
+    var currentSnapshot: StudioEditSnapshot {
+        StudioEditSnapshot(
+            cropRect: cropRect,
+            aspectRatio: aspectRatio,
+            removeRanges: removeRanges,
+            hasModifiedTime: hasModifiedTime,
+            legacyKeepRange: legacyKeepRange
+        )
+    }
+
+    // MARK: - Undo / Redo
+
+    mutating func pushUndoSnapshot() {
+        let snap = currentSnapshot
+        if undoStack.last == snap { return }
+        undoStack.append(snap)
+        if undoStack.count > maxHistory {
+            undoStack.removeFirst(undoStack.count - maxHistory)
+        }
+        redoStack.removeAll()
+    }
+
+    @discardableResult
+    mutating func undo() -> Bool {
+        guard let previous = undoStack.popLast() else { return false }
+        redoStack.append(currentSnapshot)
+        applySnapshot(previous)
+        return true
+    }
+
+    @discardableResult
+    mutating func redo() -> Bool {
+        guard let next = redoStack.popLast() else { return false }
+        undoStack.append(currentSnapshot)
+        applySnapshot(next)
+        return true
+    }
+
+    private mutating func applySnapshot(_ snap: StudioEditSnapshot) {
+        cropRect = snap.cropRect
+        aspectRatio = snap.aspectRatio
+        removeRanges = snap.removeRanges
+        hasModifiedTime = snap.hasModifiedTime
+        legacyKeepRange = snap.legacyKeepRange
+    }
+
+    // MARK: - Remove Ranges Operations
+
+    static func normalizeRemoveRanges(_ ranges: [StudioTimeRange], durationMS: Int64) -> [StudioTimeRange] {
+        guard durationMS > 0 else { return [] }
+        let valid = ranges.compactMap { range -> StudioTimeRange? in
+            let s = max(0, min(durationMS, range.startMS))
+            let e = max(0, min(durationMS, range.endMS))
+            guard e > s else { return nil }
+            return StudioTimeRange(startMS: s, endMS: e)
+        }.sorted { lhs, rhs in
+            if lhs.startMS != rhs.startMS { return lhs.startMS < rhs.startMS }
+            return lhs.endMS < rhs.endMS
+        }
+
+        var merged: [StudioTimeRange] = []
+        for r in valid {
+            if let last = merged.last, r.startMS <= last.endMS {
+                merged[merged.count - 1].endMS = max(last.endMS, r.endMS)
+            } else {
+                merged.append(r)
+            }
+        }
+        return merged
+    }
+
+    static func removeRangesFromLegacyKeepRange(
+        startMS: Int64,
+        endMS: Int64,
+        durationMS: Int64
+    ) -> [StudioTimeRange] {
+        guard durationMS > 0 else { return [] }
+        let s = max(0, min(durationMS, startMS))
+        let e = max(0, min(durationMS, endMS))
+        guard e > s else { return [] }
+        var result: [StudioTimeRange] = []
+        if s > 0 {
+            result.append(StudioTimeRange(startMS: 0, endMS: s))
+        }
+        if e < durationMS {
+            result.append(StudioTimeRange(startMS: e, endMS: durationMS))
+        }
+        return result
+    }
+
+    static func keptRanges(durationMS: Int64, removeRanges: [StudioTimeRange]) -> [StudioTimeRange] {
+        guard durationMS > 0 else { return [] }
+        let normalized = normalizeRemoveRanges(removeRanges, durationMS: durationMS)
+        var kept: [StudioTimeRange] = []
+        var cursor: Int64 = 0
+        for cut in normalized {
+            if cut.startMS > cursor {
+                kept.append(StudioTimeRange(startMS: cursor, endMS: cut.startMS))
+            }
+            cursor = max(cursor, cut.endMS)
+        }
+        if cursor < durationMS {
+            kept.append(StudioTimeRange(startMS: cursor, endMS: durationMS))
+        }
+        return kept
+    }
+
+    /// If `currentMS` lies inside any removed segment `[startMS, endMS)`, returns `endMS` to skip to.
+    func playbackSkipTarget(currentMS: Int64) -> Int64? {
+        for cut in removeRanges {
+            if currentMS >= cut.startMS && currentMS < cut.endMS {
+                return cut.endMS
+            }
+        }
+        return nil
+    }
+
+    mutating func addRemoveRange(startMS: Int64, endMS: Int64, recordUndo: Bool = true) {
+        let s = max(0, min(durationMS, min(startMS, endMS)))
+        let e = max(0, min(durationMS, max(startMS, endMS)))
+        guard e > s else { return }
+        if recordUndo { pushUndoSnapshot() }
+        var next = removeRanges
+        next.append(StudioTimeRange(startMS: s, endMS: e))
+        removeRanges = Self.normalizeRemoveRanges(next, durationMS: durationMS)
+        hasModifiedTime = true
+        legacyKeepRange = nil
+    }
+
+    mutating func restoreRemoveRange(at index: Int, recordUndo: Bool = true) {
+        guard removeRanges.indices.contains(index) else { return }
+        if recordUndo { pushUndoSnapshot() }
+        removeRanges.remove(at: index)
+        hasModifiedTime = true
+        legacyKeepRange = nil
+    }
+
+    mutating func keepOnly(startMS: Int64, endMS: Int64, recordUndo: Bool = true) {
+        let s = max(0, min(durationMS, min(startMS, endMS)))
+        let e = max(0, min(durationMS, max(startMS, endMS)))
+        guard e > s else { return }
+        if recordUndo { pushUndoSnapshot() }
+        removeRanges = Self.removeRangesFromLegacyKeepRange(startMS: s, endMS: e, durationMS: durationMS)
+        hasModifiedTime = true
+        legacyKeepRange = nil
+    }
+
+    /// Moves a single cut edge while clamping against the opposite edge and neighboring cuts.
+    @discardableResult
+    mutating func moveCutEdge(
+        cutIndex: Int,
+        isEnd: Bool,
+        toMS: Int64,
+        minCutDurationMS: Int64 = 1,
+        recordUndo: Bool = false
+    ) -> Int64? {
+        guard removeRanges.indices.contains(cutIndex) else { return nil }
+        if recordUndo { pushUndoSnapshot() }
+        let minSpan = max(1, minCutDurationMS)
+        let prevEnd = cutIndex > 0 ? removeRanges[cutIndex - 1].endMS : 0
+        let nextStart = cutIndex + 1 < removeRanges.count ? removeRanges[cutIndex + 1].startMS : durationMS
+
+        var cut = removeRanges[cutIndex]
+        if isEnd {
+            let lower = min(nextStart, cut.startMS + minSpan)
+            let clamped = max(lower, min(nextStart, toMS))
+            cut.endMS = clamped
+        } else {
+            let upper = max(prevEnd, cut.endMS - minSpan)
+            let clamped = max(prevEnd, min(upper, toMS))
+            cut.startMS = clamped
+        }
+        removeRanges[cutIndex] = cut
+        hasModifiedTime = true
+        legacyKeepRange = nil
+        return isEnd ? cut.endMS : cut.startMS
+    }
+
+    /// Finalizes edge edits by merging any cuts that became touching/overlapping.
+    mutating func normalizeCutsAfterEdit() {
+        removeRanges = Self.normalizeRemoveRanges(removeRanges, durationMS: durationMS)
+    }
+
+    // MARK: - Crop Operations (Even Pixels, Bounds, Fixed Aspect Ratio)
+
+    static func snapEven(_ value: Int) -> Int {
+        // Round to nearest even integer (halfway rounds away from zero for positive ints).
+        if value >= 0 {
+            return ((value + 1) / 2) * 2
+        } else {
+            return ((value - 1) / 2) * 2
+        }
+    }
+
+    static func clampAndSnapRect(
+        _ rect: StudioCropRect,
+        displayWidth: Int,
+        displayHeight: Int,
+        minSize: Int = 2
+    ) -> StudioCropRect {
+        let maxW = max(2, displayWidth & ~1)
+        let maxH = max(2, displayHeight & ~1)
+        let minDim = max(2, snapEven(minSize))
+
+        var w = max(min(minDim, maxW), min(maxW, snapEven(rect.width)))
+        var h = max(min(minDim, maxH), min(maxH, snapEven(rect.height)))
+        w = min(w, maxW) & ~1
+        h = min(h, maxH) & ~1
+        let x = max(0, min(maxW - w, snapEven(rect.x))) & ~1
+        let y = max(0, min(maxH - h, snapEven(rect.y))) & ~1
+        return StudioCropRect(x: x, y: y, width: w, height: h)
+    }
+
+    mutating func resetCropToFullFrame(recordUndo: Bool = true) {
+        if recordUndo { pushUndoSnapshot() }
+        aspectRatio = .free
+        cropRect = StudioCropRect.fullFrame(width: displayWidth, height: displayHeight)
+    }
+
+    mutating func applyAspectRatio(_ ratio: StudioCropAspectRatio, recordUndo: Bool = true) {
+        if recordUndo { pushUndoSnapshot() }
+        aspectRatio = ratio
+        guard let target = ratio.numericRatio else { return }
+
+        let maxW = displayWidth & ~1
+        let maxH = displayHeight & ~1
+        let fitted = Self.fitCenteredAspectRect(ratio: target, maxWidth: maxW, maxHeight: maxH)
+        cropRect = fitted
+    }
+
+    static func fitCenteredAspectRect(ratio: Double, maxWidth: Int, maxHeight: Int) -> StudioCropRect {
+        let maxW = max(2, maxWidth & ~1)
+        let maxH = max(2, maxHeight & ~1)
+        var w = Double(maxW)
+        var h = w / ratio
+        if h > Double(maxH) {
+            h = Double(maxH)
+            w = h * ratio
+        }
+        let evenW = max(2, min(maxW, Int(w.rounded(.down)) & ~1))
+        let evenH = max(2, min(maxH, Int(h.rounded(.down)) & ~1))
+        let x = ((maxW - evenW) / 2) & ~1
+        let y = ((maxH - evenH) / 2) & ~1
+        return StudioCropRect(x: x, y: y, width: evenW, height: evenH)
+    }
+
+    mutating func moveCrop(from base: StudioCropRect, deltaX: Int, deltaY: Int) {
+        let maxW = displayWidth & ~1
+        let maxH = displayHeight & ~1
+        let nx = max(0, min(maxW - base.width, Self.snapEven(base.x + deltaX))) & ~1
+        let ny = max(0, min(maxH - base.height, Self.snapEven(base.y + deltaY))) & ~1
+        cropRect = StudioCropRect(x: nx, y: ny, width: base.width, height: base.height)
+    }
+
+    mutating func resizeCrop(
+        from base: StudioCropRect,
+        handle: StudioCropHandle,
+        deltaX: Int,
+        deltaY: Int,
+        minSize: Int = 16
+    ) {
+        let maxW = displayWidth & ~1
+        let maxH = displayHeight & ~1
+        let minDim = max(2, min(min(maxW, maxH), Self.snapEven(minSize)))
+
+        if let targetRatio = aspectRatio.numericRatio {
+            cropRect = Self.resizeWithAspectRatio(
+                base: base,
+                handle: handle,
+                deltaX: deltaX,
+                deltaY: deltaY,
+                ratio: targetRatio,
+                maxW: maxW,
+                maxH: maxH,
+                minDim: minDim
+            )
+            return
+        }
+
+        var left = base.x
+        var right = base.right
+        var top = base.y
+        var bottom = base.bottom
+
+        if handle.affectsLeft {
+            left = max(0, min(right - minDim, Self.snapEven(base.x + deltaX))) & ~1
+        }
+        if handle.affectsRight {
+            right = min(maxW, max(left + minDim, Self.snapEven(base.right + deltaX))) & ~1
+        }
+        if handle.affectsTop {
+            top = max(0, min(bottom - minDim, Self.snapEven(base.y + deltaY))) & ~1
+        }
+        if handle.affectsBottom {
+            bottom = min(maxH, max(top + minDim, Self.snapEven(base.bottom + deltaY))) & ~1
+        }
+
+        cropRect = StudioCropRect(x: left, y: top, width: right - left, height: bottom - top)
+    }
+
+    private static func resizeWithAspectRatio(
+        base: StudioCropRect,
+        handle: StudioCropHandle,
+        deltaX: Int,
+        deltaY: Int,
+        ratio: Double,
+        maxW: Int,
+        maxH: Int,
+        minDim: Int
+    ) -> StudioCropRect {
+        let anchorX: Int
+        let anchorY: Int
+        let availW: Int
+        let availH: Int
+
+        switch handle {
+        case .topLeft:
+            anchorX = base.right
+            anchorY = base.bottom
+            availW = anchorX
+            availH = anchorY
+        case .topRight:
+            anchorX = base.x
+            anchorY = base.bottom
+            availW = maxW - anchorX
+            availH = anchorY
+        case .bottomLeft:
+            anchorX = base.right
+            anchorY = base.y
+            availW = anchorX
+            availH = maxH - anchorY
+        case .bottomRight:
+            anchorX = base.x
+            anchorY = base.y
+            availW = maxW - anchorX
+            availH = maxH - anchorY
+        case .left:
+            anchorX = base.right
+            anchorY = base.y + base.height / 2
+            availW = anchorX
+            availH = min(anchorY, maxH - anchorY) * 2
+        case .right:
+            anchorX = base.x
+            anchorY = base.y + base.height / 2
+            availW = maxW - anchorX
+            availH = min(anchorY, maxH - anchorY) * 2
+        case .top:
+            anchorX = base.x + base.width / 2
+            anchorY = base.bottom
+            availW = min(anchorX, maxW - anchorX) * 2
+            availH = anchorY
+        case .bottom:
+            anchorX = base.x + base.width / 2
+            anchorY = base.y
+            availW = min(anchorX, maxW - anchorX) * 2
+            availH = maxH - anchorY
+        }
+
+        // Compute desired width driven by the primary dragged axis.
+        let desiredW: Double
+        if handle == .top || handle == .bottom {
+            let dh = handle == .top ? -deltaY : deltaY
+            let targetH = Double(max(minDim, base.height + dh))
+            desiredW = targetH * ratio
+        } else if handle == .left || handle == .right {
+            let dw = handle == .left ? -deltaX : deltaX
+            desiredW = Double(max(minDim, base.width + dw))
+        } else {
+            let dw = handle.affectsLeft ? -deltaX : deltaX
+            let dh = handle.affectsTop ? -deltaY : deltaY
+            let candWFromX = Double(max(minDim, base.width + dw))
+            let candWFromY = Double(max(minDim, base.height + dh)) * ratio
+            desiredW = abs(Double(deltaX)) >= abs(Double(deltaY)) * ratio ? candWFromX : candWFromY
+        }
+
+        let maxAllowedW = min(Double(availW), Double(availH) * ratio)
+        let minAllowedW = max(Double(minDim), Double(minDim) * ratio)
+        let clampedW = max(min(minAllowedW, maxAllowedW), min(maxAllowedW, desiredW))
+        let evenW = max(2, min(availW, Int(clampedW.rounded(.down)) & ~1))
+        let evenH = max(2, min(availH, Int((Double(evenW) / ratio).rounded(.down)) & ~1))
+
+        let x: Int
+        let y: Int
+        if handle.affectsLeft {
+            x = max(0, anchorX - evenW) & ~1
+        } else if handle.affectsRight {
+            x = anchorX & ~1
+        } else {
+            x = max(0, min(maxW - evenW, (anchorX - evenW / 2))) & ~1
+        }
+
+        if handle.affectsTop {
+            y = max(0, anchorY - evenH) & ~1
+        } else if handle.affectsBottom {
+            y = anchorY & ~1
+        } else {
+            y = max(0, min(maxH - evenH, (anchorY - evenH / 2))) & ~1
+        }
+
+        return StudioCropRect(x: x, y: y, width: evenW, height: evenH)
+    }
+
+    /// Nudges a selected crop edge/corner by `dxSteps * 2` / `dySteps * 2` pixels.
+    mutating func nudgeCropEdge(
+        handle: StudioCropHandle,
+        dxSteps: Int,
+        dySteps: Int,
+        minSize: Int = 2,
+        recordUndo: Bool = true
+    ) {
+        if recordUndo { pushUndoSnapshot() }
+        let base = cropRect
+        let maxW = displayWidth & ~1
+        let maxH = displayHeight & ~1
+        let minDim = max(2, min(min(maxW, maxH), Self.snapEven(minSize)))
+
+        var left = base.x
+        var right = base.right
+        var top = base.y
+        var bottom = base.bottom
+
+        if handle.affectsLeft && dxSteps != 0 {
+            left = max(0, min(right - minDim, left + dxSteps * 2)) & ~1
+        }
+        if handle.affectsRight && dxSteps != 0 {
+            right = min(maxW, max(left + minDim, right + dxSteps * 2)) & ~1
+        }
+        if handle.affectsTop && dySteps != 0 {
+            top = max(0, min(bottom - minDim, top + dySteps * 2)) & ~1
+        }
+        if handle.affectsBottom && dySteps != 0 {
+            bottom = min(maxH, max(top + minDim, bottom + dySteps * 2)) & ~1
+        }
+
+        let updated = StudioCropRect(x: left, y: top, width: right - left, height: bottom - top)
+        if updated != base {
+            aspectRatio = .free
+            cropRect = updated
+        }
+    }
+
+    /// Computes exact aspect-fit video rectangle inside a stage container (accounts for letterboxing/pillarboxing).
+    static func fittedVideoFrame(
+        containerWidth: Double,
+        containerHeight: Double,
+        displayWidth: Int,
+        displayHeight: Int
+    ) -> StudioDisplayBox {
+        guard containerWidth > 0, containerHeight > 0, displayWidth > 0, displayHeight > 0 else {
+            return StudioDisplayBox(x: 0, y: 0, width: max(0, containerWidth), height: max(0, containerHeight))
+        }
+        let videoAspect = Double(displayWidth) / Double(displayHeight)
+        let containerAspect = containerWidth / containerHeight
+        if containerAspect > videoAspect {
+            let h = containerHeight
+            let w = h * videoAspect
+            return StudioDisplayBox(x: (containerWidth - w) / 2.0, y: 0, width: w, height: h)
+        } else {
+            let w = containerWidth
+            let h = w / videoAspect
+            return StudioDisplayBox(x: 0, y: (containerHeight - h) / 2.0, width: w, height: h)
+        }
+    }
+}
