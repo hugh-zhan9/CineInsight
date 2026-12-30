@@ -104,8 +104,9 @@ struct StudioCanvasStageView: View {
                     .allowsHitTesting(false)
             }
 
-            // While paused, display original-resolution /video-edit/videos/{id}/still image aligned to display_width/height
-            if !session.player.isPlaying, let still = session.pausedStillImage {
+            // Rule 1: Only overlay paused still image when pausedStillMS matches currentMS;
+            // during dragging/scrubbing/stepping expose live player frames underneath.
+            if !session.player.isPlaying, let still = session.currentStillImage {
                 Image(nsImage: still)
                     .resizable()
                     .interpolation(.high)
@@ -320,7 +321,8 @@ struct StudioCanvasStageView: View {
         let clampedX = max(8, min(stageSize.width - loupeW - 8, rawX))
         let clampedY = max(8, min(stageSize.height - totalH - 8, rawY))
 
-        let cgImage = session.pausedStillImage?.cgImage(forProposedRect: nil, context: nil, hints: nil)
+        // Rule 1: Loupe must only sample the still image for the CURRENT position, never a stale frame.
+        let cgImage = session.currentStillImage?.cgImage(forProposedRect: nil, context: nil, hints: nil)
         let imgW = cgImage?.width ?? dispW
         let imgH = cgImage?.height ?? dispH
 
@@ -380,7 +382,7 @@ struct StudioCanvasStageView: View {
                             y: CGFloat(plan.destRect.y) * pxScale
                         )
                 } else {
-                    Text("加载原尺寸静帧…")
+                    Text("加载中…")
                         .font(CinemaTheme.caption(11.5))
                         .foregroundStyle(Color.white.opacity(0.75))
                         .frame(width: loupeW, height: loupeH)
@@ -442,11 +444,13 @@ struct StudioCanvasStageView: View {
             HStack(spacing: 10) {
                 pairFrameTile(
                     image: session.cutEdgeBeforeImage,
+                    isUnavailable: session.cutEdgeBeforeUnavailable,
                     caption: isCutEnd ? "去掉的最后一帧" : "留下的最后一帧",
                     isRemoved: isCutEnd
                 )
                 pairFrameTile(
                     image: session.cutEdgeAfterImage,
+                    isUnavailable: session.cutEdgeAfterUnavailable,
                     caption: isCutEnd ? "留下的第一帧" : "去掉的第一帧",
                     isRemoved: !isCutEnd
                 )
@@ -489,8 +493,8 @@ struct StudioCanvasStageView: View {
         .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: edge)
     }
 
-    /// Rule D.15: Full aspect-fit display so portrait/vertical frames are never cropped.
-    private func pairFrameTile(image: NSImage?, caption: String, isRemoved: Bool) -> some View {
+    /// Rules D.15 & 7: Full aspect-fit display; when previous/current frame could not be read, show plain message instead of guessing.
+    private func pairFrameTile(image: NSImage?, isUnavailable: Bool, caption: String, isRemoved: Bool) -> some View {
         VStack(alignment: .leading, spacing: 5) {
             ZStack {
                 Color.black
@@ -502,6 +506,10 @@ struct StudioCanvasStageView: View {
                 } else if session.isLoadingCutPair {
                     ProgressView()
                         .controlSize(.small)
+                } else if isUnavailable {
+                    Text("没读到这一帧")
+                        .font(CinemaTheme.caption(11.5))
+                        .foregroundStyle(CinemaTheme.inkSecondary)
                 }
             }
             .frame(width: 208, height: 117)

@@ -58,7 +58,6 @@ final class StudioEditorSession {
     private(set) var created: Bool = false
     private(set) var serverRevision: UInt64 = 0
     private(set) var hasUserEdited: Bool = false
-    private(set) var hasUnsavedChanges: Bool = false
 
     var model = StudioTimelineModel(durationMS: 1000, displayWidth: 1920, displayHeight: 1080)
     var currentMS: Int64 = 0
@@ -78,8 +77,11 @@ final class StudioEditorSession {
     private(set) var pausedStillMS: Int64 = -1
     private(set) var filmstrip: StudioFilmstripState?
     private(set) var frameCatalog: StudioExactFrameCatalog = .empty
+    private(set) var framePositionCache: StudioFramePositionCache = .empty
     private(set) var cutEdgeBeforeImage: NSImage?
     private(set) var cutEdgeAfterImage: NSImage?
+    private(set) var cutEdgeBeforeUnavailable: Bool = false
+    private(set) var cutEdgeAfterUnavailable: Bool = false
     private(set) var isLoadingCutPair: Bool = false
 
     // Cut suggestions
@@ -88,8 +90,10 @@ final class StudioEditorSession {
 
     // Black-bar detection
     private(set) var isDetectingCrop: Bool = false
+    private(set) var isCancellingDetectCrop: Bool = false
 
     // Save pipeline, conflict/close guard & source-changed guard
+    private(set) var saveCoordinator = StudioSaveCoordinatorState()
     private(set) var saveState: StudioSaveState = .idle
     private(set) var sourceChangedNotice: StudioSourceChangedNotice?
     private(set) var pendingCloseFailure: StudioPendingCloseFailure?
@@ -104,23 +108,33 @@ final class StudioEditorSession {
     @ObservationIgnored private var workingTitle: String = ""
     @ObservationIgnored private var timelineTrackWidthPt: Double = 800
 
-    // Registered task handles (registered before starting; cancelled on switch / close)
+    // Registered task handles paired with per-task generation tokens (Rule 5)
     @ObservationIgnored private var openTask: Task<Void, Never>?
+    @ObservationIgnored private var openTaskToken: Int = 0
     @ObservationIgnored private var playerLoadTask: Task<Void, Never>?
+    @ObservationIgnored private var playerLoadTaskToken: Int = 0
     @ObservationIgnored private var saveDebounceTask: Task<Void, Never>?
+    @ObservationIgnored private var saveDebounceTaskToken: Int = 0
     @ObservationIgnored private var saveInFlightTask: Task<Void, Never>?
-    @ObservationIgnored private var hasQueuedSaveAfterInFlight: Bool = false
+    @ObservationIgnored private var saveInFlightTaskToken: Int = 0
     @ObservationIgnored private var filmstripTask: Task<Void, Never>?
+    @ObservationIgnored private var filmstripTaskToken: Int = 0
     @ObservationIgnored private var suggestionsTask: Task<Void, Never>?
+    @ObservationIgnored private var suggestionsTaskToken: Int = 0
     @ObservationIgnored private var stillFrameTask: Task<Void, Never>?
     @ObservationIgnored private var stillFrameGeneration: Int = 0
     @ObservationIgnored private var cutPairTask: Task<Void, Never>?
     @ObservationIgnored private var cutPairGeneration: Int = 0
     @ObservationIgnored private var frameStepTask: Task<Void, Never>?
+    @ObservationIgnored private var frameStepTaskToken: Int = 0
+    @ObservationIgnored private var framePrefetchTask: Task<Void, Never>?
+    @ObservationIgnored private var framePrefetchTaskToken: Int = 0
     @ObservationIgnored private var detectCropTask: Task<Void, Never>?
+    @ObservationIgnored private var detectCropTaskToken: Int = 0
     @ObservationIgnored private var sourceRefreshTask: Task<Void, Never>?
+    @ObservationIgnored private var sourceRefreshTaskToken: Int = 0
 
-    // Serial accumulated frame-stepping state (Rule B.5)
+    // Serial accumulated frame-stepping state (Rules 2, 5)
     private enum FrameStepTarget: Equatable {
         case playhead
         case cutEdge(StudioSelectedCutEdge)
@@ -128,14 +142,18 @@ final class StudioEditorSession {
     @ObservationIgnored private var pendingStepTarget: FrameStepTarget?
     @ObservationIgnored private var pendingStepDelta: Int = 0
 
-    // Detect-crop coordination (Rule C.12)
-    @ObservationIgnored private var suppressAutoSaveForDetection: Bool = false
+    // Detect-crop coordination (Rule 4)
     @ObservationIgnored private var userEditedCropDuringDetection: Bool = false
-    @ObservationIgnored private var pendingDirtyEditsDuringDetection: Bool = false
     @ObservationIgnored private var detectCropSSEWakeup: Bool = false
 
-    // Pending close continuation when save fails/conflicts on exit (Rule A.1)
+    // Pending close continuation when save fails/conflicts on exit
     @ObservationIgnored private var pendingCloseCallback: (() -> Void)?
+
+    /// Rule 1: Only expose paused still image when it matches the current playhead position.
+    var currentStillImage: NSImage? {
+        guard let img = pausedStillImage, pausedStillMS == currentMS else { return nil }
+        return img
+    }
 
     var videoTitle: String {
         if let name = source?.name, !name.isEmpty {
@@ -163,6 +181,7 @@ final class StudioEditorSession {
         !isOpening &&
         openError == nil &&
         sourceChangedNotice == nil &&
+        !isDetectingCrop &&
         model.hasExportableEdits &&
         !model.isAllRemoved
     }
@@ -185,10 +204,11 @@ final class StudioEditorSession {
     }
 
     var hasPendingUnsavedWork: Bool {
-        hasUnsavedChanges || saveDebounceTask != nil || saveInFlightTask != nil || {
-            if case .failed = saveState { return true }
-            return false
-        }()
+        !saveCoordinator.canCloseWithoutPrompt || saveDebounceTask != nil || saveInFlightTask != nil || isDetectingCrop
+    }
+
+    var isUntouchedEmptyDraft: Bool {
+        created && !hasUserEdited && !model.hasExportableEdits && sourceChangedNotice == nil
     }
 
     // MARK: - Open & Switch Video
@@ -210,7 +230,7 @@ final class StudioEditorSession {
         created = false
         serverRevision = 0
         hasUserEdited = false
-        hasUnsavedChanges = false
+        saveCoordinator.resetClean()
         saveState = .idle
         sourceChangedNotice = nil
         pendingCloseFailure = nil
@@ -226,21 +246,31 @@ final class StudioEditorSession {
         pausedStillMS = -1
         filmstrip = nil
         frameCatalog = .empty
+        framePositionCache.clear()
         cutEdgeBeforeImage = nil
         cutEdgeAfterImage = nil
+        cutEdgeBeforeUnavailable = false
+        cutEdgeAfterUnavailable = false
+        isLoadingCutPair = false
         brightenDark = false
         previewResultOnly = false
         isDetectingCrop = false
-        suppressAutoSaveForDetection = false
+        isCancellingDetectCrop = false
         userEditedCropDuringDetection = false
-        pendingDirtyEditsDuringDetection = false
         pendingStepTarget = nil
         pendingStepDelta = 0
         showExportSheet = false
 
         player.shutdown()
 
+        openTaskToken += 1
+        let token = openTaskToken
         openTask = Task { [weak self] in
+            defer {
+                if let self, self.openTaskToken == token {
+                    self.openTask = nil
+                }
+            }
             await self?.performOpen(request: request, api: api, profile: profile, generation: gen)
         }
     }
@@ -283,7 +313,6 @@ final class StudioEditorSession {
             }
             let savedPolicy = resolvedProject.recipe.crop?.publishPolicy ?? VideoEditPublishPolicy.replaceFull
 
-            // Detect source_version mismatch on existing draft without auto-updating (Rule A.4)
             let storedSV = cropItem?.sourceVersion ?? ""
             let mismatchNotice: StudioSourceChangedNotice?
             if !storedSV.isEmpty && !resolvedSource.sourceVersion.isEmpty && storedSV != resolvedSource.sourceVersion {
@@ -292,7 +321,6 @@ final class StudioEditorSession {
                 mismatchNotice = nil
             }
 
-            // Commit validated state
             self.project = resolvedProject
             self.source = resolvedSource
             self.created = resolvedCreated
@@ -301,6 +329,9 @@ final class StudioEditorSession {
             self.workingMode = resolvedProject.mode.isEmpty ? VideoEditMode.precise : resolvedProject.mode
             self.workingTitle = resolvedProject.title
             self.sourceChangedNotice = mismatchNotice
+            if mismatchNotice != nil {
+                self.saveCoordinator.suspendAutoSave()
+            }
             self.model = StudioTimelineModel(
                 durationMS: durMS,
                 displayWidth: dispW,
@@ -316,7 +347,6 @@ final class StudioEditorSession {
             self.currentMS = initialSeek
             self.isOpening = false
 
-            // Bind player callbacks
             self.player.removeRangesProvider = { [weak self] in
                 self?.model.removeRanges ?? []
             }
@@ -325,19 +355,7 @@ final class StudioEditorSession {
                 self.currentMS = ms
             }
 
-            // Register playerLoadTask before starting (Rule E.18)
-            self.playerLoadTask?.cancel()
-            self.playerLoadTask = Task { [weak self] in
-                guard let self, generation == self.sessionGeneration, !Task.isCancelled else { return }
-                await self.player.load(
-                    videoID: request.videoID,
-                    initialMS: initialSeek,
-                    durationMS: durMS,
-                    api: api,
-                    profile: profile
-                )
-            }
-
+            self.startPlayerLoad(videoID: request.videoID, initialMS: initialSeek, durationMS: durMS, api: api, profile: profile, generation: generation)
             self.requestPausedStillFrame(atMS: initialSeek)
             self.requestFilmstrip(immediate: true)
             self.startBackgroundCutSuggestions(videoID: request.videoID, generation: generation)
@@ -350,7 +368,35 @@ final class StudioEditorSession {
         }
     }
 
-    // MARK: - Source File Changed Handling (Rule A.4)
+    private func startPlayerLoad(
+        videoID: Int,
+        initialMS: Int64,
+        durationMS: Int64,
+        api: APIClient,
+        profile: ServerProfile,
+        generation: Int
+    ) {
+        playerLoadTask?.cancel()
+        playerLoadTaskToken += 1
+        let token = playerLoadTaskToken
+        playerLoadTask = Task { [weak self] in
+            defer {
+                if let self, self.playerLoadTaskToken == token {
+                    self.playerLoadTask = nil
+                }
+            }
+            guard let self, generation == self.sessionGeneration, !Task.isCancelled else { return }
+            await self.player.load(
+                videoID: videoID,
+                initialMS: initialMS,
+                durationMS: durationMS,
+                api: api,
+                profile: profile
+            )
+        }
+    }
+
+    // MARK: - Source File Changed Handling (Rules A.4 & 9)
 
     func acceptNewSourceFile() {
         guard let notice = sourceChangedNotice else { return }
@@ -360,6 +406,29 @@ final class StudioEditorSession {
         let durMS = max(1, newSrc.durationMS)
         let fps = Self.parseFrameRate(newSrc.video?.frameRate)
 
+        // Cancel stale media/frame tasks and IMMEDIATELY clear old filmstrip, stills & frame catalogs (Rule 9)
+        filmstripTask?.cancel(); filmstripTask = nil
+        stillFrameTask?.cancel(); stillFrameTask = nil
+        cutPairTask?.cancel(); cutPairTask = nil
+        frameStepTask?.cancel(); frameStepTask = nil
+        framePrefetchTask?.cancel(); framePrefetchTask = nil
+        suggestionsTask?.cancel(); suggestionsTask = nil
+        pendingStepTarget = nil
+        pendingStepDelta = 0
+
+        filmstrip = nil
+        frameCatalog = .empty
+        framePositionCache.clear()
+        pausedStillImage = nil
+        pausedStillPixelSize = .zero
+        pausedStillMS = -1
+        cutEdgeBeforeImage = nil
+        cutEdgeAfterImage = nil
+        cutEdgeBeforeUnavailable = false
+        cutEdgeAfterUnavailable = false
+        rawSuggestions = []
+        dismissedSuggestionKinds = []
+
         source = newSrc
         if var crop = workingRecipe.crop, !crop.items.isEmpty {
             crop.items[0].sourceVersion = newSrc.sourceVersion
@@ -367,6 +436,7 @@ final class StudioEditorSession {
         }
         model = model.adaptedToNewSource(displayWidth: dispW, displayHeight: dispH, durationMS: durMS, frameRate: fps)
         sourceChangedNotice = nil
+        _ = saveCoordinator.resumeAutoSave()
         selectedCropHandle = nil
         selectedCutEdge = nil
         selectedCutIndex = nil
@@ -375,20 +445,9 @@ final class StudioEditorSession {
 
         if let api {
             let gen = sessionGeneration
-            playerLoadTask?.cancel()
-            playerLoadTask = Task { [weak self] in
-                guard let self, gen == self.sessionGeneration, !Task.isCancelled else { return }
-                await self.player.load(
-                    videoID: newSrc.videoID,
-                    initialMS: self.currentMS,
-                    durationMS: durMS,
-                    api: api,
-                    profile: self.activeProfile
-                )
-            }
+            startPlayerLoad(videoID: newSrc.videoID, initialMS: currentMS, durationMS: durMS, api: api, profile: activeProfile, generation: gen)
+            startBackgroundCutSuggestions(videoID: newSrc.videoID, generation: gen)
         }
-        pausedStillImage = nil
-        pausedStillMS = -1
         requestPausedStillFrame(atMS: currentMS)
         requestFilmstrip(immediate: true)
         markEditedAndScheduleSave()
@@ -408,14 +467,23 @@ final class StudioEditorSession {
         let gen = sessionGeneration
         let oldSV = recipeSourceVersion
         sourceRefreshTask?.cancel()
+        sourceRefreshTaskToken += 1
+        let token = sourceRefreshTaskToken
         sourceRefreshTask = Task { [weak self] in
+            defer {
+                if let self, self.sourceRefreshTaskToken == token {
+                    self.sourceRefreshTask = nil
+                }
+            }
             guard let self else { return }
             if let opened = try? await api.openVideoEdit(videoID: videoID) {
                 guard gen == self.sessionGeneration, !Task.isCancelled else { return }
                 self.sourceChangedNotice = StudioSourceChangedNotice(oldSourceVersion: oldSV, newSource: opened.source)
+                self.saveCoordinator.suspendAutoSave()
                 self.showExportSheet = false
             } else if let currentSrc = self.source, gen == self.sessionGeneration {
                 self.sourceChangedNotice = StudioSourceChangedNotice(oldSourceVersion: oldSV, newSource: currentSrc)
+                self.saveCoordinator.suspendAutoSave()
                 self.showExportSheet = false
             }
         }
@@ -431,11 +499,12 @@ final class StudioEditorSession {
             selectedCropHandle = nil
             selectedCutEdge = nil
             stillFrameTask?.cancel()
+            stillFrameGeneration += 1
             player.play()
         }
     }
 
-    /// Seeks playback head. Pass `fetchStill: false` while dragging to avoid per-frame still requests (Rule B.7).
+    /// Seeks playback head. Pass `fetchStill: false` while dragging to reveal live player frames without spamming `/still`.
     func seek(toMS ms: Int64, fetchStill: Bool) {
         let clamped = max(0, min(model.durationMS, ms))
         currentMS = clamped
@@ -444,10 +513,11 @@ final class StudioEditorSession {
             requestPausedStillFrame(atMS: clamped)
         } else {
             stillFrameTask?.cancel()
+            stillFrameGeneration += 1
         }
     }
 
-    // MARK: - Accumulated Serial Frame Stepping (Rule B.5)
+    // MARK: - Frame Stepping with 18s Cache, Prefetch, Key-Up Clear & EOF Clamp (Rules 2, 5, 6)
 
     func stepFrame(direction: Int) {
         guard direction != 0 else { return }
@@ -459,6 +529,12 @@ final class StudioEditorSession {
         guard direction != 0, let edge = selectedCutEdge, model.removeRanges.indices.contains(edge.cutIndex) else { return }
         player.pause()
         enqueueFrameStep(target: .cutEdge(edge), direction: direction)
+    }
+
+    /// Rule 2: Called on arrow keyUp so releasing a held key stops further stepping immediately
+    /// (any already in-flight HTTP request is allowed to complete and populate the cache).
+    func cancelPendingFrameSteps() {
+        pendingStepDelta = 0
     }
 
     private func enqueueFrameStep(target: FrameStepTarget, direction: Int) {
@@ -473,25 +549,27 @@ final class StudioEditorSession {
 
         if frameStepTask == nil {
             let gen = sessionGeneration
+            frameStepTaskToken += 1
+            let token = frameStepTaskToken
             frameStepTask = Task { [weak self] in
-                await self?.runFrameStepDrain(generation: gen)
+                defer {
+                    if let self, self.frameStepTaskToken == token {
+                        self.frameStepTask = nil
+                    }
+                }
+                await self?.runFrameStepDrain(generation: gen, taskToken: token)
             }
         }
     }
 
-    private func runFrameStepDrain(generation: Int) async {
-        defer {
-            if generation == sessionGeneration {
-                frameStepTask = nil
-            }
-        }
-
+    private func runFrameStepDrain(generation: Int, taskToken: Int) async {
         var movedCutEdge = false
         var finalMS = currentMS
 
-        drainLoop: while generation == sessionGeneration && !Task.isCancelled {
+        drainLoop: while generation == sessionGeneration && frameStepTaskToken == taskToken && !Task.isCancelled {
             guard let target = pendingStepTarget, pendingStepDelta != 0 else { break }
             let steps = pendingStepDelta
+            let dir = steps > 0 ? 1 : -1
 
             let anchorMS: Int64
             switch target {
@@ -505,28 +583,29 @@ final class StudioEditorSession {
                 anchorMS = edge.isEnd ? model.removeRanges[edge.cutIndex].endMS : model.removeRanges[edge.cutIndex].startMS
             }
 
-            // Fast path: local stepping through contiguous exact real-frame catalog (Rule B.5)
-            if let localTargetMS = frameCatalog.stepFrame(from: anchorMS, steps: steps) {
+            // Fast path 1: independent 18s frame-position cache (Rule 2)
+            if let localTargetMS = stepInLocalCaches(from: anchorMS, steps: steps) {
                 pendingStepDelta -= steps
                 if applySteppedPosition(localTargetMS, for: target, recordUndo: !movedCutEdge) {
                     if case .cutEdge = target { movedCutEdge = true }
                     finalMS = localTargetMS
                 }
+                maybePrefetchFrameWindow(aroundMS: localTargetMS, direction: dir, generation: generation)
                 continue
             }
 
-            let dir = steps > 0 ? 1 : -1
-            // If multi-step exits catalog, still consume single local frames inside catalog before hitting server
-            if abs(steps) > 1, let singleLocalMS = frameCatalog.stepFrame(from: anchorMS, steps: dir) {
+            // Fast path 2: if multi-step exits cache, consume 1 local step while still inside cache
+            if abs(steps) > 1, let singleLocalMS = stepInLocalCaches(from: anchorMS, steps: dir) {
                 pendingStepDelta -= dir
                 if applySteppedPosition(singleLocalMS, for: target, recordUndo: !movedCutEdge) {
                     if case .cutEdge = target { movedCutEdge = true }
                     finalMS = singleLocalMS
                 }
+                maybePrefetchFrameWindow(aroundMS: singleLocalMS, direction: dir, generation: generation)
                 continue
             }
 
-            // Server path: consume 1 step serially per request, never cancelling in-flight steps
+            // Server path: consume 1 step serially per request, clamping at_ms <= duration - 1 (Rule 6)
             pendingStepDelta -= dir
 
             guard let api, let project, let source else {
@@ -534,19 +613,23 @@ final class StudioEditorSession {
                 break
             }
 
+            let requestAtMS = StudioTimelineModel.clampedFramePositionRequestMS(anchorMS, durationMS: model.durationMS)
+
             do {
                 let pos = try await api.navigateVideoEditFrame(
                     projectID: project.id,
                     videoID: source.videoID,
                     sourceVersion: recipeSourceVersion,
-                    atMS: anchorMS,
+                    atMS: requestAtMS,
                     direction: dir
                 )
-                guard generation == sessionGeneration, !Task.isCancelled else { return }
+                guard generation == sessionGeneration, frameStepTaskToken == taskToken, !Task.isCancelled else { return }
+                ingestFramePositionWindow(pos)
                 if applySteppedPosition(pos.atMS, for: target, recordUndo: !movedCutEdge) {
                     if case .cutEdge = target { movedCutEdge = true }
                     finalMS = pos.atMS
                 }
+                maybePrefetchFrameWindow(aroundMS: pos.atMS, direction: dir, generation: generation)
             } catch is CancellationError {
                 return
             } catch {
@@ -557,8 +640,9 @@ final class StudioEditorSession {
             }
         }
 
-        guard generation == sessionGeneration, !Task.isCancelled else { return }
+        guard generation == sessionGeneration, frameStepTaskToken == taskToken, !Task.isCancelled else { return }
         ensureTimeVisible(finalMS)
+        // Rule 2: Fetch full still frame & cut-pair frames ONLY after stepping stops
         requestPausedStillFrame(atMS: finalMS)
         if movedCutEdge {
             if let edge = selectedCutEdge, model.removeRanges.indices.contains(edge.cutIndex) {
@@ -569,9 +653,59 @@ final class StudioEditorSession {
         }
     }
 
+    private func stepInLocalCaches(from anchorMS: Int64, steps: Int) -> Int64? {
+        if let hit = framePositionCache.stepFrame(from: anchorMS, steps: steps) {
+            return hit
+        }
+        return frameCatalog.stepFrame(from: anchorMS, steps: steps)
+    }
+
+    private func ingestFramePositionWindow(_ pos: EditFramePosition) {
+        guard let ws = pos.windowStartMS,
+              let we = pos.windowEndMS,
+              let times = pos.frameTimesMS,
+              !times.isEmpty
+        else { return }
+        framePositionCache.update(windowStartMS: ws, windowEndMS: we, frameTimesMS: times)
+    }
+
+    private func maybePrefetchFrameWindow(aroundMS ms: Int64, direction: Int, generation: Int) {
+        guard framePrefetchTask == nil,
+              framePositionCache.needsPrefetch(atMS: ms, direction: direction, durationMS: model.durationMS),
+              let api, let project, let source
+        else { return }
+
+        let targetMS = StudioTimelineModel.clampedFramePositionRequestMS(ms, durationMS: model.durationMS)
+        framePrefetchTaskToken += 1
+        let token = framePrefetchTaskToken
+        framePrefetchTask = Task { [weak self] in
+            defer {
+                if let self, self.framePrefetchTaskToken == token {
+                    self.framePrefetchTask = nil
+                }
+            }
+            guard let self else { return }
+            do {
+                let pos = try await api.navigateVideoEditFrame(
+                    projectID: project.id,
+                    videoID: source.videoID,
+                    sourceVersion: self.recipeSourceVersion,
+                    atMS: targetMS,
+                    direction: 0
+                )
+                guard generation == self.sessionGeneration, !Task.isCancelled else { return }
+                self.ingestFramePositionWindow(pos)
+            } catch {
+                // Silent prefetch failure; next step falls back to direct request
+            }
+        }
+    }
+
     @discardableResult
     private func applySteppedPosition(_ ms: Int64, for target: FrameStepTarget, recordUndo: Bool) -> Bool {
         let clamped = max(0, min(model.durationMS, ms))
+        stillFrameTask?.cancel()
+        stillFrameGeneration += 1
         switch target {
         case .playhead:
             currentMS = clamped
@@ -646,6 +780,8 @@ final class StudioEditorSession {
         selectedCutEdge = nil
         cutPairTask?.cancel()
         cutPairTask = nil
+        cutPairGeneration += 1
+        isLoadingCutPair = false
     }
 
     func beginCutEdgeDrag(cutIndex: Int, isEnd: Bool) {
@@ -657,6 +793,7 @@ final class StudioEditorSession {
         pendingTimelineSelection = nil
         selectedCutEdge = StudioSelectedCutEdge(cutIndex: cutIndex, isEnd: isEnd)
         stillFrameTask?.cancel()
+        stillFrameGeneration += 1
     }
 
     func updateCutEdgeDrag(toMS ms: Int64) {
@@ -664,7 +801,6 @@ final class StudioEditorSession {
         if let updated = model.moveCutEdge(cutIndex: edge.cutIndex, isEnd: edge.isEnd, toMS: ms, recordUndo: false) {
             currentMS = updated
             player.seekExact(toMS: updated, keepPaused: true)
-            // Rule B.7: do NOT request still frames during live drag
         }
     }
 
@@ -686,7 +822,6 @@ final class StudioEditorSession {
         markEditedAndScheduleSave()
     }
 
-    /// Zooms directly to ~14 frames centered on the selected cut edge (Rule B.8).
     func zoomToSelectedCutEdge() {
         guard let edge = selectedCutEdge,
               model.removeRanges.indices.contains(edge.cutIndex) else { return }
@@ -703,7 +838,7 @@ final class StudioEditorSession {
         selectedCropHandle = handle
         isDraggingCrop = true
         model.pushUndoSnapshot()
-        if pausedStillImage == nil {
+        if currentStillImage == nil {
             requestPausedStillFrame(atMS: currentMS)
         }
     }
@@ -726,7 +861,7 @@ final class StudioEditorSession {
     func selectCropHandle(_ handle: StudioCropHandle?) {
         selectedCutEdge = nil
         selectedCropHandle = handle
-        if handle != nil && pausedStillImage == nil {
+        if handle != nil && currentStillImage == nil {
             requestPausedStillFrame(atMS: currentMS)
         }
     }
@@ -843,7 +978,14 @@ final class StudioEditorSession {
 
     private func startBackgroundCutSuggestions(videoID: Int, generation: Int) {
         suggestionsTask?.cancel()
+        suggestionsTaskToken += 1
+        let token = suggestionsTaskToken
         suggestionsTask = Task { [weak self] in
+            defer {
+                if let self, self.suggestionsTaskToken == token {
+                    self.suggestionsTask = nil
+                }
+            }
             guard let self, let api = self.api else { return }
             do {
                 let resp = try await api.fetchVideoEditCutSuggestions(videoID: videoID)
@@ -886,53 +1028,55 @@ final class StudioEditorSession {
         requestFilmstrip(immediate: true)
     }
 
-    // MARK: - Detect Black Bars (Rule C.12)
+    // MARK: - Detect Black Bars (Rule 4: immediate suspend, cancel server on timeout/user cancel/exit)
 
     func detectBlackBars(toast: @escaping (String, Bool) -> Void) {
         guard !isDetectingCrop, sourceChangedNotice == nil, let api, let project, let source else { return }
         let gen = sessionGeneration
+
+        // Rule 4a: Immediately suspend auto-save & cancel debounce BEFORE any await or confirmed=false PUT
         isDetectingCrop = true
+        isCancellingDetectCrop = false
         userEditedCropDuringDetection = false
-        pendingDirtyEditsDuringDetection = false
         detectCropSSEWakeup = false
+        saveDebounceTask?.cancel()
+        saveDebounceTask = nil
+        saveCoordinator.suspendAutoSave()
 
         detectCropTask?.cancel()
+        detectCropTaskToken += 1
+        let token = detectCropTaskToken
         detectCropTask = Task { [weak self] in
-            guard let self else { return }
             defer {
-                if gen == self.sessionGeneration {
-                    self.suppressAutoSaveForDetection = false
-                    self.isDetectingCrop = false
+                if let self, self.detectCropTaskToken == token {
+                    self.detectCropTask = nil
                 }
             }
+            guard let self else { return }
 
-            // Step 1: Flush pending edits together with confirmed = false so backend analysis does not skip it
-            self.saveDebounceTask?.cancel()
-            self.saveDebounceTask = nil
-            if let existingSave = self.saveInFlightTask {
-                await existingSave.value
-            }
-            guard gen == self.sessionGeneration, !Task.isCancelled else { return }
-
-            let preSaved = await self.performSingleSave(
+            // Step 1: Wait for any in-flight PUT, then save with confirmed=false on the single serial channel
+            let preSaved = await self.performSerializedSpecialSave(
                 generation: gen,
                 confirmedOverride: false
             )
-            guard gen == self.sessionGeneration, !Task.isCancelled else { return }
+            guard gen == self.sessionGeneration, self.detectCropTaskToken == token, !Task.isCancelled else {
+                if gen == self.sessionGeneration {
+                    self.finishDetectionAndResumeSaves()
+                }
+                return
+            }
             guard preSaved else {
+                self.finishDetectionAndResumeSaves()
                 toast("请先处理未保存的修改再识别黑边", true)
                 return
             }
-
-            // Step 2: Suspend PUTs while backend analyzes; user edits remain local
-            self.suppressAutoSaveForDetection = true
 
             do {
                 var current = try await api.detectVideoEditCrop(
                     projectID: project.id,
                     expectedRevision: self.serverRevision
                 )
-                guard gen == self.sessionGeneration, !Task.isCancelled else { return }
+                guard gen == self.sessionGeneration, self.detectCropTaskToken == token, !Task.isCancelled else { return }
                 self.project = current
                 self.serverRevision = current.revision
 
@@ -943,41 +1087,42 @@ final class StudioEditorSession {
                         if self.detectCropSSEWakeup || Task.isCancelled { break }
                         try? await Task.sleep(for: .milliseconds(100))
                     }
-                    guard gen == self.sessionGeneration, !Task.isCancelled else { return }
+                    guard gen == self.sessionGeneration, self.detectCropTaskToken == token, !Task.isCancelled else { return }
                     current = try await api.fetchVideoEditProject(id: project.id)
-                    guard gen == self.sessionGeneration, !Task.isCancelled else { return }
+                    guard gen == self.sessionGeneration, self.detectCropTaskToken == token, !Task.isCancelled else { return }
                     self.project = current
                     self.serverRevision = current.revision
                 }
 
-                // Re-read latest revision and analysis result; resume saving before applying
-                self.suppressAutoSaveForDetection = false
+                // Rule 4b: On timeout while server is still analyzing, cancel server & confirm exit from analyzing
+                if current.status == VideoEditProjectStatus.analyzing {
+                    _ = await self.cancelServerAnalysisAndWait(projectID: project.id, generation: gen)
+                    guard gen == self.sessionGeneration else { return }
+                    self.finishDetectionAndResumeSaves()
+                    toast("识别黑边超时，已取消，请稍后重试", true)
+                    return
+                }
+
                 self.project = current
                 self.serverRevision = current.revision
                 self.workingRecipe.unknownFields = current.recipe.unknownFields
                 self.workingRecipe.tracks = current.recipe.tracks
 
                 let analysisStatus = current.analysis?.status ?? ""
-                if current.status == VideoEditProjectStatus.analyzing {
-                    self.resumeSavesAfterDetection()
-                    toast("识别黑边超时，请稍后重试", true)
-                    return
-                }
                 if analysisStatus == "cancelled" {
-                    self.resumeSavesAfterDetection()
+                    self.finishDetectionAndResumeSaves()
                     toast("识别黑边已取消", false)
                     return
                 }
                 if analysisStatus == "failed" {
-                    self.resumeSavesAfterDetection()
+                    self.finishDetectionAndResumeSaves()
                     let errMsg = current.analysis?.error ?? ""
                     toast(errMsg.isEmpty ? "识别黑边失败，请手动拖动画面框" : "识别黑边失败：\(errMsg)", true)
                     return
                 }
 
                 if self.userEditedCropDuringDetection {
-                    // User adjusted the crop box during detection: keep user's crop box
-                    self.resumeSavesAfterDetection()
+                    self.finishDetectionAndResumeSaves()
                     toast("已保留你刚调整的画面框", false)
                     return
                 }
@@ -990,30 +1135,29 @@ final class StudioEditorSession {
                         displayHeight: self.model.displayHeight
                     )
                     if next.isFullFrame(displayWidth: self.model.displayWidth, displayHeight: self.model.displayHeight) {
-                        self.resumeSavesAfterDetection()
+                        self.finishDetectionAndResumeSaves()
                         toast("未发现明显黑边，已保持整幅画面", false)
                     } else {
-                        // Merge ONLY rect as a single undoable step; preserve all local timeline cuts
                         self.model.pushUndoSnapshot()
                         self.model.aspectRatio = .free
                         self.model.cropRect = next
                         self.hasUserEdited = true
-                        self.hasUnsavedChanges = true
-                        self.scheduleDebouncedSave()
+                        self.saveCoordinator.markEdited()
+                        self.finishDetectionAndResumeSaves()
                         toast("找到黑边，已框好", false)
                     }
                 } else {
-                    self.resumeSavesAfterDetection()
+                    self.finishDetectionAndResumeSaves()
                     toast("未识别到可裁剪的黑边", false)
                 }
             } catch is CancellationError {
-                self.suppressAutoSaveForDetection = false
-                self.resumeSavesAfterDetection()
                 return
             } catch {
                 guard gen == self.sessionGeneration else { return }
-                self.suppressAutoSaveForDetection = false
-                self.resumeSavesAfterDetection()
+                if self.project?.status == VideoEditProjectStatus.analyzing {
+                    _ = await self.cancelServerAnalysisAndWait(projectID: project.id, generation: gen)
+                }
+                self.finishDetectionAndResumeSaves()
                 if self.handlePossibleSourceChanged(error) {
                     return
                 }
@@ -1026,19 +1170,62 @@ final class StudioEditorSession {
         }
     }
 
-    private func resumeSavesAfterDetection() {
-        // Restore confirmed = true and persist any local edits made during detection
-        hasUnsavedChanges = true
-        if pendingDirtyEditsDuringDetection || hasUserEdited {
-            pendingDirtyEditsDuringDetection = false
-            scheduleDebouncedSave()
-        } else {
-            // Re-confirm item so draft stays clean if user previously had confirmed=true
+    /// Rule 4b: User-triggered cancel button during black-bar detection.
+    func cancelDetectBlackBars(toast: @escaping (String, Bool) -> Void) {
+        guard isDetectingCrop, !isCancellingDetectCrop else { return }
+        isCancellingDetectCrop = true
+        let gen = sessionGeneration
+        detectCropTask?.cancel()
+        detectCropTaskToken += 1
+        let projectID = project?.id
+
+        Task { [weak self] in
+            guard let self else { return }
+            if let projectID {
+                _ = await self.cancelServerAnalysisAndWait(projectID: projectID, generation: gen)
+            }
+            guard gen == self.sessionGeneration else { return }
+            self.finishDetectionAndResumeSaves()
+            toast("已取消识别黑边", false)
+        }
+    }
+
+    /// Cancels server-side analyzing and waits until the project leaves `analyzing` before resuming PUTs.
+    @discardableResult
+    private func cancelServerAnalysisAndWait(projectID: Int, generation: Int) async -> Bool {
+        guard let api else { return true }
+        try? await api.cancelVideoEdit(projectID: projectID)
+        for _ in 0..<20 {
+            guard generation == sessionGeneration else { return false }
+            if let latest = try? await api.fetchVideoEditProject(id: projectID) {
+                guard generation == sessionGeneration else { return false }
+                self.project = latest
+                self.serverRevision = latest.revision
+                if latest.status != VideoEditProjectStatus.analyzing {
+                    return true
+                }
+            }
+            detectCropSSEWakeup = false
+            for _ in 0..<5 {
+                if detectCropSSEWakeup { break }
+                try? await Task.sleep(for: .milliseconds(50))
+            }
+        }
+        return self.project?.status != VideoEditProjectStatus.analyzing
+    }
+
+    private func finishDetectionAndResumeSaves() {
+        isDetectingCrop = false
+        isCancellingDetectCrop = false
+        // Restore confirmed = true in server draft (and flush any local edits made during detection)
+        saveCoordinator.markEdited()
+        if sourceChangedNotice == nil {
+            _ = saveCoordinator.resumeAutoSave()
             scheduleDebouncedSave()
         }
     }
 
-    // MARK: - Filmstrip & Original-Resolution Still Frames (Rules B.7, B.8, B.10)
+    // MARK: - Filmstrip & Original-Resolution Still Frames
 
     private func requestFilmstrip(immediate: Bool) {
         guard let api, let source else { return }
@@ -1052,8 +1239,6 @@ final class StudioEditorSession {
             trackWidthPt: timelineTrackWidthPt,
             displayAspectRatio: aspect
         )
-        // Add small headroom when zoomed to <=35 frames so backend returns fewer frames than requested,
-        // letting us know with certainty that no frames were subsampled out (isExhaustive == true).
         let requestedCount: Int
         if endMS - startMS <= 10_000 && baseCount <= 35 {
             requestedCount = min(40, baseCount + 4)
@@ -1063,7 +1248,14 @@ final class StudioEditorSession {
         let tileW = 160
 
         filmstripTask?.cancel()
+        filmstripTaskToken += 1
+        let token = filmstripTaskToken
         filmstripTask = Task { [weak self] in
+            defer {
+                if let self, self.filmstripTaskToken == token {
+                    self.filmstripTask = nil
+                }
+            }
             if !immediate {
                 try? await Task.sleep(for: .milliseconds(140))
             }
@@ -1099,12 +1291,10 @@ final class StudioEditorSession {
             } catch {
                 guard gen == self.sessionGeneration else { return }
                 _ = self.handlePossibleSourceChanged(error)
-                // Keep previous filmstrip (rendered only over its own time window, never stretched)
             }
         }
     }
 
-    /// Requests original display-resolution still JPEG from `/video-edit/videos/{id}/still` (Rule B.7).
     func requestPausedStillFrame(atMS ms: Int64) {
         guard let api, let source else { return }
         let gen = sessionGeneration
@@ -1115,6 +1305,11 @@ final class StudioEditorSession {
         let reqGen = stillFrameGeneration
         stillFrameTask?.cancel()
         stillFrameTask = Task { [weak self] in
+            defer {
+                if let self, self.stillFrameGeneration == reqGen {
+                    self.stillFrameTask = nil
+                }
+            }
             guard let self, gen == self.sessionGeneration, !Task.isCancelled else { return }
             do {
                 let still = try await api.fetchVideoEditStill(
@@ -1135,60 +1330,76 @@ final class StudioEditorSession {
         }
     }
 
+    /// Rule 7: Never guess `edgeMS - 40` if previous real frame cannot be located; mark unavailable instead.
     private func loadCutEdgePairFrames(atMS edgeMS: Int64) {
         guard let api, let project, let source else { return }
         let gen = sessionGeneration
         cutPairGeneration += 1
         let reqGen = cutPairGeneration
         isLoadingCutPair = true
+        cutEdgeBeforeImage = nil
+        cutEdgeAfterImage = nil
+        cutEdgeBeforeUnavailable = false
+        cutEdgeAfterUnavailable = false
 
         let thumbWidth = max(64, min(480, model.displayWidth))
 
         cutPairTask?.cancel()
         cutPairTask = Task { [weak self] in
-            guard let self else { return }
             defer {
-                if gen == self.sessionGeneration && reqGen == self.cutPairGeneration {
+                if let self, gen == self.sessionGeneration, reqGen == self.cutPairGeneration {
                     self.isLoadingCutPair = false
+                    self.cutPairTask = nil
                 }
             }
-            let prevMS: Int64
-            if let localPrev = self.frameCatalog.stepFrame(from: edgeMS, steps: -1) {
+            guard let self else { return }
+
+            let prevMS: Int64?
+            if edgeMS <= 0 {
+                prevMS = nil
+            } else if let localPrev = self.stepInLocalCaches(from: edgeMS, steps: -1), localPrev < edgeMS {
                 prevMS = localPrev
-            } else if let pos = try? await api.navigateVideoEditFrame(
-                projectID: project.id,
-                videoID: source.videoID,
-                sourceVersion: self.recipeSourceVersion,
-                atMS: edgeMS,
-                direction: -1
-            ) {
-                prevMS = pos.atMS
             } else {
-                prevMS = max(0, edgeMS - 40)
+                let reqAtMS = StudioTimelineModel.clampedFramePositionRequestMS(edgeMS, durationMS: self.model.durationMS)
+                if let pos = try? await api.navigateVideoEditFrame(
+                    projectID: project.id,
+                    videoID: source.videoID,
+                    sourceVersion: self.recipeSourceVersion,
+                    atMS: reqAtMS,
+                    direction: -1
+                ) {
+                    guard gen == self.sessionGeneration, reqGen == self.cutPairGeneration, !Task.isCancelled else { return }
+                    self.ingestFramePositionWindow(pos)
+                    prevMS = pos.atMS < edgeMS ? pos.atMS : nil
+                } else {
+                    prevMS = nil
+                }
             }
 
             guard gen == self.sessionGeneration, reqGen == self.cutPairGeneration, !Task.isCancelled else { return }
-            async let beforeStill = try? api.fetchVideoEditStill(videoID: source.videoID, atMS: prevMS, width: thumbWidth)
+
+            async let beforeStill: VideoEditStillImage? = {
+                guard let prevMS else { return nil }
+                return try? await api.fetchVideoEditStill(videoID: source.videoID, atMS: prevMS, width: thumbWidth)
+            }()
             async let afterStill = try? api.fetchVideoEditStill(videoID: source.videoID, atMS: edgeMS, width: thumbWidth)
             let (left, right) = await (beforeStill, afterStill)
 
             guard gen == self.sessionGeneration, reqGen == self.cutPairGeneration, !Task.isCancelled else { return }
             self.cutEdgeBeforeImage = left?.image
+            self.cutEdgeBeforeUnavailable = (left == nil)
             self.cutEdgeAfterImage = right?.image
+            self.cutEdgeAfterUnavailable = (right == nil)
         }
     }
 
-    // MARK: - Save Pipeline (Debounced 350ms, Single In-Flight, Timeout Reconcile)
+    // MARK: - Single Serial Save Channel Driven by Edit Version (Rule 3)
 
     private func markEditedAndScheduleSave() {
         hasUserEdited = true
-        hasUnsavedChanges = true
+        saveCoordinator.markEdited()
         pendingCloseFailure = nil
-        if sourceChangedNotice != nil {
-            return
-        }
-        if suppressAutoSaveForDetection {
-            pendingDirtyEditsDuringDetection = true
+        guard !saveCoordinator.isSuspended, sourceChangedNotice == nil else {
             return
         }
         scheduleDebouncedSave()
@@ -1196,68 +1407,127 @@ final class StudioEditorSession {
 
     private func scheduleDebouncedSave() {
         saveDebounceTask?.cancel()
+        saveDebounceTaskToken += 1
+        let token = saveDebounceTaskToken
         let gen = sessionGeneration
         saveDebounceTask = Task { [weak self] in
+            defer {
+                if let self, self.saveDebounceTaskToken == token {
+                    self.saveDebounceTask = nil
+                }
+            }
             try? await Task.sleep(for: .milliseconds(350))
             guard let self, gen == self.sessionGeneration, !Task.isCancelled else { return }
-            self.triggerSaveLoop()
+            guard !self.saveCoordinator.isSuspended else { return }
+            self.triggerSerialSaveDrain()
         }
     }
 
-    /// Flushes any debounced or in-flight saves and returns whether local changes are safely persisted.
+    private func waitForInFlightSaveToFinish() async {
+        while let inFlight = saveInFlightTask {
+            await inFlight.value
+        }
+    }
+
+    /// Flushes all pending edits (including any edit made mid-PUT before debounce fired) on the single serial channel.
     @discardableResult
     func flushSavesNow() async -> Bool {
-        if suppressAutoSaveForDetection {
-            // Cancel detection first if user is forcing a flush/close
+        let gen = sessionGeneration
+        // Rule 4b: If detecting black bars, cancel server analysis and wait until server leaves analyzing first
+        if isDetectingCrop || project?.status == VideoEditProjectStatus.analyzing {
             detectCropTask?.cancel()
-            suppressAutoSaveForDetection = false
+            detectCropTaskToken += 1
+            if let projectID = project?.id {
+                _ = await cancelServerAnalysisAndWait(projectID: projectID, generation: gen)
+            }
             isDetectingCrop = false
+            isCancellingDetectCrop = false
+            if sourceChangedNotice == nil {
+                _ = saveCoordinator.resumeAutoSave()
+            }
         }
+
         saveDebounceTask?.cancel()
         saveDebounceTask = nil
 
-        if let existing = saveInFlightTask {
-            if hasUnsavedChanges {
-                hasQueuedSaveAfterInFlight = true
-            }
-            await existing.value
+        await waitForInFlightSaveToFinish()
+
+        if saveCoordinator.hasUnsavedEdits && !saveCoordinator.isSuspended {
+            triggerSerialSaveDrain()
+            await waitForInFlightSaveToFinish()
         }
 
-        if hasUnsavedChanges {
-            triggerSaveLoop()
-            await saveInFlightTask?.value
-        }
-
-        if case .failed = saveState {
-            return false
-        }
-        return !hasUnsavedChanges
+        return saveCoordinator.canCloseWithoutPrompt
     }
 
-    private func triggerSaveLoop() {
-        if saveInFlightTask != nil {
-            hasQueuedSaveAfterInFlight = true
-            return
-        }
+    private func triggerSerialSaveDrain() {
+        guard saveInFlightTask == nil else { return }
+        guard saveCoordinator.needsSave else { return }
         let gen = sessionGeneration
+        saveInFlightTaskToken += 1
+        let token = saveInFlightTaskToken
         saveInFlightTask = Task { [weak self] in
-            guard let self else { return }
-            await self.runSaveDrain(generation: gen)
+            defer {
+                if let self, self.saveInFlightTaskToken == token {
+                    self.saveInFlightTask = nil
+                }
+            }
+            await self?.runSerialSaveDrain(generation: gen, taskToken: token)
         }
     }
 
-    private func runSaveDrain(generation: Int) async {
-        defer {
-            if generation == sessionGeneration {
-                saveInFlightTask = nil
+    private func runSerialSaveDrain(generation: Int, taskToken: Int) async {
+        while generation == sessionGeneration && saveInFlightTaskToken == taskToken && !Task.isCancelled {
+            guard !saveCoordinator.isSuspended else { break }
+            guard let sentVersion = saveCoordinator.beginSave() else { break }
+            let ok = await performSingleSave(generation: generation, sentVersion: sentVersion)
+            if !ok { break }
+            if !saveCoordinator.hasUnsavedEdits { break }
+        }
+    }
+
+    /// Runs a special PUT (export options, detect-crop confirmed=false, duplicate-save) on the SAME single serial channel.
+    @discardableResult
+    private func performSerializedSpecialSave(
+        generation: Int,
+        publishPolicyOverride: String? = nil,
+        modeOverride: String? = nil,
+        tracksOverride: EditTrackChoices? = nil,
+        confirmedOverride: Bool? = nil
+    ) async -> Bool {
+        saveDebounceTask?.cancel()
+        saveDebounceTask = nil
+        await waitForInFlightSaveToFinish()
+        guard generation == sessionGeneration, !Task.isCancelled else { return false }
+
+        saveInFlightTaskToken += 1
+        let token = saveInFlightTaskToken
+        var resultOK = false
+
+        let task = Task { [weak self] in
+            defer {
+                if let self, self.saveInFlightTaskToken == token {
+                    self.saveInFlightTask = nil
+                }
+            }
+            guard let self, generation == self.sessionGeneration, !Task.isCancelled else { return }
+            guard let sentVersion = self.saveCoordinator.beginSave(forceEvenIfClean: true) else { return }
+            resultOK = await self.performSingleSave(
+                generation: generation,
+                sentVersion: sentVersion,
+                publishPolicyOverride: publishPolicyOverride,
+                modeOverride: modeOverride,
+                tracksOverride: tracksOverride,
+                confirmedOverride: confirmedOverride
+            )
+            // If edits arrived during this special save and auto-save isn't suspended, keep draining serially
+            if resultOK && !self.saveCoordinator.isSuspended && self.saveCoordinator.hasUnsavedEdits {
+                await self.runSerialSaveDrain(generation: generation, taskToken: token)
             }
         }
-        while generation == sessionGeneration && !Task.isCancelled {
-            hasQueuedSaveAfterInFlight = false
-            let ok = await performSingleSave(generation: generation)
-            if !ok { break }
-            if !hasQueuedSaveAfterInFlight { break }
-        }
+        saveInFlightTask = task
+        await task.value
+        return resultOK
     }
 
     private func buildCurrentRecipe(
@@ -1268,7 +1538,6 @@ final class StudioEditorSession {
         let vid = source?.videoID ?? activeRequest?.videoID ?? 0
         var crop = recipe.crop ?? EditCropRecipe(publishPolicy: nil, items: [])
 
-        // Rule A.3: preserve user's preferred crop publish policy; temporary cuts never clobber it.
         crop.publishPolicy = publishPolicyOverride ?? model.recipePublishPolicyToPersist
 
         let rect = EditCropRect(
@@ -1309,13 +1578,17 @@ final class StudioEditorSession {
     @discardableResult
     private func performSingleSave(
         generation: Int,
+        sentVersion: UInt64,
         publishPolicyOverride: String? = nil,
         modeOverride: String? = nil,
         tracksOverride: EditTrackChoices? = nil,
         confirmedOverride: Bool? = nil,
         didRetryTimeout: Bool = false
     ) async -> Bool {
-        guard let api, let project else { return false }
+        guard let api, let project else {
+            saveCoordinator.completeSaveCancelled(sentVersion: sentVersion)
+            return false
+        }
         saveState = .saving
 
         var recipeToSend = buildCurrentRecipe(
@@ -1336,26 +1609,34 @@ final class StudioEditorSession {
                 mode: modeToSend,
                 title: workingTitle
             )
-            guard generation == sessionGeneration, !Task.isCancelled else { return false }
+            guard generation == sessionGeneration, !Task.isCancelled else {
+                saveCoordinator.completeSaveCancelled(sentVersion: sentVersion)
+                return false
+            }
             self.project = updated
             self.serverRevision = updated.revision
             self.workingRecipe = updated.recipe
             self.workingMode = updated.mode.isEmpty ? modeToSend : updated.mode
             self.workingTitle = updated.title
-            self.hasUnsavedChanges = hasQueuedSaveAfterInFlight
-            self.saveState = .saved
+            let stillDirty = saveCoordinator.completeSaveSuccess(sentVersion: sentVersion)
+            self.saveState = stillDirty ? .saving : .saved
             return true
         } catch is CancellationError {
+            saveCoordinator.completeSaveCancelled(sentVersion: sentVersion)
             return false
         } catch {
-            guard generation == sessionGeneration else { return false }
+            guard generation == sessionGeneration else {
+                saveCoordinator.completeSaveCancelled(sentVersion: sentVersion)
+                return false
+            }
             if handlePossibleSourceChanged(error) {
-                self.saveState = .failed(message: "原视频已变化，请先确认按新文件继续", isConflict: false)
+                let msg = "原视频已变化，请先确认按新文件继续"
+                saveCoordinator.completeSaveFailure(sentVersion: sentVersion, message: msg, isConflict: false)
+                self.saveState = .failed(message: msg, isConflict: false)
                 return false
             }
             if let apiErr = error as? APIError {
                 if apiErr.isTimeout {
-                    // Rule A.2: Re-read & compare instead of blindly overwriting with latest revision
                     if let latest = await api.reconcileVideoEditAfterTimeout(projectID: project.id),
                        generation == sessionGeneration {
                         switch reconcileRecipeTimeout(
@@ -1371,13 +1652,14 @@ final class StudioEditorSession {
                             self.workingRecipe = latest.recipe
                             self.workingMode = latest.mode.isEmpty ? modeToSend : latest.mode
                             self.workingTitle = latest.title
-                            self.hasUnsavedChanges = hasQueuedSaveAfterInFlight
-                            self.saveState = .saved
+                            let stillDirty = saveCoordinator.completeSaveSuccess(sentVersion: sentVersion)
+                            self.saveState = stillDirty ? .saving : .saved
                             return true
                         case .canRetryOnce:
                             if !didRetryTimeout {
                                 return await performSingleSave(
                                     generation: generation,
+                                    sentVersion: sentVersion,
                                     publishPolicyOverride: publishPolicyOverride,
                                     modeOverride: modeOverride,
                                     tracksOverride: tracksOverride,
@@ -1385,27 +1667,36 @@ final class StudioEditorSession {
                                     didRetryTimeout: true
                                 )
                             }
-                            self.saveState = .failed(message: "保存超时，本地修改已保留", isConflict: false)
+                            let msg = "保存超时，本地修改已保留"
+                            saveCoordinator.completeSaveFailure(sentVersion: sentVersion, message: msg, isConflict: false)
+                            self.saveState = .failed(message: msg, isConflict: false)
                             return false
                         case .conflict:
-                            self.saveState = .failed(message: "保存超时且草稿已在别处更新，本地修改已保留", isConflict: true)
+                            let msg = "保存超时且草稿已在别处更新，本地修改已保留"
+                            saveCoordinator.completeSaveFailure(sentVersion: sentVersion, message: msg, isConflict: true)
+                            self.saveState = .failed(message: msg, isConflict: true)
                             return false
                         }
                     }
-                    self.saveState = .failed(message: "保存超时，本地修改已保留", isConflict: false)
+                    let msg = "保存超时，本地修改已保留"
+                    saveCoordinator.completeSaveFailure(sentVersion: sentVersion, message: msg, isConflict: false)
+                    self.saveState = .failed(message: msg, isConflict: false)
                     return false
                 }
                 if apiErr.isConflict {
-                    self.saveState = .failed(message: "草稿已在别处更新，本地修改已保留", isConflict: true)
+                    let msg = "草稿已在别处更新，本地修改已保留"
+                    saveCoordinator.completeSaveFailure(sentVersion: sentVersion, message: msg, isConflict: true)
+                    self.saveState = .failed(message: msg, isConflict: true)
                     return false
                 }
             }
-            self.saveState = .failed(message: "保存失败：\(error.localizedDescription)", isConflict: false)
+            let msg = "保存失败：\(error.localizedDescription)"
+            saveCoordinator.completeSaveFailure(sentVersion: sentVersion, message: msg, isConflict: false)
+            self.saveState = .failed(message: msg, isConflict: false)
             return false
         }
     }
 
-    /// Commits export options (`publish_policy` only when crop-only, `mode`, or resolved track choices).
     func commitExportOptions(
         publishPolicy: String? = nil,
         mode: String? = nil,
@@ -1414,12 +1705,6 @@ final class StudioEditorSession {
         if let publishPolicy, model.canReplaceOriginal {
             model.preferredCropPublishPolicy = publishPolicy
         }
-        saveDebounceTask?.cancel()
-        saveDebounceTask = nil
-        if let existing = saveInFlightTask {
-            await existing.value
-        }
-        let gen = sessionGeneration
         if let tracks {
             workingRecipe.tracks = tracks
         }
@@ -1427,9 +1712,9 @@ final class StudioEditorSession {
             workingMode = mode
         }
         hasUserEdited = true
-        hasUnsavedChanges = true
-        return await performSingleSave(
-            generation: gen,
+        saveCoordinator.markEdited()
+        return await performSerializedSpecialSave(
+            generation: sessionGeneration,
             publishPolicyOverride: model.recipePublishPolicyToPersist,
             modeOverride: mode,
             tracksOverride: tracks
@@ -1455,17 +1740,21 @@ final class StudioEditorSession {
         guard let api, let project else { return }
         let gen = sessionGeneration
         saveDebounceTask?.cancel()
+        saveDebounceTask = nil
         saveState = .saving
 
         Task { [weak self] in
             guard let self else { return }
+            await self.waitForInFlightSaveToFinish()
+            guard gen == self.sessionGeneration else { return }
             do {
                 let dup = try await api.duplicateVideoEditProject(id: project.id)
                 guard gen == self.sessionGeneration else { return }
                 self.project = dup
                 self.serverRevision = dup.revision
                 self.created = false
-                let ok = await self.performSingleSave(generation: gen)
+                self.saveCoordinator.markEdited()
+                let ok = await self.performSerializedSpecialSave(generation: gen)
                 if ok {
                     self.pendingCloseFailure = nil
                     toast("已另存为新草稿", false)
@@ -1489,34 +1778,24 @@ final class StudioEditorSession {
         }
     }
 
-    // MARK: - Safe Exit & Termination Guard (Rules A.1, E.16)
+    // MARK: - Safe Exit & Confirmed-Only Empty Draft Cleanup (Rules 1, 4b, 8)
 
-    /// Attempts to save pending changes before closing. If saving fails or conflicts, stays in editor
-    /// and sets `pendingCloseFailure` so the user can choose Retry / Save as New Draft / Discard & Leave.
     func closeCleanly(onFinished: @escaping () -> Void) {
         guard !isClosing else { return }
         player.pause()
 
-        // If user never touched a newly created empty draft, clean it up and leave immediately.
-        let shouldDeleteEmptyDraft = created && !hasUserEdited && !model.hasExportableEdits && sourceChangedNotice == nil
-        if shouldDeleteEmptyDraft {
+        if isUntouchedEmptyDraft && !isDetectingCrop {
             isClosing = true
-            let deleteID = project?.id
-            let apiRef = api
             Task { [weak self] in
                 guard let self else { return }
-                self.saveDebounceTask?.cancel()
-                if let deleteID, let apiRef {
-                    try? await apiRef.deleteVideoEditProject(id: deleteID)
-                }
+                await self.cleanupEmptyDraftBeforeConfirmedExit()
                 self.shutdownImmediately()
                 onFinished()
             }
             return
         }
 
-        // If source changed and user hasn't modified anything since opening, leave cleanly without overwriting.
-        if sourceChangedNotice != nil && !hasUserEdited {
+        if sourceChangedNotice != nil && !hasUserEdited && !isDetectingCrop {
             shutdownImmediately()
             onFinished()
             return
@@ -1553,7 +1832,7 @@ final class StudioEditorSession {
     func retryCloseSave() {
         guard let callback = pendingCloseCallback else { return }
         pendingCloseFailure = nil
-        hasUnsavedChanges = true
+        saveCoordinator.markEdited()
         closeCleanly(onFinished: callback)
     }
 
@@ -1561,8 +1840,15 @@ final class StudioEditorSession {
         let callback = pendingCloseCallback
         pendingCloseFailure = nil
         pendingCloseCallback = nil
-        shutdownImmediately()
-        callback?()
+        let gen = sessionGeneration
+        let analyzingID = (isDetectingCrop || project?.status == VideoEditProjectStatus.analyzing) ? project?.id : nil
+        Task { [weak self] in
+            if let self, let analyzingID {
+                _ = await self.cancelServerAnalysisAndWait(projectID: analyzingID, generation: gen)
+            }
+            self?.shutdownImmediately()
+            callback?()
+        }
     }
 
     func cancelPendingClose() {
@@ -1571,16 +1857,11 @@ final class StudioEditorSession {
         isClosing = false
     }
 
-    /// Called by AppDelegate / AppState before quitting or switching servers (Rules A.1, E.16).
-    /// Returns `true` if safe to proceed (saved or nothing dirty), `false` if unsaved edits failed to save.
-    func flushForExternalExit() async -> Bool {
+    /// Rule 8: Saves dirty edits (and cancels server analyzing if active) WITHOUT deleting an untouched empty draft.
+    /// Empty draft deletion is deferred to `cleanupEmptyDraftBeforeConfirmedExit()` after exit is 100% confirmed.
+    func flushUnsavedEditsForExternalExit() async -> Bool {
         player.pause()
-        let shouldDeleteEmptyDraft = created && !hasUserEdited && !model.hasExportableEdits && sourceChangedNotice == nil
-        if shouldDeleteEmptyDraft {
-            saveDebounceTask?.cancel()
-            if let deleteID = project?.id, let api {
-                try? await api.deleteVideoEditProject(id: deleteID)
-            }
+        if isUntouchedEmptyDraft && !isDetectingCrop {
             return true
         }
         if !hasPendingUnsavedWork {
@@ -1589,9 +1870,18 @@ final class StudioEditorSession {
         return await flushSavesNow()
     }
 
+    /// Rule 8: Deletes untouched empty draft ONLY after the user/app has confirmed exit or profile switch.
+    func cleanupEmptyDraftBeforeConfirmedExit() async {
+        guard isUntouchedEmptyDraft, let deleteID = project?.id, let api else { return }
+        saveDebounceTask?.cancel()
+        saveDebounceTask = nil
+        try? await api.deleteVideoEditProject(id: deleteID)
+        created = false
+    }
+
     func handleVideoEditSSE(_ event: VideoEditStateEvent) {
         guard let project, event.projectID == project.id else { return }
-        if isDetectingCrop && event.status != VideoEditProjectStatus.analyzing {
+        if (isDetectingCrop || isCancellingDetectCrop) && event.status != VideoEditProjectStatus.analyzing {
             detectCropSSEWakeup = true
         }
     }
@@ -1604,17 +1894,18 @@ final class StudioEditorSession {
     }
 
     private func cancelAllTasks() {
-        openTask?.cancel(); openTask = nil
-        playerLoadTask?.cancel(); playerLoadTask = nil
-        saveDebounceTask?.cancel(); saveDebounceTask = nil
-        saveInFlightTask?.cancel(); saveInFlightTask = nil
-        filmstripTask?.cancel(); filmstripTask = nil
-        suggestionsTask?.cancel(); suggestionsTask = nil
-        stillFrameTask?.cancel(); stillFrameTask = nil
-        cutPairTask?.cancel(); cutPairTask = nil
-        frameStepTask?.cancel(); frameStepTask = nil
-        detectCropTask?.cancel(); detectCropTask = nil
-        sourceRefreshTask?.cancel(); sourceRefreshTask = nil
+        openTask?.cancel(); openTask = nil; openTaskToken += 1
+        playerLoadTask?.cancel(); playerLoadTask = nil; playerLoadTaskToken += 1
+        saveDebounceTask?.cancel(); saveDebounceTask = nil; saveDebounceTaskToken += 1
+        saveInFlightTask?.cancel(); saveInFlightTask = nil; saveInFlightTaskToken += 1
+        filmstripTask?.cancel(); filmstripTask = nil; filmstripTaskToken += 1
+        suggestionsTask?.cancel(); suggestionsTask = nil; suggestionsTaskToken += 1
+        stillFrameTask?.cancel(); stillFrameTask = nil; stillFrameGeneration += 1
+        cutPairTask?.cancel(); cutPairTask = nil; cutPairGeneration += 1
+        frameStepTask?.cancel(); frameStepTask = nil; frameStepTaskToken += 1
+        framePrefetchTask?.cancel(); framePrefetchTask = nil; framePrefetchTaskToken += 1
+        detectCropTask?.cancel(); detectCropTask = nil; detectCropTaskToken += 1
+        sourceRefreshTask?.cancel(); sourceRefreshTask = nil; sourceRefreshTaskToken += 1
     }
 
     private static func parseFrameRate(_ raw: String?) -> Double {

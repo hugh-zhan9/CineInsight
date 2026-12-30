@@ -275,7 +275,7 @@ final class AppState {
     func selectProfile(_ profile: ServerProfile, tokenOverride: String? = nil) {
         if let session = activeStudioSession {
             Task { @MainActor in
-                let saved = await session.flushForExternalExit()
+                let saved = await session.flushUnsavedEditsForExternalExit()
                 if !saved {
                     NSApp.activate(ignoringOtherApps: true)
                     let alert = NSAlert()
@@ -286,6 +286,8 @@ final class AppState {
                     alert.addButton(withTitle: "放弃修改并切换")
                     guard alert.runModal() == .alertSecondButtonReturn else { return }
                 }
+                // Switch is now confirmed: clean up untouched empty draft if any
+                await session.cleanupEmptyDraftBeforeConfirmedExit()
                 session.shutdownImmediately()
                 self.activeStudioSession = nil
                 self.commitProfileSwitch(profile, tokenOverride: tokenOverride)

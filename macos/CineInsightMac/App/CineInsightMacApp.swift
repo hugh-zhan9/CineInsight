@@ -76,25 +76,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         Task { @MainActor in
-            // 1. Flush any unsaved studio editor changes before quitting (Rule E.16 / A.1)
-            if let session = state.activeStudioSession {
-                let saved = await session.flushForExternalExit()
-                if !saved {
-                    NSApp.activate(ignoringOtherApps: true)
-                    let saveAlert = NSAlert()
-                    saveAlert.alertStyle = .warning
-                    saveAlert.messageText = "当前剪辑还有未保存的修改，确定要退出吗？"
-                    saveAlert.informativeText = "刚才未能把修改保存到草稿。现在退出会丢失这些未保存的修改。"
-                    saveAlert.addButton(withTitle: "返回处理")
-                    saveAlert.addButton(withTitle: "放弃修改并退出")
-                    if saveAlert.runModal() != .alertSecondButtonReturn {
-                        NSApp.reply(toApplicationShouldTerminate: false)
-                        return
-                    }
-                }
-            }
-
-            // 2. Check active exports with ~3s timeout, falling back to local count (Rule E.16)
+            // 1. Rule 8: Ask about active exports FIRST so cancelling quit never deletes an untouched draft
             if shouldCheckExports {
                 let hasActiveExport: Bool
                 if let status = try? await state.api.fetchVideoEditStatus(timeout: 3) {
@@ -116,6 +98,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                         return
                     }
                 }
+            }
+
+            // 2. Flush any unsaved studio editor changes before quitting (without deleting untouched empty draft yet)
+            if let session = state.activeStudioSession {
+                let saved = await session.flushUnsavedEditsForExternalExit()
+                if !saved {
+                    NSApp.activate(ignoringOtherApps: true)
+                    let saveAlert = NSAlert()
+                    saveAlert.alertStyle = .warning
+                    saveAlert.messageText = "当前剪辑还有未保存的修改，确定要退出吗？"
+                    saveAlert.informativeText = "刚才未能把修改保存到草稿。现在退出会丢失这些未保存的修改。"
+                    saveAlert.addButton(withTitle: "返回处理")
+                    saveAlert.addButton(withTitle: "放弃修改并退出")
+                    if saveAlert.runModal() != .alertSecondButtonReturn {
+                        NSApp.reply(toApplicationShouldTerminate: false)
+                        return
+                    }
+                }
+
+                // 3. Termination is now confirmed: clean up untouched empty draft if applicable
+                await session.cleanupEmptyDraftBeforeConfirmedExit()
             }
 
             NSApp.reply(toApplicationShouldTerminate: true)

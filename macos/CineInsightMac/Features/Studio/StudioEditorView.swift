@@ -286,7 +286,15 @@ struct StudioEditorView: View {
 
     private func installKeyMonitor() {
         removeKeyMonitor()
-        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp]) { event in
+            // Rule 2: On Left/Right arrow keyUp, clear queued pending steps immediately so releasing stops movement
+            if event.type == .keyUp {
+                if event.keyCode == 123 || event.keyCode == 124 {
+                    session.cancelPendingFrameSteps()
+                }
+                return event
+            }
+
             // Never intercept while any text field/editor has focus
             if let responder = NSApp.keyWindow?.firstResponder,
                (responder is NSTextView || responder is NSTextField) {

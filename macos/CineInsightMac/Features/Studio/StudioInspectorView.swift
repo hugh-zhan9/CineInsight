@@ -48,23 +48,32 @@ struct StudioInspectorView: View {
                 }
             }
 
-            HStack {
+            HStack(spacing: 8) {
                 StudioPillButton(
-                    title: session.isDetectingCrop ? "识别中…" : "识别黑边",
-                    isDisabled: session.isDetectingCrop
+                    title: session.isDetectingCrop ? (session.isCancellingDetectCrop ? "取消中…" : "识别中…") : "识别黑边",
+                    isDisabled: session.isDetectingCrop || session.sourceChangedNotice != nil
                 ) {
                     session.detectBlackBars(toast: showToast)
                 }
 
-                Spacer()
+                if session.isDetectingCrop {
+                    StudioPillButton(
+                        title: "取消",
+                        isDisabled: session.isCancellingDetectCrop
+                    ) {
+                        session.cancelDetectBlackBars(toast: showToast)
+                    }
+                } else {
+                    Spacer()
 
-                Button("恢复整幅") {
-                    session.resetCropToFullFrame()
+                    Button("恢复整幅") {
+                        session.resetCropToFullFrame()
+                    }
+                    .buttonStyle(.plain)
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(session.model.isFullFrame ? CinemaTheme.inkMuted : CinemaTheme.inkSecondary)
+                    .disabled(session.model.isFullFrame)
                 }
-                .buttonStyle(.plain)
-                .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(session.model.isFullFrame ? CinemaTheme.inkMuted : CinemaTheme.inkSecondary)
-                .disabled(session.model.isFullFrame)
             }
             .padding(.top, 2)
 
