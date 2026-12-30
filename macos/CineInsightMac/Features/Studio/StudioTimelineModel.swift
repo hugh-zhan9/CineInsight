@@ -32,6 +32,14 @@ struct StudioCropRect: Codable, Equatable, Hashable, Sendable {
         let evenH = max(2, displayHeight & ~1)
         return x == 0 && y == 0 && width == evenW && height == evenH
     }
+
+    func fitsWithin(displayWidth: Int, displayHeight: Int) -> Bool {
+        let evenW = max(2, displayWidth & ~1)
+        let evenH = max(2, displayHeight & ~1)
+        return x >= 0 && y >= 0 && width >= 2 && height >= 2 &&
+            x % 2 == 0 && y % 2 == 0 && width % 2 == 0 && height % 2 == 0 &&
+            right <= evenW && bottom <= evenH
+    }
 }
 
 enum StudioCropAspectRatio: String, CaseIterable, Equatable, Hashable, Sendable, Identifiable {
@@ -79,14 +87,47 @@ struct StudioDisplayBox: Equatable, Sendable {
     var height: Double
 }
 
-// MARK: - Real Frame Index & Time Formatting
+// MARK: - Pixel-Exact Loupe Sampling Geometry
+
+struct StudioPixelRect: Equatable, Sendable {
+    var x: Int
+    var y: Int
+    var width: Int
+    var height: Int
+}
+
+/// Pure integer-pixel sampling plan for the magnified crop-edge loupe.
+/// Every coordinate is in integer source pixels (no `.integral` rounding drift).
+/// Out-of-bounds areas remain outside `destRect` so the UI renders a distinct pattern.
+struct StudioLoupeSamplePlan: Equatable, Sendable {
+    let sampleWidth: Int
+    let sampleHeight: Int
+    /// Exact integer rectangle to crop from the source image (`width == 0 || height == 0` when completely out of bounds).
+    let sourceRect: StudioPixelRect
+    /// Exact integer placement inside the `sampleWidth x sampleHeight` loupe pixel grid.
+    let destRect: StudioPixelRect
+    /// Exact vertical boundary guide line position in loupe pixel coordinates (nil if handle has no horizontal edge).
+    let guideXPixel: Double?
+    /// Exact horizontal boundary guide line position in loupe pixel coordinates (nil if handle has no vertical edge).
+    let guideYPixel: Double?
+}
+
+// MARK: - Filmstrip Placement Geometry
+
+struct StudioFilmstripTilePlacement: Equatable, Sendable {
+    let tileIndex: Int
+    let x: Double
+    let width: Double
+}
+
+// MARK: - Real Frame Catalog (For Local Frame Stepping & Snapping Only)
 
 struct StudioExactFrameCatalog: Equatable, Sendable {
     var windowStartMS: Int64
     var windowEndMS: Int64
-    /// Sorted real frame timestamps in milliseconds within [windowStartMS, windowEndMS].
+    /// Sorted unique real frame timestamps in milliseconds within [windowStartMS, windowEndMS].
     var frameTimesMS: [Int64]
-    /// True only when every real frame in the window is present (not subsampled).
+    /// True only when every real frame in the window is present (exact == true and not subsampled).
     var isExhaustive: Bool
 
     static let empty = StudioExactFrameCatalog(
@@ -96,29 +137,76 @@ struct StudioExactFrameCatalog: Equatable, Sendable {
         isExhaustive: false
     )
 
-    /// Returns the 0-based frame index within `atMS`'s whole second ONLY if real contiguous
-    /// frames cover from the start of that second through `atMS` and `atMS` matches a real frame.
-    func frameIndexInSecond(for atMS: Int64, toleranceMS: Int64 = 2) -> Int? {
-        guard isExhaustive, !frameTimesMS.isEmpty, atMS >= 0 else { return nil }
-        let secStart = (atMS / 1000) * 1000
-        let secEnd = secStart + 1000
-        guard windowStartMS <= secStart, atMS <= windowEndMS else { return nil }
+    /// Steps locally across contiguous real frame timestamps without hitting the backend.
+    /// Returns nil when the catalog is not exhaustive or the requested step leaves the catalog range.
+    func stepFrame(from currentMS: Int64, steps: Int, toleranceMS: Int64 = 2) -> Int64? {
+        guard isExhaustive, !frameTimesMS.isEmpty else { return nil }
+        guard currentMS >= windowStartMS && currentMS <= windowEndMS else { return nil }
 
-        var countInSecond = 0
-        for ts in frameTimesMS {
-            if ts < secStart { continue }
-            if ts >= secEnd { break }
-            if abs(ts - atMS) <= toleranceMS {
-                return countInSecond
+        // Find the first frame >= currentMS - toleranceMS
+        var idx = frameTimesMS.count
+        for (i, ts) in frameTimesMS.enumerated() {
+            if ts >= currentMS - toleranceMS {
+                idx = i
+                break
             }
-            if ts > atMS + toleranceMS {
+        }
+
+        if steps == 0 {
+            if idx < frameTimesMS.count {
+                return frameTimesMS[idx]
+            }
+            return frameTimesMS.last
+        }
+
+        if steps > 0 {
+            let baseIndex: Int
+            if idx < frameTimesMS.count && abs(frameTimesMS[idx] - currentMS) <= toleranceMS {
+                baseIndex = idx
+            } else if idx < frameTimesMS.count {
+                // currentMS sits strictly before frameTimesMS[idx]: stepping +1 lands on frameTimesMS[idx]
+                baseIndex = idx - 1
+            } else {
                 return nil
             }
-            countInSecond += 1
+            let target = baseIndex + steps
+            guard target >= 0 && target < frameTimesMS.count else { return nil }
+            return frameTimesMS[target]
+        } else {
+            // steps < 0
+            let baseIndex: Int
+            if idx < frameTimesMS.count && abs(frameTimesMS[idx] - currentMS) <= toleranceMS {
+                baseIndex = idx
+            } else if idx < frameTimesMS.count {
+                // currentMS sits strictly after frameTimesMS[idx - 1]: stepping -1 lands on frameTimesMS[idx - 1]
+                baseIndex = idx
+            } else {
+                // currentMS is after the last frame in window; cannot safely know if another frame exists between last and currentMS
+                guard let last = frameTimesMS.last, currentMS - last <= toleranceMS else { return nil }
+                baseIndex = frameTimesMS.count - 1
+            }
+            let target = baseIndex + steps
+            guard target >= 0 && target < frameTimesMS.count else { return nil }
+            return frameTimesMS[target]
         }
-        return nil
+    }
+
+    func nearestFrameMS(to targetMS: Int64, maxDistanceMS: Int64 = 40) -> Int64? {
+        guard !frameTimesMS.isEmpty else { return nil }
+        var best: Int64?
+        var bestDist = maxDistanceMS + 1
+        for ts in frameTimesMS {
+            let d = abs(ts - targetMS)
+            if d < bestDist {
+                bestDist = d
+                best = ts
+            }
+        }
+        return best
     }
 }
+
+// MARK: - Time Formatting (Always Clock or Milliseconds; Never Fabricated Frame Numbers)
 
 enum StudioTimeFormatting {
     static func formatClock(ms: Int64) -> String {
@@ -137,16 +225,6 @@ enum StudioTimeFormatting {
         let clamped = max(0, ms)
         let millis = clamped % 1000
         return String(format: "%@.%03d", formatClock(ms: clamped), Int(millis))
-    }
-
-    /// Formats `ms` as `MM:SS FF帧` when an exact real frame index is known, otherwise `MM:SS.mmm`.
-    /// Never fabricates frame numbers from an average FPS.
-    static func formatFrameOrMilliseconds(ms: Int64, catalog: StudioExactFrameCatalog?) -> String {
-        let clamped = max(0, ms)
-        if let catalog, let frameIdx = catalog.frameIndexInSecond(for: clamped) {
-            return String(format: "%@ %02d帧", formatClock(ms: clamped), frameIdx)
-        }
-        return formatMilliseconds(ms: clamped)
     }
 }
 
@@ -246,6 +324,7 @@ struct StudioTimelineModel: Equatable, Sendable {
     let durationMS: Int64
     let displayWidth: Int
     let displayHeight: Int
+    let frameRate: Double
 
     var cropRect: StudioCropRect
     var aspectRatio: StudioCropAspectRatio
@@ -253,6 +332,9 @@ struct StudioTimelineModel: Equatable, Sendable {
     /// Preserves legacy `range` untouched until user modifies time.
     var legacyKeepRange: StudioTimeRange?
     var hasModifiedTime: Bool
+    /// User's chosen publish policy for crop-only exports (`replace_full` default for new drafts).
+    /// Adding/removing cuts never overwrites this preference.
+    var preferredCropPublishPolicy: String
     var viewport: StudioTimelineViewport
 
     private(set) var undoStack: [StudioEditSnapshot] = []
@@ -263,17 +345,21 @@ struct StudioTimelineModel: Equatable, Sendable {
         durationMS: Int64,
         displayWidth: Int,
         displayHeight: Int,
+        frameRate: Double = 24.0,
         initialCropRect: StudioCropRect? = nil,
         initialRemoveRanges: [StudioTimeRange]? = nil,
         legacyKeepRange: StudioTimeRange? = nil,
-        minZoomSpanMS: Int64 = 500
+        preferredCropPublishPolicy: String = "replace_full",
+        minZoomSpanMS: Int64? = nil
     ) {
         let safeDur = max(1, durationMS)
         let evenW = max(2, displayWidth & ~1)
         let evenH = max(2, displayHeight & ~1)
+        let safeFPS = Self.clampFrameRate(frameRate)
         self.durationMS = safeDur
         self.displayWidth = evenW
         self.displayHeight = evenH
+        self.frameRate = safeFPS
 
         let fallbackCrop = StudioCropRect.fullFrame(width: evenW, height: evenH)
         if let rect = initialCropRect {
@@ -296,7 +382,10 @@ struct StudioTimelineModel: Equatable, Sendable {
             self.removeRanges = Self.normalizeRemoveRanges(initialRemoveRanges ?? [], durationMS: safeDur)
             self.hasModifiedTime = !(self.removeRanges.isEmpty)
         }
-        self.viewport = StudioTimelineViewport(durationMS: safeDur, minSpanMS: minZoomSpanMS)
+
+        self.preferredCropPublishPolicy = (preferredCropPublishPolicy == "save_copy") ? "save_copy" : "replace_full"
+        let resolvedMinSpan = minZoomSpanMS ?? Self.minZoomSpanMS(fps: safeFPS, durationMS: safeDur)
+        self.viewport = StudioTimelineViewport(durationMS: safeDur, minSpanMS: resolvedMinSpan)
     }
 
     var isFullFrame: Bool {
@@ -314,6 +403,16 @@ struct StudioTimelineModel: Equatable, Sendable {
 
     var canReplaceOriginal: Bool {
         !isFullFrame && !hasTimeCuts
+    }
+
+    /// Effective policy shown/executed in Export UI.
+    var effectivePublishPolicy: String {
+        canReplaceOriginal ? preferredCropPublishPolicy : "save_copy"
+    }
+
+    /// Policy persisted in draft recipe (retains user's crop preference even while temporary cuts exist).
+    var recipePublishPolicyToPersist: String {
+        preferredCropPublishPolicy
     }
 
     var canUndo: Bool { !undoStack.isEmpty }
@@ -339,6 +438,43 @@ struct StudioTimelineModel: Equatable, Sendable {
             hasModifiedTime: hasModifiedTime,
             legacyKeepRange: legacyKeepRange
         )
+    }
+
+    // MARK: - Adapt When Source File Changes
+
+    /// Adapts current edits to a changed source file's dimensions and duration.
+    /// Resets crop to full frame only if the existing crop no longer fits; clamps remove ranges to new duration.
+    func adaptedToNewSource(
+        displayWidth newW: Int,
+        displayHeight newH: Int,
+        durationMS newDur: Int64,
+        frameRate newFPS: Double? = nil
+    ) -> StudioTimelineModel {
+        let evenW = max(2, newW & ~1)
+        let evenH = max(2, newH & ~1)
+        let safeDur = max(1, newDur)
+        let fps = newFPS ?? frameRate
+
+        let adaptedRect: StudioCropRect
+        if cropRect.fitsWithin(displayWidth: evenW, displayHeight: evenH) {
+            adaptedRect = cropRect
+        } else {
+            adaptedRect = StudioCropRect.fullFrame(width: evenW, height: evenH)
+        }
+
+        let adaptedCuts = Self.normalizeRemoveRanges(removeRanges, durationMS: safeDur)
+        var next = StudioTimelineModel(
+            durationMS: safeDur,
+            displayWidth: evenW,
+            displayHeight: evenH,
+            frameRate: fps,
+            initialCropRect: adaptedRect,
+            initialRemoveRanges: adaptedCuts,
+            legacyKeepRange: nil,
+            preferredCropPublishPolicy: preferredCropPublishPolicy
+        )
+        next.hasModifiedTime = hasModifiedTime || !adaptedCuts.isEmpty
+        return next
     }
 
     // MARK: - Undo / Redo
@@ -514,10 +650,120 @@ struct StudioTimelineModel: Equatable, Sendable {
         removeRanges = Self.normalizeRemoveRanges(removeRanges, durationMS: durationMS)
     }
 
+    // MARK: - Zoom Span, Filmstrip Tile Count, Placement & Edge Auto-Pan
+
+    static func clampFrameRate(_ fps: Double) -> Double {
+        guard fps.isFinite, fps > 0 else { return 24.0 }
+        return max(1.0, min(240.0, fps))
+    }
+
+    /// Finest zoom window: ~14 frames based on source frame rate (supports high-FPS 1-tile-per-frame).
+    static func minZoomSpanMS(fps: Double, durationMS: Int64, targetFrames: Int = 14) -> Int64 {
+        let dur = max(1, durationMS)
+        let safeFPS = clampFrameRate(fps)
+        let frames = max(1, targetFrames)
+        let span = Int64((Double(frames) / safeFPS * 1000.0).rounded())
+        return max(1, min(dur, span))
+    }
+
+    /// Computes filmstrip request tile count (1..40) from window frame count and track width.
+    static func filmstripTileCount(
+        visibleSpanMS: Int64,
+        fps: Double,
+        trackWidthPt: Double,
+        tileHeightPt: Double = 66,
+        displayAspectRatio: Double = 16.0 / 9.0
+    ) -> Int {
+        let safeFPS = clampFrameRate(fps)
+        let framesInWindow = max(1, Int((Double(max(1, visibleSpanMS)) / 1000.0 * safeFPS).rounded()))
+        if framesInWindow <= 40 {
+            return max(1, min(40, framesInWindow))
+        }
+        let clampedAspect = max(0.5, min(2.4, displayAspectRatio))
+        let nominalTileW = max(44.0, tileHeightPt * clampedAspect * 0.75)
+        let slots = Int(ceil(max(1.0, trackWidthPt) / nominalTileW))
+        return max(6, min(40, slots))
+    }
+
+    /// Places a filmstrip covering `[stripStartMS, stripEndMS]` inside `viewport` without stretching it across uncovered regions.
+    static func filmstripCoverageBox(
+        stripStartMS: Int64,
+        stripEndMS: Int64,
+        viewport: StudioTimelineViewport,
+        trackWidth: Double
+    ) -> (x: Double, width: Double)? {
+        guard stripEndMS > stripStartMS, trackWidth > 0 else { return nil }
+        guard stripEndMS > viewport.visibleStartMS && stripStartMS < viewport.visibleEndMS else { return nil }
+        let x1 = viewport.normalizedX(forMS: stripStartMS) * trackWidth
+        let x2 = viewport.normalizedX(forMS: stripEndMS) * trackWidth
+        let w = x2 - x1
+        guard w > 0.5 else { return nil }
+        return (x: x1, width: w)
+    }
+
+    /// Places each frame of an `exact == true` filmstrip at its real timestamp `[atMS, nextMS)` (aligned for VFR too).
+    static func exactFilmstripTilePlacements(
+        frameTimesMS: [Int64],
+        stripEndMS: Int64,
+        viewport: StudioTimelineViewport,
+        trackWidth: Double
+    ) -> [StudioFilmstripTilePlacement] {
+        guard !frameTimesMS.isEmpty, trackWidth > 0 else { return [] }
+        var placements: [StudioFilmstripTilePlacement] = []
+        placements.reserveCapacity(frameTimesMS.count)
+        for i in 0..<frameTimesMS.count {
+            let startMS = frameTimesMS[i]
+            let endMS: Int64
+            if i + 1 < frameTimesMS.count {
+                endMS = max(startMS + 1, frameTimesMS[i + 1])
+            } else {
+                let fallbackStep: Int64 = i > 0 ? max(1, frameTimesMS[i] - frameTimesMS[i - 1]) : 42
+                endMS = max(startMS + 1, max(stripEndMS, startMS + fallbackStep))
+            }
+            if endMS <= viewport.visibleStartMS || startMS >= viewport.visibleEndMS {
+                continue
+            }
+            let x1 = viewport.normalizedX(forMS: startMS) * trackWidth
+            let x2 = viewport.normalizedX(forMS: endMS) * trackWidth
+            let w = max(1.0, x2 - x1)
+            placements.append(StudioFilmstripTilePlacement(tileIndex: i, x: x1, width: w))
+        }
+        return placements
+    }
+
+    /// Computes viewport auto-pan delta (ms) when dragging near or beyond the left/right edges of the track.
+    static func edgeAutoPanDeltaMS(
+        pointerX: Double,
+        trackWidth: Double,
+        visibleSpanMS: Int64,
+        edgeZonePt: Double = 36,
+        dtSeconds: Double = 0.033
+    ) -> Int64 {
+        guard trackWidth > 0, visibleSpanMS > 0, edgeZonePt > 0, dtSeconds > 0 else { return 0 }
+        let intensity: Double
+        let direction: Double
+        if pointerX < edgeZonePt {
+            direction = -1.0
+            intensity = min(3.0, max(0.0, (edgeZonePt - pointerX) / edgeZonePt))
+        } else if pointerX > trackWidth - edgeZonePt {
+            direction = 1.0
+            intensity = min(3.0, max(0.0, (pointerX - (trackWidth - edgeZonePt)) / edgeZonePt))
+        } else {
+            return 0
+        }
+        // Up to ~0.75 * visibleSpan per second at intensity 1.0, faster when dragged outside the track
+        let screensPerSecond = 0.75 * intensity
+        let delta = direction * Double(visibleSpanMS) * screensPerSecond * dtSeconds
+        let rounded = Int64(delta.rounded())
+        if rounded == 0 && intensity > 0.05 {
+            return direction < 0 ? -1 : 1
+        }
+        return rounded
+    }
+
     // MARK: - Crop Operations (Even Pixels, Bounds, Fixed Aspect Ratio)
 
     static func snapEven(_ value: Int) -> Int {
-        // Round to nearest even integer (halfway rounds away from zero for positive ints).
         if value >= 0 {
             return ((value + 1) / 2) * 2
         } else {
@@ -557,8 +803,7 @@ struct StudioTimelineModel: Equatable, Sendable {
 
         let maxW = displayWidth & ~1
         let maxH = displayHeight & ~1
-        let fitted = Self.fitCenteredAspectRect(ratio: target, maxWidth: maxW, maxHeight: maxH)
-        cropRect = fitted
+        cropRect = Self.fitCenteredAspectRect(ratio: target, maxWidth: maxW, maxHeight: maxH)
     }
 
     static func fitCenteredAspectRect(ratio: Double, maxWidth: Int, maxHeight: Int) -> StudioCropRect {
@@ -648,48 +893,31 @@ struct StudioTimelineModel: Equatable, Sendable {
 
         switch handle {
         case .topLeft:
-            anchorX = base.right
-            anchorY = base.bottom
-            availW = anchorX
-            availH = anchorY
+            anchorX = base.right; anchorY = base.bottom
+            availW = anchorX; availH = anchorY
         case .topRight:
-            anchorX = base.x
-            anchorY = base.bottom
-            availW = maxW - anchorX
-            availH = anchorY
+            anchorX = base.x; anchorY = base.bottom
+            availW = maxW - anchorX; availH = anchorY
         case .bottomLeft:
-            anchorX = base.right
-            anchorY = base.y
-            availW = anchorX
-            availH = maxH - anchorY
+            anchorX = base.right; anchorY = base.y
+            availW = anchorX; availH = maxH - anchorY
         case .bottomRight:
-            anchorX = base.x
-            anchorY = base.y
-            availW = maxW - anchorX
-            availH = maxH - anchorY
+            anchorX = base.x; anchorY = base.y
+            availW = maxW - anchorX; availH = maxH - anchorY
         case .left:
-            anchorX = base.right
-            anchorY = base.y + base.height / 2
-            availW = anchorX
-            availH = min(anchorY, maxH - anchorY) * 2
+            anchorX = base.right; anchorY = base.y + base.height / 2
+            availW = anchorX; availH = min(anchorY, maxH - anchorY) * 2
         case .right:
-            anchorX = base.x
-            anchorY = base.y + base.height / 2
-            availW = maxW - anchorX
-            availH = min(anchorY, maxH - anchorY) * 2
+            anchorX = base.x; anchorY = base.y + base.height / 2
+            availW = maxW - anchorX; availH = min(anchorY, maxH - anchorY) * 2
         case .top:
-            anchorX = base.x + base.width / 2
-            anchorY = base.bottom
-            availW = min(anchorX, maxW - anchorX) * 2
-            availH = anchorY
+            anchorX = base.x + base.width / 2; anchorY = base.bottom
+            availW = min(anchorX, maxW - anchorX) * 2; availH = anchorY
         case .bottom:
-            anchorX = base.x + base.width / 2
-            anchorY = base.y
-            availW = min(anchorX, maxW - anchorX) * 2
-            availH = maxH - anchorY
+            anchorX = base.x + base.width / 2; anchorY = base.y
+            availW = min(anchorX, maxW - anchorX) * 2; availH = maxH - anchorY
         }
 
-        // Compute desired width driven by the primary dragged axis.
         let desiredW: Double
         if handle == .top || handle == .bottom {
             let dh = handle == .top ? -deltaY : deltaY
@@ -793,5 +1021,69 @@ struct StudioTimelineModel: Equatable, Sendable {
             let h = w / videoAspect
             return StudioDisplayBox(x: 0, y: (containerHeight - h) / 2.0, width: w, height: h)
         }
+    }
+
+    /// Pure integer-pixel sampling plan for the magnified loupe.
+    /// Focus stays centered in the `sampleWidth x sampleHeight` source-pixel window so the guide line
+    /// ALWAYS aligns with the true boundary (including at 0 and max image bounds), while out-of-bounds
+    /// pixels remain outside `destRect` for distinct background rendering.
+    static func loupeSamplePlan(
+        cropRect: StudioCropRect,
+        handle: StudioCropHandle,
+        imageWidth: Int,
+        imageHeight: Int,
+        sampleWidth: Int = 24,
+        sampleHeight: Int = 19
+    ) -> StudioLoupeSamplePlan {
+        let sw = max(2, sampleWidth)
+        let sh = max(2, sampleHeight)
+        let imgW = max(0, imageWidth)
+        let imgH = max(0, imageHeight)
+
+        let focusX: Int
+        if handle.affectsLeft {
+            focusX = cropRect.x
+        } else if handle.affectsRight {
+            focusX = cropRect.right
+        } else {
+            focusX = cropRect.x + cropRect.width / 2
+        }
+
+        let focusY: Int
+        if handle.affectsTop {
+            focusY = cropRect.y
+        } else if handle.affectsBottom {
+            focusY = cropRect.bottom
+        } else {
+            focusY = cropRect.y + cropRect.height / 2
+        }
+
+        let winLeft = focusX - sw / 2
+        let winTop = focusY - sh / 2
+        let winRight = winLeft + sw
+        let winBottom = winTop + sh
+
+        let srcX0 = max(0, winLeft)
+        let srcY0 = max(0, winTop)
+        let srcX1 = min(imgW, winRight)
+        let srcY1 = min(imgH, winBottom)
+
+        let srcW = max(0, srcX1 - srcX0)
+        let srcH = max(0, srcY1 - srcY0)
+
+        let destX = srcW > 0 ? (srcX0 - winLeft) : 0
+        let destY = srcH > 0 ? (srcY0 - winTop) : 0
+
+        let guideX: Double? = (handle.affectsLeft || handle.affectsRight) ? Double(focusX - winLeft) : nil
+        let guideY: Double? = (handle.affectsTop || handle.affectsBottom) ? Double(focusY - winTop) : nil
+
+        return StudioLoupeSamplePlan(
+            sampleWidth: sw,
+            sampleHeight: sh,
+            sourceRect: StudioPixelRect(x: srcX0, y: srcY0, width: srcW, height: srcH),
+            destRect: StudioPixelRect(x: destX, y: destY, width: srcW, height: srcH),
+            guideXPixel: guideX,
+            guideYPixel: guideY
+        )
     }
 }

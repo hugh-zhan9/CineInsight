@@ -236,6 +236,7 @@ final class APIClient {
         path: String,
         queryItems: [URLQueryItem] = [],
         body: AnyEncodableBody? = nil,
+        accept: String = "application/json",
         timeout: TimeInterval? = nil,
         session: URLSession? = nil,
         disconnectOnTimeout: Bool = true
@@ -245,7 +246,7 @@ final class APIClient {
         }
         var request = URLRequest(url: url)
         request.httpMethod = method
-        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        request.setValue(accept, forHTTPHeaderField: "Accept")
         if let timeout {
             request.timeoutInterval = timeout
         }
@@ -315,21 +316,20 @@ final class APIClient {
         throw err
     }
 
-    func performCustomJSON<Body: Encodable, Response: Decodable>(
-        method: String = "GET",
+    private func decodeCustomJSON<Response: Decodable>(
+        method: String,
         path: String,
-        queryItems: [URLQueryItem] = [],
-        body: Body? = nil,
+        queryItems: [URLQueryItem],
+        encodedBody: AnyEncodableBody?,
         timeout: TimeInterval,
-        useLongSession: Bool = false,
-        disconnectOnTimeout: Bool = false
+        useLongSession: Bool,
+        disconnectOnTimeout: Bool
     ) async throws -> Response {
-        let encoded = body.map { AnyEncodableBody($0) }
         let (data, _) = try await performRaw(
             method: method,
             path: path,
             queryItems: queryItems,
-            body: encoded,
+            body: encodedBody,
             timeout: timeout,
             session: useLongSession ? longRequestSession : apiSession,
             disconnectOnTimeout: disconnectOnTimeout
@@ -342,6 +342,26 @@ final class APIClient {
         }
     }
 
+    func performCustomJSON<Body: Encodable, Response: Decodable>(
+        method: String = "GET",
+        path: String,
+        queryItems: [URLQueryItem] = [],
+        body: Body? = nil,
+        timeout: TimeInterval,
+        useLongSession: Bool = false,
+        disconnectOnTimeout: Bool = false
+    ) async throws -> Response {
+        try await decodeCustomJSON(
+            method: method,
+            path: path,
+            queryItems: queryItems,
+            encodedBody: body.map { AnyEncodableBody($0) },
+            timeout: timeout,
+            useLongSession: useLongSession,
+            disconnectOnTimeout: disconnectOnTimeout
+        )
+    }
+
     func performCustomJSON<Response: Decodable>(
         method: String = "GET",
         path: String,
@@ -350,21 +370,36 @@ final class APIClient {
         useLongSession: Bool = false,
         disconnectOnTimeout: Bool = false
     ) async throws -> Response {
-        let (data, _) = try await performRaw(
+        try await decodeCustomJSON(
+            method: method,
+            path: path,
+            queryItems: queryItems,
+            encodedBody: nil,
+            timeout: timeout,
+            useLongSession: useLongSession,
+            disconnectOnTimeout: disconnectOnTimeout
+        )
+    }
+
+    func performCustomData(
+        method: String = "GET",
+        path: String,
+        queryItems: [URLQueryItem] = [],
+        accept: String = "*/*",
+        timeout: TimeInterval,
+        useLongSession: Bool = false,
+        disconnectOnTimeout: Bool = false
+    ) async throws -> (Data, HTTPURLResponse) {
+        try await performRaw(
             method: method,
             path: path,
             queryItems: queryItems,
             body: nil,
+            accept: accept,
             timeout: timeout,
             session: useLongSession ? longRequestSession : apiSession,
             disconnectOnTimeout: disconnectOnTimeout
         )
-        do {
-            return try decoder.decode(Response.self, from: data)
-        } catch {
-            let msg = "解析响应失败：\(error.localizedDescription)"
-            throw APIError.networkError(msg)
-        }
     }
 
     private func requestJSON<T: Decodable>(

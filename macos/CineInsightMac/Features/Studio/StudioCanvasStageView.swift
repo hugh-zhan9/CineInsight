@@ -30,7 +30,7 @@ struct StudioCanvasStageView: View {
                         session.clearCutEdgeSelection()
                     }
 
-                // Video + still frame + crop overlay strictly aligned to display_width / display_height
+                // Video + original-resolution still frame + crop overlay strictly aligned to display_width / display_height
                 ZStack(alignment: .topLeading) {
                     videoSurfaceLayer(width: fitted.width, height: fitted.height)
 
@@ -40,7 +40,7 @@ struct StudioCanvasStageView: View {
                 .clipShape(RoundedRectangle(cornerRadius: CinemaTheme.radiusSM, style: .continuous))
                 .offset(x: originX, y: originY)
 
-                // Local Pixel Loupe (shown when a crop handle is selected or dragged, not in result preview)
+                // Pixel-exact 8x magnified loupe (Rule B.6)
                 if let handle = activeDragHandle ?? session.selectedCropHandle,
                    !session.previewResultOnly,
                    session.selectedCutEdge == nil {
@@ -52,7 +52,7 @@ struct StudioCanvasStageView: View {
                     )
                 }
 
-                // Cut-Edge Side-by-Side Frame Pair
+                // Cut-edge side-by-side frame pair
                 if let edge = session.selectedCutEdge,
                    session.model.removeRanges.indices.contains(edge.cutIndex) {
                     VStack {
@@ -104,7 +104,7 @@ struct StudioCanvasStageView: View {
                     .allowsHitTesting(false)
             }
 
-            // While paused, display decoded /videos/{id}/frame still image aligned to display_width/height
+            // While paused, display original-resolution /video-edit/videos/{id}/still image aligned to display_width/height
             if !session.player.isPlaying, let still = session.pausedStillImage {
                 Image(nsImage: still)
                     .resizable()
@@ -135,7 +135,6 @@ struct StudioCanvasStageView: View {
         let boxH = max(4, CGFloat(rect.height) * scaleY)
 
         return ZStack(alignment: .topLeading) {
-            // Outside scrim (solid stage background in "看剪后效果" mode; translucent dim otherwise)
             Canvas { ctx, size in
                 let full = Path(CGRect(origin: .zero, size: size))
                 let cutout = Path(CGRect(x: boxX, y: boxY, width: boxW, height: boxH))
@@ -150,7 +149,6 @@ struct StudioCanvasStageView: View {
             .allowsHitTesting(false)
 
             if !session.previewResultOnly {
-                // Draggable interior body + white border
                 Rectangle()
                     .fill(Color.clear)
                     .contentShape(Rectangle())
@@ -180,13 +178,11 @@ struct StudioCanvasStageView: View {
                             }
                     )
 
-                // 4 Edge Handles
                 edgeHandle(.left, x: boxX, y: boxY + 12, width: 16, height: max(12, boxH - 24), scaleX: scaleX, scaleY: scaleY)
                 edgeHandle(.right, x: boxX + boxW, y: boxY + 12, width: 16, height: max(12, boxH - 24), scaleX: scaleX, scaleY: scaleY)
                 edgeHandle(.top, x: boxX + 12, y: boxY, width: max(12, boxW - 24), height: 16, scaleX: scaleX, scaleY: scaleY)
                 edgeHandle(.bottom, x: boxX + 12, y: boxY + boxH, width: max(12, boxW - 24), height: 16, scaleX: scaleX, scaleY: scaleY)
 
-                // 4 Corner Handles
                 cornerHandle(.topLeft, x: boxX, y: boxY, scaleX: scaleX, scaleY: scaleY)
                 cornerHandle(.topRight, x: boxX + boxW, y: boxY, scaleX: scaleX, scaleY: scaleY)
                 cornerHandle(.bottomLeft, x: boxX, y: boxY + boxH, scaleX: scaleX, scaleY: scaleY)
@@ -293,7 +289,7 @@ struct StudioCanvasStageView: View {
             )
     }
 
-    // MARK: - Pixel Loupe (放大镜)
+    // MARK: - Pixel-Exact 8x Loupe (Rule B.6: 24x19 source px @ 8pt/px, distinct out-of-bounds backing, exact boundary guide)
 
     private func cropLoupeOverlay(
         handle: StudioCropHandle,
@@ -301,53 +297,107 @@ struct StudioCanvasStageView: View {
         videoOrigin: CGPoint,
         videoSize: CGSize
     ) -> some View {
-        let dispW = CGFloat(max(2, session.model.displayWidth))
-        let dispH = CGFloat(max(2, session.model.displayHeight))
+        let dispW = max(2, session.model.displayWidth)
+        let dispH = max(2, session.model.displayHeight)
         let rect = session.model.cropRect
 
-        let normX: CGFloat = handle.affectsLeft
-            ? CGFloat(rect.x) / dispW
-            : (handle.affectsRight ? CGFloat(rect.right) / dispW : CGFloat(rect.x + rect.width / 2) / dispW)
-        let normY: CGFloat = handle.affectsTop
-            ? CGFloat(rect.y) / dispH
-            : (handle.affectsBottom ? CGFloat(rect.bottom) / dispH : CGFloat(rect.y + rect.height / 2) / dispH)
+        let sampleW = 24
+        let sampleH = 19
+        let pxScale: CGFloat = 8.0
+        let loupeW = CGFloat(sampleW) * pxScale   // 192 pt
+        let loupeH = CGFloat(sampleH) * pxScale   // 152 pt
+        let totalH = loupeH + 30
 
-        let loupeW: CGFloat = 192
-        let loupeH: CGFloat = 152
-        let totalH: CGFloat = loupeH + 30
+        let normX: CGFloat = handle.affectsLeft
+            ? CGFloat(rect.x) / CGFloat(dispW)
+            : (handle.affectsRight ? CGFloat(rect.right) / CGFloat(dispW) : CGFloat(rect.x + rect.width / 2) / CGFloat(dispW))
+        let normY: CGFloat = handle.affectsTop
+            ? CGFloat(rect.y) / CGFloat(dispH)
+            : (handle.affectsBottom ? CGFloat(rect.bottom) / CGFloat(dispH) : CGFloat(rect.y + rect.height / 2) / CGFloat(dispH))
 
         let rawX = videoOrigin.x + normX * videoSize.width + (normX > 0.5 ? -(loupeW + 24) : 24)
         let rawY = videoOrigin.y + normY * videoSize.height + (normY > 0.5 ? -(totalH + 18) : 18)
         let clampedX = max(8, min(stageSize.width - loupeW - 8, rawX))
         let clampedY = max(8, min(stageSize.height - totalH - 8, rawY))
 
-        let croppedCG = makeLoupeCGImage(normX: normX, normY: normY)
+        let cgImage = session.pausedStillImage?.cgImage(forProposedRect: nil, context: nil, hints: nil)
+        let imgW = cgImage?.width ?? dispW
+        let imgH = cgImage?.height ?? dispH
+
+        // Map cropRect to image integer pixels if still dimensions ever differ from display dimensions
+        let scaledRect: StudioCropRect
+        if imgW == dispW && imgH == dispH {
+            scaledRect = rect
+        } else {
+            let sx = Double(imgW) / Double(dispW)
+            let sy = Double(imgH) / Double(dispH)
+            scaledRect = StudioCropRect(
+                x: Int((Double(rect.x) * sx).rounded()),
+                y: Int((Double(rect.y) * sy).rounded()),
+                width: max(1, Int((Double(rect.width) * sx).rounded())),
+                height: max(1, Int((Double(rect.height) * sy).rounded()))
+            )
+        }
+
+        let plan = StudioTimelineModel.loupeSamplePlan(
+            cropRect: scaledRect,
+            handle: handle,
+            imageWidth: imgW,
+            imageHeight: imgH,
+            sampleWidth: sampleW,
+            sampleHeight: sampleH
+        )
+
+        let croppedCG: CGImage? = {
+            guard let cg = cgImage, plan.sourceRect.width > 0, plan.sourceRect.height > 0 else { return nil }
+            let exactRect = CGRect(
+                x: plan.sourceRect.x,
+                y: plan.sourceRect.y,
+                width: plan.sourceRect.width,
+                height: plan.sourceRect.height
+            )
+            return cg.cropping(to: exactRect)
+        }()
 
         return VStack(spacing: 0) {
-            ZStack {
-                Color.black
+            ZStack(alignment: .topLeading) {
+                // Distinct slate checkerboard pattern for out-of-bounds area (never confused with black video bars)
+                LoupeOutOfBoundsPattern()
+                    .frame(width: loupeW, height: loupeH)
+
                 if let croppedCG {
                     Image(decorative: croppedCG, scale: 1.0)
                         .resizable()
                         .interpolation(.none)
-                        .frame(width: loupeW, height: loupeH)
+                        .frame(
+                            width: CGFloat(plan.destRect.width) * pxScale,
+                            height: CGFloat(plan.destRect.height) * pxScale
+                        )
                         .brightness(session.brightenDark ? 0.24 : 0)
                         .contrast(session.brightenDark ? 1.16 : 1.0)
+                        .offset(
+                            x: CGFloat(plan.destRect.x) * pxScale,
+                            y: CGFloat(plan.destRect.y) * pxScale
+                        )
                 } else {
-                    Text("加载静帧…")
+                    Text("加载原尺寸静帧…")
                         .font(CinemaTheme.caption(11.5))
-                        .foregroundStyle(Color.white.opacity(0.6))
+                        .foregroundStyle(Color.white.opacity(0.75))
+                        .frame(width: loupeW, height: loupeH)
                 }
 
-                if handle.affectsLeft || handle.affectsRight {
+                // Exact boundary guide lines (aligned strictly to true boundary pixel coordinate)
+                if let gx = plan.guideXPixel {
                     Rectangle()
                         .fill(CinemaTheme.coralBright)
                         .frame(width: 2, height: loupeH)
+                        .offset(x: CGFloat(gx) * pxScale - 1, y: 0)
                 }
-                if handle.affectsTop || handle.affectsBottom {
+                if let gy = plan.guideYPixel {
                     Rectangle()
                         .fill(CinemaTheme.coralBright)
                         .frame(width: loupeW, height: 2)
+                        .offset(x: 0, y: CGFloat(gy) * pxScale - 1)
                 }
             }
             .frame(width: loupeW, height: loupeH)
@@ -371,29 +421,6 @@ struct StudioCanvasStageView: View {
         .allowsHitTesting(false)
     }
 
-    private func makeLoupeCGImage(normX: CGFloat, normY: CGFloat) -> CGImage? {
-        guard let still = session.pausedStillImage,
-              let cg = still.cgImage(forProposedRect: nil, context: nil, hints: nil)
-        else { return nil }
-
-        let imgW = CGFloat(cg.width)
-        let imgH = CGFloat(cg.height)
-        // 8x magnification window over source still frame
-        let sampleW = max(16, imgW / 12.0)
-        let sampleH = sampleW * (152.0 / 192.0)
-        let centerX = normX * imgW
-        let centerY = normY * imgH
-
-        let cropRect = CGRect(
-            x: max(0, min(imgW - sampleW, centerX - sampleW / 2)),
-            y: max(0, min(imgH - sampleH, centerY - sampleH / 2)),
-            width: min(imgW, sampleW),
-            height: min(imgH, sampleH)
-        ).integral
-
-        return cg.cropping(to: cropRect)
-    }
-
     private func loupeReadout(handle: StudioCropHandle) -> String {
         let r = session.model.cropRect
         var parts: [String] = []
@@ -404,7 +431,7 @@ struct StudioCanvasStageView: View {
         return parts.joined(separator: "，")
     }
 
-    // MARK: - Cut-Edge Side-by-Side Frame Pair
+    // MARK: - Cut-Edge Side-by-Side Frame Pair (Rules B.9, D.15)
 
     private func cutEdgePairOverlay(edge: StudioSelectedCutEdge) -> some View {
         let cut = session.model.removeRanges[edge.cutIndex]
@@ -430,7 +457,7 @@ struct StudioCanvasStageView: View {
                     StudioIconButton(systemImage: "backward.frame.fill", label: "往前一帧", size: 28) {
                         session.nudgeSelectedCutEdge(direction: -1)
                     }
-                    Text(StudioTimeFormatting.formatFrameOrMilliseconds(ms: edgeMS, catalog: session.frameCatalog))
+                    Text(StudioTimeFormatting.formatMilliseconds(ms: edgeMS))
                         .font(CinemaTheme.metadata(12.5))
                         .fontWeight(.semibold)
                         .foregroundStyle(Color.white)
@@ -462,6 +489,7 @@ struct StudioCanvasStageView: View {
         .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: edge)
     }
 
+    /// Rule D.15: Full aspect-fit display so portrait/vertical frames are never cropped.
     private func pairFrameTile(image: NSImage?, caption: String, isRemoved: Bool) -> some View {
         VStack(alignment: .leading, spacing: 5) {
             ZStack {
@@ -469,7 +497,7 @@ struct StudioCanvasStageView: View {
                 if let image {
                     Image(nsImage: image)
                         .resizable()
-                        .scaledToFill()
+                        .scaledToFit()
                         .opacity(isRemoved ? 0.78 : 1.0)
                 } else if session.isLoadingCutPair {
                     ProgressView()
@@ -486,6 +514,33 @@ struct StudioCanvasStageView: View {
             Text(caption)
                 .font(CinemaTheme.metadata(12))
                 .foregroundStyle(CinemaTheme.inkSecondary)
+        }
+    }
+}
+
+/// Distinct checkerboard backing for out-of-bounds pixels in the loupe (clearly different from pure black video).
+private struct LoupeOutOfBoundsPattern: View {
+    var body: some View {
+        Canvas { ctx, size in
+            let cell: CGFloat = 8
+            let light = Color(red: 0.24, green: 0.28, blue: 0.36)
+            let dark = Color(red: 0.15, green: 0.18, blue: 0.24)
+            ctx.fill(Path(CGRect(origin: .zero, size: size)), with: .color(dark))
+            var row = 0
+            var y: CGFloat = 0
+            while y < size.height {
+                var col = 0
+                var x: CGFloat = 0
+                while x < size.width {
+                    if (row + col) % 2 == 0 {
+                        ctx.fill(Path(CGRect(x: x, y: y, width: cell, height: cell)), with: .color(light))
+                    }
+                    x += cell
+                    col += 1
+                }
+                y += cell
+                row += 1
+            }
         }
     }
 }

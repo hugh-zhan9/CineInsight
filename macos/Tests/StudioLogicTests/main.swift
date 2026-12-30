@@ -151,7 +151,7 @@ do {
     expectEqual(vp.visibleEndMS, 7_122_000, "pan clamps end at duration")
     expectEqual(vp.visibleStartMS, 7_112_000, "pan preserves span at end")
 
-    // Max zoom down to 1-frame-per-tile window
+    // Max zoom down to minSpanMS
     vp.setZoomLevel(1.0, anchorMS: 1_000_000)
     expectEqual(vp.visibleSpanMS, 500, "zoom level 1.0 hits minSpanMS")
 
@@ -208,66 +208,34 @@ do {
     expect(abs(box.x - (1000.0 - box.width) / 2.0) < 0.001, "pillarboxed x is centered")
 }
 
-// MARK: - 6. Real Frame Index Formatting vs Millisecond Fallback (No Fabricated FPS)
+// MARK: - 6. Real-Frame Local Stepping (Rule B.5) & Millisecond-Only Formatting (Rule B.9)
 
 do {
-    // Variable frame rate timestamps in second 93 (01:33)
     let catalog = StudioExactFrameCatalog(
-        windowStartMS: 92_500,
-        windowEndMS: 94_500,
-        frameTimesMS: [92_960, 93_010, 93_060, 93_120, 93_500, 94_020],
+        windowStartMS: 1_000,
+        windowEndMS: 1_500,
+        frameTimesMS: [1_000, 1_042, 1_083, 1_125, 1_167, 1_208],
         isExhaustive: true
     )
 
-    expectEqual(
-        StudioTimeFormatting.formatFrameOrMilliseconds(ms: 93_010, catalog: catalog),
-        "01:33 00帧",
-        "first real frame in second 93 is 00帧"
-    )
-    expectEqual(
-        StudioTimeFormatting.formatFrameOrMilliseconds(ms: 93_120, catalog: catalog),
-        "01:33 02帧",
-        "third real frame in second 93 is 02帧 (VFR real index, not avg fps)"
-    )
-    expectEqual(
-        StudioTimeFormatting.formatFrameOrMilliseconds(ms: 93_500, catalog: catalog),
-        "01:33 03帧",
-        "fourth real frame in second 93 is 03帧"
-    )
+    expectEqual(catalog.stepFrame(from: 1_042, steps: 1), 1_083, "local +1 step uses exact next real frame")
+    expectEqual(catalog.stepFrame(from: 1_042, steps: 3), 1_167, "accumulated +3 steps advance 3 real frames")
+    expectEqual(catalog.stepFrame(from: 1_125, steps: -2), 1_042, "accumulated -2 steps retreat 2 real frames")
+    expectEqual(catalog.stepFrame(from: 1_042, steps: -2), nil, "step past start of catalog returns nil for server fallback")
+    expectEqual(catalog.stepFrame(from: 1_167, steps: 3), nil, "step past end of catalog returns nil for server fallback")
 
-    // Timestamp not matching a real frame -> falls back to milliseconds
-    expectEqual(
-        StudioTimeFormatting.formatFrameOrMilliseconds(ms: 93_333, catalog: catalog),
-        "01:33.333",
-        "non-matching timestamp falls back to ms"
-    )
-
-    // Window starts mid-second (92_500 > 92_000) -> second 92 is incomplete -> must fall back to ms
-    expectEqual(
-        StudioTimeFormatting.formatFrameOrMilliseconds(ms: 92_960, catalog: catalog),
-        "01:32.960",
-        "incomplete second falls back to ms without guessing"
-    )
-
-    // Subsampled (non-exhaustive) catalog -> must fall back to ms
+    // Non-exhaustive (subsampled) catalog must NEVER step locally
     let subsampled = StudioExactFrameCatalog(
-        windowStartMS: 92_000,
-        windowEndMS: 95_000,
-        frameTimesMS: [93_000, 93_500],
+        windowStartMS: 1_000,
+        windowEndMS: 2_000,
+        frameTimesMS: [1_000, 1_250, 1_500],
         isExhaustive: false
     )
-    expectEqual(
-        StudioTimeFormatting.formatFrameOrMilliseconds(ms: 93_500, catalog: subsampled),
-        "01:33.500",
-        "subsampled catalog falls back to ms"
-    )
+    expectEqual(subsampled.stepFrame(from: 1_250, steps: 1), nil, "subsampled catalog declines local stepping")
 
-    // Hour-long formatting
-    expectEqual(
-        StudioTimeFormatting.formatFrameOrMilliseconds(ms: 3_661_250, catalog: nil),
-        "1:01:01.250",
-        "hour-long ms fallback formatting"
-    )
+    // Millisecond formatting (Rule B.9: frame numbers removed, always MM:SS.mmm / H:MM:SS.mmm)
+    expectEqual(StudioTimeFormatting.formatMilliseconds(ms: 93_500), "01:33.500", "millisecond format")
+    expectEqual(StudioTimeFormatting.formatMilliseconds(ms: 3_661_250), "1:01:01.250", "hour-long millisecond format")
 }
 
 // MARK: - 7. EditRecipe Unknown-Field Round-Trip Preservation & Range Mutual Exclusion
@@ -329,6 +297,186 @@ do {
     expect(modItem?["range"] == nil, "legacy range removed after switching to remove_ranges")
     expectEqual((modItem?["remove_ranges"] as? [[String: Any]])?.count, 1, "remove_ranges encoded")
     expectEqual(modItem?["future_item_note"] as? Int, 42, "unknown item field still preserved after time edit")
+}
+
+// MARK: - 8. Publish Policy Preference Preserved Across Temporary Cuts (Rule A.3)
+
+do {
+    var model = StudioTimelineModel(durationMS: 60_000, displayWidth: 1920, displayHeight: 1080)
+    expectEqual(model.preferredCropPublishPolicy, "replace_full", "new draft defaults to replace_full")
+
+    model.nudgeCropEdge(handle: .top, dxSteps: 0, dySteps: 60)
+    expectEqual(model.effectivePublishPolicy, "replace_full", "crop-only uses replace_full")
+    expectEqual(model.recipePublishPolicyToPersist, "replace_full", "persisted policy stays replace_full")
+
+    model.addRemoveRange(startMS: 0, endMS: 5_000)
+    expectEqual(model.effectivePublishPolicy, "save_copy", "with time cut, effective policy must be save_copy")
+    expectEqual(model.recipePublishPolicyToPersist, "replace_full", "temporary cut must NOT overwrite saved replace_full preference")
+
+    expect(model.undo(), "undo cut succeeds")
+    expectEqual(model.effectivePublishPolicy, "replace_full", "undoing cut restores default replace_full")
+
+    model.preferredCropPublishPolicy = "save_copy"
+    expectEqual(model.effectivePublishPolicy, "save_copy", "explicit user save_copy choice respected")
+    expectEqual(model.recipePublishPolicyToPersist, "save_copy", "explicit user save_copy persisted")
+}
+
+// MARK: - 9. Source File Changed Adaptation (Rule A.4)
+
+do {
+    var model = StudioTimelineModel(durationMS: 100_000, displayWidth: 1920, displayHeight: 1080)
+    model.cropRect = StudioCropRect(x: 100, y: 100, width: 1700, height: 800)
+    model.addRemoveRange(startMS: 10_000, endMS: 20_000)
+    model.addRemoveRange(startMS: 80_000, endMS: 95_000)
+
+    let shrunk = model.adaptedToNewSource(displayWidth: 1280, displayHeight: 720, durationMS: 85_000)
+    expectEqual(shrunk.cropRect, StudioCropRect(x: 0, y: 0, width: 1280, height: 720), "out-of-bounds crop resets to full frame")
+    expectEqual(shrunk.removeRanges, [
+        StudioTimeRange(startMS: 10_000, endMS: 20_000),
+        StudioTimeRange(startMS: 80_000, endMS: 85_000),
+    ], "cuts clamped to new shorter duration")
+
+    let enlarged = model.adaptedToNewSource(displayWidth: 3840, displayHeight: 2160, durationMS: 15_000)
+    expectEqual(enlarged.cropRect, StudioCropRect(x: 100, y: 100, width: 1700, height: 800), "in-bounds crop preserved")
+    expectEqual(enlarged.removeRanges, [
+        StudioTimeRange(startMS: 10_000, endMS: 15_000),
+    ], "out-of-range cuts trimmed/dropped")
+}
+
+// MARK: - 10. PUT Timeout Reconciliation (Rule A.2)
+
+do {
+    let baseRecipe = EditRecipe(
+        v: 1,
+        crop: EditCropRecipe(publishPolicy: "replace_full", items: [
+            EditCropItem(videoID: 12, rect: EditCropRect(x: 0, y: 100, width: 1920, height: 880), sourceVersion: "1:1", confirmed: true, removeRanges: [])
+        ]),
+        tracks: EditTrackChoices()
+    )
+    let serverEquivalentRecipe = EditRecipe(
+        v: 1,
+        crop: EditCropRecipe(publishPolicy: "replace_full", items: [
+            EditCropItem(videoID: 12, rect: EditCropRect(x: 0, y: 100, width: 1920, height: 880), sourceVersion: "1:1", confirmed: true, removeRanges: nil)
+        ]),
+        tracks: EditTrackChoices()
+    )
+    let serverOtherRecipe = EditRecipe(
+        v: 1,
+        crop: EditCropRecipe(publishPolicy: "replace_full", items: [
+            EditCropItem(videoID: 12, rect: EditCropRect(x: 0, y: 200, width: 1920, height: 680), sourceVersion: "1:1", confirmed: true)
+        ]),
+        tracks: EditTrackChoices()
+    )
+
+    func makeView(rev: UInt64, recipe: EditRecipe, mode: String = "precise", title: String = "demo") throws -> EditProjectView {
+        let recipeJSON = String(data: try JSONEncoder().encode(recipe), encoding: .utf8)!
+        let raw = """
+        {"id":1,"kind":"crop","title":"\(title)","status":"draft","revision":\(rev),"mode":"\(mode)","recipe":\(recipeJSON),"acknowledged_warnings":[],"error_code":"","error_message":"","progress":0,"items":[],"created_at":"","updated_at":""}
+        """
+        return try JSONDecoder().decode(EditProjectView.self, from: Data(raw.utf8))
+    }
+
+    let appliedView = try makeView(rev: 6, recipe: serverEquivalentRecipe)
+    expectEqual(
+        reconcileRecipeTimeout(sentRecipe: baseRecipe, sentMode: "precise", sentTitle: "demo", expectedRevision: 5, serverProject: appliedView),
+        .alreadyApplied,
+        "matching server recipe after timeout counts as success"
+    )
+
+    let unchangedView = try makeView(rev: 5, recipe: serverOtherRecipe)
+    expectEqual(
+        reconcileRecipeTimeout(sentRecipe: baseRecipe, sentMode: "precise", sentTitle: "demo", expectedRevision: 5, serverProject: unchangedView),
+        .canRetryOnce,
+        "unchanged revision after timeout permits single retry"
+    )
+
+    let conflictView = try makeView(rev: 6, recipe: serverOtherRecipe)
+    expectEqual(
+        reconcileRecipeTimeout(sentRecipe: baseRecipe, sentMode: "precise", sentTitle: "demo", expectedRevision: 5, serverProject: conflictView),
+        .conflict,
+        "advanced revision with different recipe must be treated as conflict"
+    )
+}
+
+// MARK: - 11. Pixel-Exact Loupe Sampling Geometry (Rule B.6: 4 edges, 0 and max bounds)
+
+do {
+    let W = 1920
+    let H = 1080
+    let full = StudioCropRect(x: 0, y: 0, width: W, height: H)
+
+    let leftZero = StudioTimelineModel.loupeSamplePlan(cropRect: full, handle: .left, imageWidth: W, imageHeight: H, sampleWidth: 24, sampleHeight: 19)
+    expectEqual(leftZero.sourceRect, StudioPixelRect(x: 0, y: 531, width: 12, height: 19), "left=0 crops [0..12) source pixels")
+    expectEqual(leftZero.destRect, StudioPixelRect(x: 12, y: 0, width: 12, height: 19), "left=0 places image on right half, leaving [0..12) out-of-bounds")
+    expectEqual(leftZero.guideXPixel, 12.0, "left=0 guide line sits right on x=0 boundary")
+    expectEqual(leftZero.guideYPixel, nil, "left edge has no horizontal guide line")
+
+    let rightMax = StudioTimelineModel.loupeSamplePlan(cropRect: full, handle: .right, imageWidth: W, imageHeight: H, sampleWidth: 24, sampleHeight: 19)
+    expectEqual(rightMax.sourceRect, StudioPixelRect(x: 1908, y: 531, width: 12, height: 19), "right=1920 crops [1908..1920)")
+    expectEqual(rightMax.destRect, StudioPixelRect(x: 0, y: 0, width: 12, height: 19), "right=1920 leaves [12..24) out-of-bounds")
+    expectEqual(rightMax.guideXPixel, 12.0, "right=1920 guide line sits right on x=1920 boundary")
+
+    let topZero = StudioTimelineModel.loupeSamplePlan(cropRect: full, handle: .top, imageWidth: W, imageHeight: H, sampleWidth: 24, sampleHeight: 19)
+    expectEqual(topZero.sourceRect, StudioPixelRect(x: 948, y: 0, width: 24, height: 10), "top=0 crops [0..10) rows")
+    expectEqual(topZero.destRect, StudioPixelRect(x: 0, y: 9, width: 24, height: 10), "top=0 leaves [0..9) out-of-bounds")
+    expectEqual(topZero.guideYPixel, 9.0, "top=0 guide line sits right on y=0 boundary")
+    expectEqual(topZero.guideXPixel, nil, "top edge has no vertical guide line")
+
+    let bottomMax = StudioTimelineModel.loupeSamplePlan(cropRect: full, handle: .bottom, imageWidth: W, imageHeight: H, sampleWidth: 24, sampleHeight: 19)
+    expectEqual(bottomMax.sourceRect, StudioPixelRect(x: 948, y: 1071, width: 24, height: 9), "bottom=1080 crops [1071..1080) rows")
+    expectEqual(bottomMax.destRect, StudioPixelRect(x: 0, y: 0, width: 24, height: 9), "bottom=1080 leaves [9..19) out-of-bounds")
+    expectEqual(bottomMax.guideYPixel, 9.0, "bottom=1080 guide line sits right on y=1080 boundary")
+
+    let letterbox = StudioCropRect(x: 0, y: 130, width: 1920, height: 820)
+    let topBar = StudioTimelineModel.loupeSamplePlan(cropRect: letterbox, handle: .top, imageWidth: W, imageHeight: H, sampleWidth: 24, sampleHeight: 19)
+    expectEqual(topBar.sourceRect, StudioPixelRect(x: 948, y: 121, width: 24, height: 19), "interior y=130 crops exact 24x19 source pixels")
+    expectEqual(topBar.destRect, StudioPixelRect(x: 0, y: 0, width: 24, height: 19), "interior crop fills entire loupe")
+    expectEqual(topBar.guideYPixel, 9.0, "interior y=130 guide line points to exact row 130 (121 + 9)")
+
+    let tlZero = StudioTimelineModel.loupeSamplePlan(cropRect: full, handle: .topLeft, imageWidth: W, imageHeight: H, sampleWidth: 24, sampleHeight: 19)
+    expectEqual(tlZero.sourceRect, StudioPixelRect(x: 0, y: 0, width: 12, height: 10), "topLeft=(0,0) crops top-left quadrant")
+    expectEqual(tlZero.destRect, StudioPixelRect(x: 12, y: 9, width: 12, height: 10), "topLeft=(0,0) shifts image to bottom-right quadrant")
+    expectEqual(tlZero.guideXPixel, 12.0, "topLeft=(0,0) vertical guide exact")
+    expectEqual(tlZero.guideYPixel, 9.0, "topLeft=(0,0) horizontal guide exact")
+}
+
+// MARK: - 12. High-FPS Finest Zoom (~14 Frames), Dynamic Tile Count, Filmstrip Placement & Edge Auto-Pan (Rules B.8, B.10, B.11)
+
+do {
+    let span24 = StudioTimelineModel.minZoomSpanMS(fps: 24.0, durationMS: 60_000)
+    let span60 = StudioTimelineModel.minZoomSpanMS(fps: 60.0, durationMS: 60_000)
+    let span120 = StudioTimelineModel.minZoomSpanMS(fps: 120.0, durationMS: 60_000)
+    expect(span24 >= 580 && span24 <= 590, "24fps finest span is ~14 frames (~583ms)")
+    expect(span60 >= 230 && span60 <= 236, "60fps finest span is ~14 frames (~233ms)")
+    expect(span120 >= 115 && span120 <= 120, "120fps finest span is ~14 frames (~117ms, not capped at 200ms)")
+
+    expectEqual(StudioTimelineModel.filmstripTileCount(visibleSpanMS: span60, fps: 60.0, trackWidthPt: 900), 14, "14-frame window requests 14 tiles (1 tile per frame)")
+    expectEqual(StudioTimelineModel.filmstripTileCount(visibleSpanMS: 500, fps: 60.0, trackWidthPt: 900), 30, "30-frame window requests 30 tiles")
+    let fullCount = StudioTimelineModel.filmstripTileCount(visibleSpanMS: 7_200_000, fps: 24.0, trackWidthPt: 3000)
+    expect(fullCount >= 6 && fullCount <= 40, "wide track full-movie count stays within 1..40")
+
+    var vp = StudioTimelineViewport(durationMS: 60_000, minSpanMS: span24)
+    vp.visibleStartMS = 0
+    vp.visibleEndMS = 40_000
+    let box = StudioTimelineModel.filmstripCoverageBox(stripStartMS: 10_000, stripEndMS: 20_000, viewport: vp, trackWidth: 800)
+    expect(box != nil && abs(box!.x - 200.0) < 0.01 && abs(box!.width - 200.0) < 0.01, "old filmstrip stays positioned on its own time span instead of stretching")
+
+    vp.visibleStartMS = 1_000
+    vp.visibleEndMS = 2_000
+    let placements = StudioTimelineModel.exactFilmstripTilePlacements(
+        frameTimesMS: [1_000, 1_100, 1_400],
+        stripEndMS: 2_000,
+        viewport: vp,
+        trackWidth: 1000
+    )
+    expectEqual(placements.count, 3, "3 VFR tiles placed")
+    expect(abs(placements[0].x - 0) < 0.01 && abs(placements[0].width - 100) < 0.01, "VFR tile 0 spans [1000, 1100) -> 100pt")
+    expect(abs(placements[1].x - 100) < 0.01 && abs(placements[1].width - 300) < 0.01, "VFR tile 1 spans [1100, 1400) -> 300pt")
+    expect(abs(placements[2].x - 400) < 0.01 && abs(placements[2].width - 600) < 0.01, "VFR tile 2 spans [1400, 2000) -> 600pt")
+
+    expectEqual(StudioTimelineModel.edgeAutoPanDeltaMS(pointerX: 400, trackWidth: 800, visibleSpanMS: 10_000), 0, "interior pointer does not auto-pan")
+    expect(StudioTimelineModel.edgeAutoPanDeltaMS(pointerX: -20, trackWidth: 800, visibleSpanMS: 10_000) < 0, "pointer past left edge pans left")
+    expect(StudioTimelineModel.edgeAutoPanDeltaMS(pointerX: 820, trackWidth: 800, visibleSpanMS: 10_000) > 0, "pointer past right edge pans right")
 }
 
 if failures > 0 {

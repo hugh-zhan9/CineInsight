@@ -1,10 +1,16 @@
 import AppKit
 import Foundation
 
+struct VideoEditStillImage: @unchecked Sendable {
+    let image: NSImage
+    let pixelWidth: Int
+    let pixelHeight: Int
+}
+
 extension APIClient {
     private static let videoEditBasePath = "/api/ios/v1/video-edit"
     private static let standardEditTimeout: TimeInterval = 35
-    private static let statusEditTimeout: TimeInterval = 10
+    private static let statusEditTimeout: TimeInterval = 3
     private static let cutSuggestionsTimeout: TimeInterval = 130
     private static let longEditTimeout: TimeInterval = 630
 
@@ -226,15 +232,15 @@ extension APIClient {
         )
     }
 
-    func fetchVideoEditStatus() async throws -> VideoEditStatus {
+    func fetchVideoEditStatus(timeout: TimeInterval = 3) async throws -> VideoEditStatus {
         try await performCustomJSON(
             method: "GET",
             path: "\(Self.videoEditBasePath)/status",
-            timeout: Self.statusEditTimeout
+            timeout: timeout
         )
     }
 
-    // MARK: - Filmstrip, Cut Suggestions & Preview Frames
+    // MARK: - Filmstrip, Cut Suggestions & Original-Resolution Still Frame
 
     func fetchVideoEditFilmstrip(
         videoID: Int,
@@ -268,20 +274,35 @@ extension APIClient {
         )
     }
 
-    func loadVideoEditFrame(
+    /// Fetches a square-pixel, orientation-normalized still JPEG from `/api/ios/v1/video-edit/videos/{id}/still`.
+    /// Omit `width` to get full original `display_width x display_height` for paused stage & pixel loupe.
+    func fetchVideoEditStill(
         videoID: Int,
         atMS: Int64,
-        width: Int,
-        sourceVersion: String
-    ) async -> NSImage? {
-        var items = [
-            URLQueryItem(name: "ms", value: String(max(0, atMS))),
-            URLQueryItem(name: "w", value: String(max(64, width))),
-        ]
-        if !sourceVersion.isEmpty {
-            items.append(URLQueryItem(name: "v", value: sourceVersion))
+        width: Int? = nil
+    ) async throws -> VideoEditStillImage {
+        var items = [URLQueryItem(name: "ms", value: String(max(0, atMS)))]
+        if let width {
+            items.append(URLQueryItem(name: "w", value: String(max(64, width))))
         }
-        return await loadImage(path: "/api/ios/v1/videos/\(videoID)/frame", queryItems: items)
+        let (data, http) = try await performCustomData(
+            method: "GET",
+            path: "\(Self.videoEditBasePath)/videos/\(videoID)/still",
+            queryItems: items,
+            accept: "image/jpeg",
+            timeout: Self.standardEditTimeout,
+            useLongSession: false,
+            disconnectOnTimeout: false
+        )
+        guard let image = NSImage(data: data) else {
+            throw APIError.networkError("无法解码静帧图像")
+        }
+        let headerW = Int(http.value(forHTTPHeaderField: "X-Frame-Width") ?? "") ?? 0
+        let headerH = Int(http.value(forHTTPHeaderField: "X-Frame-Height") ?? "") ?? 0
+        let cg = image.cgImage(forProposedRect: nil, context: nil, hints: nil)
+        let pxW = headerW > 0 ? headerW : (cg?.width ?? Int(image.size.width))
+        let pxH = headerH > 0 ? headerH : (cg?.height ?? Int(image.size.height))
+        return VideoEditStillImage(image: image, pixelWidth: pxW, pixelHeight: pxH)
     }
 
     /// Re-reads the server project snapshot after a write timeout instead of retrying the write.

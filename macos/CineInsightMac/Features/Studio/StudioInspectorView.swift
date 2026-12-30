@@ -164,7 +164,7 @@ struct StudioInspectorView: View {
                             let targetEdge = cut.startMS > 0 ? false : true
                             session.selectCutEdge(cutIndex: idx, isEnd: targetEdge)
                         } label: {
-                            Text("\(StudioTimeFormatting.formatFrameOrMilliseconds(ms: cut.startMS, catalog: session.frameCatalog)) – \(StudioTimeFormatting.formatFrameOrMilliseconds(ms: cut.endMS, catalog: session.frameCatalog))")
+                            Text("\(StudioTimeFormatting.formatMilliseconds(ms: cut.startMS)) – \(StudioTimeFormatting.formatMilliseconds(ms: cut.endMS))")
                                 .font(CinemaTheme.metadata(12))
                                 .foregroundStyle(CinemaTheme.inkPrimary)
                                 .lineLimit(1)

@@ -96,6 +96,8 @@ enum VideoEditErrorCode {
     static let projectConflict = "edit_project_conflict"
     static let projectNotFound = "edit_project_not_found"
     static let sourceMissing = "source_missing"
+    static let sourceChanged = "source_changed"
+    static let frameInvalid = "frame_invalid"
     static let videoNotFound = "video_not_found"
     static let unavailable = "video_edit_unavailable"
     static let timeout = "video_edit_timeout"
@@ -377,6 +379,64 @@ struct EditRecipe: Codable, Equatable, Hashable, Sendable {
         try c.encodeIfPresent(crop, forKey: .crop)
         try c.encode(tracks, forKey: .tracks)
     }
+
+    /// Semantic equivalence used after PUT timeout reconciliation (treats nil and empty `remove_ranges` identically).
+    func isSemanticallyEqual(to other: EditRecipe) -> Bool {
+        guard v == other.v,
+              tracks == other.tracks,
+              unknownFields == other.unknownFields
+        else { return false }
+        switch (crop, other.crop) {
+        case (nil, nil):
+            return true
+        case (let a?, let b?):
+            guard (a.publishPolicy ?? "") == (b.publishPolicy ?? ""),
+                  a.unknownFields == b.unknownFields,
+                  a.items.count == b.items.count
+            else { return false }
+            for (lhs, rhs) in zip(a.items, b.items) {
+                let lhsRem = lhs.removeRanges ?? []
+                let rhsRem = rhs.removeRanges ?? []
+                if lhs.videoID != rhs.videoID ||
+                    lhs.rect != rhs.rect ||
+                    lhs.sourceVersion != rhs.sourceVersion ||
+                    lhs.confirmed != rhs.confirmed ||
+                    lhs.range != rhs.range ||
+                    lhsRem != rhsRem ||
+                    lhs.unknownFields != rhs.unknownFields {
+                    return false
+                }
+            }
+            return true
+        default:
+            return false
+        }
+    }
+}
+
+enum StudioTimeoutReconcileResult: Equatable, Sendable {
+    case alreadyApplied
+    case canRetryOnce
+    case conflict
+}
+
+/// Decides how to recover after a `PUT /recipe` timeout using the freshly re-read server project.
+func reconcileRecipeTimeout(
+    sentRecipe: EditRecipe,
+    sentMode: String,
+    sentTitle: String,
+    expectedRevision: UInt64,
+    serverProject: EditProjectView
+) -> StudioTimeoutReconcileResult {
+    let modeMatches = sentMode.isEmpty || serverProject.mode == sentMode
+    let titleMatches = sentTitle.isEmpty || serverProject.title == sentTitle
+    if serverProject.recipe.isSemanticallyEqual(to: sentRecipe) && modeMatches && titleMatches {
+        return .alreadyApplied
+    }
+    if serverProject.revision == expectedRevision {
+        return .canRetryOnce
+    }
+    return .conflict
 }
 
 // MARK: - Analysis Models

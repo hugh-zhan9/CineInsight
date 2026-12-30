@@ -124,7 +124,7 @@ struct StudioExportSheetView: View {
         )
         .shadow(color: Color.black.opacity(0.45), radius: 28, y: 12)
         .onAppear {
-            publishPolicy = canReplaceOriginal ? session.currentPublishPolicy : VideoEditPublishPolicy.saveCopy
+            publishPolicy = session.model.effectivePublishPolicy
             encodeMode = (session.model.isFullFrame && session.model.hasTimeCuts) ? session.currentMode : VideoEditMode.precise
             startCheck(commitOptions: true)
         }
@@ -505,6 +505,10 @@ struct StudioExportSheetView: View {
             } catch {
                 guard gen == checkGeneration else { return }
                 self.isChecking = false
+                if session.handlePossibleSourceChanged(error) {
+                    onDismiss()
+                    return
+                }
                 self.errorMessage = error.localizedDescription
             }
         }
@@ -540,6 +544,10 @@ struct StudioExportSheetView: View {
                 isSubmitting = false
             } catch {
                 isSubmitting = false
+                if session.handlePossibleSourceChanged(error) {
+                    onDismiss()
+                    return
+                }
                 // Write timeout rule: NEVER auto-retry queue; re-read server state first!
                 if let apiErr = error as? APIError, apiErr.isTimeout {
                     if let latest = await api.reconcileVideoEditAfterTimeout(projectID: projectID),

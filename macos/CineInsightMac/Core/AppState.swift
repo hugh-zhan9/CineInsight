@@ -137,6 +137,7 @@ final class AppState {
     // Player & global overlays
     var activePlayer: PlayerLaunchRequest?
     var activeStudioEditor: StudioEditorRequest?
+    @ObservationIgnored weak var activeStudioSession: StudioEditorSession?
     var toast: ToastMessage?
     var showAuthSheet: Bool = false
     var isWindowFullScreen: Bool = false
@@ -272,6 +273,29 @@ final class AppState {
     }
 
     func selectProfile(_ profile: ServerProfile, tokenOverride: String? = nil) {
+        if let session = activeStudioSession {
+            Task { @MainActor in
+                let saved = await session.flushForExternalExit()
+                if !saved {
+                    NSApp.activate(ignoringOtherApps: true)
+                    let alert = NSAlert()
+                    alert.alertStyle = .warning
+                    alert.messageText = "当前剪辑还有未保存的修改"
+                    alert.informativeText = "保存失败或草稿已在别处更新。切换服务器会放弃当前未保存的修改。"
+                    alert.addButton(withTitle: "留在当前服务器")
+                    alert.addButton(withTitle: "放弃修改并切换")
+                    guard alert.runModal() == .alertSecondButtonReturn else { return }
+                }
+                session.shutdownImmediately()
+                self.activeStudioSession = nil
+                self.commitProfileSwitch(profile, tokenOverride: tokenOverride)
+            }
+            return
+        }
+        commitProfileSwitch(profile, tokenOverride: tokenOverride)
+    }
+
+    private func commitProfileSwitch(_ profile: ServerProfile, tokenOverride: String? = nil) {
         activeProfile = profile
         activeDetailVideoID = nil
         activeStudioEditor = nil
@@ -322,7 +346,7 @@ final class AppState {
             activeVideoEditCount = 0
             return
         }
-        if let status = try? await api.fetchVideoEditStatus() {
+        if let status = try? await api.fetchVideoEditStatus(timeout: 3) {
             activeVideoEditCount = status.runningItems + status.queuedItems + (status.workerRunning && status.runningItems == 0 && status.queuedItems == 0 ? 1 : 0)
         }
     }

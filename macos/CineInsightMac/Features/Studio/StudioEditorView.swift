@@ -19,7 +19,15 @@ struct StudioEditorView: View {
                 editorTopBar
                 Divider().overlay(CinemaTheme.hairline)
 
-                if case .failed(let message, let isConflict) = session.saveState {
+                if session.sourceChangedNotice != nil {
+                    sourceChangedBanner
+                    Divider().overlay(CinemaTheme.hairline)
+                }
+
+                if let closeFail = session.pendingCloseFailure {
+                    closeBlockedBanner(closeFail)
+                    Divider().overlay(CinemaTheme.hairline)
+                } else if case .failed(let message, let isConflict) = session.saveState {
                     saveConflictBanner(message: message, isConflict: isConflict)
                     Divider().overlay(CinemaTheme.hairline)
                 }
@@ -60,7 +68,7 @@ struct StudioEditorView: View {
                         onEnqueued: {
                             session.showExportSheet = false
                             session.shutdownImmediately()
-                            appState.activeVideoEditCount += 1
+                            Task { await appState.refreshVideoEditStatusCount() }
                             appState.showToast("已开始导出，可以继续看片")
                             onClose()
                         },
@@ -82,8 +90,14 @@ struct StudioEditorView: View {
                 session.handleVideoEditSSE(ev)
             }
         }
-        .onAppear { installKeyMonitor() }
+        .onAppear {
+            appState.activeStudioSession = session
+            installKeyMonitor()
+        }
         .onDisappear {
+            if appState.activeStudioSession === session {
+                appState.activeStudioSession = nil
+            }
             removeKeyMonitor()
             session.shutdownImmediately()
         }
@@ -135,7 +149,7 @@ struct StudioEditorView: View {
 
                 StudioPrimaryButton(
                     title: "导出…",
-                    isDisabled: session.isOpening || session.openError != nil || !session.model.hasExportableEdits || session.model.isAllRemoved
+                    isDisabled: !session.canExportNow
                 ) {
                     session.player.pause()
                     session.showExportSheet = true
@@ -159,6 +173,52 @@ struct StudioEditorView: View {
         case .failed:
             return "保存未完成"
         }
+    }
+
+    private var sourceChangedBanner: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .foregroundStyle(CinemaTheme.coralBright)
+            Text("原视频在上次编辑后变了，请重新核对画面和片段")
+                .font(.system(size: 12.5, weight: .medium))
+                .foregroundStyle(CinemaTheme.inkPrimary)
+            Spacer()
+            StudioPillButton(title: "按新文件继续") {
+                session.acceptNewSourceFile()
+            }
+            StudioPillButton(title: "返回") {
+                session.closeCleanly(onFinished: onClose)
+            }
+        }
+        .padding(.horizontal, 18)
+        .padding(.vertical, 9)
+        .background(CinemaTheme.coral.opacity(0.12))
+    }
+
+    private func closeBlockedBanner(_ failure: StudioPendingCloseFailure) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .foregroundStyle(CinemaTheme.crimson)
+            Text("未能保存修改：\(failure.message)")
+                .font(.system(size: 12.5, weight: .medium))
+                .foregroundStyle(CinemaTheme.inkPrimary)
+                .lineLimit(2)
+            Spacer()
+            StudioPillButton(title: "重试保存") {
+                session.retryCloseSave()
+            }
+            StudioPillButton(title: "另存为新草稿") {
+                session.saveAsNewDraft(closeAfterSave: true) { msg, isErr in
+                    appState.showToast(msg, isError: isErr)
+                }
+            }
+            StudioPillButton(title: "放弃修改并离开", destructive: true) {
+                session.discardAndClose()
+            }
+        }
+        .padding(.horizontal, 18)
+        .padding(.vertical, 9)
+        .background(CinemaTheme.crimson.opacity(failure.isConflict ? 0.14 : 0.10))
     }
 
     private func saveConflictBanner(message: String, isConflict: Bool) -> some View {
@@ -270,7 +330,12 @@ struct StudioEditorView: View {
                     session.selectedCutIndex = nil
                     return nil
                 }
-                return event
+                if session.pendingCloseFailure != nil {
+                    session.cancelPendingClose()
+                    return nil
+                }
+                session.closeCleanly(onFinished: onClose)
+                return nil
             case 49: // Space -> play/pause
                 session.togglePlay()
                 return nil

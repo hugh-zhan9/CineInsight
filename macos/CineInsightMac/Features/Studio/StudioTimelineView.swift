@@ -8,6 +8,11 @@ struct StudioTimelineView: View {
     @State private var isRangeDragging: Bool = false
     @State private var activeDraggingEdge: StudioSelectedCutEdge?
     @State private var lastMagnification: CGFloat = 1.0
+    @State private var trackWidth: CGFloat = 800
+
+    // Edge auto-pan state during zoomed-in drags (Rule B.11)
+    @State private var dragPointerX: CGFloat = 0
+    @State private var edgeAutoPanTask: Task<Void, Never>?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -15,6 +20,9 @@ struct StudioTimelineView: View {
             timelineTrackArea
         }
         .background(CinemaTheme.canvas)
+        .onDisappear {
+            stopEdgeAutoPan()
+        }
     }
 
     // MARK: - Transport & Zoom Bar
@@ -37,7 +45,7 @@ struct StudioTimelineView: View {
             }
 
             HStack(spacing: 4) {
-                Text(StudioTimeFormatting.formatFrameOrMilliseconds(ms: session.currentMS, catalog: session.frameCatalog))
+                Text(StudioTimeFormatting.formatMilliseconds(ms: session.currentMS))
                     .font(CinemaTheme.metadata(12.5))
                     .foregroundStyle(CinemaTheme.inkPrimary)
                 Text("/ \(StudioTimeFormatting.formatClock(ms: session.model.durationMS))")
@@ -86,17 +94,103 @@ struct StudioTimelineView: View {
         }
     }
 
-    // MARK: - Overview Mapbar + Ruler + Filmstrip
+    // MARK: - Overview Mapbar + Ruler + Filmstrip + Top-Level Floating Popover (Rule D.14)
 
     private var timelineTrackArea: some View {
-        VStack(alignment: .leading, spacing: 5) {
-            overviewMapBar
-            timeRuler
-            filmstripTrack
+        ZStack(alignment: .bottomLeading) {
+            VStack(alignment: .leading, spacing: 5) {
+                overviewMapBar
+                timeRuler
+                filmstripTrack
+            }
+
+            // Floating popovers sit ABOVE overviewMapBar and timeRuler inside timelineTrackArea's bounds
+            // so hitTest reaches them cleanly and neither timeRuler nor the 66pt strip clips or covers them.
+            floatingPopoversOverlay
+                .zIndex(30)
         }
         .padding(.horizontal, 18)
         .padding(.top, 4)
         .padding(.bottom, 16)
+    }
+
+    @ViewBuilder
+    private var floatingPopoversOverlay: some View {
+        let vp = session.model.viewport
+        let w = max(1, trackWidth)
+
+        if let pick = session.pendingTimelineSelection, !isRangeDragging {
+            let midMS = (pick.startMS + pick.endMS) / 2
+            let rawX = CGFloat(max(0.08, min(0.92, vp.normalizedX(forMS: midMS)))) * w
+            let pillHalfW: CGFloat = 92
+            let clampedX = max(pillHalfW, min(w - pillHalfW, rawX))
+
+            HStack(spacing: 4) {
+                Button {
+                    session.addCutRange(pick)
+                } label: {
+                    Text("去掉这段")
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundStyle(Color.white)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 5)
+                        .background(CinemaTheme.coral)
+                        .clipShape(Capsule())
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("studio.timeline.cutRange")
+
+                Button {
+                    session.keepOnlyRange(pick)
+                } label: {
+                    Text("只留这段")
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundStyle(CinemaTheme.inkPrimary)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 5)
+                        .background(CinemaTheme.surfaceElevated)
+                        .clipShape(Capsule())
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("studio.timeline.keepOnly")
+            }
+            .padding(5)
+            .background(CinemaTheme.surfaceHighlight)
+            .clipShape(Capsule())
+            .overlay(Capsule().stroke(CinemaTheme.hairlineBright, lineWidth: 1))
+            .shadow(color: Color.black.opacity(0.45), radius: 12, y: 4)
+            .offset(x: clampedX - pillHalfW, y: -70)
+        } else if let selIdx = session.selectedCutIndex,
+                  session.model.removeRanges.indices.contains(selIdx) {
+            let cut = session.model.removeRanges[selIdx]
+            let midMS = (cut.startMS + cut.endMS) / 2
+            let rawX = CGFloat(max(0.08, min(0.92, vp.normalizedX(forMS: midMS)))) * w
+            let pillHalfW: CGFloat = 46
+            let clampedX = max(pillHalfW, min(w - pillHalfW, rawX))
+
+            HStack(spacing: 4) {
+                Button {
+                    session.restoreCut(at: selIdx)
+                } label: {
+                    Text("恢复这段")
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundStyle(CinemaTheme.inkPrimary)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 5)
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("studio.timeline.restoreRange")
+            }
+            .padding(5)
+            .background(CinemaTheme.surfaceHighlight)
+            .clipShape(Capsule())
+            .overlay(Capsule().stroke(CinemaTheme.hairlineBright, lineWidth: 1))
+            .shadow(color: Color.black.opacity(0.45), radius: 12, y: 4)
+            .offset(x: clampedX - pillHalfW, y: -70)
+        }
     }
 
     private var overviewMapBar: some View {
@@ -152,7 +246,7 @@ struct StudioTimelineView: View {
             ForEach(Array(ticks.enumerated()), id: \.offset) { idx, frac in
                 let ms = vp.visibleStartMS + Int64((Double(vp.visibleSpanMS) * frac).rounded())
                 let text = showDetailed
-                    ? StudioTimeFormatting.formatFrameOrMilliseconds(ms: ms, catalog: session.frameCatalog)
+                    ? StudioTimeFormatting.formatMilliseconds(ms: ms)
                     : StudioTimeFormatting.formatClock(ms: ms)
 
                 Text(text)
@@ -171,7 +265,7 @@ struct StudioTimelineView: View {
             let vp = session.model.viewport
 
             ZStack(alignment: .topLeading) {
-                // Base filmstrip mosaic
+                // Base filmstrip placed accurately on its own time span / real frame timestamps (Rule B.10)
                 filmstripBackground(width: w, height: h)
                     .clipShape(RoundedRectangle(cornerRadius: CinemaTheme.radiusSM, style: .continuous))
 
@@ -192,7 +286,7 @@ struct StudioTimelineView: View {
                     }
                 }
 
-                // Removed intervals (hatched overlays + clickable to restore)
+                // Removed intervals
                 ForEach(Array(session.model.removeRanges.enumerated()), id: \.offset) { idx, cut in
                     if cut.endMS >= vp.visibleStartMS && cut.startMS <= vp.visibleEndMS {
                         let x1 = CGFloat(max(0, min(1, vp.normalizedX(forMS: cut.startMS)))) * w
@@ -200,17 +294,14 @@ struct StudioTimelineView: View {
                         let segW = max(4, x2 - x1)
                         let isSel = session.selectedCutIndex == idx
 
-                        ZStack {
-                            HatchedRemovedPattern()
-                                .frame(width: segW, height: h)
-                                .overlay(
-                                    Rectangle()
-                                        .stroke(isSel ? CinemaTheme.coral : Color.white.opacity(0.22), lineWidth: isSel ? 2 : 1)
-                                )
-                        }
-                        .frame(width: segW, height: h)
-                        .offset(x: x1)
-                        .allowsHitTesting(false)
+                        HatchedRemovedPattern()
+                            .frame(width: segW, height: h)
+                            .overlay(
+                                Rectangle()
+                                    .stroke(isSel ? CinemaTheme.coral : Color.white.opacity(0.22), lineWidth: isSel ? 2 : 1)
+                            )
+                            .offset(x: x1)
+                            .allowsHitTesting(false)
                     }
                 }
 
@@ -230,19 +321,21 @@ struct StudioTimelineView: View {
                         .allowsHitTesting(false)
                 }
 
-                // Base strip interaction (scrub or drag-select a range, or tap a removed range)
+                // Base strip interaction (scrub or drag-select with edge auto-pan, Rule B.11 & B.7)
                 Color.clear
                     .contentShape(Rectangle())
+                    .accessibilityIdentifier("studio.timeline.stripInteraction")
                     .gesture(
                         DragGesture(minimumDistance: 0)
                             .onChanged { value in
-                                let startFrac = max(0, min(1, value.startLocation.x / w))
+                                dragPointerX = value.location.x
+                                let liveVP = session.model.viewport
                                 let curFrac = max(0, min(1, value.location.x / w))
-                                let aMS = vp.timeMS(forNormalizedX: Double(startFrac))
-                                let bMS = vp.timeMS(forNormalizedX: Double(curFrac))
+                                let bMS = liveVP.timeMS(forNormalizedX: Double(curFrac))
 
                                 if dragStartMS == nil {
-                                    dragStartMS = aMS
+                                    let startFrac = max(0, min(1, value.startLocation.x / w))
+                                    dragStartMS = liveVP.timeMS(forNormalizedX: Double(startFrac))
                                     session.selectedCropHandle = nil
                                     session.clearCutEdgeSelection()
                                     session.selectedCutIndex = nil
@@ -252,30 +345,37 @@ struct StudioTimelineView: View {
                                 let dragPx = abs(value.location.x - value.startLocation.x)
                                 if dragPx > 6 || isRangeDragging {
                                     isRangeDragging = true
+                                    startEdgeAutoPanIfNeeded(isCutEdge: false)
+                                    let aMS = dragStartMS ?? bMS
                                     let lo = min(aMS, bMS)
                                     let hi = max(aMS, bMS)
                                     if hi > lo {
                                         session.pendingTimelineSelection = StudioTimeRange(startMS: lo, endMS: hi)
                                     }
-                                    session.seek(toMS: bMS, immediateFrame: false)
+                                    session.seek(toMS: bMS, fetchStill: false)
                                 }
                             }
                             .onEnded { value in
+                                stopEdgeAutoPan()
+                                let wasDraggingRange = isRangeDragging
                                 defer {
                                     dragStartMS = nil
                                     isRangeDragging = false
                                 }
+                                let liveVP = session.model.viewport
                                 let clickFrac = max(0, min(1, value.location.x / w))
-                                let clickMS = vp.timeMS(forNormalizedX: Double(clickFrac))
+                                let clickMS = liveVP.timeMS(forNormalizedX: Double(clickFrac))
 
-                                if !isRangeDragging {
-                                    // Check if user tapped inside an existing removed range
+                                if !wasDraggingRange {
                                     if let cutIdx = session.model.removeRanges.firstIndex(where: { clickMS >= $0.startMS && clickMS < $0.endMS }) {
                                         session.selectedCutIndex = cutIdx
                                     } else {
                                         session.selectedCutIndex = nil
                                     }
-                                    session.seek(toMS: clickMS, immediateFrame: true)
+                                    session.seek(toMS: clickMS, fetchStill: true)
+                                } else {
+                                    // Rule B.7: fetch paused still only after drag ends
+                                    session.requestPausedStillFrame(atMS: session.currentMS)
                                 }
                             }
                     )
@@ -292,7 +392,7 @@ struct StudioTimelineView: View {
                     }
                 }
 
-                // Playhead needle
+                // Playhead needle (in overlay or bounded so ZStack stays strictly 66pt)
                 let headNorm = vp.normalizedX(forMS: session.currentMS)
                 if headNorm >= 0 && headNorm <= 1 {
                     let hx = CGFloat(headNorm) * w
@@ -305,78 +405,45 @@ struct StudioTimelineView: View {
                             .frame(width: 12, height: 9)
                             .offset(y: -3)
                     }
-                    .offset(x: hx - 6, y: -6)
+                    .frame(width: 12, height: h, alignment: .top)
+                    .offset(x: hx - 6, y: -4)
                     .allowsHitTesting(false)
                 }
 
-                // Floating popover for pending drag selection ("去掉这段 / 只留这段")
-                if let pick = session.pendingTimelineSelection, !isRangeDragging {
-                    let midMS = (pick.startMS + pick.endMS) / 2
-                    let midX = CGFloat(max(0.12, min(0.88, vp.normalizedX(forMS: midMS)))) * w
-                    floatingActionPill(centerX: midX, stripWidth: w) {
-                        Button("去掉这段") {
-                            session.addCutRange(pick)
-                        }
-                        .buttonStyle(.plain)
-                        .font(.system(size: 12.5, weight: .semibold))
-                        .foregroundStyle(Color.white)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 5)
-                        .background(CinemaTheme.coral)
-                        .clipShape(Capsule())
-
-                        Button("只留这段") {
-                            session.keepOnlyRange(pick)
-                        }
-                        .buttonStyle(.plain)
-                        .font(.system(size: 12.5, weight: .semibold))
-                        .foregroundStyle(CinemaTheme.inkPrimary)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 5)
-                        .background(CinemaTheme.surfaceElevated)
-                        .clipShape(Capsule())
-                    }
-                }
-
-                // Floating popover for selected removed range ("恢复这段")
-                if let selIdx = session.selectedCutIndex,
-                   session.model.removeRanges.indices.contains(selIdx) {
-                    let cut = session.model.removeRanges[selIdx]
-                    let midMS = (cut.startMS + cut.endMS) / 2
-                    let midX = CGFloat(max(0.1, min(0.9, vp.normalizedX(forMS: midMS)))) * w
-                    floatingActionPill(centerX: midX, stripWidth: w) {
-                        Button("恢复这段") {
-                            session.restoreCut(at: selIdx)
-                        }
-                        .buttonStyle(.plain)
-                        .font(.system(size: 12.5, weight: .semibold))
-                        .foregroundStyle(CinemaTheme.inkPrimary)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 5)
-                    }
-                }
-
-                // Scroll wheel (⌘ + scroll to zoom; scroll to pan)
+                // Scroll wheel interceptor (Rule D.13: hitTest returns nil, never blocks clicks/drags/buttons)
                 TimelineWheelInterceptor(
                     onZoom: { deltaY, frac in
+                        let liveVP = session.model.viewport
                         let factor = exp(deltaY * 0.015)
-                        let anchorMS = vp.timeMS(forNormalizedX: frac)
+                        let anchorMS = liveVP.timeMS(forNormalizedX: frac)
                         session.zoomAround(anchorMS: anchorMS, factor: factor, anchorFraction: frac)
                     },
                     onPan: { deltaPx in
-                        let deltaMS = Int64((deltaPx / Double(w) * Double(vp.visibleSpanMS)).rounded())
+                        let liveVP = session.model.viewport
+                        let deltaMS = Int64((deltaPx / Double(w) * Double(liveVP.visibleSpanMS)).rounded())
                         session.panViewport(deltaMS: deltaMS)
                     }
                 )
+                .frame(width: w, height: h)
+            }
+            .coordinateSpace(name: "studioFilmstripTrack")
+            .onAppear {
+                trackWidth = w
+                session.updateTimelineTrackWidth(Double(w))
+            }
+            .onChange(of: geo.size.width) { _, newW in
+                trackWidth = max(1, newW)
+                session.updateTimelineTrackWidth(Double(newW))
             }
             .gesture(
                 MagnificationGesture()
                     .onChanged { value in
                         let delta = value / max(0.01, lastMagnification)
                         lastMagnification = value
-                        let anchor = (session.currentMS >= vp.visibleStartMS && session.currentMS <= vp.visibleEndMS)
+                        let liveVP = session.model.viewport
+                        let anchor = (session.currentMS >= liveVP.visibleStartMS && session.currentMS <= liveVP.visibleEndMS)
                             ? session.currentMS
-                            : (vp.visibleStartMS + vp.visibleEndMS) / 2
+                            : (liveVP.visibleStartMS + liveVP.visibleEndMS) / 2
                         session.zoomAround(anchorMS: anchor, factor: 1.0 / Double(delta), anchorFraction: 0.5)
                     }
                     .onEnded { _ in
@@ -387,26 +454,64 @@ struct StudioTimelineView: View {
         .frame(height: 66)
     }
 
+    // MARK: - Accurate Filmstrip Rendering (Rule B.10)
+
     @ViewBuilder
     private func filmstripBackground(width: CGFloat, height: CGFloat) -> some View {
-        ZStack {
+        let vp = session.model.viewport
+        ZStack(alignment: .topLeading) {
             Color(red: 0.08, green: 0.09, blue: 0.12)
-            if let img = session.filmstrip?.image {
-                Image(nsImage: img)
-                    .resizable()
-                    .interpolation(.medium)
-                    .frame(width: width, height: height)
-            } else {
-                HStack(spacing: 1) {
-                    ForEach(0..<12, id: \.self) { _ in
-                        Rectangle()
-                            .fill(Color.white.opacity(0.04))
+
+            if let strip = session.filmstrip, let img = strip.image {
+                if strip.exact,
+                   !strip.frames.isEmpty,
+                   let cg = img.cgImage(forProposedRect: nil, context: nil, hints: nil) {
+                    let placements = StudioTimelineModel.exactFilmstripTilePlacements(
+                        frameTimesMS: strip.frames.map(\.atMS),
+                        stripEndMS: strip.endMS,
+                        viewport: vp,
+                        trackWidth: Double(width)
+                    )
+                    let count = strip.frames.count
+                    let tilePxW = max(1, cg.width / max(1, count))
+                    let tilePxH = cg.height
+
+                    ForEach(placements, id: \.tileIndex) { p in
+                        let srcX = p.tileIndex * tilePxW
+                        let clampedW = min(tilePxW, max(0, cg.width - srcX))
+                        if clampedW > 0,
+                           let slice = cg.cropping(to: CGRect(x: srcX, y: 0, width: clampedW, height: tilePxH)) {
+                            Image(decorative: slice, scale: 1.0)
+                                .resizable()
+                                .interpolation(.medium)
+                                .frame(width: CGFloat(p.width), height: height)
+                                .overlay(alignment: .trailing) {
+                                    Rectangle()
+                                        .fill(Color.black.opacity(0.45))
+                                        .frame(width: 0.5)
+                                }
+                                .offset(x: CGFloat(p.x))
+                        }
                     }
+                } else if let box = StudioTimelineModel.filmstripCoverageBox(
+                    stripStartMS: strip.startMS,
+                    stripEndMS: strip.endMS,
+                    viewport: vp,
+                    trackWidth: Double(width)
+                ) {
+                    Image(nsImage: img)
+                        .resizable()
+                        .interpolation(.medium)
+                        .frame(width: CGFloat(box.width), height: height)
+                        .offset(x: CGFloat(box.x))
                 }
             }
         }
         .frame(width: width, height: height)
+        .clipped()
     }
+
+    // MARK: - Cut-Edge Handle with Edge Auto-Pan (Rule B.11)
 
     private func cutEdgeHandle(
         cutIndex: Int,
@@ -429,9 +534,10 @@ struct StudioTimelineView: View {
         }
         .frame(width: 18, height: stripHeight + 8)
         .contentShape(Rectangle())
+        .accessibilityIdentifier("studio.timeline.cutEdge.\(cutIndex).\(isEnd ? "end" : "start")")
         .offset(x: x - 9, y: -4)
         .gesture(
-            DragGesture(minimumDistance: 0)
+            DragGesture(minimumDistance: 0, coordinateSpace: .named("studioFilmstripTrack"))
                 .onChanged { value in
                     if activeDraggingEdge != edge {
                         activeDraggingEdge = edge
@@ -439,12 +545,17 @@ struct StudioTimelineView: View {
                     }
                     let moved = abs(value.translation.width) > 2
                     if moved {
-                        let frac = max(0, min(1, value.location.x / stripWidth))
-                        let targetMS = vp.timeMS(forNormalizedX: Double(frac))
+                        let trackX = value.location.x
+                        dragPointerX = trackX
+                        startEdgeAutoPanIfNeeded(isCutEdge: true)
+                        let liveVP = session.model.viewport
+                        let frac = max(0, min(1, trackX / stripWidth))
+                        let targetMS = liveVP.timeMS(forNormalizedX: Double(frac))
                         session.updateCutEdgeDrag(toMS: targetMS)
                     }
                 }
                 .onEnded { value in
+                    stopEdgeAutoPan()
                     let moved = abs(value.translation.width) > 2
                     activeDraggingEdge = nil
                     if moved {
@@ -456,21 +567,47 @@ struct StudioTimelineView: View {
         )
     }
 
-    private func floatingActionPill<Content: View>(
-        centerX: CGFloat,
-        stripWidth: CGFloat,
-        @ViewBuilder content: () -> Content
-    ) -> some View {
-        HStack(spacing: 4) {
-            content()
+    // MARK: - Edge Auto-Pan Timer (Rule B.11)
+
+    private func startEdgeAutoPanIfNeeded(isCutEdge: Bool) {
+        guard edgeAutoPanTask == nil else { return }
+        edgeAutoPanTask = Task { @MainActor in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(33))
+                guard !Task.isCancelled else { break }
+                guard (isCutEdge && activeDraggingEdge != nil) || (!isCutEdge && isRangeDragging) else { break }
+
+                let w = Double(max(1, trackWidth))
+                let delta = StudioTimelineModel.edgeAutoPanDeltaMS(
+                    pointerX: Double(dragPointerX),
+                    trackWidth: w,
+                    visibleSpanMS: session.model.viewport.visibleSpanMS
+                )
+                guard delta != 0 else { continue }
+                session.panViewport(deltaMS: delta)
+
+                let liveVP = session.model.viewport
+                let clampedFrac = max(0, min(1, Double(dragPointerX) / w))
+                let nextMS = liveVP.timeMS(forNormalizedX: clampedFrac)
+
+                if isCutEdge {
+                    session.updateCutEdgeDrag(toMS: nextMS)
+                } else if let aMS = dragStartMS {
+                    let lo = min(aMS, nextMS)
+                    let hi = max(aMS, nextMS)
+                    if hi > lo {
+                        session.pendingTimelineSelection = StudioTimeRange(startMS: lo, endMS: hi)
+                    }
+                    session.seek(toMS: nextMS, fetchStill: false)
+                }
+            }
+            edgeAutoPanTask = nil
         }
-        .padding(5)
-        .background(CinemaTheme.surfaceHighlight)
-        .clipShape(Capsule())
-        .overlay(Capsule().stroke(CinemaTheme.hairlineBright, lineWidth: 1))
-        .shadow(color: Color.black.opacity(0.45), radius: 12, y: 4)
-        .position(x: max(92, min(stripWidth - 92, centerX)), y: -22)
-        .zIndex(10)
+    }
+
+    private func stopEdgeAutoPan() {
+        edgeAutoPanTask?.cancel()
+        edgeAutoPanTask = nil
     }
 }
 
@@ -494,7 +631,7 @@ private struct HatchedRemovedPattern: View {
     }
 }
 
-// MARK: - Scroll Wheel Interceptor (⌘+Scroll Zoom, Horizontal/Vertical Pan)
+// MARK: - Scroll Wheel Interceptor (Rule D.13: hitTest returns nil so mouse clicks/drags never get blocked)
 
 private struct TimelineWheelInterceptor: NSViewRepresentable {
     let onZoom: (Double, Double) -> Void
@@ -516,6 +653,12 @@ private struct TimelineWheelInterceptor: NSViewRepresentable {
         var onZoom: ((Double, Double) -> Void)?
         var onPan: ((Double) -> Void)?
         private var monitor: Any?
+
+        override var acceptsFirstResponder: Bool { false }
+
+        override func hitTest(_ point: NSPoint) -> NSView? {
+            nil
+        }
 
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
