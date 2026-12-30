@@ -30,7 +30,8 @@
 - [AI、字幕与场景检索](docs/context/ai-subtitles.md)
 - [外部入口与桌面集成](docs/context/integrations.md)
 - [视频工作台与帧分析](docs/context/workbench.md)
-- [界面、导航与任务生命周期](docs/context/ui.md)
+- [界面、导航与任务生命周期（旧 Wails/Vue 端）](docs/context/ui.md)
+- [原生客户端界面规范（macOS）](docs/context/native-ui.md)：新增或修改 `macos/` 界面前必读
 
 ## 3. 关键目录说明 (Directory Structure)
 
