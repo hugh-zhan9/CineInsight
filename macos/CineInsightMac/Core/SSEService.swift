@@ -4,6 +4,7 @@ import Observation
 enum SSEEvent: Sendable {
     case mediaState(MediaStateEvent)
     case tasks(TasksSSEEvent)
+    case videoEditState(VideoEditStateEvent)
     case heartbeat
 }
 
@@ -18,6 +19,7 @@ final class SSEService {
     @ObservationIgnored private let decoder = JSONDecoder()
 
     @ObservationIgnored var onEvent: ((SSEEvent) -> Void)?
+    @ObservationIgnored var onConnected: (() -> Void)?
 
     init(api: APIClient) {
         self.api = api
@@ -81,6 +83,7 @@ final class SSEService {
                 if (200...299).contains(http.statusCode) {
                     isConnected = true
                     backoff = 1.0
+                    onConnected?()
                     try await parseStream(bytes)
                 }
             } catch is CancellationError {
@@ -154,6 +157,10 @@ final class SSEService {
         case "tasks", "task-state":
             if let ev = try? decoder.decode(TasksSSEEvent.self, from: data) {
                 onEvent?(.tasks(ev))
+            }
+        case "video_edit_state", "video-edit-state":
+            if let ev = try? decoder.decode(VideoEditStateEvent.self, from: data) {
+                onEvent?(.videoEditState(ev))
             }
         case "heartbeat":
             onEvent?(.heartbeat)

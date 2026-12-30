@@ -67,8 +67,67 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return false
     }
 
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        let state = AppState.shared
+        let hasOpenEditor = state.activeStudioSession != nil
+        let shouldCheckExports = state.api.isConnected && state.api.capabilities.videoEdit
+        guard hasOpenEditor || shouldCheckExports else {
+            return .terminateNow
+        }
+
+        Task { @MainActor in
+            // 1. Rule 8: Ask about active exports FIRST so cancelling quit never deletes an untouched draft
+            if shouldCheckExports {
+                let hasActiveExport: Bool
+                if let status = try? await state.api.fetchVideoEditStatus(timeout: 3) {
+                    hasActiveExport = status.hasActiveExport
+                } else {
+                    hasActiveExport = state.activeVideoEditCount > 0
+                }
+
+                if hasActiveExport {
+                    NSApp.activate(ignoringOtherApps: true)
+                    let alert = NSAlert()
+                    alert.alertStyle = .warning
+                    alert.messageText = "正在导出视频，确定要退出吗？"
+                    alert.informativeText = "现在退出会中断正在进行的导出。关闭窗口不会中断导出，你可以先关闭窗口让它在后台完成。"
+                    alert.addButton(withTitle: "继续导出")
+                    alert.addButton(withTitle: "仍然退出")
+                    if alert.runModal() != .alertSecondButtonReturn {
+                        NSApp.reply(toApplicationShouldTerminate: false)
+                        return
+                    }
+                }
+            }
+
+            // 2. Flush any unsaved studio editor changes before quitting (without deleting untouched empty draft yet)
+            if let session = state.activeStudioSession {
+                let saved = await session.flushUnsavedEditsForExternalExit()
+                if !saved {
+                    NSApp.activate(ignoringOtherApps: true)
+                    let saveAlert = NSAlert()
+                    saveAlert.alertStyle = .warning
+                    saveAlert.messageText = "当前剪辑还有未保存的修改，确定要退出吗？"
+                    saveAlert.informativeText = "刚才未能把修改保存到草稿。现在退出会丢失这些未保存的修改。"
+                    saveAlert.addButton(withTitle: "返回处理")
+                    saveAlert.addButton(withTitle: "放弃修改并退出")
+                    if saveAlert.runModal() != .alertSecondButtonReturn {
+                        NSApp.reply(toApplicationShouldTerminate: false)
+                        return
+                    }
+                }
+
+                // 3. Termination is now confirmed: clean up untouched empty draft if applicable
+                await session.cleanupEmptyDraftBeforeConfirmedExit()
+            }
+
+            NSApp.reply(toApplicationShouldTerminate: true)
+        }
+        return .terminateLater
+    }
+
     func applicationWillTerminate(_ notification: Notification) {
-        DaemonSupervisor.shared.terminateManagedDaemonSynchronously()
+        AppState.shared.finalizeForTermination()
     }
 
     @MainActor
@@ -140,11 +199,17 @@ struct CineInsightMacApp: App {
 
                 Divider()
 
-                ForEach(Array(SidebarSection.allCases.enumerated()), id: \.element.id) { index, section in
+                ForEach(Array(SidebarSection.shortcutSections.enumerated()), id: \.element.id) { index, section in
                     Button(section.title) {
                         appState.selectedSection = section
                     }
                     .keyboardShortcut(KeyEquivalent(Character(String(index + 1))), modifiers: .command)
+                }
+
+                if appState.api.capabilities.videoEdit {
+                    Button(SidebarSection.studio.title) {
+                        appState.selectedSection = .studio
+                    }
                 }
             }
         }

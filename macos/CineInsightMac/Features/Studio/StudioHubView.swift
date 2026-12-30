@@ -1,0 +1,659 @@
+import SwiftUI
+
+struct StudioHubView: View {
+    @Environment(AppState.self) private var appState
+
+    @State private var summaries: [EditProjectSummary] = []
+    @State private var isLoading: Bool = true
+    @State private var isLoadingMore: Bool = false
+    @State private var hasMore: Bool = false
+    @State private var loadError: String?
+
+    @State private var busyProjectIDs: Set<Int> = []
+    @State private var deleteCandidate: EditProjectSummary?
+    @State private var requeueReview: RequeueReviewState?
+
+    private let pageSize = 30
+
+    private struct RequeueReviewState: Identifiable {
+        let id = UUID()
+        let summary: EditProjectSummary
+        var preflight: EditPreflight
+        var unacknowledged: Set<String>
+        var acknowledged: Set<String> = []
+        var isSubmitting: Bool = false
+        var errorMessage: String?
+    }
+
+    // MARK: - Grouped Buckets
+
+    private var needsAttentionItems: [EditProjectSummary] {
+        summaries.filter { item in
+            item.isReplaceRecoveryPending || VideoEditProjectStatus.isRequeueable(item.status)
+        }
+    }
+
+    private var inProgressItems: [EditProjectSummary] {
+        summaries.filter { item in
+            !item.isReplaceRecoveryPending && VideoEditProjectStatus.isActiveWork(item.status)
+        }
+    }
+
+    private var draftItems: [EditProjectSummary] {
+        summaries.filter { item in
+            !item.isReplaceRecoveryPending &&
+            (item.status == VideoEditProjectStatus.draft || item.status == VideoEditProjectStatus.cancelled)
+        }
+    }
+
+    private var completedItems: [EditProjectSummary] {
+        summaries.filter { item in
+            !item.isReplaceRecoveryPending && item.status == VideoEditProjectStatus.completed
+        }
+    }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 22) {
+                HStack(alignment: .center, spacing: 12) {
+                    CinemaSectionHeader(
+                        title: "剪辑",
+                        subtitle: summaries.isEmpty ? nil : "已加载 \(summaries.count)"
+                    )
+                    StudioPillButton(title: "刷新", systemImage: "arrow.clockwise", isDisabled: isLoading) {
+                        Task { await reloadAll(silent: false) }
+                    }
+                }
+
+                Divider().overlay(CinemaTheme.hairline)
+
+                if isLoading && summaries.isEmpty {
+                    VStack(spacing: 12) {
+                        ProgressView()
+                        Text("正在加载剪辑记录…")
+                            .font(.system(size: 13))
+                            .foregroundStyle(CinemaTheme.inkSecondary)
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 260)
+                } else if let loadError, summaries.isEmpty {
+                    VStack(spacing: 12) {
+                        Image(systemName: "exclamationmark.triangle")
+                            .font(.system(size: 28, weight: .light))
+                            .foregroundStyle(CinemaTheme.crimson)
+                        Text("加载剪辑记录失败")
+                            .font(CinemaTheme.sectionTitle(17))
+                            .foregroundStyle(CinemaTheme.inkPrimary)
+                        Text(loadError)
+                            .font(.system(size: 13))
+                            .foregroundStyle(CinemaTheme.inkSecondary)
+                            .multilineTextAlignment(.center)
+                            .frame(maxWidth: 420)
+                        StudioPrimaryButton(title: "重试") {
+                            Task { await reloadAll(silent: false) }
+                        }
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 260)
+                } else if summaries.isEmpty {
+                    CinemaEmptyState(
+                        icon: "scissors",
+                        title: "还没有剪辑记录",
+                        message: "在影片详情点「剪辑」，或在片库右键影片选择「剪辑…」即可开始。"
+                    )
+                } else {
+                    if let loadError {
+                        HStack(spacing: 8) {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .foregroundStyle(CinemaTheme.crimson)
+                            Text(loadError)
+                                .font(.system(size: 12.5))
+                                .foregroundStyle(CinemaTheme.inkPrimary)
+                            Spacer()
+                            StudioPillButton(title: "重试") {
+                                Task { await reloadAll(silent: false) }
+                            }
+                        }
+                        .padding(10)
+                        .background(CinemaTheme.crimson.opacity(0.10))
+                        .clipShape(RoundedRectangle(cornerRadius: CinemaTheme.radiusSM, style: .continuous))
+                    }
+
+                    if !needsAttentionItems.isEmpty {
+                        sectionBlock(title: "需处理", items: needsAttentionItems)
+                    }
+                    if !inProgressItems.isEmpty {
+                        sectionBlock(title: "进行中", items: inProgressItems)
+                    }
+                    if !draftItems.isEmpty {
+                        sectionBlock(title: "草稿", items: draftItems)
+                    }
+                    if !completedItems.isEmpty {
+                        sectionBlock(title: "最近完成", items: completedItems)
+                    }
+
+                    if hasMore {
+                        HStack {
+                            Spacer()
+                            StudioPillButton(
+                                title: isLoadingMore ? "加载中…" : "加载更多",
+                                isDisabled: isLoadingMore
+                            ) {
+                                Task { await loadMore() }
+                            }
+                            Spacer()
+                        }
+                        .padding(.top, 8)
+                    }
+                }
+            }
+            .padding(.horizontal, 36)
+            .padding(.vertical, 24)
+        }
+        .background(CinemaTheme.canvas)
+        .task {
+            await reloadAll(silent: false)
+        }
+        .onChange(of: appState.videoEditEventToken) { _, _ in
+            if let ev = appState.lastVideoEditEvent {
+                applySSEEvent(ev)
+            }
+        }
+        .onChange(of: appState.videoEditReconnectToken) { _, _ in
+            Task { await reloadAll(silent: true) }
+        }
+        .onChange(of: appState.activeStudioEditor == nil) { _, closed in
+            if closed {
+                Task { await reloadAll(silent: true) }
+            }
+        }
+        .confirmationDialog(
+            "删除这条剪辑记录？",
+            isPresented: Binding(
+                get: { deleteCandidate != nil },
+                set: { if !$0 { deleteCandidate = nil } }
+            ),
+            titleVisibility: .visible
+        ) {
+            Button("删除记录", role: .destructive) {
+                if let target = deleteCandidate {
+                    deleteCandidate = nil
+                    Task { await deleteRecord(target) }
+                }
+            }
+            Button("取消", role: .cancel) {
+                deleteCandidate = nil
+            }
+        } message: {
+            Text("只删除列表里的记录，不会删除原片或已导出的成品文件。")
+        }
+        .sheet(item: $requeueReview) { review in
+            requeueReviewSheet(review)
+        }
+    }
+
+    // MARK: - Section & Row Rendering
+
+    private func sectionBlock(title: String, items: [EditProjectSummary]) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(title)
+                .font(CinemaTheme.cardTitle(13.5))
+                .foregroundStyle(CinemaTheme.inkSecondary)
+                .padding(.bottom, 6)
+
+            ForEach(items) { item in
+                hubRow(item)
+                Divider().overlay(CinemaTheme.hairline)
+            }
+        }
+    }
+
+    private func hubRow(_ item: EditProjectSummary) -> some View {
+        let isBusy = busyProjectIDs.contains(item.id)
+        let isActive = VideoEditProjectStatus.isActiveWork(item.status)
+        let isLegacyUneditable = !item.isSingleCropDraft &&
+            (item.status == VideoEditProjectStatus.draft ||
+             (item.status == VideoEditProjectStatus.cancelled && !(item.kind == VideoEditKind.crop && item.videoIDs.count == 1)))
+
+        return HStack(alignment: .center, spacing: 16) {
+            // Thumbnail
+            ZStack {
+                CinemaTheme.surfaceElevated
+                if let firstVideoID = item.videoIDs.first {
+                    RemoteAsyncImage(
+                        path: "/api/ios/v1/thumb/video/\(firstVideoID)",
+                        queryItems: [URLQueryItem(name: "kind", value: "thumb")],
+                        contentMode: .fill
+                    ) {
+                        Image(systemName: "film")
+                            .font(.system(size: 18, weight: .light))
+                            .foregroundStyle(CinemaTheme.inkMuted)
+                    }
+                } else {
+                    Image(systemName: "film")
+                        .font(.system(size: 18, weight: .light))
+                        .foregroundStyle(CinemaTheme.inkMuted)
+                }
+            }
+            .frame(width: 148, height: 83)
+            .clipShape(RoundedRectangle(cornerRadius: CinemaTheme.radiusSM, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: CinemaTheme.radiusSM, style: .continuous)
+                    .stroke(CinemaTheme.hairline, lineWidth: 1)
+            )
+
+            // Title, subtitle & progress
+            VStack(alignment: .leading, spacing: 5) {
+                Text(item.title.isEmpty ? "视频剪辑 #\(item.id)" : item.title)
+                    .font(CinemaTheme.cardTitle(14))
+                    .foregroundStyle(CinemaTheme.inkPrimary)
+                    .lineLimit(1)
+
+                Text(rowSubtitle(item))
+                    .font(CinemaTheme.metadata(12))
+                    .foregroundStyle(item.isReplaceRecoveryPending || item.status == VideoEditProjectStatus.failed ? CinemaTheme.crimson : CinemaTheme.inkSecondary)
+                    .lineLimit(2)
+
+                if isLegacyUneditable {
+                    Text("这类剪辑的编辑还在旧版里")
+                        .font(CinemaTheme.caption(11.5))
+                        .foregroundStyle(CinemaTheme.inkSecondary)
+                }
+
+                if isActive {
+                    HStack(spacing: 10) {
+                        StudioLinearProgressBar(progress: item.progress)
+                            .frame(maxWidth: 380)
+                        Text("\(Int((max(0, min(1, item.progress)) * 100).rounded()))%")
+                            .font(CinemaTheme.caption(11.5))
+                            .foregroundStyle(CinemaTheme.inkSecondary)
+                    }
+                    .padding(.top, 2)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            // Actions
+            HStack(spacing: 8) {
+                rowActions(item, isBusy: isBusy)
+            }
+        }
+        .padding(.vertical, 12)
+    }
+
+    @ViewBuilder
+    private func rowActions(_ item: EditProjectSummary, isBusy: Bool) -> some View {
+        if item.isReplaceRecoveryPending {
+            // replace_recovery_pending: ONLY recover, NEVER delete!
+            StudioPillButton(title: isBusy ? "恢复中…" : "恢复", isDisabled: isBusy) {
+                Task { await recoverReplacement(item) }
+            }
+        } else if VideoEditProjectStatus.isActiveWork(item.status) {
+            StudioPillButton(title: isBusy ? "取消中…" : "取消", isDisabled: isBusy) {
+                Task { await cancelJob(item) }
+            }
+        } else if VideoEditProjectStatus.isRequeueable(item.status) {
+            StudioPillButton(title: isBusy ? "提交中…" : "继续未完成项", isDisabled: isBusy) {
+                Task { await requeueJob(item, acknowledgedWarnings: []) }
+            }
+            StudioPillButton(title: "删除记录", destructive: true, isDisabled: isBusy) {
+                deleteCandidate = item
+            }
+        } else if item.status == VideoEditProjectStatus.draft {
+            if item.isSingleCropDraft, let vid = item.videoIDs.first {
+                StudioPillButton(title: "继续") {
+                    appState.openStudioEditor(videoID: vid, projectID: item.id, title: item.title)
+                }
+            }
+            StudioPillButton(title: "删除记录", destructive: true, isDisabled: isBusy) {
+                deleteCandidate = item
+            }
+        } else if item.status == VideoEditProjectStatus.cancelled {
+            if item.kind == VideoEditKind.crop && item.videoIDs.count == 1 {
+                StudioPillButton(title: isBusy ? "准备中…" : "重新编辑", isDisabled: isBusy) {
+                    Task { await duplicateAndEdit(item) }
+                }
+            }
+            StudioPillButton(title: "删除记录", destructive: true, isDisabled: isBusy) {
+                deleteCandidate = item
+            }
+        } else if item.status == VideoEditProjectStatus.completed {
+            StudioPillButton(title: isBusy ? "打开中…" : "播放", systemImage: "play.fill", isDisabled: isBusy) {
+                Task { await playFinishedOutput(item) }
+            }
+            StudioPillButton(title: "删除记录", destructive: true, isDisabled: isBusy) {
+                deleteCandidate = item
+            }
+        }
+    }
+
+    private func rowSubtitle(_ item: EditProjectSummary) -> String {
+        let kind = StudioCopy.kindLabel(item.kind)
+        if item.isReplaceRecoveryPending {
+            let reason = item.errorMessage.isEmpty ? "原文件替换尚未完成，请点「恢复」完成收尾" : item.errorMessage
+            return "\(kind) · \(reason)"
+        }
+        switch item.status {
+        case VideoEditProjectStatus.queued:
+            return "\(kind) · 排队等待导出"
+        case VideoEditProjectStatus.running:
+            return item.itemCount > 1
+                ? "\(kind) · 正在导出（已完成 \(item.completedCount)/\(item.itemCount)）"
+                : "\(kind) · 正在导出"
+        case VideoEditProjectStatus.analyzing:
+            return "\(kind) · 正在分析画面"
+        case VideoEditProjectStatus.draft:
+            let updated = item.updatedAt.isEmpty ? "" : " · \(MediaFormatting.shortDate(item.updatedAt))"
+            return "\(kind)草稿\(updated)"
+        case VideoEditProjectStatus.cancelled:
+            return "\(kind) · 已取消"
+        case VideoEditProjectStatus.completed:
+            let doneCount = item.itemCount > 1 ? " · 共 \(item.itemCount) 项全部完成" : " · 已完成"
+            return "\(kind)\(doneCount)"
+        case VideoEditProjectStatus.partial:
+            return "\(kind) · 部分完成（\(item.completedCount)/\(item.itemCount)），可继续未完成项"
+        case VideoEditProjectStatus.interrupted:
+            return "\(kind) · 已中断，可继续未完成项"
+        case VideoEditProjectStatus.failed:
+            let msg = item.errorMessage.isEmpty ? "导出失败" : item.errorMessage
+            return "\(kind) · \(msg)"
+        default:
+            return kind
+        }
+    }
+
+    // MARK: - Requeue Warnings Review Sheet
+
+    private func requeueReviewSheet(_ review: RequeueReviewState) -> some View {
+        let allChecked = review.preflight.warnings.allSatisfy { review.acknowledged.contains($0.key) }
+        let canRetry = review.preflight.errors.isEmpty && review.preflight.conflicts.isEmpty && allChecked && !review.isSubmitting
+
+        return VStack(alignment: .leading, spacing: 16) {
+            Text("继续导出《\(review.summary.title)》")
+                .font(CinemaTheme.sectionTitle(17))
+                .foregroundStyle(CinemaTheme.inkPrimary)
+
+            if let err = review.errorMessage, !err.isEmpty {
+                Text(err)
+                    .font(.system(size: 12.5))
+                    .foregroundStyle(CinemaTheme.crimson)
+            }
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 10) {
+                    ForEach(review.preflight.errors) { err in
+                        HStack(alignment: .top, spacing: 8) {
+                            Image(systemName: "exclamationmark.circle.fill")
+                                .foregroundStyle(CinemaTheme.crimson)
+                            Text(err.message.isEmpty ? err.code : err.message)
+                                .font(.system(size: 12.5))
+                                .foregroundStyle(CinemaTheme.inkPrimary)
+                        }
+                        .padding(10)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(CinemaTheme.crimson.opacity(0.1))
+                        .clipShape(RoundedRectangle(cornerRadius: CinemaTheme.radiusSM, style: .continuous))
+                    }
+
+                    ForEach(review.preflight.warnings) { warn in
+                        let checked = review.acknowledged.contains(warn.key)
+                        Button {
+                            if var current = requeueReview {
+                                if checked {
+                                    current.acknowledged.remove(warn.key)
+                                } else {
+                                    current.acknowledged.insert(warn.key)
+                                }
+                                requeueReview = current
+                            }
+                        } label: {
+                            HStack(alignment: .top, spacing: 8) {
+                                Image(systemName: checked ? "checkmark.square.fill" : "square")
+                                    .foregroundStyle(checked ? CinemaTheme.coralBright : CinemaTheme.inkSecondary)
+                                Text(warn.message.isEmpty ? warn.code : warn.message)
+                                    .font(.system(size: 12.5))
+                                    .foregroundStyle(CinemaTheme.inkPrimary)
+                                    .multilineTextAlignment(.leading)
+                                Spacer(minLength: 0)
+                            }
+                            .padding(10)
+                            .background(CinemaTheme.surfaceElevated)
+                            .clipShape(RoundedRectangle(cornerRadius: CinemaTheme.radiusSM, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+            .frame(maxHeight: 260)
+
+            HStack {
+                Spacer()
+                StudioPillButton(title: "取消", isDisabled: review.isSubmitting) {
+                    requeueReview = nil
+                }
+                StudioPrimaryButton(title: "继续导出", isDisabled: !canRetry, isBusy: review.isSubmitting) {
+                    Task {
+                        if var current = requeueReview {
+                            current.isSubmitting = true
+                            current.errorMessage = nil
+                            requeueReview = current
+                            await requeueJob(current.summary, acknowledgedWarnings: Array(current.acknowledged))
+                        }
+                    }
+                }
+            }
+        }
+        .padding(24)
+        .frame(width: 480)
+        .background(CinemaTheme.surface)
+    }
+
+    // MARK: - Data Loading & SSE (Rule E.17: preserve loaded pagination range & use /status for badge)
+
+    private func reloadAll(silent: Bool) async {
+        if !silent {
+            isLoading = true
+            loadError = nil
+        }
+        let targetCount = silent ? max(pageSize, summaries.count) : pageSize
+        do {
+            var collected: [EditProjectSummary] = []
+            var seenIDs: Set<Int> = []
+            var beforeID: Int? = nil
+            var moreAvailable = false
+
+            while collected.count < targetCount {
+                let resp = try await appState.api.fetchVideoEditProjects(beforeID: beforeID, limit: pageSize)
+                for item in resp.projects where !seenIDs.contains(item.id) {
+                    seenIDs.insert(item.id)
+                    collected.append(item)
+                }
+                moreAvailable = resp.projects.count >= pageSize
+                if !moreAvailable || resp.projects.isEmpty {
+                    break
+                }
+                beforeID = resp.projects.last?.id
+            }
+
+            summaries = collected
+            hasMore = moreAvailable
+            loadError = nil
+            await appState.refreshVideoEditStatusCount()
+        } catch is CancellationError {
+            return
+        } catch {
+            if !silent || summaries.isEmpty {
+                loadError = error.localizedDescription
+            }
+        }
+        isLoading = false
+    }
+
+    private func loadMore() async {
+        guard !isLoadingMore, let lastID = summaries.last?.id else { return }
+        isLoadingMore = true
+        defer { isLoadingMore = false }
+        do {
+            let resp = try await appState.api.fetchVideoEditProjects(beforeID: lastID, limit: pageSize)
+            let existingIDs = Set(summaries.map(\.id))
+            let newItems = resp.projects.filter { !existingIDs.contains($0.id) }
+            summaries.append(contentsOf: newItems)
+            hasMore = resp.projects.count >= pageSize
+        } catch {
+            appState.showToast("加载更多失败：\(error.localizedDescription)", isError: true)
+        }
+    }
+
+    private func applySSEEvent(_ ev: VideoEditStateEvent) {
+        if let idx = summaries.firstIndex(where: { $0.id == ev.projectID }) {
+            let oldStatus = summaries[idx].status
+            if !ev.status.isEmpty {
+                summaries[idx].status = ev.status
+            }
+            summaries[idx].progress = ev.progress
+
+            if ev.status != oldStatus {
+                Task { await appState.refreshVideoEditStatusCount() }
+                if !VideoEditProjectStatus.isActiveWork(ev.status) {
+                    Task { await reloadAll(silent: true) }
+                }
+            }
+        } else {
+            Task { await reloadAll(silent: true) }
+        }
+    }
+
+    // MARK: - Actions
+
+    private func cancelJob(_ item: EditProjectSummary) async {
+        busyProjectIDs.insert(item.id)
+        defer { busyProjectIDs.remove(item.id) }
+        do {
+            try await appState.api.cancelVideoEdit(projectID: item.id)
+            appState.showToast("已取消导出")
+            await reloadAll(silent: true)
+        } catch {
+            if let apiErr = error as? APIError, apiErr.isTimeout {
+                _ = await appState.api.reconcileVideoEditAfterTimeout(projectID: item.id)
+                await reloadAll(silent: true)
+                appState.showToast("取消请求超时，已重新核对状态", isError: true)
+            } else {
+                appState.showToast("取消失败：\(error.localizedDescription)", isError: true)
+            }
+        }
+    }
+
+    private func recoverReplacement(_ item: EditProjectSummary) async {
+        busyProjectIDs.insert(item.id)
+        defer { busyProjectIDs.remove(item.id) }
+        do {
+            let detail = try await appState.api.fetchVideoEditProject(id: item.id)
+            let pendingItems = detail.items.filter(\.isReplaceRecoveryPending)
+            guard !pendingItems.isEmpty else {
+                await reloadAll(silent: true)
+                appState.showToast("当前无需恢复")
+                return
+            }
+            for target in pendingItems {
+                _ = try await appState.api.recoverVideoEditItem(itemID: target.id)
+            }
+            await appState.invalidateThumbnailsAndRefreshLibrary()
+            await reloadAll(silent: true)
+            appState.showToast("已完成原文件替换恢复")
+        } catch {
+            if let apiErr = error as? APIError, apiErr.isTimeout {
+                _ = await appState.api.reconcileVideoEditAfterTimeout(projectID: item.id)
+                await reloadAll(silent: true)
+                appState.showToast("恢复超时，已重新核对状态", isError: true)
+            } else {
+                appState.showToast("恢复失败：\(error.localizedDescription)", isError: true)
+            }
+        }
+    }
+
+    private func requeueJob(_ item: EditProjectSummary, acknowledgedWarnings: [String]) async {
+        busyProjectIDs.insert(item.id)
+        defer { busyProjectIDs.remove(item.id) }
+        do {
+            let result = try await appState.api.requeueVideoEdit(
+                projectID: item.id,
+                expectedRevision: item.revision,
+                acknowledgedWarnings: acknowledgedWarnings
+            )
+            if result.queued {
+                requeueReview = nil
+                appState.showToast("已重新开始导出未完成项")
+                await reloadAll(silent: true)
+            } else if let pre = result.preflight {
+                requeueReview = RequeueReviewState(
+                    summary: item,
+                    preflight: pre,
+                    unacknowledged: Set(result.unacknowledged),
+                    acknowledged: Set(acknowledgedWarnings),
+                    isSubmitting: false,
+                    errorMessage: nil
+                )
+            }
+        } catch {
+            if var current = requeueReview {
+                current.isSubmitting = false
+                current.errorMessage = error.localizedDescription
+                requeueReview = current
+            }
+            if let apiErr = error as? APIError, apiErr.isTimeout {
+                _ = await appState.api.reconcileVideoEditAfterTimeout(projectID: item.id)
+                await reloadAll(silent: true)
+                appState.showToast("重新排队超时，已重新核对状态，未自动重发", isError: true)
+            } else {
+                appState.showToast("继续未完成项失败：\(error.localizedDescription)", isError: true)
+            }
+        }
+    }
+
+    private func duplicateAndEdit(_ item: EditProjectSummary) async {
+        busyProjectIDs.insert(item.id)
+        defer { busyProjectIDs.remove(item.id) }
+        do {
+            let dup = try await appState.api.duplicateVideoEditProject(id: item.id)
+            await reloadAll(silent: true)
+            if let vid = dup.recipe.crop?.items.first?.videoID ?? item.videoIDs.first {
+                appState.openStudioEditor(videoID: vid, projectID: dup.id, title: dup.title)
+            }
+        } catch {
+            appState.showToast("创建新草稿失败：\(error.localizedDescription)", isError: true)
+        }
+    }
+
+    private func deleteRecord(_ item: EditProjectSummary) async {
+        guard !item.isReplaceRecoveryPending else { return }
+        busyProjectIDs.insert(item.id)
+        defer { busyProjectIDs.remove(item.id) }
+        do {
+            try await appState.api.deleteVideoEditProject(id: item.id)
+            summaries.removeAll { $0.id == item.id }
+            await appState.refreshVideoEditStatusCount()
+            appState.showToast("已删除记录")
+        } catch {
+            appState.showToast("删除失败：\(error.localizedDescription)", isError: true)
+        }
+    }
+
+    private func playFinishedOutput(_ item: EditProjectSummary) async {
+        busyProjectIDs.insert(item.id)
+        defer { busyProjectIDs.remove(item.id) }
+        do {
+            let detail = try await appState.api.fetchVideoEditProject(id: item.id)
+            if let completedItem = detail.items.first(where: { ($0.outputVideoID ?? 0) > 0 }),
+               let outID = completedItem.outputVideoID {
+                let title = completedItem.outputName.isEmpty ? detail.title : completedItem.outputName
+                appState.playVideo(id: outID, title: title, forceEmbedded: true)
+                return
+            }
+            if let fallbackID = item.videoIDs.first {
+                appState.playVideo(id: fallbackID, title: item.title, forceEmbedded: true)
+                return
+            }
+            appState.showToast("未找到可播放的成品", isError: true)
+        } catch {
+            appState.showToast("无法打开成品：\(error.localizedDescription)", isError: true)
+        }
+    }
+}

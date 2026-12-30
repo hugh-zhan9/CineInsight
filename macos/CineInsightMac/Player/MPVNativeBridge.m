@@ -467,6 +467,13 @@ static void mpvRenderUpdateCallback(void *ctx) {
 - (BOOL)loadMedia:(NSString *)pathOrURL
      startSeconds:(double)startSeconds
             error:(NSError **)error {
+    return [self loadMedia:pathOrURL startSeconds:startSeconds startPaused:NO error:error];
+}
+
+- (BOOL)loadMedia:(NSString *)pathOrURL
+     startSeconds:(double)startSeconds
+      startPaused:(BOOL)startPaused
+            error:(NSError **)error {
     if (!self.ready || !_mpv) {
         if (error) *error = makeMPVError(-5, @"播放器尚未初始化");
         return NO;
@@ -476,9 +483,14 @@ static void mpvRenderUpdateCallback(void *ctx) {
     const char *autoSid = "auto";
     fn_mpv_set_property(_mpv, "sid", MPV_FORMAT_STRING, &autoSid);
 
+    int initialPause = startPaused ? 1 : 0;
+    fn_mpv_set_property(_mpv, "pause", MPV_FORMAT_FLAG, &initialPause);
+
     const char *target = pathOrURL.UTF8String;
     int code = 0;
-    if (startSeconds > 1.0 && isfinite(startSeconds)) {
+    BOOL useStartOption = startPaused ? (startSeconds > 0.001 && isfinite(startSeconds))
+                                      : (startSeconds > 1.0 && isfinite(startSeconds));
+    if (useStartOption) {
         char startOpt[64];
         snprintf(startOpt, sizeof(startOpt), "start=%.3f", startSeconds);
         const char *args[] = {"loadfile", target, "replace", "-1", startOpt, NULL};
@@ -495,7 +507,7 @@ static void mpvRenderUpdateCallback(void *ctx) {
         return NO;
     }
 
-    int paused = 0;
+    int paused = startPaused ? 1 : 0;
     fn_mpv_set_property(_mpv, "pause", MPV_FORMAT_FLAG, &paused);
     [_glView updateBackingMetrics];
     return YES;
@@ -542,6 +554,16 @@ static void mpvRenderUpdateCallback(void *ctx) {
     snprintf(buf, sizeof(buf), "%.3f", clamped);
     const char *args[] = {"seek", buf, "absolute", NULL};
     fn_mpv_command(_mpv, args);
+}
+
+- (void)seekAbsoluteExact:(double)seconds {
+    if (!_mpv || !isfinite(seconds)) return;
+    double clamped = fmax(0.0, seconds);
+    char buf[64];
+    snprintf(buf, sizeof(buf), "%.3f", clamped);
+    const char *args[] = {"seek", buf, "absolute+exact", NULL};
+    fn_mpv_command(_mpv, args);
+    [_glView requestRender];
 }
 
 - (void)seekRelative:(double)deltaSeconds {

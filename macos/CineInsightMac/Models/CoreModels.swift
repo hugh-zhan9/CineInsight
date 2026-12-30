@@ -273,19 +273,28 @@ struct ServerCapabilities: Codable, Hashable, Sendable {
     var sceneSearch: Bool = false
     var btEnabled: Bool = false
     var enhancementAvailable: Bool = false
+    var videoEdit: Bool = false
 
     enum CodingKeys: String, CodingKey {
         case semanticSearch = "semantic_search"
         case sceneSearch = "scene_search"
         case btEnabled = "bt_enabled"
         case enhancementAvailable = "enhancement_available"
+        case videoEdit = "video_edit"
     }
 
-    init(semanticSearch: Bool = false, sceneSearch: Bool = false, btEnabled: Bool = false, enhancementAvailable: Bool = false) {
+    init(
+        semanticSearch: Bool = false,
+        sceneSearch: Bool = false,
+        btEnabled: Bool = false,
+        enhancementAvailable: Bool = false,
+        videoEdit: Bool = false
+    ) {
         self.semanticSearch = semanticSearch
         self.sceneSearch = sceneSearch
         self.btEnabled = btEnabled
         self.enhancementAvailable = enhancementAvailable
+        self.videoEdit = videoEdit
     }
 
     init(from decoder: Decoder) throws {
@@ -294,6 +303,7 @@ struct ServerCapabilities: Codable, Hashable, Sendable {
         sceneSearch = c.decodeBool(.sceneSearch)
         btEnabled = c.decodeBool(.btEnabled)
         enhancementAvailable = c.decodeBool(.enhancementAvailable)
+        videoEdit = c.decodeBool(.videoEdit)
     }
 }
 

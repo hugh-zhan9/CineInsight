@@ -56,10 +56,10 @@ struct PlayerTrackOption: Identifiable, Equatable {
 @MainActor
 final class MPVPlayerHandle {
     weak var view: MPVNativePlayerView?
-    private var pendingLoad: (target: String, start: Double)?
+    private var pendingLoad: (target: String, start: Double, startPaused: Bool)?
 
-    func load(target: String, start: Double) {
-        pendingLoad = (target, start)
+    func load(target: String, start: Double, startPaused: Bool = false) {
+        pendingLoad = (target, start, startPaused)
         flushLoadIfReady()
     }
 
@@ -67,7 +67,7 @@ final class MPVPlayerHandle {
         guard let view, view.isReady, let pending = pendingLoad else { return }
         pendingLoad = nil
         do {
-            try view.loadMedia(pending.target, startSeconds: pending.start)
+            try view.loadMedia(pending.target, startSeconds: pending.start, startPaused: pending.startPaused)
         } catch {
             onLoadError?(error.localizedDescription)
         }
@@ -79,6 +79,7 @@ final class MPVPlayerHandle {
     func play() { view?.play() }
     func pause() { view?.pause() }
     func seekAbsolute(_ seconds: Double) { view?.seekAbsolute(seconds) }
+    func seekAbsoluteExact(_ seconds: Double) { view?.seekAbsoluteExact(seconds) }
     func seekRelative(_ delta: Double) { view?.seekRelative(delta) }
     func setVolume(_ vol: Double) { view?.setVolume(vol) }
     func setMuted(_ muted: Bool) { view?.setMuted(muted) }
@@ -1067,39 +1068,21 @@ struct CinemaPlayerOverlayView: View {
         mediaRelay?.stop()
         mediaRelay = nil
 
-        if appState.activeProfile.isLocal,
-           let local = try? await appState.api.fetchVideoLocalInfo(id: request.videoID),
-           local.exists,
-           !local.path.isEmpty,
-           FileManager.default.fileExists(atPath: local.path) {
-            resolvedLocalPath = local.path
-            resolvedMediaTarget = local.path
-        } else if let streamURL = appState.api.endpointURL(path: "/api/ios/v1/media/video/\(request.videoID)") {
-            resolvedLocalPath = nil
-            let headers = appState.api.authHeaders()
-            if appState.activeProfile.useTLS || !headers.isEmpty {
-                let relay = LocalMediaRelay(
-                    upstreamURL: streamURL,
-                    headers: headers,
-                    session: appState.api.sessionForStreaming()
-                )
-                do {
-                    let localRelayURL = try await relay.start()
-                    mediaRelay = relay
-                    resolvedMediaTarget = localRelayURL.absoluteString
-                } catch {
-                    playbackError = "启动加密媒体中继失败：\(error.localizedDescription)"
-                    return
-                }
-            } else {
-                resolvedMediaTarget = streamURL.absoluteString
-            }
-        }
-
-        guard let target = resolvedMediaTarget else {
-            playbackError = "无法解析视频播放地址"
+        let resolved: ResolvedMediaTarget
+        do {
+            resolved = try await resolvePlayableMediaTarget(
+                videoID: request.videoID,
+                api: appState.api,
+                profile: appState.activeProfile
+            )
+        } catch {
+            playbackError = error.localizedDescription
             return
         }
+
+        resolvedLocalPath = resolved.localPath
+        resolvedMediaTarget = resolved.target
+        mediaRelay = resolved.relay
         isPrepared = true
 
         if libraryPath == nil {
@@ -1111,7 +1094,7 @@ struct CinemaPlayerOverlayView: View {
         mpvHandle.onLoadError = { message in
             playbackError = message
         }
-        mpvHandle.load(target: target, start: request.startSeconds)
+        mpvHandle.load(target: resolved.target, start: request.startSeconds)
 
         // If streaming remotely and server has an external .srt, pull and attach it automatically
         if resolvedLocalPath == nil {

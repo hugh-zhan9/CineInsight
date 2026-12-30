@@ -15,7 +15,7 @@ struct RemoteAsyncImage<Placeholder: View>: View {
 
     private var requestKey: String {
         let q = queryItems.map { "\($0.name)=\($0.value ?? "")" }.joined(separator: "&")
-        return "\(appState.activeProfile.id)|\(path)?\(q)"
+        return "\(appState.activeProfile.id)|\(appState.imageCacheEpoch)|\(path)?\(q)"
     }
 
     var body: some View {
@@ -476,6 +476,14 @@ struct VideoPosterCard: View {
             }
 
             Divider()
+
+            if appState.api.capabilities.videoEdit {
+                Button {
+                    appState.openStudioEditor(videoID: video.id, title: video.effectiveTitle)
+                } label: {
+                    Label("剪辑…", systemImage: "scissors")
+                }
+            }
 
             Button {
                 Task { await appState.startOneClickContentAnalysis(videoID: video.id) }

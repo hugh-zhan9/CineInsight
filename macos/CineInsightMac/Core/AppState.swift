@@ -11,12 +11,18 @@ enum SidebarSection: String, CaseIterable, Identifiable, Hashable {
     case peopleCollections
     case discoverDownloads
     case inboxTasks
+    case studio
 
     var id: String { rawValue }
 
     /// Primary 2-character tabs displayed in the STARVEIL top navigation bar.
     static var primaryTopTabs: [SidebarSection] {
         [.home, .library, .photos, .explore, .peopleCollections, .discoverDownloads]
+    }
+
+    /// Standard ⌘1–⌘7 sections (keeps existing shortcut mapping intact).
+    static var shortcutSections: [SidebarSection] {
+        [.home, .library, .photos, .explore, .peopleCollections, .discoverDownloads, .inboxTasks]
     }
 
     var title: String {
@@ -28,6 +34,7 @@ enum SidebarSection: String, CaseIterable, Identifiable, Hashable {
         case .peopleCollections: return "专题"
         case .discoverDownloads: return "榜单"
         case .inboxTasks: return "整理台"
+        case .studio: return "剪辑"
         }
     }
 
@@ -40,6 +47,7 @@ enum SidebarSection: String, CaseIterable, Identifiable, Hashable {
         case .peopleCollections: return "rectangle.stack.person.crop"
         case .discoverDownloads: return "chart.bar.xaxis"
         case .inboxTasks: return "tray"
+        case .studio: return "scissors"
         }
     }
 }
@@ -117,12 +125,19 @@ final class AppState {
     var showQuickSearchSheet: Bool = false
     var inboxInitialTab: String?
     var libraryRefreshToken: Int = 0
+    var imageCacheEpoch: Int = 0
     var tasksRefreshToken: Int = 0
     var activeTaskCount: Int = 0
     var pendingInboxCount: Int = 0
+    var lastVideoEditEvent: VideoEditStateEvent?
+    var videoEditEventToken: Int = 0
+    var videoEditReconnectToken: Int = 0
+    var activeVideoEditCount: Int = 0
 
     // Player & global overlays
     var activePlayer: PlayerLaunchRequest?
+    var activeStudioEditor: StudioEditorRequest?
+    @ObservationIgnored weak var activeStudioSession: StudioEditorSession?
     var toast: ToastMessage?
     var showAuthSheet: Bool = false
     var isWindowFullScreen: Bool = false
@@ -182,9 +197,26 @@ final class AppState {
             case .tasks(let ev):
                 self.activeTaskCount = ev.activeCount
                 self.tasksRefreshToken += 1
+            case .videoEditState(let ev):
+                self.lastVideoEditEvent = ev
+                self.videoEditEventToken += 1
+                if ev.status == VideoEditProjectStatus.completed || ev.itemStatus == VideoEditProjectStatus.completed {
+                    Task {
+                        await self.invalidateThumbnailsAndRefreshLibrary()
+                        await self.refreshVideoEditStatusCount()
+                    }
+                } else if !VideoEditProjectStatus.isActiveExport(ev.status) {
+                    Task { await self.refreshVideoEditStatusCount() }
+                }
             case .heartbeat:
                 break
             }
+        }
+
+        self.sse.onConnected = { [weak self] in
+            guard let self else { return }
+            self.videoEditReconnectToken += 1
+            Task { await self.refreshVideoEditStatusCount() }
         }
 
         NotificationCenter.default.addObserver(
@@ -241,8 +273,37 @@ final class AppState {
     }
 
     func selectProfile(_ profile: ServerProfile, tokenOverride: String? = nil) {
+        if let session = activeStudioSession {
+            Task { @MainActor in
+                let saved = await session.flushUnsavedEditsForExternalExit()
+                if !saved {
+                    NSApp.activate(ignoringOtherApps: true)
+                    let alert = NSAlert()
+                    alert.alertStyle = .warning
+                    alert.messageText = "当前剪辑还有未保存的修改"
+                    alert.informativeText = "保存失败或草稿已在别处更新。切换服务器会放弃当前未保存的修改。"
+                    alert.addButton(withTitle: "留在当前服务器")
+                    alert.addButton(withTitle: "放弃修改并切换")
+                    guard alert.runModal() == .alertSecondButtonReturn else { return }
+                }
+                // Switch is now confirmed: clean up untouched empty draft if any
+                await session.cleanupEmptyDraftBeforeConfirmedExit()
+                session.shutdownImmediately()
+                self.activeStudioSession = nil
+                self.commitProfileSwitch(profile, tokenOverride: tokenOverride)
+            }
+            return
+        }
+        commitProfileSwitch(profile, tokenOverride: tokenOverride)
+    }
+
+    private func commitProfileSwitch(_ profile: ServerProfile, tokenOverride: String? = nil) {
         activeProfile = profile
         activeDetailVideoID = nil
+        activeStudioEditor = nil
+        if selectedSection == .studio {
+            selectedSection = .home
+        }
         UserDefaults.standard.set(profile.id, forKey: Self.activeProfileIDKey)
         api.switchProfile(profile, tokenOverride: tokenOverride)
         Task {
@@ -279,6 +340,23 @@ final class AppState {
         if let inbox = try? await api.fetchInbox() {
             pendingInboxCount = inbox.pendingTotal
         }
+        await refreshVideoEditStatusCount()
+    }
+
+    func refreshVideoEditStatusCount() async {
+        guard api.capabilities.videoEdit else {
+            activeVideoEditCount = 0
+            return
+        }
+        if let status = try? await api.fetchVideoEditStatus(timeout: 3) {
+            activeVideoEditCount = status.runningItems + status.queuedItems + (status.workerRunning && status.runningItems == 0 && status.queuedItems == 0 ? 1 : 0)
+        }
+    }
+
+    func invalidateThumbnailsAndRefreshLibrary() async {
+        await api.imageCache.clear()
+        imageCacheEpoch += 1
+        libraryRefreshToken += 1
     }
 
     // MARK: - Quick 1-Click Local Folder Picker & Scan
@@ -395,6 +473,11 @@ final class AppState {
         activeDetailVideoID = videoID
     }
 
+    func openStudioEditor(videoID: Int, projectID: Int? = nil, title: String = "") {
+        guard api.capabilities.videoEdit else { return }
+        activeStudioEditor = StudioEditorRequest(videoID: videoID, projectID: projectID, title: title)
+    }
+
     func openBTSearch(query: String) {
         activeDetailVideoID = nil
         pendingSearchQueryForBT = query
@@ -412,10 +495,14 @@ final class AppState {
     }
 
     func quitApplicationCleanly() {
+        NSApp.terminate(nil)
+    }
+
+    func finalizeForTermination() {
         sse.stop()
         activePlayer = nil
+        activeStudioEditor = nil
         daemon.terminateManagedDaemonSynchronously()
-        NSApp.terminate(nil)
     }
 
     private func persistProfiles() {

@@ -280,6 +280,12 @@ struct VideoDetailView: View {
                     toggleWatched(video)
                 }
 
+                if appState.api.capabilities.videoEdit {
+                    actionPill(icon: "scissors", title: "剪辑") {
+                        appState.openStudioEditor(videoID: video.id, title: video.effectiveTitle)
+                    }
+                }
+
                 actionPill(icon: "square.and.pencil", title: "编辑资料") {
                     prepareEditMetadata(detail)
                 }
