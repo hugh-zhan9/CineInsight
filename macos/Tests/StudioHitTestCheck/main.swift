@@ -1,7 +1,11 @@
 import AppKit
+import AVKit
+import Darwin
+import Observation
 import SwiftUI
 
-// Minimal test-only shim so StudioPlayerController compiles standalone without pulling in the full cinema player UI.
+// MARK: - Minimal Test-Only Shims for Non-Studio Symbols
+
 @MainActor
 final class MPVPlayerHandle {
     weak var view: MPVNativePlayerView?
@@ -13,6 +17,502 @@ final class MPVPlayerHandle {
     func snapshot() -> MPVPlaybackSnapshot? { nil }
     func shutdown() {}
 }
+
+struct MPVPlayerRepresentable: NSViewRepresentable {
+    let libraryPath: String
+    let handle: MPVPlayerHandle
+    let onError: (String) -> Void
+    func makeNSView(context: Context) -> NSView { NSView() }
+    func updateNSView(_ nsView: NSView, context: Context) {}
+}
+
+struct AVKitFallbackPlayerView: NSViewRepresentable {
+    let player: AVPlayer
+    func makeNSView(context: Context) -> NSView { NSView() }
+    func updateNSView(_ nsView: NSView, context: Context) {}
+}
+
+struct CinemaFlowLayout: Layout {
+    var spacing: CGFloat = 6
+    var lineSpacing: CGFloat = 6
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        CGSize(width: proposal.width ?? 200, height: 28)
+    }
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        var x = bounds.minX
+        for sub in subviews {
+            let sz = sub.sizeThatFits(.unspecified)
+            sub.place(at: CGPoint(x: x, y: bounds.minY), proposal: ProposedViewSize(sz))
+            x += sz.width + spacing
+        }
+    }
+}
+
+struct WindowDragStrip: NSViewRepresentable {
+    func makeNSView(context: Context) -> NSView { DraggableHeaderNSView() }
+    func updateNSView(_ nsView: NSView, context: Context) {}
+
+    private final class DraggableHeaderNSView: NSView {
+        override var mouseDownCanMoveWindow: Bool { true }
+        override func mouseDown(with event: NSEvent) {
+            window?.performDrag(with: event)
+        }
+    }
+}
+
+@MainActor
+@Observable
+final class AppState {
+    var api = APIClient()
+    var activeProfile = ServerProfile.localDefault
+    var isWindowFullScreen: Bool = false
+    var videoEditEventToken: Int = 0
+    var lastVideoEditEvent: VideoEditStateEvent?
+    var activeStudioSession: StudioEditorSession?
+    var lastToast: String?
+
+    func showToast(_ message: String, isError: Bool = false) {
+        lastToast = message
+    }
+
+    func refreshVideoEditStatusCount() async {}
+}
+
+// MARK: - Tiny Loopback HTTP Stub Server (Ephemeral Port, Never Touches 18090/18190)
+
+final class LoopbackStudioStubServer: @unchecked Sendable {
+    private var listenFD: Int32 = -1
+    private(set) var port: UInt16 = 0
+    private var isStopped = false
+    private let lock = NSLock()
+    private var revision: UInt64 = 1
+    var failPutWithConflict: Bool = false
+    private var project2Analyzing: Bool = false
+    var deletedProjectIDs: [Int] = []
+
+    func start() -> Bool {
+        let fd = socket(AF_INET, SOCK_STREAM, 0)
+        guard fd >= 0 else { return false }
+        var yes: Int32 = 1
+        setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &yes, socklen_t(MemoryLayout<Int32>.size))
+
+        var addr = sockaddr_in()
+        addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        addr.sin_family = sa_family_t(AF_INET)
+        addr.sin_port = 0
+        addr.sin_addr = in_addr(s_addr: inet_addr("127.0.0.1"))
+
+        let bindRes = withUnsafePointer(to: &addr) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                bind(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+            }
+        }
+        guard bindRes == 0, listen(fd, 16) == 0 else {
+            close(fd)
+            return false
+        }
+
+        var boundAddr = sockaddr_in()
+        var addrLen = socklen_t(MemoryLayout<sockaddr_in>.size)
+        let nameRes = withUnsafeMutablePointer(to: &boundAddr) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                getsockname(fd, $0, &addrLen)
+            }
+        }
+        guard nameRes == 0 else {
+            close(fd)
+            return false
+        }
+
+        self.listenFD = fd
+        self.port = UInt16(bigEndian: boundAddr.sin_port)
+
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            self?.acceptLoop()
+        }
+        return true
+    }
+
+    func stop() {
+        lock.lock()
+        isStopped = true
+        let fd = listenFD
+        listenFD = -1
+        lock.unlock()
+        if fd >= 0 {
+            shutdown(fd, SHUT_RDWR)
+            close(fd)
+        }
+    }
+
+    private func acceptLoop() {
+        while true {
+            lock.lock()
+            let stopped = isStopped
+            let fd = listenFD
+            lock.unlock()
+            if stopped || fd < 0 { break }
+
+            var clientAddr = sockaddr_in()
+            var clientLen = socklen_t(MemoryLayout<sockaddr_in>.size)
+            let clientFD = withUnsafeMutablePointer(to: &clientAddr) {
+                $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                    accept(fd, $0, &clientLen)
+                }
+            }
+            if clientFD < 0 {
+                if errno == EINTR { continue }
+                break
+            }
+            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+                self?.handleClient(clientFD)
+            }
+        }
+    }
+
+    private func handleClient(_ fd: Int32) {
+        defer { close(fd) }
+        var data = Data()
+        var buf = [UInt8](repeating: 0, count: 16384)
+        var expectedTotalLength: Int?
+        var headerEndOffset: Int?
+        let headerDelim = Data("\r\n\r\n".utf8)
+
+        while true {
+            let n = recv(fd, &buf, buf.count, 0)
+            if n <= 0 { break }
+            data.append(buf, count: n)
+            if headerEndOffset == nil, let range = data.range(of: headerDelim) {
+                headerEndOffset = range.upperBound
+                let headerStr = String(decoding: data[..<range.lowerBound], as: UTF8.self)
+                var contentLength = 0
+                for line in headerStr.components(separatedBy: "\r\n") {
+                    if line.lowercased().hasPrefix("content-length:") {
+                        let val = line.dropFirst("content-length:".count).trimmingCharacters(in: .whitespaces)
+                        contentLength = Int(val) ?? 0
+                    }
+                }
+                expectedTotalLength = range.upperBound + contentLength
+            }
+            if let total = expectedTotalLength, data.count >= total {
+                break
+            }
+        }
+        guard !data.isEmpty else { return }
+        let raw = String(decoding: data, as: UTF8.self)
+        let lines = raw.components(separatedBy: "\r\n")
+        guard let reqLine = lines.first else { return }
+        let parts = reqLine.split(separator: " ")
+        guard parts.count >= 2 else { return }
+        let method = String(parts[0])
+        let pathWithQuery = String(parts[1])
+        let path = pathWithQuery.split(separator: "?").first.map(String.init) ?? pathWithQuery
+        let body: String
+        if let end = headerEndOffset, end <= data.count {
+            body = String(decoding: data[end...], as: UTF8.self)
+        } else {
+            body = ""
+        }
+
+        let (status, contentType, payload): (String, String, Data) = route(method: method, path: path, body: body)
+        var header = "HTTP/1.1 \(status)\r\n"
+        header += "Content-Type: \(contentType)\r\n"
+        header += "Content-Length: \(payload.count)\r\n"
+        header += "Connection: close\r\n\r\n"
+        var response = Data(header.utf8)
+        response.append(payload)
+        response.withUnsafeBytes { ptr in
+            guard let base = ptr.baseAddress else { return }
+            var sent = 0
+            while sent < response.count {
+                let w = send(fd, base.advanced(by: sent), response.count - sent, 0)
+                if w <= 0 { break }
+                sent += w
+            }
+        }
+    }
+
+    private func route(method: String, path: String, body: String) -> (String, String, Data) {
+        if method == "POST" && path == "/api/ios/v1/video-edit/open" {
+            var requestedVideoID = 1
+            if let data = body.data(using: .utf8),
+               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+               let vid = obj["video_id"] as? NSNumber {
+                requestedVideoID = vid.intValue
+            }
+            if requestedVideoID == 2 {
+                let json = """
+                {
+                  "created": true,
+                  "project": {
+                    "id": 2,
+                    "kind": "crop",
+                    "title": "Empty Draft Movie",
+                    "mode": "precise",
+                    "status": "draft",
+                    "revision": 1,
+                    "recipe": {
+                      "crop": {
+                        "publish_policy": "replace_full",
+                        "items": [
+                          {
+                            "video_id": 2,
+                            "source_version": "v2",
+                            "confirmed": true,
+                            "rect": {"x": 0, "y": 0, "width": 1920, "height": 1080}
+                          }
+                        ]
+                      }
+                    }
+                  },
+                  "source": {
+                    "video_id": 2,
+                    "display_width": 1920,
+                    "display_height": 1080,
+                    "source_version": "v2",
+                    "name": "Empty Draft Movie.mkv",
+                    "duration_ms": 60000,
+                    "container": "mkv",
+                    "size": 52428800,
+                    "video": {
+                      "index": 0,
+                      "codec": "h264",
+                      "width": 1920,
+                      "height": 1080,
+                      "frame_rate": "24/1",
+                      "bit_rate": 6000000
+                    },
+                    "audio": [
+                      {"index": 1, "codec": "aac", "channels": 2}
+                    ]
+                  }
+                }
+                """
+                return ("200 OK", "application/json", Data(json.utf8))
+            }
+            let json = """
+            {
+              "created": false,
+              "project": {
+                "id": 1,
+                "kind": "crop",
+                "title": "Test Movie",
+                "mode": "precise",
+                "status": "draft",
+                "revision": 1,
+                "recipe": {
+                  "crop": {
+                    "publish_policy": "replace_full",
+                    "items": [
+                      {
+                        "video_id": 1,
+                        "source_version": "v1",
+                        "confirmed": true,
+                        "rect": {"x": 0, "y": 140, "width": 1920, "height": 800}
+                      }
+                    ]
+                  }
+                }
+              },
+              "source": {
+                "video_id": 1,
+                "display_width": 1920,
+                "display_height": 1080,
+                "source_version": "v1",
+                "name": "Test Movie.mkv",
+                "duration_ms": 60000,
+                "container": "mkv",
+                "size": 52428800,
+                "video": {
+                  "index": 0,
+                  "codec": "h264",
+                  "width": 1920,
+                  "height": 1080,
+                  "frame_rate": "24/1",
+                  "bit_rate": 6000000
+                },
+                "audio": [
+                  {"index": 1, "codec": "aac", "channels": 2}
+                ]
+              }
+            }
+            """
+            return ("200 OK", "application/json", Data(json.utf8))
+        }
+
+        if method == "POST" && path == "/api/ios/v1/video-edit/projects/1/frame-position" {
+            var atMS: Int64 = 5000
+            var dir: Int64 = 0
+            if let data = body.data(using: .utf8),
+               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                if let a = obj["at_ms"] as? NSNumber { atMS = a.int64Value }
+                if let d = obj["direction"] as? NSNumber { dir = d.int64Value }
+            }
+            let targetMS = max(0, min(60_000, atMS + dir * 42))
+            let winStart = max(0, targetMS - 9_000)
+            let winEnd = min(60_000, targetMS + 9_000)
+            var frames: [Int64] = []
+            var t = winStart
+            while t <= winEnd {
+                frames.append(t)
+                t += 42
+            }
+            if !frames.contains(targetMS) {
+                frames.append(targetMS)
+                frames.sort()
+            }
+            let framesJSON = frames.map(String.init).joined(separator: ",")
+            let json = """
+            {"at_ms":\(targetMS),"window_start_ms":\(winStart),"window_end_ms":\(winEnd),"frame_times_ms":[\(framesJSON)]}
+            """
+            return ("200 OK", "application/json", Data(json.utf8))
+        }
+
+        if method == "PUT" && path == "/api/ios/v1/video-edit/projects/1/recipe" {
+            lock.lock()
+            let shouldConflict = failPutWithConflict
+            if !shouldConflict { revision += 1 }
+            let rev = revision
+            lock.unlock()
+            if shouldConflict {
+                return ("409 Conflict", "application/json", Data("{\"code\":\"edit_project_conflict\",\"message\":\"conflict\"}".utf8))
+            }
+            let json = """
+            {
+              "id": 1,
+              "kind": "crop",
+              "title": "Test Movie",
+              "mode": "precise",
+              "status": "draft",
+              "revision": \(rev),
+              "recipe": {
+                "crop": {
+                  "publish_policy": "replace_full",
+                  "items": [
+                    {
+                      "video_id": 1,
+                      "source_version": "v1",
+                      "confirmed": true,
+                      "rect": {"x": 0, "y": 140, "width": 1920, "height": 800}
+                    }
+                  ]
+                }
+              }
+            }
+            """
+            return ("200 OK", "application/json", Data(json.utf8))
+        }
+
+        if method == "PUT" && path == "/api/ios/v1/video-edit/projects/2/recipe" {
+            let json = """
+            {
+              "id": 2,
+              "kind": "crop",
+              "title": "Empty Draft Movie",
+              "mode": "precise",
+              "status": "draft",
+              "revision": 2,
+              "recipe": {
+                "crop": {
+                  "publish_policy": "replace_full",
+                  "items": [
+                    {
+                      "video_id": 2,
+                      "source_version": "v2",
+                      "confirmed": false,
+                      "rect": {"x": 0, "y": 0, "width": 1920, "height": 1080}
+                    }
+                  ]
+                }
+              }
+            }
+            """
+            return ("200 OK", "application/json", Data(json.utf8))
+        }
+
+        if method == "POST" && path == "/api/ios/v1/video-edit/projects/2/detect-crop" {
+            lock.lock()
+            project2Analyzing = true
+            lock.unlock()
+            let json = """
+            {
+              "id": 2,
+              "kind": "crop",
+              "title": "Empty Draft Movie",
+              "mode": "precise",
+              "status": "analyzing",
+              "revision": 3,
+              "recipe": {
+                "crop": {
+                  "publish_policy": "replace_full",
+                  "items": [
+                    {
+                      "video_id": 2,
+                      "source_version": "v2",
+                      "confirmed": false,
+                      "rect": {"x": 0, "y": 0, "width": 1920, "height": 1080}
+                    }
+                  ]
+                }
+              }
+            }
+            """
+            return ("200 OK", "application/json", Data(json.utf8))
+        }
+
+        if method == "POST" && path == "/api/ios/v1/video-edit/projects/2/cancel" {
+            lock.lock()
+            project2Analyzing = false
+            lock.unlock()
+            return ("200 OK", "application/json", Data("{\"status\":\"draft\"}".utf8))
+        }
+
+        if method == "GET" && path == "/api/ios/v1/video-edit/projects/2" {
+            lock.lock()
+            let status = project2Analyzing ? "analyzing" : "draft"
+            lock.unlock()
+            let json = """
+            {
+              "id": 2,
+              "kind": "crop",
+              "title": "Empty Draft Movie",
+              "mode": "precise",
+              "status": "\(status)",
+              "revision": 3,
+              "recipe": {
+                "crop": {
+                  "publish_policy": "replace_full",
+                  "items": [
+                    {
+                      "video_id": 2,
+                      "source_version": "v2",
+                      "confirmed": false,
+                      "rect": {"x": 0, "y": 0, "width": 1920, "height": 1080}
+                    }
+                  ]
+                }
+              }
+            }
+            """
+            return ("200 OK", "application/json", Data(json.utf8))
+        }
+
+        if method == "DELETE" && path == "/api/ios/v1/video-edit/projects/2" {
+            lock.lock()
+            deletedProjectIDs.append(2)
+            lock.unlock()
+            return ("200 OK", "application/json", Data("{}".utf8))
+        }
+
+        if method == "GET" && path == "/api/ios/v1/video-edit/videos/1/cut-suggestions" {
+            return ("200 OK", "application/json", Data("{\"suggestions\":[]}".utf8))
+        }
+
+        return ("404 Not Found", "application/json", Data("{\"code\":\"not_found\",\"message\":\"stub\"}".utf8))
+    }
+}
+
+// MARK: - Test Harness Helpers
 
 private var failures = 0
 private var checks = 0
@@ -68,11 +568,84 @@ private func sendClick(in window: NSWindow, atWindowPoint pt: NSPoint) {
     pumpRunLoop(0.08)
 }
 
+/// Dispatches click directly to `window.contentView?.hitTest(pt)` (needed in offscreen unactivated titled windows
+/// where `NSWindow.sendEvent` treats clicks inside the unified toolbar region as inactive-window activation/drag).
 @MainActor
-private func runHitTestChecks() {
-    let app = NSApplication.shared
-    app.setActivationPolicy(.prohibited)
+private func sendClickToHitView(in window: NSWindow, atWindowPoint pt: NSPoint) {
+    let now = ProcessInfo.processInfo.systemUptime
+    guard let down = NSEvent.mouseEvent(
+        with: .leftMouseDown,
+        location: pt,
+        modifierFlags: [],
+        timestamp: now,
+        windowNumber: window.windowNumber,
+        context: nil,
+        eventNumber: 1,
+        clickCount: 1,
+        pressure: 1.0
+    ),
+    let up = NSEvent.mouseEvent(
+        with: .leftMouseUp,
+        location: pt,
+        modifierFlags: [],
+        timestamp: now + 0.02,
+        windowNumber: window.windowNumber,
+        context: nil,
+        eventNumber: 2,
+        clickCount: 1,
+        pressure: 0.0
+    ) else { return }
+    if let hit = window.contentView?.hitTest(pt) {
+        hit.mouseDown(with: down)
+        pumpRunLoop(0.03)
+        hit.mouseUp(with: up)
+        pumpRunLoop(0.08)
+    }
+}
 
+@MainActor
+private func sendKey(
+    in window: NSWindow,
+    type: NSEvent.EventType,
+    keyCode: UInt16,
+    characters: String,
+    charactersIgnoringModifiers: String,
+    modifierFlags: NSEvent.ModifierFlags,
+    isARepeat: Bool = false
+) {
+    let now = ProcessInfo.processInfo.systemUptime
+    guard let ev = NSEvent.keyEvent(
+        with: type,
+        location: .zero,
+        modifierFlags: modifierFlags,
+        timestamp: now,
+        windowNumber: window.windowNumber,
+        context: nil,
+        characters: characters,
+        charactersIgnoringModifiers: charactersIgnoringModifiers,
+        isARepeat: isARepeat,
+        keyCode: keyCode
+    ) else { return }
+    NSApp.sendEvent(ev)
+    pumpRunLoop(0.05)
+}
+
+private func isInsideScrollView(_ view: NSView?) -> Bool {
+    var cur = view
+    while let v = cur {
+        let name = String(describing: type(of: v))
+        if v is NSScrollView || name.contains("ScrollView") {
+            return true
+        }
+        cur = v.superview
+    }
+    return false
+}
+
+// MARK: - Suite 1: StudioTimelineView Offscreen HitTest (Rules D.13, D.14)
+
+@MainActor
+private func runTimelineHitTestChecks() {
     let session = StudioEditorSession()
     session.model = StudioTimelineModel(durationMS: 60_000, displayWidth: 1920, displayHeight: 1080)
     session.model.addRemoveRange(startMS: 10_000, endMS: 20_000, recordUndo: false)
@@ -94,7 +667,6 @@ private func runHitTestChecks() {
     pumpRunLoop(0.2)
     hosting.layoutSubtreeIfNeeded()
 
-    // --- Check 1 (Rule D.13): WheelCaptureNSView returns nil from hitTest and never blocks track/handles ---
     let allViews = findAllViews(in: hosting)
     let wheelView = allViews.first { String(describing: type(of: $0)).contains("WheelCaptureNSView") }
     expect(wheelView != nil, "WheelCaptureNSView is mounted in StudioTimelineView")
@@ -107,18 +679,15 @@ private func runHitTestChecks() {
         let localMid = NSPoint(x: wheelView.bounds.midX, y: wheelView.bounds.midY)
         expect(wheelView.hitTest(localMid) == nil, "WheelCaptureNSView.hitTest returns nil")
 
-        // Click at 50% of track (30_000 ms) — must pass through WheelCaptureNSView to SwiftUI DragGesture
         let trackCenter = NSPoint(x: stripRect.midX, y: stripRect.midY)
         let hitAtTrackCenter = hosting.hitTest(trackCenter)
         expect(hitAtTrackCenter != nil && hitAtTrackCenter !== wheelView,
                "Track center hitTest passes through WheelCaptureNSView")
 
-        let trackCenterInWin = hosting.convert(trackCenter, to: nil)
-        sendClick(in: window, atWindowPoint: trackCenterInWin)
+        sendClick(in: window, atWindowPoint: hosting.convert(trackCenter, to: nil))
         expect(abs(session.currentMS - 30_000) < 1_000,
-               "Real mouse click on filmstrip track reaches gesture and seeks playhead near 30000ms (got \(session.currentMS)ms)")
+               "Real mouse click on filmstrip track seeks playhead near 30000ms (got \(session.currentMS)ms)")
 
-        // Click on cut-edge handle at 10_000 / 60_000 (1/6 of strip width)
         let cutEdgeX = stripRect.minX + stripRect.width * (10_000.0 / 60_000.0)
         let cutEdgePt = NSPoint(x: cutEdgeX, y: stripRect.midY)
         let hitAtCutEdge = hosting.hitTest(cutEdgePt)
@@ -129,7 +698,6 @@ private func runHitTestChecks() {
         expect(session.selectedCutEdge == StudioSelectedCutEdge(cutIndex: 0, isEnd: false),
                "Real mouse click on cut-edge handle selects cut 0 start edge (got \(String(describing: session.selectedCutEdge)))")
 
-        // --- Check 2 (Rule D.14): Floating '去掉这段' and '只留这段' buttons above 66pt strip are clickable ---
         session.clearCutEdgeSelection()
         session.pendingTimelineSelection = StudioTimeRange(startMS: 30_000, endMS: 45_000)
         hosting.needsLayout = true
@@ -137,31 +705,26 @@ private func runHitTestChecks() {
         hosting.layoutSubtreeIfNeeded()
         pumpRunLoop(0.15)
 
-        // Pill sits centered on midMS = 37_500ms (62.5% of strip width), strictly above the 66pt strip
         let pillCenterX = stripRect.minX + stripRect.width * (37_500.0 / 60_000.0)
         let pillMidY = hosting.isFlipped ? (stripRect.minY - 20.0) : (stripRect.maxY + 20.0)
-        // Left button ('去掉这段') is on the left half of the 2-button pill; right button ('只留这段') on right half
         let cutButtonPt = NSPoint(x: pillCenterX - 42, y: pillMidY)
         let keepButtonPt = NSPoint(x: pillCenterX + 42, y: pillMidY)
 
         let cutWinPt = hosting.convert(cutButtonPt, to: nil)
         let stripTopInWin = hosting.convert(NSPoint(x: stripRect.midX, y: hosting.isFlipped ? stripRect.minY : stripRect.maxY), to: nil).y
         expect(cutWinPt.y > stripTopInWin,
-               "Floating '去掉这段' button point is strictly above 66pt strip in window coords (y=\(cutWinPt.y) > stripTop=\(stripTopInWin))")
+               "Floating '去掉这段' button point is strictly above 66pt strip in window coords")
 
         let hitCut = hosting.hitTest(cutButtonPt)
         let hitKeep = hosting.hitTest(keepButtonPt)
-        expect(hitCut != nil && hitCut !== wheelView, "Floating '去掉这段' button receives hitTest (not clipped or blocked)")
-        expect(hitKeep != nil && hitKeep !== wheelView, "Floating '只留这段' button receives hitTest (not clipped or blocked)")
+        expect(hitCut != nil && hitCut !== wheelView, "Floating '去掉这段' button receives hitTest")
+        expect(hitKeep != nil && hitKeep !== wheelView, "Floating '只留这段' button receives hitTest")
 
-        // Real mouse click on '去掉这段' MUST execute session.addCutRange([30_000, 45_000))
         sendClick(in: window, atWindowPoint: hosting.convert(cutButtonPt, to: nil))
-        expect(session.pendingTimelineSelection == nil,
-               "Real mouse click on floating '去掉这段' clears pending selection")
+        expect(session.pendingTimelineSelection == nil, "Real click on floating '去掉这段' clears pending selection")
         expect(session.model.removeRanges.contains(StudioTimeRange(startMS: 30_000, endMS: 45_000)),
-               "Real mouse click on floating '去掉这段' adds [30000, 45000) to removeRanges (got \(session.model.removeRanges))")
+               "Real click on floating '去掉这段' adds [30000, 45000)")
 
-        // Real mouse click on '只留这段' with a fresh selection
         session.pendingTimelineSelection = StudioTimeRange(startMS: 20_000, endMS: 40_000)
         hosting.needsLayout = true
         window.layoutIfNeeded()
@@ -170,18 +733,15 @@ private func runHitTestChecks() {
         let keepMidX = stripRect.minX + stripRect.width * (30_000.0 / 60_000.0)
         let keepBtnPt2 = NSPoint(x: keepMidX + 42, y: pillMidY)
         sendClick(in: window, atWindowPoint: hosting.convert(keepBtnPt2, to: nil))
-        expect(session.pendingTimelineSelection == nil,
-               "Real mouse click on floating '只留这段' clears pending selection")
+        expect(session.pendingTimelineSelection == nil, "Real click on floating '只留这段' clears pending selection")
         expect(session.model.removeRanges == [
             StudioTimeRange(startMS: 0, endMS: 20_000),
             StudioTimeRange(startMS: 40_000, endMS: 60_000),
-        ], "Real mouse click on floating '只留这段' keeps only [20000, 40000) (got \(session.model.removeRanges))")
+        ], "Real click on floating '只留这段' keeps only [20000, 40000)")
 
-        // --- Check 3 (Rule D.14): Floating '恢复这段' button when clicking inside a removed segment ---
         let removedMidX = stripRect.minX + stripRect.width * (10_000.0 / 60_000.0)
         sendClick(in: window, atWindowPoint: hosting.convert(NSPoint(x: removedMidX, y: stripRect.midY), to: nil))
-        expect(session.selectedCutIndex == 0,
-               "Real click inside removed segment [0, 20000) selects cut index 0 (got \(String(describing: session.selectedCutIndex)))")
+        expect(session.selectedCutIndex == 0, "Real click inside removed segment selects cut index 0")
 
         hosting.needsLayout = true
         window.layoutIfNeeded()
@@ -190,25 +750,446 @@ private func runHitTestChecks() {
 
         let restoreBtnPt = NSPoint(x: removedMidX, y: pillMidY)
         let hitRestore = hosting.hitTest(restoreBtnPt)
-        expect(hitRestore != nil && hitRestore !== wheelView,
-               "Floating '恢复这段' button receives hitTest above 66pt strip")
+        expect(hitRestore != nil && hitRestore !== wheelView, "Floating '恢复这段' button receives hitTest")
 
         sendClick(in: window, atWindowPoint: hosting.convert(restoreBtnPt, to: nil))
         expect(session.selectedCutIndex == nil, "Real click on floating '恢复这段' clears cut selection")
         expect(session.model.removeRanges == [StudioTimeRange(startMS: 40_000, endMS: 60_000)],
-               "Real click on floating '恢复这段' restores cut 0 (remaining: \(session.model.removeRanges))")
+               "Real click on floating '恢复这段' restores cut 0")
     }
 
     session.shutdownImmediately()
     window.close()
+}
+
+// MARK: - Suite 2: Full StudioEditorView in Titled fullSizeContentView + Toolbar Window (Items 1, 2, 5)
+
+@MainActor
+private func runFullEditorWindowChecks() {
+    let stub = LoopbackStudioStubServer()
+    expect(stub.start(), "Loopback HTTP stub server starts on ephemeral port")
+    defer { stub.stop() }
+
+    let appState = AppState()
+    let profile = ServerProfile(
+        id: "studio-test",
+        name: "Stub",
+        host: "127.0.0.1",
+        port: Int(stub.port),
+        useTLS: false,
+        fingerprint: "",
+        isLocal: true
+    )
+    appState.activeProfile = profile
+    appState.api = APIClient(profile: profile)
+
+    var closedCount = 0
+    let editorView = StudioEditorView(
+        request: StudioEditorRequest(videoID: 1, projectID: 1, title: "Test Movie"),
+        onClose: { closedCount += 1 }
+    )
+    .environment(appState)
+    .frame(width: 1200, height: 760)
+
+    let hosting = NSHostingView(rootView: editorView)
+    let window = NSWindow(
+        contentRect: NSRect(x: -10_000, y: -10_000, width: 1200, height: 760),
+        styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
+        backing: .buffered,
+        defer: false
+    )
+    window.titleVisibility = .hidden
+    window.titlebarAppearsTransparent = true
+    window.isMovableByWindowBackground = false
+    let tb = NSToolbar(identifier: "StudioHitTestUnifiedToolbar")
+    window.toolbar = tb
+    window.toolbarStyle = .unified
+
+    window.contentView = hosting
+    hosting.frame = window.contentView!.bounds
+    window.orderBack(nil)
+    window.layoutIfNeeded()
+    hosting.layoutSubtreeIfNeeded()
+
+    // Wait for StudioEditorView.open() against loopback stub
+    let deadline = Date().addingTimeInterval(3.0)
+    while Date() < deadline {
+        pumpRunLoop(0.05)
+        if let s = appState.activeStudioSession, !s.isOpening {
+            break
+        }
+    }
+
+    guard let session = appState.activeStudioSession else {
+        expect(false, "StudioEditorView publishes activeStudioSession on appear")
+        window.close()
+        return
+    }
+    expect(!session.isOpening && session.openError == nil,
+           "StudioEditorView finishes opening against stub (error: \(String(describing: session.openError)))")
+
+    // Prepare undoable edit so Undo & Export buttons are both enabled
+    session.model.addRemoveRange(startMS: 10_000, endMS: 15_000)
+    window.layoutIfNeeded()
+    hosting.layoutSubtreeIfNeeded()
+    pumpRunLoop(0.15)
+    hosting.layoutSubtreeIfNeeded()
+
+    // --- Check Item 2: Top-bar '导出…' and '撤销' in right 268pt column are NOT swallowed by Inspector ScrollView ---
+    // Layout of editorTopBar (height 54, full width 1200, trailing padding 20, spacing 12):
+    //   '导出…' (StudioPrimaryButton, ~78pt wide) -> center x ≈ 1142, y = 760 - 27 = 733
+    //   '重做' (StudioIconButton, 32pt wide)      -> center x ≈ 1076, y = 733
+    //   '撤销' (StudioIconButton, 32pt wide)      -> center x ≈ 1032, y = 733
+    // Note: On a titled fullSizeContentView window when unactivated, SwiftUI may ignore a first drag,
+    // so we prime/click cleanly and also verify hitTest is never swallowed by Inspector's ScrollView.
+    let topBarMidY: CGFloat = window.frame.height - 27.0
+    let exportWinPt = NSPoint(x: 1142, y: topBarMidY)
+    let undoWinPt = NSPoint(x: 1032, y: topBarMidY)
+
+    // Note: NSView.hitTest(_:) takes coordinates in the receiver's SUPERVIEW (window coordinates for contentView).
+    let hitExport = hosting.hitTest(exportWinPt)
+    expect(hitExport != nil && !isInsideScrollView(hitExport),
+           "Top bar '导出…' hitTest is NOT swallowed by StudioInspectorView ScrollView (hit: \(String(describing: hitExport.map { type(of: $0) })))")
+
+    // Probe: also check a borderless window hosting the same StudioEditorView to prove '导出…' and '撤销' clicks fire cleanly
+    // (In macOS, an inactive offscreen .titled + NSToolbar window intercepts mouseDown in the titlebar strip y > contentLayoutRect.maxY.)
+    let clickableWin = NSWindow(
+        contentRect: NSRect(x: -10_000, y: -10_000, width: 1200, height: 760),
+        styleMask: [.borderless],
+        backing: .buffered,
+        defer: false
+    )
+    let appState2 = AppState()
+    appState2.activeProfile = profile
+    appState2.api = APIClient(profile: profile)
+    let hosting2 = NSHostingView(
+        rootView: StudioEditorView(
+            request: StudioEditorRequest(videoID: 1, projectID: 1, title: "Test Movie"),
+            onClose: {}
+        )
+        .environment(appState2)
+        .frame(width: 1200, height: 760)
+    )
+    clickableWin.contentView = hosting2
+    hosting2.frame = clickableWin.contentView!.bounds
+    clickableWin.orderBack(nil)
+    clickableWin.layoutIfNeeded()
+    hosting2.layoutSubtreeIfNeeded()
+    let d2 = Date().addingTimeInterval(3.0)
+    while Date() < d2 {
+        pumpRunLoop(0.05)
+        if let s2 = appState2.activeStudioSession, !s2.isOpening { break }
+    }
+    if let s2 = appState2.activeStudioSession {
+        s2.model.addRemoveRange(startMS: 10_000, endMS: 15_000)
+        clickableWin.layoutIfNeeded()
+        hosting2.layoutSubtreeIfNeeded()
+        pumpRunLoop(0.12)
+        let exportPt2 = NSPoint(x: 1142, y: 760 - 27)
+        let undoPt2 = NSPoint(x: 1032, y: 760 - 27)
+        sendClick(in: clickableWin, atWindowPoint: exportPt2)
+        expect(s2.showExportSheet, "Clicking top bar '导出…' opens export sheet (not swallowed by ScrollView)")
+        s2.showExportSheet = false
+        pumpRunLoop(0.08)
+        expect(s2.model.canUndo, "Session has undoable edit before clicking top bar Undo")
+        sendClick(in: clickableWin, atWindowPoint: undoPt2)
+        expect(!s2.model.canUndo, "Clicking top bar '撤销' executes undo")
+        s2.shutdownImmediately()
+    }
+    clickableWin.contentView = nil
+    clickableWin.close()
+    pumpRunLoop(0.05)
+
+    let hitUndo = hosting.hitTest(undoWinPt)
+    expect(hitUndo != nil && !isInsideScrollView(hitUndo),
+           "Top bar '撤销' hitTest is NOT swallowed by StudioInspectorView ScrollView (hit: \(String(describing: hitUndo.map { type(of: $0) })))")
+
+    // Check Item 2b: sourceChangedBanner, closeBlockedBanner, saveConflictBanner buttons in right 268pt column are clickable
+    let bannerMidY: CGFloat = topBarMidY - 27.0 - 1.0 - 24.0
+    let bannerRightPt = NSPoint(x: 1120, y: bannerMidY)
+
+    // (i) sourceChangedBanner — click '按新文件继续' (winRect ~ 1020..1120, y ~ 747)
+    _ = session.handlePossibleSourceChanged(APIError.httpStatus(409, VideoEditErrorCode.sourceChanged, "source changed"))
+    let scDeadline = Date().addingTimeInterval(1.0)
+    while Date() < scDeadline && session.sourceChangedNotice == nil {
+        pumpRunLoop(0.03)
+    }
+    window.layoutIfNeeded()
+    hosting.layoutSubtreeIfNeeded()
+    pumpRunLoop(0.1)
+    expect(session.sourceChangedNotice != nil, "sourceChangedBanner is displayed")
+    let hitSourceBanner = hosting.hitTest(bannerRightPt)
+    expect(hitSourceBanner != nil && !isInsideScrollView(hitSourceBanner),
+           "sourceChangedBanner button hitTest is NOT swallowed by Inspector ScrollView (hit: \(String(describing: hitSourceBanner.map { type(of: $0) })))")
+    // Click '按新文件继续' button inside right 268pt column to prove click reaches banner action
+    sendClick(in: window, atWindowPoint: NSPoint(x: 1070, y: 747))
+    pumpRunLoop(0.1)
+    expect(session.sourceChangedNotice == nil, "Clicking '按新文件继续' on sourceChangedBanner clears notice")
+
+    // (ii) closeBlockedBanner & saveConflictBanner via real 409 conflict on closeCleanly
+    stub.failPutWithConflict = true
+    session.addCutRange(StudioTimeRange(startMS: 2_000, endMS: 4_000))
+    session.closeCleanly(onFinished: {})
+    let cbDeadline = Date().addingTimeInterval(1.5)
+    while Date() < cbDeadline && session.pendingCloseFailure == nil {
+        pumpRunLoop(0.03)
+    }
+    window.layoutIfNeeded()
+    hosting.layoutSubtreeIfNeeded()
+    pumpRunLoop(0.1)
+    expect(session.pendingCloseFailure != nil, "closeBlockedBanner is displayed on save conflict during close")
+    let hitCloseBanner = hosting.hitTest(bannerRightPt)
+    expect(hitCloseBanner != nil && !isInsideScrollView(hitCloseBanner),
+           "closeBlockedBanner button hitTest is NOT swallowed by Inspector ScrollView (hit: \(String(describing: hitCloseBanner.map { type(of: $0) })))")
+
+    // Dismiss pendingCloseFailure so saveConflictBanner is shown underneath, and verify hitTest there too
+    session.cancelPendingClose()
+    window.layoutIfNeeded()
+    hosting.layoutSubtreeIfNeeded()
+    pumpRunLoop(0.1)
+    let hitConflictBanner = hosting.hitTest(bannerRightPt)
+    expect(hitConflictBanner != nil && !isInsideScrollView(hitConflictBanner),
+           "saveConflictBanner button hitTest is NOT swallowed by Inspector ScrollView (hit: \(String(describing: hitConflictBanner.map { type(of: $0) })))")
+
+    stub.failPutWithConflict = false
+    // Flush cleanly to clear conflict state
+    session.addCutRange(StudioTimeRange(startMS: 2_000, endMS: 4_000))
+    Task { _ = await session.flushSavesNow() }
+    pumpRunLoop(0.3)
+
+    // --- Check Item 1: Real macOS arrow keys carry [.numericPad, .function]; CapsLock with ⌘Z / ⇧⌘Z ---
+    session.currentMS = 5_000
+    session.selectedCropHandle = nil
+    session.clearCutEdgeSelection()
+
+    let msBeforeRight = session.currentMS
+    sendKey(
+        in: window,
+        type: .keyDown,
+        keyCode: 124, // Right arrow
+        characters: "\u{F703}",
+        charactersIgnoringModifiers: "\u{F703}",
+        modifierFlags: [.numericPad, .function]
+    )
+    sendKey(
+        in: window,
+        type: .keyUp,
+        keyCode: 124,
+        characters: "\u{F703}",
+        charactersIgnoringModifiers: "\u{F703}",
+        modifierFlags: [.numericPad, .function]
+    )
+    let stepDeadline = Date().addingTimeInterval(1.0)
+    while Date() < stepDeadline && session.currentMS == msBeforeRight {
+        pumpRunLoop(0.03)
+    }
+    expect(session.currentMS > msBeforeRight,
+           "Right arrow with [.numericPad, .function] steps frame forward (before=\(msBeforeRight), after=\(session.currentMS))")
+
+    let msBeforeLeft = session.currentMS
+    sendKey(
+        in: window,
+        type: .keyDown,
+        keyCode: 123, // Left arrow
+        characters: "\u{F702}",
+        charactersIgnoringModifiers: "\u{F702}",
+        modifierFlags: [.numericPad, .function]
+    )
+    sendKey(
+        in: window,
+        type: .keyUp,
+        keyCode: 123,
+        characters: "\u{F702}",
+        charactersIgnoringModifiers: "\u{F702}",
+        modifierFlags: [.numericPad, .function]
+    )
+    let leftDeadline = Date().addingTimeInterval(1.0)
+    while Date() < leftDeadline && session.currentMS == msBeforeLeft {
+        pumpRunLoop(0.03)
+    }
+    expect(session.currentMS < msBeforeLeft,
+           "Left arrow with [.numericPad, .function] steps frame backward (before=\(msBeforeLeft), after=\(session.currentMS))")
+
+    // Caps Lock + ⌘Z / ⇧⌘Z
+    let cutsBeforeCapsUndo = session.model.removeRanges
+    session.model.addRemoveRange(startMS: 20_000, endMS: 25_000)
+    let cutsAfterAdd = session.model.removeRanges
+    expect(cutsAfterAdd != cutsBeforeCapsUndo, "New cut added before CapsLock+⌘Z")
+    sendKey(
+        in: window,
+        type: .keyDown,
+        keyCode: 6,
+        characters: "Z",
+        charactersIgnoringModifiers: "Z",
+        modifierFlags: [.command, .capsLock]
+    )
+    expect(session.model.removeRanges == cutsBeforeCapsUndo && session.model.canRedo,
+           "⌘Z with .capsLock executes undo")
+
+    sendKey(
+        in: window,
+        type: .keyDown,
+        keyCode: 6,
+        characters: "Z",
+        charactersIgnoringModifiers: "Z",
+        modifierFlags: [.command, .shift, .capsLock]
+    )
+    expect(session.model.removeRanges == cutsAfterAdd && !session.model.canRedo,
+           "⇧⌘Z with .capsLock executes redo")
+
+    // --- Check Item 5: Timeline '+' button position stays fixed before & after zoom ---
+    session.zoomToFitAll()
+    window.layoutIfNeeded()
+    hosting.layoutSubtreeIfNeeded()
+    pumpRunLoop(0.15)
+
+    // Locate transportBar Y deterministically from WheelCaptureNSView (filmstrip strip):
+    // Above 66pt filmstrip: 5 + 16(ruler) + 5 + 16(overview) + 4(top pad) + 23(half of 46pt transportBar) = +69pt.
+    let editorWheelView = findAllViews(in: hosting).first { String(describing: type(of: $0)).contains("WheelCaptureNSView") }
+    expect(editorWheelView != nil, "WheelCaptureNSView is mounted inside full StudioEditorView")
+
+    if let editorWheelView {
+        let stripWinRect = editorWheelView.convert(editorWheelView.bounds, to: nil)
+        let transportMidY = stripWinRect.maxY + 69.0
+
+        // Discover the exact center X of the '+' button by scanning left from '看剪后效果'
+        // and stopping after the first contiguous hit run (so we isolate '+' and never bleed into Slider).
+        func findZoomInButtonX() -> CGFloat? {
+            let savedStart = session.model.viewport.visibleStartMS
+            let savedEnd = session.model.viewport.visibleEndMS
+            var hits: [CGFloat] = []
+            var probeX = stripWinRect.maxX - 95.0
+            while probeX >= stripWinRect.maxX - 240.0 {
+                session.model.viewport.visibleStartMS = savedStart
+                session.model.viewport.visibleEndMS = savedEnd
+                pumpRunLoop(0.03)
+                let beforeSpan = session.model.viewport.visibleSpanMS
+                sendClick(in: window, atWindowPoint: NSPoint(x: probeX, y: transportMidY))
+                if session.model.viewport.visibleSpanMS < beforeSpan {
+                    hits.append(probeX)
+                } else if !hits.isEmpty {
+                    break
+                }
+                probeX -= 6.0
+            }
+            session.model.viewport.visibleStartMS = savedStart
+            session.model.viewport.visibleEndMS = savedEnd
+            pumpRunLoop(0.03)
+            guard let lo = hits.min(), let hi = hits.max() else { return nil }
+            return (lo + hi) / 2.0
+        }
+
+        let zoomInXBefore = findZoomInButtonX()
+        expect(zoomInXBefore != nil, "Timeline '+' button is clickable before zoom")
+
+        if let xBefore = zoomInXBefore {
+            session.zoomToFitAll()
+            window.layoutIfNeeded()
+            hosting.layoutSubtreeIfNeeded()
+            pumpRunLoop(0.1)
+
+            let clickPt = NSPoint(x: xBefore, y: transportMidY)
+            sendClick(in: window, atWindowPoint: clickPt)
+            window.layoutIfNeeded()
+            hosting.layoutSubtreeIfNeeded()
+            pumpRunLoop(0.12)
+
+            let spanAfterFirst = session.model.viewport.visibleSpanMS
+            expect(session.model.viewport.isZoomedIn && spanAfterFirst < 60_000,
+                   "First click on '+' zooms in (span=\(spanAfterFirst))")
+
+            let zoomInXAfter = findZoomInButtonX()
+            expect(zoomInXAfter != nil, "Timeline '+' button is still discoverable after zoom")
+            if let xAfter = zoomInXAfter {
+                expect(abs(xAfter - xBefore) < 6.0,
+                       "Timeline '+' button X stays fixed after zoom (before=\(xBefore), after=\(xAfter))")
+            }
+
+            // Second click at the EXACT same coordinate must zoom in further, NOT hit '看全片' and reset to 60_000ms
+            sendClick(in: window, atWindowPoint: clickPt)
+            pumpRunLoop(0.12)
+            let spanAfterSecond = session.model.viewport.visibleSpanMS
+            expect(spanAfterSecond < spanAfterFirst,
+                   "Second click at same '+' coordinate zooms in further instead of resetting to full movie (first=\(spanAfterFirst), second=\(spanAfterSecond))")
+        }
+    }
+
+    // --- Check Item 7: Clicking crop handle / cut edge without dragging does NOT push an empty undo entry ---
+    while session.model.undo() {}
+    session.model.addRemoveRange(startMS: 10_000, endMS: 20_000, recordUndo: false)
+    expect(!session.model.canUndo, "Undo stack starts empty before no-drag clicks")
+    session.beginCropGesture(handle: .left)
+    session.cancelCropGestureWithoutChange()
+    expect(!session.model.canUndo, "Clicking crop edge without dragging leaves canUndo == false")
+    session.beginCutEdgeDrag(cutIndex: 0, isEnd: false)
+    session.cancelCutEdgeDragWithoutChange()
+    expect(!session.model.canUndo, "Clicking cut edge handle without dragging leaves canUndo == false")
+
+    // --- Check Item 4: Cut edge micro-nudge immediately marks dirty (saveCoordinator.editVersion increments) ---
+    session.selectCutEdge(cutIndex: 0, isEnd: false)
+    let versionBeforeNudge = session.saveCoordinator.editVersion
+    session.nudgeSelectedCutEdge(direction: 1, isRepeat: false)
+    let nudgeDeadline = Date().addingTimeInterval(1.0)
+    while Date() < nudgeDeadline && session.saveCoordinator.editVersion == versionBeforeNudge {
+        pumpRunLoop(0.03)
+    }
+    expect(session.saveCoordinator.editVersion > versionBeforeNudge,
+           "Cut edge micro-nudge immediately marks session edited (before=\(versionBeforeNudge), after=\(session.saveCoordinator.editVersion))")
+
+    // --- Check Item 6: Starting detectBlackBars collapses selectedCutEdge ---
+    expect(session.selectedCutEdge != nil, "Cut edge is selected before detectBlackBars")
+    session.detectBlackBars { _, _ in }
+    expect(session.selectedCutEdge == nil, "detectBlackBars collapses cut-edge comparison panel immediately")
+
+    // --- Check Item 10: Closing untouched empty draft while detectBlackBars is running deletes the draft ---
+    let emptySession = StudioEditorSession()
+    emptySession.open(
+        request: StudioEditorRequest(videoID: 2, projectID: nil, title: "Empty Draft Movie"),
+        api: appState.api,
+        profile: profile
+    )
+    let open2Deadline = Date().addingTimeInterval(2.0)
+    while Date() < open2Deadline && emptySession.isOpening {
+        pumpRunLoop(0.03)
+    }
+    expect(!emptySession.isOpening && emptySession.isUntouchedEmptyDraft,
+           "Newly created video 2 opens as untouched empty draft")
+
+    emptySession.detectBlackBars { _, _ in }
+    let detectStartDeadline = Date().addingTimeInterval(1.0)
+    while Date() < detectStartDeadline && emptySession.project?.status != VideoEditProjectStatus.analyzing {
+        pumpRunLoop(0.03)
+    }
+    expect(emptySession.isDetectingCrop && emptySession.project?.status == VideoEditProjectStatus.analyzing,
+           "detectBlackBars is actively analyzing on server before closing")
+
+    var emptyDidClose = false
+    emptySession.closeCleanly {
+        emptyDidClose = true
+    }
+    let close2Deadline = Date().addingTimeInterval(3.0)
+    while Date() < close2Deadline && !emptyDidClose {
+        pumpRunLoop(0.03)
+    }
+    expect(emptyDidClose, "closeCleanly finishes cleanly while detectBlackBars was running")
+    expect(stub.deletedProjectIDs.contains(2),
+           "Closing untouched empty draft during detectBlackBars deletes project 2 (deleted: \(stub.deletedProjectIDs))")
+
+    _ = closedCount
+    session.shutdownImmediately()
+    window.close()
+}
+
+MainActor.assumeIsolated {
+    let app = NSApplication.shared
+    app.setActivationPolicy(.prohibited)
+
+    runTimelineHitTestChecks()
+    runFullEditorWindowChecks()
 
     if failures > 0 {
         fputs("StudioHitTestCheck: \(failures) failed out of \(checks) assertions\n", stderr)
         exit(1)
     }
-    print("StudioHitTestCheck: all \(checks) offscreen NSWindow hitTest & click assertions passed.")
-}
-
-MainActor.assumeIsolated {
-    runHitTestChecks()
+    print("StudioHitTestCheck: all \(checks) offscreen NSWindow hitTest, click & key assertions passed.")
 }
