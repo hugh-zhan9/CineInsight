@@ -15,7 +15,7 @@ struct RemoteAsyncImage<Placeholder: View>: View {
 
     private var requestKey: String {
         let q = queryItems.map { "\($0.name)=\($0.value ?? "")" }.joined(separator: "&")
-        return "\(appState.activeProfile.id)|\(path)?\(q)"
+        return "\(appState.activeProfile.id)|\(appState.imageCacheEpoch)|\(path)?\(q)"
     }
 
     var body: some View {

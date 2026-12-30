@@ -51,6 +51,9 @@ struct ContentView: View {
                     case .inboxTasks:
                         InboxTasksView()
                             .padding(.top, 54)
+                    case .studio:
+                        StudioHubView()
+                            .padding(.top, 54)
                     }
                 }
             }
@@ -248,6 +251,21 @@ struct ContentView: View {
                         appState.showQuickSearchSheet = true
                     }
 
+                    // 1.5 Studio Hub (✂️) — hidden when capabilities.video_edit is false
+                    if appState.api.capabilities.videoEdit {
+                        TopHeaderIconButton(
+                            systemImage: "scissors",
+                            tint: appState.selectedSection == .studio ? activeTabColor : iconTint,
+                            badgeDot: appState.activeVideoEditCount > 0,
+                            helpText: appState.activeVideoEditCount > 0
+                                ? "剪辑（\(appState.activeVideoEditCount) 项进行中）"
+                                : "剪辑"
+                        ) {
+                            appState.activeDetailVideoID = nil
+                            appState.selectedSection = .studio
+                        }
+                    }
+
                     // 2. AI 整理台 (✦)
                     TopHeaderIconButton(
                         systemImage: "sparkles",
@@ -412,6 +430,7 @@ private struct TopHeaderIconButton: View {
         .buttonStyle(.plain)
         .onHover { hovered = $0 }
         .help(helpText)
+        .accessibilityLabel(helpText)
     }
 }
 

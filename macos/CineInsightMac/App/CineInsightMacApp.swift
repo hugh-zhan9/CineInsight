@@ -67,8 +67,40 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return false
     }
 
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        let state = AppState.shared
+        guard state.api.isConnected, state.api.capabilities.videoEdit else {
+            return .terminateNow
+        }
+
+        Task { @MainActor in
+            let hasActiveExport: Bool
+            if let status = try? await state.api.fetchVideoEditStatus() {
+                hasActiveExport = status.hasActiveExport
+            } else {
+                hasActiveExport = state.activeVideoEditCount > 0
+            }
+
+            guard hasActiveExport else {
+                NSApp.reply(toApplicationShouldTerminate: true)
+                return
+            }
+
+            NSApp.activate(ignoringOtherApps: true)
+            let alert = NSAlert()
+            alert.alertStyle = .warning
+            alert.messageText = "正在导出视频，确定要退出吗？"
+            alert.informativeText = "现在退出会中断正在进行的导出。关闭窗口不会中断导出，你可以先关闭窗口让它在后台完成。"
+            alert.addButton(withTitle: "继续导出")
+            alert.addButton(withTitle: "仍然退出")
+            let response = alert.runModal()
+            NSApp.reply(toApplicationShouldTerminate: response == .alertSecondButtonReturn)
+        }
+        return .terminateLater
+    }
+
     func applicationWillTerminate(_ notification: Notification) {
-        DaemonSupervisor.shared.terminateManagedDaemonSynchronously()
+        AppState.shared.finalizeForTermination()
     }
 
     @MainActor
@@ -140,11 +172,17 @@ struct CineInsightMacApp: App {
 
                 Divider()
 
-                ForEach(Array(SidebarSection.allCases.enumerated()), id: \.element.id) { index, section in
+                ForEach(Array(SidebarSection.shortcutSections.enumerated()), id: \.element.id) { index, section in
                     Button(section.title) {
                         appState.selectedSection = section
                     }
                     .keyboardShortcut(KeyEquivalent(Character(String(index + 1))), modifiers: .command)
+                }
+
+                if appState.api.capabilities.videoEdit {
+                    Button(SidebarSection.studio.title) {
+                        appState.selectedSection = .studio
+                    }
                 }
             }
         }

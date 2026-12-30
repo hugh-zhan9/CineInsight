@@ -11,12 +11,18 @@ enum SidebarSection: String, CaseIterable, Identifiable, Hashable {
     case peopleCollections
     case discoverDownloads
     case inboxTasks
+    case studio
 
     var id: String { rawValue }
 
     /// Primary 2-character tabs displayed in the STARVEIL top navigation bar.
     static var primaryTopTabs: [SidebarSection] {
         [.home, .library, .photos, .explore, .peopleCollections, .discoverDownloads]
+    }
+
+    /// Standard ⌘1–⌘7 sections (keeps existing shortcut mapping intact).
+    static var shortcutSections: [SidebarSection] {
+        [.home, .library, .photos, .explore, .peopleCollections, .discoverDownloads, .inboxTasks]
     }
 
     var title: String {
@@ -28,6 +34,7 @@ enum SidebarSection: String, CaseIterable, Identifiable, Hashable {
         case .peopleCollections: return "专题"
         case .discoverDownloads: return "榜单"
         case .inboxTasks: return "整理台"
+        case .studio: return "剪辑"
         }
     }
 
@@ -40,6 +47,7 @@ enum SidebarSection: String, CaseIterable, Identifiable, Hashable {
         case .peopleCollections: return "rectangle.stack.person.crop"
         case .discoverDownloads: return "chart.bar.xaxis"
         case .inboxTasks: return "tray"
+        case .studio: return "scissors"
         }
     }
 }
@@ -117,6 +125,7 @@ final class AppState {
     var showQuickSearchSheet: Bool = false
     var inboxInitialTab: String?
     var libraryRefreshToken: Int = 0
+    var imageCacheEpoch: Int = 0
     var tasksRefreshToken: Int = 0
     var activeTaskCount: Int = 0
     var pendingInboxCount: Int = 0
@@ -192,9 +201,11 @@ final class AppState {
                 self.videoEditEventToken += 1
                 if ev.status == VideoEditProjectStatus.completed || ev.itemStatus == VideoEditProjectStatus.completed {
                     Task {
-                        await self.api.imageCache.clear()
-                        self.libraryRefreshToken += 1
+                        await self.invalidateThumbnailsAndRefreshLibrary()
+                        await self.refreshVideoEditStatusCount()
                     }
+                } else if !VideoEditProjectStatus.isActiveExport(ev.status) {
+                    Task { await self.refreshVideoEditStatusCount() }
                 }
             case .heartbeat:
                 break
@@ -204,6 +215,7 @@ final class AppState {
         self.sse.onConnected = { [weak self] in
             guard let self else { return }
             self.videoEditReconnectToken += 1
+            Task { await self.refreshVideoEditStatusCount() }
         }
 
         NotificationCenter.default.addObserver(
@@ -263,6 +275,9 @@ final class AppState {
         activeProfile = profile
         activeDetailVideoID = nil
         activeStudioEditor = nil
+        if selectedSection == .studio {
+            selectedSection = .home
+        }
         UserDefaults.standard.set(profile.id, forKey: Self.activeProfileIDKey)
         api.switchProfile(profile, tokenOverride: tokenOverride)
         Task {
@@ -299,6 +314,23 @@ final class AppState {
         if let inbox = try? await api.fetchInbox() {
             pendingInboxCount = inbox.pendingTotal
         }
+        await refreshVideoEditStatusCount()
+    }
+
+    func refreshVideoEditStatusCount() async {
+        guard api.capabilities.videoEdit else {
+            activeVideoEditCount = 0
+            return
+        }
+        if let status = try? await api.fetchVideoEditStatus() {
+            activeVideoEditCount = status.runningItems + status.queuedItems + (status.workerRunning && status.runningItems == 0 && status.queuedItems == 0 ? 1 : 0)
+        }
+    }
+
+    func invalidateThumbnailsAndRefreshLibrary() async {
+        await api.imageCache.clear()
+        imageCacheEpoch += 1
+        libraryRefreshToken += 1
     }
 
     // MARK: - Quick 1-Click Local Folder Picker & Scan
@@ -437,10 +469,14 @@ final class AppState {
     }
 
     func quitApplicationCleanly() {
+        NSApp.terminate(nil)
+    }
+
+    func finalizeForTermination() {
         sse.stop()
         activePlayer = nil
+        activeStudioEditor = nil
         daemon.terminateManagedDaemonSynchronously()
-        NSApp.terminate(nil)
     }
 
     private func persistProfiles() {
