@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"os"
+	"sort"
 	"strings"
 
 	"video-master/models"
@@ -21,14 +22,15 @@ type EditCropRect struct {
 
 // EditCropItem 每个来源单独产出；source_version 绑定用户所预览的文件。
 type EditCropItem struct {
-	VideoID       uint           `json:"video_id"`
-	Rect          *EditCropRect  `json:"rect"`
-	SourceVersion string         `json:"source_version"`
-	Confirmed     bool           `json:"confirmed"`
-	Range         *EditCropRange `json:"range,omitempty"`
+	VideoID       uint            `json:"video_id"`
+	Rect          *EditCropRect   `json:"rect"`
+	SourceVersion string          `json:"source_version"`
+	Confirmed     bool            `json:"confirmed"`
+	Range         *EditCropRange  `json:"range,omitempty"`
+	RemoveRanges  []EditCropRange `json:"remove_ranges,omitempty"`
 }
 
-// EditCropRange 是保留区间 [StartMS, EndMS)；nil 保持整片导出。
+// EditCropRange 表示半开时间区间 [StartMS, EndMS)。
 type EditCropRange struct {
 	StartMS int64 `json:"start_ms"`
 	EndMS   int64 `json:"end_ms"`
@@ -140,7 +142,8 @@ func validateCropStructure(crop *EditCropRecipe) error {
 		return editError("recipe_invalid", "裁剪发布策略无效")
 	}
 	seen := map[uint]bool{}
-	for _, item := range crop.Items {
+	for i := range crop.Items {
+		item := &crop.Items[i]
 		if item.VideoID == 0 || seen[item.VideoID] {
 			return editError("recipe_invalid", "裁剪来源为空或重复")
 		}
@@ -148,11 +151,53 @@ func validateCropStructure(crop *EditCropRecipe) error {
 		if len(item.SourceVersion) > 80 {
 			return editError("recipe_invalid", "裁剪来源版本无效")
 		}
+		if item.Range != nil && len(item.RemoveRanges) > 0 {
+			return editError("recipe_invalid", "保留区间与移除区间不能同时设置")
+		}
 		if item.Range != nil && (item.Range.StartMS < 0 || item.Range.EndMS <= item.Range.StartMS) {
 			return editError("range_invalid", "裁剪保留区间无效（起点须非负且早于终点）")
 		}
+		ranges := item.RemoveRanges
+		sort.Slice(ranges, func(i, j int) bool { return ranges[i].StartMS < ranges[j].StartMS })
+		merged := ranges[:0]
+		for _, r := range ranges {
+			if r.StartMS < 0 || r.EndMS <= r.StartMS {
+				return editError("recipe_invalid", "移除区间起点须非负且早于终点")
+			}
+			if n := len(merged); n > 0 && r.StartMS <= merged[n-1].EndMS {
+				merged[n-1].EndMS = max(merged[n-1].EndMS, r.EndMS)
+			} else {
+				merged = append(merged, r)
+			}
+		}
+		item.RemoveRanges = merged
 	}
 	return nil
+}
+
+// 结构校验已合并移除区间。旧 range 只限定保留窗口，不改写草稿。
+func (item EditCropItem) keptRanges(duration int64) []EditCropRange {
+	start, end := int64(0), duration
+	if item.Range != nil {
+		start, end = item.Range.StartMS, item.Range.EndMS
+	}
+	if end > duration {
+		return nil
+	}
+	var kept []EditCropRange
+	for _, r := range item.RemoveRanges {
+		if r.EndMS > end {
+			return nil
+		}
+		if start < r.StartMS {
+			kept = append(kept, EditCropRange{start, r.StartMS})
+		}
+		start = r.EndMS
+	}
+	if start < end {
+		kept = append(kept, EditCropRange{start, end})
+	}
+	return kept
 }
 
 func editCropSourceVersion(size, modTime int64) string { return fmt.Sprintf("%d:%d", size, modTime) }
@@ -184,6 +229,7 @@ func editCropValid(r *EditCropRect, width, height int) bool {
 
 func (s *VideoEditService) buildCropPlans(ctx context.Context, pre *EditPreflight, mode string, recipe EditRecipe, sources map[uint]*editSourceCtx, completed map[int]bool) []editPlan {
 	plans := []editPlan{}
+items:
 	for index, item := range recipe.Crop.Items {
 		seq := index + 1
 		if completed[seq] {
@@ -195,11 +241,8 @@ func (s *VideoEditService) buildCropPlans(ctx context.Context, pre *EditPrefligh
 		}
 		width, height := editDisplaySize(sc.probe.Video)
 		key := fmt.Sprint(seq)
-		start, end := int64(0), sc.probe.DurationMS
-		if item.Range != nil {
-			start, end = item.Range.StartMS, item.Range.EndMS
-		}
-		if start < 0 || end <= start || end > sc.probe.DurationMS {
+		kept := item.keptRanges(sc.probe.DurationMS)
+		if len(kept) == 0 {
 			pre.addError("range_invalid", "range_invalid:"+key, item.VideoID, seq, "第 %d 项的保留区间无效或超出视频时长", seq)
 			continue
 		}
@@ -210,38 +253,49 @@ func (s *VideoEditService) buildCropPlans(ctx context.Context, pre *EditPrefligh
 		if item.SourceVersion != editCropSourceVersion(sc.size, sc.modTimeNS) {
 			pre.addError("source_changed", "source_changed:"+key, item.VideoID, seq, "第 %d 项的来源已变化，请重新预览并设置裁剪框", seq)
 		}
-		if item.Range != nil {
-			hasFrame, err := s.cropRangeHasFrame(ctx, sc, start, end)
-			if err != nil {
-				code := VideoEditErrorCode(err)
-				pre.addError(code, code+":"+key, item.VideoID, seq, "第 %d 项无法核实保留区间的画面：%s", seq, err.Error())
-				continue
-			}
-			if !hasFrame {
-				pre.addError("range_invalid", "range_invalid:"+key, item.VideoID, seq, "第 %d 项的区间内没有实际画面帧，请用逐帧按钮重新设置入点和出点", seq)
-				continue
+		timed := item.Range != nil || len(item.RemoveRanges) > 0
+		if timed {
+			for _, r := range kept {
+				hasFrame, err := s.cropRangeHasFrame(ctx, sc, r.StartMS, r.EndMS)
+				if err != nil {
+					code := VideoEditErrorCode(err)
+					pre.addError(code, code+":"+key, item.VideoID, seq, "第 %d 项无法核实保留区间的画面：%s", seq, err.Error())
+					continue items
+				}
+				if !hasFrame {
+					pre.addError("range_invalid", "range_invalid:"+key, item.VideoID, seq, "第 %d 项的区间内没有实际画面帧，请用逐帧按钮重新设置入点和出点", seq)
+					continue items
+				}
 			}
 		}
 
 		b := newEditPlanBuilder(seq, models.VideoEditKindCrop, mode)
 		b.plan.Video = s.planVideoSpec(sc, mode)
 		rect := *item.Rect
-		b.plan.Video.Crop, b.plan.Video.CanvasWidth, b.plan.Video.CanvasHeight = &rect, width, height
-		b.plan.Video.Width, b.plan.Video.Height = rect.Width, rect.Height
+		full := rect.X == 0 && rect.Y == 0 && rect.Width == width && rect.Height == height
+		if !timed || !full || sc.probe.Video.Rotation != 0 || editNormalizedSAR(sc.probe.Video.SampleAspectRatio) != "1:1" {
+			b.plan.Video.Crop, b.plan.Video.CanvasWidth, b.plan.Video.CanvasHeight = &rect, width, height
+			b.plan.Video.Width, b.plan.Video.Height = rect.Width, rect.Height
+		}
 		audio := mapEditTracks(pre, seq, editTrackAudio, item.VideoID, "source", sc.probe.Audio, nil, cropTrackChoices(recipe.Tracks.Audio, item.VideoID), mode)
 		subs := mapEditTracks(pre, seq, editTrackSubtitle, item.VideoID, "source", sc.probe.Subtitles, nil, cropTrackChoices(recipe.Tracks.Subtitle, item.VideoID), mode)
 		source := b.source(sc)
-		b.plan.Segments = append(b.plan.Segments, editPlanSegment{VideoSource: source, VideoStream: sc.probe.Video.Index,
-			InMS: start, RequestedInMS: start, DurMS: end - start,
-			Audio: audio.segmentRefs(item.VideoID, source, start), Subtitles: subs.segmentRefs(item.VideoID, source, start), SidecarSource: source, SidecarInMS: start})
+		var out int64
+		for _, r := range kept {
+			start, end := r.StartMS, r.EndMS
+			b.plan.Segments = append(b.plan.Segments, editPlanSegment{VideoSource: source, VideoStream: sc.probe.Video.Index,
+				OutMS: out, InMS: start, RequestedInMS: start, DurMS: end - start,
+				Audio: audio.segmentRefs(item.VideoID, source, start), Subtitles: subs.segmentRefs(item.VideoID, source, start), SidecarSource: source, SidecarInMS: start})
+			out += end - start
+		}
 		s.completeEditPlan(pre, b, []*editSourceCtx{sc}, sc, " (裁剪)", audio, subs)
-		if recipe.Crop.PublishPolicy == "replace_full" && item.Range == nil {
+		if recipe.Crop.PublishPolicy == "replace_full" && !timed {
 			s.fullCropTrackConflicts(pre, b.plan, sc, audio, subs)
 			if err := s.configureFullCrop(&b.plan, sc); err != nil {
 				pre.addError(VideoEditErrorCode(err), "container:"+key, item.VideoID, seq, "%s", err.Error())
 			}
 		}
-		if len(sc.probe.Subtitles) > 0 && (rect.X != 0 || rect.Y != 0 || rect.Width != width || rect.Height != height) {
+		if len(sc.probe.Subtitles) > 0 && !full {
 			pre.addWarning("crop_subtitle_position", "crop_subtitle_position:"+key, item.VideoID, seq, "《%s》含内嵌字幕，裁剪后字幕定位可能受影响，请检查成品", sc.video.Name)
 		}
 		plans = append(plans, b.plan)
