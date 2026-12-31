@@ -16,7 +16,7 @@ struct StudioHDEditorView: View {
             rows.append(("成品名称", name))
         }
         if let duration = output?.durationMS ?? long?.durationMS, duration > 0 {
-            rows.append(("合并内容", "替换 \(segmentCount) 段 · 共 \(StudioTimeFormatting.formatClock(ms: duration))"))
+            rows.append(("替换内容", "替换 \(segmentCount) 段 · 共 \(StudioTimeFormatting.formatClock(ms: duration))"))
         }
         if let output, output.width > 0, output.height > 0 {
             rows.append(("输出画面", StudioSpecFormatting.resolutionAndFrameRate(

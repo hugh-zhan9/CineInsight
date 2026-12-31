@@ -55,7 +55,7 @@ private func logic() {
     let long = EditSourceInfo(videoID: 10, durationMS: 10_000)
     let hd = EditSourceInfo(videoID: 20, displayWidth: 1920, displayHeight: 1080, frameRate: "25/1")
     let initial = StudioHDEditorView.exportRows(output: nil, long: long, hd: hd, segmentCount: 2)
-    expect(initial.map(\.label) == ["合并内容", "输出画面", "文件影响"], "Omit unknown name and size before preflight")
+    expect(initial.map(\.label) == ["替换内容", "输出画面", "文件影响"], "Omit unknown name and size before preflight")
     expect(initial.map(\.value) == ["替换 2 段 · 共 00:10", "1920 × 1080 · 25 帧/秒", "另存为新视频，原片不动"],
            "Summary uses full long duration, HD picture and copy-only policy")
     let output = try! JSONDecoder().decode(EditPreflightOutput.self, from: Data("""
@@ -63,7 +63,7 @@ private func logic() {
      "estimated_bytes":1048576,"free_bytes":4194304}
     """.utf8))
     let checked = StudioHDEditorView.exportRows(output: output, long: long, hd: hd, segmentCount: 2)
-    expect(checked.map(\.label) == ["成品名称", "合并内容", "输出画面", "大小约", "文件影响"], "Match merge summary order")
+    expect(checked.map(\.label) == ["成品名称", "替换内容", "输出画面", "大小约", "文件影响"], "HD replacement summary row order")
     expect(checked.first?.value == "长夜 (高清).mp4" && checked.first { $0.label == "输出画面" }?.value == "1280 × 720 · 30 帧/秒",
            "Preflight supplies final name and output specification")
     expect(checked.first { $0.label == "大小约" }?.value.contains("磁盘可用") == true, "Include known disk space")
