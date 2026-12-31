@@ -231,13 +231,10 @@ struct StudioCanvasStageView: View {
                         session.updateCropResize(from: base, handle: handle, deltaX: dx, deltaY: dy)
                     }
                 }
-                .onEnded { value in
-                    let moved = hypot(value.translation.width, value.translation.height) > 1.5
+                .onEnded { _ in
                     activeDragHandle = nil
                     dragBaseRect = nil
-                    if moved {
-                        session.endCropGesture()
-                    } else {
+                    if session.endCropGesture() == .unchanged {
                         session.cancelCropGestureWithoutChange()
                         session.selectCropHandle(handle)
                     }
@@ -276,14 +273,11 @@ struct StudioCanvasStageView: View {
                             session.updateCropResize(from: base, handle: handle, deltaX: dx, deltaY: dy)
                         }
                     }
-                    .onEnded { value in
-                        let moved = hypot(value.translation.width, value.translation.height) > 1.5
+                    .onEnded { _ in
                         activeDragHandle = nil
                         dragBaseRect = nil
-                        if moved {
-                            session.endCropGesture()
-                        } else {
-                            session.isDraggingCrop = false
+                        if session.endCropGesture() == .unchanged {
+                            session.cancelCropGestureWithoutChange()
                             session.selectCropHandle(handle)
                         }
                     }

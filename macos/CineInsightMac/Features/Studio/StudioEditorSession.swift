@@ -142,9 +142,9 @@ final class StudioEditorSession {
     @ObservationIgnored private var pendingStepTarget: FrameStepTarget?
     @ObservationIgnored private var frameStepQueue = StudioFrameStepQueue()
 
-    // Lazy pre-drag undo snapshots (Item 7: only push undo if drag actually changes state)
-    @ObservationIgnored private var pendingCropDragSnapshot: StudioEditSnapshot?
-    @ObservationIgnored private var pendingCutEdgeDragSnapshot: StudioEditSnapshot?
+    // Drag gesture commit transactions (Item 2: decide commit/unchanged strictly by final model diff)
+    @ObservationIgnored private var activeCropDragTransaction: StudioDragTransaction?
+    @ObservationIgnored private var activeCutEdgeDragTransaction: StudioDragTransaction?
 
     // Detect-crop coordination (Rule 4)
     @ObservationIgnored private var userEditedCropDuringDetection: Bool = false
@@ -270,8 +270,8 @@ final class StudioEditorSession {
         userEditedCropDuringDetection = false
         pendingStepTarget = nil
         frameStepQueue.clearAll()
-        pendingCropDragSnapshot = nil
-        pendingCutEdgeDragSnapshot = nil
+        activeCropDragTransaction = nil
+        activeCutEdgeDragTransaction = nil
         showExportSheet = false
 
         player.shutdown()
@@ -428,8 +428,8 @@ final class StudioEditorSession {
         suggestionsTask?.cancel(); suggestionsTask = nil
         pendingStepTarget = nil
         frameStepQueue.clearAll()
-        pendingCropDragSnapshot = nil
-        pendingCutEdgeDragSnapshot = nil
+        activeCropDragTransaction = nil
+        activeCutEdgeDragTransaction = nil
 
         filmstrip = nil
         frameCatalog = .empty
@@ -796,6 +796,8 @@ final class StudioEditorSession {
         pendingTimelineSelection = nil
         selectedCutEdge = StudioSelectedCutEdge(cutIndex: cutIndex, isEnd: isEnd)
         let edgeMS = isEnd ? model.removeRanges[cutIndex].endMS : model.removeRanges[cutIndex].startMS
+        // Item 3: Pan viewport (preserving current zoom level) when the selected cut edge lies outside view
+        ensureTimeVisible(edgeMS)
         seek(toMS: edgeMS, fetchStill: true)
         loadCutEdgePairFrames(atMS: edgeMS)
     }
@@ -811,8 +813,7 @@ final class StudioEditorSession {
     func beginCutEdgeDrag(cutIndex: Int, isEnd: Bool) {
         guard model.removeRanges.indices.contains(cutIndex) else { return }
         player.pause()
-        // Item 7: Capture pre-drag snapshot without pushing until removeRanges actually changes
-        pendingCutEdgeDragSnapshot = model.currentSnapshot
+        activeCutEdgeDragTransaction = StudioDragTransaction(initialSnapshot: model.currentSnapshot)
         selectedCropHandle = nil
         selectedCutIndex = nil
         pendingTimelineSelection = nil
@@ -823,44 +824,52 @@ final class StudioEditorSession {
 
     func updateCutEdgeDrag(toMS ms: Int64) {
         guard let edge = selectedCutEdge else { return }
-        let before = model.removeRanges
         if let updated = model.moveCutEdge(cutIndex: edge.cutIndex, isEnd: edge.isEnd, toMS: ms, recordUndo: false) {
-            if model.removeRanges != before, let snap = pendingCutEdgeDragSnapshot {
-                model.pushUndoSnapshot(snap)
-                pendingCutEdgeDragSnapshot = nil
-            }
+            activeCutEdgeDragTransaction?.observeCurrent(model.currentSnapshot)
             currentMS = updated
             player.seekExact(toMS: updated, keepPaused: true)
         }
     }
 
     func cancelCutEdgeDragWithoutChange() {
-        pendingCutEdgeDragSnapshot = nil
+        if let tx = activeCutEdgeDragTransaction {
+            _ = tx.finish(model: &model)
+            activeCutEdgeDragTransaction = nil
+        }
     }
 
-    func endCutEdgeDrag() {
+    @discardableResult
+    func endCutEdgeDrag() -> StudioDragCommitOutcome {
         guard let edge = selectedCutEdge else {
-            pendingCutEdgeDragSnapshot = nil
-            return
+            activeCutEdgeDragTransaction = nil
+            return .unchanged
         }
-        let didChange = (pendingCutEdgeDragSnapshot == nil)
-        pendingCutEdgeDragSnapshot = nil
         let edgeMS = model.removeRanges.indices.contains(edge.cutIndex)
             ? (edge.isEnd ? model.removeRanges[edge.cutIndex].endMS : model.removeRanges[edge.cutIndex].startMS)
             : currentMS
         model.normalizeCutsAfterEdit()
-        if let idx = model.removeRanges.firstIndex(where: { $0.startMS == edgeMS || $0.endMS == edgeMS }) {
-            let isEnd = model.removeRanges[idx].endMS == edgeMS
-            selectedCutEdge = StudioSelectedCutEdge(cutIndex: idx, isEnd: isEnd)
-            requestPausedStillFrame(atMS: edgeMS)
-            loadCutEdgePairFrames(atMS: edgeMS)
+
+        let outcome: StudioDragCommitOutcome
+        if let tx = activeCutEdgeDragTransaction {
+            activeCutEdgeDragTransaction = nil
+            outcome = tx.finish(model: &model)
         } else {
-            selectedCutEdge = nil
-            requestPausedStillFrame(atMS: currentMS)
+            outcome = .unchanged
         }
-        if didChange {
+
+        if outcome == .committedChange {
+            if let idx = model.removeRanges.firstIndex(where: { $0.startMS == edgeMS || $0.endMS == edgeMS }) {
+                let isEnd = model.removeRanges[idx].endMS == edgeMS
+                selectedCutEdge = StudioSelectedCutEdge(cutIndex: idx, isEnd: isEnd)
+                requestPausedStillFrame(atMS: edgeMS)
+                loadCutEdgePairFrames(atMS: edgeMS)
+            } else {
+                selectedCutEdge = nil
+                requestPausedStillFrame(atMS: currentMS)
+            }
             markEditedAndScheduleSave()
         }
+        return outcome
     }
 
     func zoomToSelectedCutEdge() {
@@ -871,14 +880,14 @@ final class StudioEditorSession {
         requestFilmstrip(immediate: true)
     }
 
-    // MARK: - Crop Editing (Item 7: Lazy Undo Push Only on Real Mutation)
+    // MARK: - Crop Editing (Item 2: Commit/Unchanged Strictly by Final Model State)
 
     func beginCropGesture(handle: StudioCropHandle?) {
         player.pause()
         selectedCutEdge = nil
         selectedCropHandle = handle
         isDraggingCrop = true
-        pendingCropDragSnapshot = model.currentSnapshot
+        activeCropDragTransaction = StudioDragTransaction(initialSnapshot: model.currentSnapshot)
         if currentStillImage == nil {
             requestPausedStillFrame(atMS: currentMS)
         }
@@ -888,10 +897,7 @@ final class StudioEditorSession {
         let before = model.cropRect
         model.moveCrop(from: base, deltaX: deltaX, deltaY: deltaY)
         if model.cropRect != before {
-            if let snap = pendingCropDragSnapshot {
-                model.pushUndoSnapshot(snap)
-                pendingCropDragSnapshot = nil
-            }
+            activeCropDragTransaction?.observeCurrent(model.currentSnapshot)
             if isDetectingCrop { userEditedCropDuringDetection = true }
         }
     }
@@ -900,26 +906,33 @@ final class StudioEditorSession {
         let before = model.cropRect
         model.resizeCrop(from: base, handle: handle, deltaX: deltaX, deltaY: deltaY)
         if model.cropRect != before {
-            if let snap = pendingCropDragSnapshot {
-                model.pushUndoSnapshot(snap)
-                pendingCropDragSnapshot = nil
-            }
+            activeCropDragTransaction?.observeCurrent(model.currentSnapshot)
             if isDetectingCrop { userEditedCropDuringDetection = true }
         }
     }
 
     func cancelCropGestureWithoutChange() {
         isDraggingCrop = false
-        pendingCropDragSnapshot = nil
+        if let tx = activeCropDragTransaction {
+            _ = tx.finish(model: &model)
+            activeCropDragTransaction = nil
+        }
     }
 
-    func endCropGesture() {
-        let didChange = (pendingCropDragSnapshot == nil)
-        pendingCropDragSnapshot = nil
+    @discardableResult
+    func endCropGesture() -> StudioDragCommitOutcome {
         isDraggingCrop = false
-        if didChange {
+        let outcome: StudioDragCommitOutcome
+        if let tx = activeCropDragTransaction {
+            activeCropDragTransaction = nil
+            outcome = tx.finish(model: &model)
+        } else {
+            outcome = .unchanged
+        }
+        if outcome == .committedChange {
             markEditedAndScheduleSave()
         }
+        return outcome
     }
 
     func selectCropHandle(_ handle: StudioCropHandle?) {

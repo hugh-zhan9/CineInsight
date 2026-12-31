@@ -764,6 +764,73 @@ do {
     expectEqual(fastBytes, 80_000_000 + (1 << 20), "fast estimate matches Go editEstimatePlan")
 }
 
+// MARK: - 19. Drag Transaction Commit / Revert-to-Original Consistency (Round 4 Item 2)
+
+do {
+    // (a) 4K fine micro-drag (6px change, ~1.5pt on screen): must commit change and push 1 undo entry
+    var m = StudioTimelineModel(durationMS: 60_000, displayWidth: 3840, displayHeight: 2160)
+    let base = m.cropRect
+    var tx = StudioDragTransaction(initialSnapshot: m.currentSnapshot)
+    m.resizeCrop(from: base, handle: .left, deltaX: 6, deltaY: 0)
+    tx.observeCurrent(m.currentSnapshot)
+    expect(tx.didMutateDuringDrag, "4K 6px resize mutates model")
+    let outcome = tx.finish(model: &m)
+    expectEqual(outcome, .committedChange, "4K micro-drag commits even with tiny screen displacement")
+    expectEqual(m.cropRect.x, 6, "cropRect left moved to 6px")
+    expectEqual(m.undoStack.count, 1, "exactly 1 undo entry pushed")
+    expect(m.undo(), "undo restores 4K micro-drag")
+    expectEqual(m.cropRect, base, "cropRect restored to full 4K frame")
+
+    // (b) Drag crop out and drag back to exact original value before release:
+    //     model, undoStack, and edit state remain 100% unchanged
+    var mBack = StudioTimelineModel(durationMS: 60_000, displayWidth: 3840, displayHeight: 2160)
+    let baseBack = mBack.cropRect
+    var txBack = StudioDragTransaction(initialSnapshot: mBack.currentSnapshot)
+    mBack.resizeCrop(from: baseBack, handle: .left, deltaX: 120, deltaY: 0)
+    txBack.observeCurrent(mBack.currentSnapshot)
+    mBack.resizeCrop(from: baseBack, handle: .left, deltaX: 0, deltaY: 0)
+    txBack.observeCurrent(mBack.currentSnapshot)
+    expect(txBack.didMutateDuringDrag, "drag-out-and-back observed intermediate mutation")
+    let backOutcome = txBack.finish(model: &mBack)
+    expectEqual(backOutcome, .unchanged, "drag-out-and-back returns .unchanged")
+    expectEqual(mBack.cropRect, baseBack, "cropRect remains at original")
+    expect(!mBack.canUndo, "drag-out-and-back does not pollute undoStack")
+
+    // (c) Pure click (zero mutation) -> .unchanged, no undo entry
+    var mClick = StudioTimelineModel(durationMS: 60_000, displayWidth: 1920, displayHeight: 1080)
+    let txClick = StudioDragTransaction(initialSnapshot: mClick.currentSnapshot)
+    expectEqual(txClick.finish(model: &mClick), .unchanged, "pure click returns .unchanged")
+    expect(!mClick.canUndo, "pure click does not push undo entry")
+
+    // (d) Cut edge drag out and back on legacy-range draft restores exact metadata (hasModifiedTime / legacyKeepRange)
+    let legacy = StudioTimeRange(startMS: 5_000, endMS: 55_000)
+    var mCut = StudioTimelineModel(
+        durationMS: 60_000,
+        displayWidth: 1920,
+        displayHeight: 1080,
+        legacyKeepRange: legacy
+    )
+    expect(!mCut.hasModifiedTime && mCut.legacyKeepRange == legacy, "starts with untouched legacy keep range")
+    var txCutBack = StudioDragTransaction(initialSnapshot: mCut.currentSnapshot)
+    _ = mCut.moveCutEdge(cutIndex: 0, isEnd: true, toMS: 8_000, recordUndo: false)
+    txCutBack.observeCurrent(mCut.currentSnapshot)
+    _ = mCut.moveCutEdge(cutIndex: 0, isEnd: true, toMS: 5_000, recordUndo: false)
+    txCutBack.observeCurrent(mCut.currentSnapshot)
+    expectEqual(txCutBack.finish(model: &mCut), .unchanged, "cut drag-out-and-back returns .unchanged")
+    expect(!mCut.canUndo, "cut drag-out-and-back does not push undo")
+    expect(!mCut.hasModifiedTime && mCut.legacyKeepRange == legacy, "legacy metadata restored cleanly on revert")
+
+    // (e) Cut edge dragged out and released close to start (50ms delta) still commits
+    var txCutTiny = StudioDragTransaction(initialSnapshot: mCut.currentSnapshot)
+    _ = mCut.moveCutEdge(cutIndex: 0, isEnd: true, toMS: 8_000, recordUndo: false)
+    txCutTiny.observeCurrent(mCut.currentSnapshot)
+    _ = mCut.moveCutEdge(cutIndex: 0, isEnd: true, toMS: 5_050, recordUndo: false)
+    txCutTiny.observeCurrent(mCut.currentSnapshot)
+    expectEqual(txCutTiny.finish(model: &mCut), .committedChange, "cut edge released 50ms from start commits")
+    expectEqual(mCut.removeRanges[0].endMS, 5_050, "cut edge keeps 50ms fine adjustment")
+    expectEqual(mCut.undoStack.count, 1, "1 undo entry pushed for fine cut adjustment")
+}
+
 if failures > 0 {
     fputs("StudioLogicTests: \(failures) failed out of \(checks) assertions\n", stderr)
     exit(1)

@@ -65,7 +65,7 @@ struct StudioHubView: View {
                     }
                 }
 
-                Divider().overlay(CinemaTheme.hairline)
+                Divider().overlay(CinemaTheme.hairline, ignoresSafeAreaEdges: [])
 
                 if isLoading && summaries.isEmpty {
                     VStack(spacing: 12) {
@@ -148,7 +148,7 @@ struct StudioHubView: View {
             .padding(.horizontal, 36)
             .padding(.vertical, 24)
         }
-        .background(CinemaTheme.canvas)
+        .background(CinemaTheme.canvas, ignoresSafeAreaEdges: [])
         .task {
             await reloadAll(silent: false)
         }
@@ -201,7 +201,7 @@ struct StudioHubView: View {
 
             ForEach(items) { item in
                 hubRow(item)
-                Divider().overlay(CinemaTheme.hairline)
+                Divider().overlay(CinemaTheme.hairline, ignoresSafeAreaEdges: [])
             }
         }
     }
