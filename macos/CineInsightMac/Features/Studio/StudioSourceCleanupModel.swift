@@ -3,6 +3,7 @@ import Foundation
 struct StudioSourceCleanupItem: Identifiable, Equatable, Sendable {
     var id: Int { videoID }
     let videoID: Int
+    let outputVideoID: Int?
     let name: String
     let sizeBytes: Int64
     let sourceVersion: String
@@ -78,9 +79,14 @@ enum StudioSourceCleanupLogic {
 
         var orderedVideoIDs: [Int] = []
         var seen: Set<Int> = []
+        var outputIDBySourceVideoID: [Int: Int] = [:]
 
-        func appendUnique(_ id: Int) {
-            guard id > 0, !seen.contains(id) else { return }
+        func appendUnique(_ id: Int, outputID: Int?) {
+            guard id > 0 else { return }
+            if let outputID, outputID > 0, outputIDBySourceVideoID[id] == nil {
+                outputIDBySourceVideoID[id] = outputID
+            }
+            guard !seen.contains(id) else { return }
             seen.insert(id)
             orderedVideoIDs.append(id)
         }
@@ -88,13 +94,14 @@ enum StudioSourceCleanupLogic {
         let hdLongVideoID: Int
         let hdVideoID: Int
         if project.kind == VideoEditKind.hdReplace {
+            let firstOutputID = completedItems.first?.outputVideoID
             hdLongVideoID = project.recipe.hdReplace?.longVideoID ?? completedItems.first?.sourceVideoIDs.first ?? 0
             hdVideoID = project.recipe.hdReplace?.hdVideoID ?? (completedItems.first?.sourceVideoIDs.dropFirst().first ?? 0)
-            appendUnique(hdLongVideoID)
-            appendUnique(hdVideoID)
+            appendUnique(hdLongVideoID, outputID: firstOutputID)
+            appendUnique(hdVideoID, outputID: firstOutputID)
             for item in completedItems {
                 for vid in item.sourceVideoIDs {
-                    appendUnique(vid)
+                    appendUnique(vid, outputID: item.outputVideoID)
                 }
             }
         } else {
@@ -102,12 +109,13 @@ enum StudioSourceCleanupLogic {
             hdVideoID = 0
             for item in completedItems {
                 for vid in item.sourceVideoIDs {
-                    appendUnique(vid)
+                    appendUnique(vid, outputID: item.outputVideoID)
                 }
             }
             if orderedVideoIDs.isEmpty && project.kind == VideoEditKind.merge {
+                let firstOutputID = completedItems.first?.outputVideoID
                 for src in project.recipe.merge?.sources ?? [] {
-                    appendUnique(src.videoID)
+                    appendUnique(src.videoID, outputID: firstOutputID)
                 }
             }
         }
@@ -144,6 +152,7 @@ enum StudioSourceCleanupLogic {
 
             return StudioSourceCleanupItem(
                 videoID: vid,
+                outputVideoID: outputIDBySourceVideoID[vid],
                 name: displayName,
                 sizeBytes: info?.sizeBytes ?? 0,
                 sourceVersion: info?.sourceVersion ?? "",
@@ -157,4 +166,6 @@ enum StudioSourceCleanupLogic {
 
         return StudioSourceCleanupState(items: rows)
     }
+
+    static let missingOutputMessage = "成品已不在，未清理"
 }

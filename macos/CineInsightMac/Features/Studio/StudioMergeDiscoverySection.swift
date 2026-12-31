@@ -22,6 +22,7 @@ struct StudioMergeDiscoverySection: View {
     @State private var loadError: String?
     @State private var hasLoadedOnce: Bool = false
     @State private var previewDirectory: MergeDirectory?
+    @State private var loadGeneration: Int = 0
     @State private var loadTask: Task<Void, Never>?
 
     var body: some View {
@@ -150,8 +151,16 @@ struct StudioMergeDiscoverySection: View {
                 .padding(.leading, 22)
             }
         }
+        .onAppear {
+            if isExpanded {
+                triggerDiscover()
+            }
+        }
         .onDisappear {
             loadTask?.cancel()
+            loadTask = nil
+            loadGeneration += 1
+            isLoading = false
         }
         .sheet(item: $previewDirectory) { dir in
             StudioMergePreviewSheet(
@@ -171,25 +180,32 @@ struct StudioMergeDiscoverySection: View {
 
     private func triggerDiscover() {
         loadTask?.cancel()
+        loadGeneration += 1
+        let gen = loadGeneration
         isLoading = true
         loadError = nil
         let targetDuration = maxDurationSeconds
         loadTask = Task {
+            defer {
+                if gen == loadGeneration {
+                    loadTask = nil
+                    isLoading = false
+                }
+            }
             do {
                 let list = try await api.discoverMergeableShortVideos(
                     maxDurationSeconds: targetDuration,
                     minCount: 2
                 )
-                guard !Task.isCancelled else { return }
+                guard gen == loadGeneration, !Task.isCancelled else { return }
                 directories = list
                 hasLoadedOnce = true
             } catch is CancellationError {
                 return
             } catch {
-                guard !Task.isCancelled else { return }
+                guard gen == loadGeneration, !Task.isCancelled else { return }
                 loadError = error.localizedDescription
             }
-            isLoading = false
         }
     }
 }

@@ -258,9 +258,45 @@ struct StudioSourceCleanupSheet: View {
         guard cleanupState.canSubmit, !targets.isEmpty else { return }
         cleanupState.isSubmitting = true
         var trashedAny = false
+        // Cache output existence checks per output_video_id (e.g. merge shares one output across all clips).
+        var outputCheckCache: [Int: Result<Void, Error>] = [:]
 
         for (index, item) in targets.enumerated() {
-            progressText = "正在移到废纸篓（\(index + 1)/\(targets.count)）：\(item.name)"
+            progressText = "正在核对并清理（\(index + 1)/\(targets.count)）：\(item.name)"
+
+            guard let outputID = item.outputVideoID, outputID > 0 else {
+                cleanupState.applyTrashResult(
+                    videoID: item.videoID,
+                    errorMessage: StudioSourceCleanupLogic.missingOutputMessage
+                )
+                continue
+            }
+
+            let outputStatus: Result<Void, Error>
+            if let cached = outputCheckCache[outputID] {
+                outputStatus = cached
+            } else {
+                do {
+                    _ = try await api.fetchVideoDetail(id: outputID)
+                    outputStatus = .success(())
+                } catch {
+                    outputStatus = .failure(error)
+                }
+                outputCheckCache[outputID] = outputStatus
+            }
+
+            if case .failure(let checkErr) = outputStatus {
+                let isNotFound: Bool = {
+                    guard let apiErr = checkErr as? APIError else { return false }
+                    return apiErr.httpStatusCode == 404 || apiErr.errorCode == VideoEditErrorCode.videoNotFound
+                }()
+                let msg = isNotFound
+                    ? StudioSourceCleanupLogic.missingOutputMessage
+                    : "无法确认成品状态，未清理：\(checkErr.localizedDescription)"
+                cleanupState.applyTrashResult(videoID: item.videoID, errorMessage: msg)
+                continue
+            }
+
             do {
                 try await api.trashVideo(
                     id: item.videoID,

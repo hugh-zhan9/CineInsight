@@ -88,10 +88,20 @@ final class Phase2StudioStubServer: @unchecked Sendable {
     private let lock = NSLock()
 
     // Series project 20 (duplicate -> 120)
+    struct RecordedSeriesPut {
+        let introStatus: String
+        let introEndMS: Int64
+        let mode: String
+        let title: String
+    }
+
     var seriesIntroEndMS: Int64 = 90_000
     var seriesIntroStatus: String = VideoEditCutStatus.detected
+    var seriesMode: String = VideoEditMode.precise
+    var seriesTitle: String = "雾港 第 1-3 集"
     var seriesRevision: UInt64 = 1
     var seriesPutCount: Int = 0
+    var seriesRecordedPuts: [RecordedSeriesPut] = []
     var seriesPutDelayMS: Int = 0
     var seriesFailConflict: Bool = false
     var seriesFailServerError: Bool = false
@@ -101,23 +111,67 @@ final class Phase2StudioStubServer: @unchecked Sendable {
     var dup120IntroStatus: String = VideoEditCutStatus.detected
     var dup120Revision: UInt64 = 1
 
-    // Queue submission tracking (Suite C: 200 merged warnings)
+    // Blocking gate for deterministic mid-flight PUT tests (Items 1 & 2)
+    var blockFirstSeriesPut: Bool = false
+    var firstSeriesPutEntered = DispatchSemaphore(value: 0)
+    var firstSeriesPutRelease = DispatchSemaphore(value: 0)
+
+    // Sources loading behavior (Item 3)
+    var sourcesCallCount: Int = 0
+    var sourcesBlockFirstCall: Bool = false
+    var sourcesFirstEntered = DispatchSemaphore(value: 0)
+    var sourcesFirstRelease = DispatchSemaphore(value: 0)
+    var sourcesFailFirstCall: Bool = false
+    var sourcesSecondDelayMS: Int = 0
+    var sourcesSecondReturnsStaleID: Int? = nil
+
+    // Created-draft / analyzing deletion & cancel tracking (Items 5 & 6)
+    var deletedProjectIDs: [Int] = []
+    var cancelledProjectIDs: [Int] = []
+
+    // Queue submission tracking (Suite C: 200 real backend warnings)
     var queueCallCount: Int = 0
     var lastAcknowledgedWarnings: [String] = []
 
-    // Trash tracking (Suite B: source cleanup sheet)
+    // Trash & output verification tracking (Suite B & B2)
     var trashedCalls: [(videoID: Int, deleteFile: Bool, sourceVersion: String)] = []
     var failTrashVideoIDs: Set<Int> = []
+    var videoDetailCallCounts: [Int: Int] = [:]
+    var videoDetailStatusOverrides: [Int: Int] = [:] // e.g. 902 -> 404, 903 -> 500
+
+    // HD picker search tracking (Item 8)
+    var queryKeywordsReceived: [String] = []
+    var slowQueryKeyword: String = ""
+    var slowQueryDelayMS: Int = 0
+
+    // Merge discovery tracking (Item 9)
+    var discoverCallCount: Int = 0
+    var discoverFirstDelayMS: Int = 0
 
     func resetSeries() {
         lock.lock()
         seriesIntroEndMS = 90_000
         seriesIntroStatus = VideoEditCutStatus.detected
+        seriesMode = VideoEditMode.precise
+        seriesTitle = "雾港 第 1-3 集"
         seriesRevision = 1
         seriesPutCount = 0
+        seriesRecordedPuts = []
         seriesPutDelayMS = 0
         seriesFailConflict = false
         seriesFailServerError = false
+        blockFirstSeriesPut = false
+        firstSeriesPutEntered = DispatchSemaphore(value: 0)
+        firstSeriesPutRelease = DispatchSemaphore(value: 0)
+        sourcesCallCount = 0
+        sourcesBlockFirstCall = false
+        sourcesFirstEntered = DispatchSemaphore(value: 0)
+        sourcesFirstRelease = DispatchSemaphore(value: 0)
+        sourcesFailFirstCall = false
+        sourcesSecondDelayMS = 0
+        sourcesSecondReturnsStaleID = nil
+        deletedProjectIDs = []
+        cancelledProjectIDs = []
         dup120Created = false
         dup120DuplicateCalls = 0
         dup120IntroEndMS = 90_000
@@ -132,6 +186,18 @@ final class Phase2StudioStubServer: @unchecked Sendable {
         lastAcknowledgedWarnings = []
         trashedCalls = []
         failTrashVideoIDs = []
+        videoDetailCallCounts = [:]
+        videoDetailStatusOverrides = [:]
+        lock.unlock()
+    }
+
+    func resetPickerAndDiscovery() {
+        lock.lock()
+        queryKeywordsReceived = []
+        slowQueryKeyword = ""
+        slowQueryDelayMS = 0
+        discoverCallCount = 0
+        discoverFirstDelayMS = 0
         lock.unlock()
     }
 
@@ -152,7 +218,7 @@ final class Phase2StudioStubServer: @unchecked Sendable {
                 bind(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
             }
         }
-        guard bindRes == 0, listen(fd, 16) == 0 else {
+        guard bindRes == 0, listen(fd, 32) == 0 else {
             close(fd)
             return false
         }
@@ -268,7 +334,7 @@ final class Phase2StudioStubServer: @unchecked Sendable {
         }
     }
 
-    private func parseSeriesIntro(from body: String) -> (status: String, endMS: Int64)? {
+    private func parseSeriesPut(from body: String) -> RecordedSeriesPut? {
         guard let data = body.data(using: .utf8),
               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let recipe = obj["recipe"] as? [String: Any],
@@ -280,18 +346,33 @@ final class Phase2StudioStubServer: @unchecked Sendable {
               let status = intro["status"] as? String,
               let endMS = (intro["end_ms"] as? NSNumber)?.int64Value
         else { return nil }
-        return (status, endMS)
+        let mode = (obj["mode"] as? String) ?? VideoEditMode.precise
+        let title = (obj["title"] as? String) ?? ""
+        return RecordedSeriesPut(introStatus: status, introEndMS: endMS, mode: mode, title: title)
     }
 
-    private func seriesProjectJSON(id: Int, rev: UInt64, introStatus: String, introEndMS: Int64) -> String {
-        """
+    private func seriesProjectJSON(
+        id: Int,
+        rev: UInt64,
+        status: String = "draft",
+        mode: String = VideoEditMode.precise,
+        title: String = "雾港 第 1-3 集",
+        introStatus: String,
+        introEndMS: Int64,
+        includeAnalysis: Bool = false
+    ) -> String {
+        let escapedTitle = title.replacingOccurrences(of: "\"", with: "\\\"")
+        let analysisField = includeAnalysis
+            ? ",\"analysis\":{\"kind\":\"trim_intro\",\"status\":\"completed\",\"error\":\"\",\"window_ms\":600000,\"cuts\":[{\"video_id\":10,\"kind\":\"intro\",\"status\":\"detected\",\"start_ms\":0,\"end_ms\":90000,\"match_rate\":0.94,\"matched_with\":2,\"source\":\"episodes\",\"applied\":true,\"duration_ms\":2700000}]}"
+            : ""
+        return """
         {
           "id": \(id),
           "kind": "trim_intro",
-          "title": "雾港 第 1-3 集",
-          "mode": "precise",
-          "status": "draft",
-          "revision": \(rev),
+          "title": "\(escapedTitle)",
+          "mode": "\(mode)",
+          "status": "\(status)",
+          "revision": \(rev)\(analysisField),
           "recipe": {
             "v": 1,
             "trim_intro": {
@@ -334,12 +415,27 @@ final class Phase2StudioStubServer: @unchecked Sendable {
 
     private func route(method: String, path: String, body: String) -> (String, String, Data) {
         if method == "POST" && path == "/api/ios/v1/video-edit/open-project" {
+            // Check special video_ids [21, 22] for Item 5/6 analyzing / analyzed created drafts
+            if let data = body.data(using: .utf8),
+               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+               let vids = obj["video_ids"] as? [Int] {
+                if vids == [21, 22] {
+                    let proj = seriesProjectJSON(id: 21, rev: 1, status: "analyzing", introStatus: "", introEndMS: 0)
+                    return ("200 OK", "application/json", Data("{\"project\":\(proj),\"created\":true}".utf8))
+                }
+                if vids == [22, 23] {
+                    let proj = seriesProjectJSON(id: 22, rev: 2, status: "draft", introStatus: "detected", introEndMS: 90_000, includeAnalysis: true)
+                    return ("200 OK", "application/json", Data("{\"project\":\(proj),\"created\":true}".utf8))
+                }
+            }
             lock.lock()
             let rev = seriesRevision
             let status = seriesIntroStatus
             let endMS = seriesIntroEndMS
+            let mode = seriesMode
+            let title = seriesTitle
             lock.unlock()
-            let proj = seriesProjectJSON(id: 20, rev: rev, introStatus: status, introEndMS: endMS)
+            let proj = seriesProjectJSON(id: 20, rev: rev, mode: mode, title: title, introStatus: status, introEndMS: endMS)
             return ("200 OK", "application/json", Data("{\"project\":\(proj),\"created\":false}".utf8))
         }
 
@@ -348,12 +444,41 @@ final class Phase2StudioStubServer: @unchecked Sendable {
             let rev = seriesRevision
             let status = seriesIntroStatus
             let endMS = seriesIntroEndMS
+            let mode = seriesMode
+            let title = seriesTitle
             lock.unlock()
-            let proj = seriesProjectJSON(id: 20, rev: rev, introStatus: status, introEndMS: endMS)
+            let proj = seriesProjectJSON(id: 20, rev: rev, mode: mode, title: title, introStatus: status, introEndMS: endMS)
             return ("200 OK", "application/json", Data(proj.utf8))
         }
 
         if method == "GET" && path == "/api/ios/v1/video-edit/projects/20/sources" {
+            lock.lock()
+            sourcesCallCount += 1
+            let callNum = sourcesCallCount
+            let blockFirst = sourcesBlockFirstCall && callNum == 1
+            let failFirst = sourcesFailFirstCall && callNum == 1
+            let delaySecond = callNum == 2 ? sourcesSecondDelayMS : 0
+            let staleID = callNum == 2 ? sourcesSecondReturnsStaleID : nil
+            let enteredSem = sourcesFirstEntered
+            let releaseSem = sourcesFirstRelease
+            lock.unlock()
+
+            if blockFirst {
+                enteredSem.signal()
+                _ = releaseSem.wait(timeout: .now() + 5)
+            }
+            if failFirst {
+                return ("500 Internal Server Error", "application/json", Data("{\"code\":\"probe_failed\",\"message\":\"外接盘暂时不可用\"}".utf8))
+            }
+            if delaySecond > 0 {
+                Thread.sleep(forTimeInterval: Double(delaySecond) / 1000.0)
+            }
+            if let staleID {
+                let json = """
+                {"sources":[{"video_id":\(staleID),"name":"Stale.mkv","title":"Stale","duration_ms":1000,"display_width":1920,"display_height":1080,"frame_rate":"24/1","hdr":false,"size_bytes":100,"source_version":"stale","error_code":"","error_message":""}]}
+                """
+                return ("200 OK", "application/json", Data(json.utf8))
+            }
             let json = """
             {
               "sources": [
@@ -365,17 +490,47 @@ final class Phase2StudioStubServer: @unchecked Sendable {
             return ("200 OK", "application/json", Data(json.utf8))
         }
 
+        if method == "GET" && (path == "/api/ios/v1/video-edit/projects/21/sources" || path == "/api/ios/v1/video-edit/projects/22/sources") {
+            return ("200 OK", "application/json", Data("{\"sources\":[]}".utf8))
+        }
+
+        if method == "DELETE" && path.hasPrefix("/api/ios/v1/video-edit/projects/") {
+            let pid = Int(path.split(separator: "/").last ?? "") ?? 0
+            lock.lock()
+            deletedProjectIDs.append(pid)
+            lock.unlock()
+            return ("200 OK", "application/json", Data("{\"ok\":true}".utf8))
+        }
+
+        if method == "POST" && path.hasPrefix("/api/ios/v1/video-edit/projects/") && path.hasSuffix("/cancel") {
+            let comps = path.split(separator: "/")
+            let pid = comps.count >= 2 ? (Int(comps[comps.count - 2]) ?? 0) : 0
+            lock.lock()
+            cancelledProjectIDs.append(pid)
+            lock.unlock()
+            return ("200 OK", "application/json", Data("{\"ok\":true}".utf8))
+        }
+
         if method == "PUT" && path == "/api/ios/v1/video-edit/projects/20/recipe" {
             lock.lock()
+            seriesPutCount += 1
+            let thisPutNum = seriesPutCount
+            let shouldBlock = blockFirstSeriesPut && thisPutNum == 1
+            let enteredSem = firstSeriesPutEntered
+            let releaseSem = firstSeriesPutRelease
             let delayMS = seriesPutDelayMS
             let shouldConflict = seriesFailConflict
             let shouldError = seriesFailServerError
             lock.unlock()
-            if delayMS > 0 {
+
+            if shouldBlock {
+                enteredSem.signal()
+                _ = releaseSem.wait(timeout: .now() + 5)
+            } else if delayMS > 0 {
                 Thread.sleep(forTimeInterval: Double(delayMS) / 1000.0)
             }
+
             lock.lock()
-            seriesPutCount += 1
             if shouldConflict {
                 lock.unlock()
                 return ("409 Conflict", "application/json", Data("{\"code\":\"edit_project_conflict\",\"message\":\"conflict\"}".utf8))
@@ -384,16 +539,21 @@ final class Phase2StudioStubServer: @unchecked Sendable {
                 lock.unlock()
                 return ("500 Internal Server Error", "application/json", Data("{\"code\":\"internal_error\",\"message\":\"disk busy\"}".utf8))
             }
-            if let parsed = parseSeriesIntro(from: body) {
-                seriesIntroStatus = parsed.status
-                seriesIntroEndMS = parsed.endMS
+            if let parsed = parseSeriesPut(from: body) {
+                seriesRecordedPuts.append(parsed)
+                seriesIntroStatus = parsed.introStatus
+                seriesIntroEndMS = parsed.introEndMS
+                if !parsed.mode.isEmpty { seriesMode = parsed.mode }
+                if !parsed.title.isEmpty { seriesTitle = parsed.title }
             }
             seriesRevision += 1
             let rev = seriesRevision
             let status = seriesIntroStatus
             let endMS = seriesIntroEndMS
+            let mode = seriesMode
+            let title = seriesTitle
             lock.unlock()
-            let proj = seriesProjectJSON(id: 20, rev: rev, introStatus: status, introEndMS: endMS)
+            let proj = seriesProjectJSON(id: 20, rev: rev, mode: mode, title: title, introStatus: status, introEndMS: endMS)
             return ("200 OK", "application/json", Data(proj.utf8))
         }
 
@@ -413,9 +573,9 @@ final class Phase2StudioStubServer: @unchecked Sendable {
 
         if method == "PUT" && path == "/api/ios/v1/video-edit/projects/120/recipe" {
             lock.lock()
-            if let parsed = parseSeriesIntro(from: body) {
-                dup120IntroStatus = parsed.status
-                dup120IntroEndMS = parsed.endMS
+            if let parsed = parseSeriesPut(from: body) {
+                dup120IntroStatus = parsed.introStatus
+                dup120IntroEndMS = parsed.introEndMS
             }
             dup120Revision += 1
             let rev = dup120Revision
@@ -426,7 +586,7 @@ final class Phase2StudioStubServer: @unchecked Sendable {
             return ("200 OK", "application/json", Data(proj.utf8))
         }
 
-        // Suite B: Partial trim_intro project 50 for Source Cleanup Sheet
+        // Suite B: Partial trim_intro project 50 (3 completed: 301->901 ok, 302->902 404, 303->903 500; 1 failed: 304)
         if method == "GET" && path == "/api/ios/v1/video-edit/projects/50" {
             let json = """
             {
@@ -440,7 +600,8 @@ final class Phase2StudioStubServer: @unchecked Sendable {
               "items": [
                 {"id": 1, "seq": 1, "status": "completed", "source_video_ids": [301], "output_video_id": 901},
                 {"id": 2, "seq": 2, "status": "completed", "source_video_ids": [302], "output_video_id": 902},
-                {"id": 3, "seq": 3, "status": "failed", "source_video_ids": [303]}
+                {"id": 3, "seq": 3, "status": "completed", "source_video_ids": [303], "output_video_id": 903},
+                {"id": 4, "seq": 4, "status": "failed", "source_video_ids": [304]}
               ]
             }
             """
@@ -453,9 +614,61 @@ final class Phase2StudioStubServer: @unchecked Sendable {
               "sources": [
                 {"video_id": 301, "name": "雾港 E01.mkv", "title": "雾港 第1集", "duration_ms": 2700000, "size_bytes": 100000000, "source_version": "sv301", "error_code": "", "error_message": ""},
                 {"video_id": 302, "name": "雾港 E02.mkv", "title": "雾港 第2集", "duration_ms": 2700000, "size_bytes": 120000000, "source_version": "sv302", "error_code": "", "error_message": ""},
-                {"video_id": 303, "name": "雾港 E03.mkv", "title": "雾港 第3集", "duration_ms": 2700000, "size_bytes": 130000000, "source_version": "sv303", "error_code": "", "error_message": ""}
+                {"video_id": 303, "name": "雾港 E03.mkv", "title": "雾港 第3集", "duration_ms": 2700000, "size_bytes": 130000000, "source_version": "sv303", "error_code": "", "error_message": ""},
+                {"video_id": 304, "name": "雾港 E04.mkv", "title": "雾港 第4集", "duration_ms": 2700000, "size_bytes": 140000000, "source_version": "sv304", "error_code": "", "error_message": ""}
               ]
             }
+            """
+            return ("200 OK", "application/json", Data(json.utf8))
+        }
+
+        // Suite B2: Merge project 55 with 3 sources sharing ONE output_video_id=955
+        if method == "GET" && path == "/api/ios/v1/video-edit/projects/55" {
+            let json = """
+            {
+              "id": 55,
+              "kind": "merge",
+              "title": "旅行合并",
+              "status": "completed",
+              "revision": 2,
+              "mode": "precise",
+              "recipe": {"v": 1, "merge": {"sources": [{"video_id": 311}, {"video_id": 312}, {"video_id": 313}], "spec_source_video_id": 311, "write_chapters": true, "inherit_tags": true, "inherit_collections": true}},
+              "items": [
+                {"id": 11, "seq": 1, "status": "completed", "source_video_ids": [311, 312, 313], "output_video_id": 955}
+              ]
+            }
+            """
+            return ("200 OK", "application/json", Data(json.utf8))
+        }
+
+        if method == "GET" && path == "/api/ios/v1/video-edit/projects/55/sources" {
+            let json = """
+            {
+              "sources": [
+                {"video_id": 311, "name": "旅行 01.mov", "title": "旅行 01", "duration_ms": 60000, "size_bytes": 10000000, "source_version": "sv311", "error_code": "", "error_message": ""},
+                {"video_id": 312, "name": "旅行 02.mov", "title": "旅行 02", "duration_ms": 60000, "size_bytes": 10000000, "source_version": "sv312", "error_code": "", "error_message": ""},
+                {"video_id": 313, "name": "旅行 03.mov", "title": "旅行 03", "duration_ms": 60000, "size_bytes": 10000000, "source_version": "sv313", "error_code": "", "error_message": ""}
+              ]
+            }
+            """
+            return ("200 OK", "application/json", Data(json.utf8))
+        }
+
+        // Video detail check (for output existence check in Suite B/B2 and version group in Suite E)
+        if method == "GET" && path.hasPrefix("/api/ios/v1/videos/") && path.split(separator: "/").count == 5 {
+            let vid = Int(path.split(separator: "/").last ?? "") ?? 0
+            lock.lock()
+            videoDetailCallCounts[vid, default: 0] += 1
+            let overrideStatus = videoDetailStatusOverrides[vid]
+            lock.unlock()
+            if overrideStatus == 404 {
+                return ("404 Not Found", "application/json", Data("{\"code\":\"video_not_found\",\"message\":\"视频不存在\"}".utf8))
+            }
+            if overrideStatus == 500 {
+                return ("500 Internal Server Error", "application/json", Data("{\"code\":\"internal_error\",\"message\":\"db error\"}".utf8))
+            }
+            let json = """
+            {"video":{"id":\(vid),"title":"成品 #\(vid)","name":"成品 #\(vid).mkv","duration":1200,"width":1920,"height":1080,"size":50000000},"description":"","directory":"","source_version":"out\(vid)","people":[],"collections":[],"bookmarks":[],"similar":[]}
             """
             return ("200 OK", "application/json", Data(json.utf8))
         }
@@ -480,15 +693,16 @@ final class Phase2StudioStubServer: @unchecked Sendable {
             return ("200 OK", "application/json", Data("{\"succeeded\":1}".utf8))
         }
 
-        // Suite C: Multi-output preflight with 200 duplicate warnings -> single merged checkbox submits all 200 keys
+        // Suite C: Multi-output preflight with 200 REAL backend per-episode warnings (`《片名》的杜比视界元数据无法保留`)
         if method == "POST" && path == "/api/ios/v1/video-edit/projects/60/preflight" {
             var sources: [String] = []
             var outputs: [String] = []
             var warnings: [String] = []
             for i in 1...200 {
-                sources.append("{\"video_id\":\(i),\"name\":\"E\(i).mkv\",\"duration_ms\":2700000,\"display_width\":1920,\"display_height\":1080,\"source_version\":\"v\(i)\"}")
-                outputs.append("{\"publish_mode\":\"save_copy\",\"seq\":\(i),\"video_ids\":[\(i)],\"planned_name\":\"E\(i) (去片头).mkv\",\"duration_ms\":2520000,\"estimated_bytes\":50000000,\"free_bytes\":90000000000}")
-                warnings.append("{\"code\":\"subtitle_shift\",\"key\":\"w_\(i)\",\"message\":\"内嵌字幕位置可能偏移\",\"video_id\":\(i),\"seq\":\(i)}")
+                let name = "雾港 E\(i).mkv"
+                sources.append("{\"video_id\":\(i),\"name\":\"\(name)\",\"duration_ms\":2700000,\"display_width\":1920,\"display_height\":1080,\"source_version\":\"v\(i)\"}")
+                outputs.append("{\"publish_mode\":\"save_copy\",\"seq\":\(i),\"video_ids\":[\(i)],\"planned_name\":\"雾港 E\(i) (去片头).mkv\",\"duration_ms\":2520000,\"estimated_bytes\":50000000,\"free_bytes\":90000000000}")
+                warnings.append("{\"code\":\"dolby_vision\",\"key\":\"dolby_vision:\(i)\",\"message\":\"《\(name)》的杜比视界元数据无法保留\",\"video_id\":\(i),\"seq\":\(i)}")
             }
             let json = """
             {
@@ -519,6 +733,50 @@ final class Phase2StudioStubServer: @unchecked Sendable {
             lastAcknowledgedWarnings = acks
             lock.unlock()
             return ("200 OK", "application/json", Data("{\"queued\":true,\"unacknowledged\":[]}".utf8))
+        }
+
+        // Suite E: Videos query for StudioHDPickerSheet (Item 8)
+        if method == "POST" && path == "/api/ios/v1/videos/query" {
+            var keyword = ""
+            if let data = body.data(using: .utf8),
+               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                keyword = (obj["keyword"] as? String) ?? ""
+            }
+            lock.lock()
+            queryKeywordsReceived.append(keyword)
+            let isSlow = !slowQueryKeyword.isEmpty && keyword == slowQueryKeyword
+            let delay = isSlow ? slowQueryDelayMS : 0
+            lock.unlock()
+            if delay > 0 {
+                Thread.sleep(forTimeInterval: Double(delay) / 1000.0)
+            }
+            let json: String
+            if keyword == "晴天" {
+                json = """
+                {"videos":[{"id":202,"title":"晴天 4K","name":"晴天 4K.mkv","duration":7200,"width":3840,"height":2160,"size":900000000}],"total":1,"has_more":false}
+                """
+            } else {
+                json = """
+                {"videos":[{"id":101,"title":"长夜 旧版","name":"长夜 旧版.mkv","duration":7200,"width":1920,"height":1080,"size":400000000},{"id":102,"title":"长夜 备选","name":"长夜 备选.mkv","duration":7200,"width":1920,"height":1080,"size":400000000}],"total":2,"has_more":false}
+                """
+            }
+            return ("200 OK", "application/json", Data(json.utf8))
+        }
+
+        // Suite F: Merge discover for StudioMergeDiscoverySection (Item 9)
+        if method == "POST" && path == "/api/ios/v1/video-edit/merge/discover" {
+            lock.lock()
+            discoverCallCount += 1
+            let callNum = discoverCallCount
+            let delay = callNum == 1 ? discoverFirstDelayMS : 0
+            lock.unlock()
+            if delay > 0 {
+                Thread.sleep(forTimeInterval: Double(delay) / 1000.0)
+            }
+            let json = """
+            {"directories":[{"dir_id":"dir_1","name":"北海道短片","video_count":5,"total_duration_seconds":210,"total_size_bytes":50000000,"landscape_count":5,"portrait_count":0,"square_count":0,"unknown_orientation_count":0}]}
+            """
+            return ("200 OK", "application/json", Data(json.utf8))
         }
 
         return ("404 Not Found", "application/json", Data("{\"code\":\"not_found\",\"message\":\"stub\"}".utf8))
@@ -627,8 +885,23 @@ private func findButtonFrames(in root: NSView) -> (inScroll: [NSRect], outsideSc
     return (inScroll, outsideScroll)
 }
 
+@MainActor
+private func findFirstTextField(in root: NSView) -> NSTextField? {
+    if let tf = root as? NSTextField, tf.isEditable {
+        return tf
+    }
+    for sub in root.subviews {
+        if let found = findFirstTextField(in: sub) {
+            return found
+        }
+    }
+    return nil
+}
+
 // MARK: - Suite A: Shared StudioDraftSession on Series (trim_intro) Recipe
-// Covers: close-flush, immediate reopen with same view identity, conflict duplicate, failure retry, top-bar click.
+// Covers: close-flush, immediate reopen, conflict duplicate, failure retry,
+// Item 1 (mid-flight edit preserves recipe/mode/title), Item 2 (lazy performSpecialSave),
+// Item 3 (non-blocking sources + reloadSources + stale discard), Item 5 & 6 (analyzing/analyzed empty-draft protection).
 
 @MainActor
 private func runSeriesDraftSessionChecks(stub: Phase2StudioStubServer, profile: ServerProfile) {
@@ -638,10 +911,9 @@ private func runSeriesDraftSessionChecks(stub: Phase2StudioStubServer, profile: 
         let appState = AppState()
         appState.activeProfile = profile
         appState.api = APIClient(profile: profile)
-        var backClosed = 0
 
         let req = StudioEditorRequest(kind: .trimIntro, videoIDs: [10, 11], projectID: nil, title: "雾港")
-        let view = StudioSeriesEditorView(request: req) { backClosed += 1 }
+        let view = StudioSeriesEditorView(request: req) {}
             .environment(appState)
             .frame(width: 1120, height: 740)
 
@@ -656,7 +928,7 @@ private func runSeriesDraftSessionChecks(stub: Phase2StudioStubServer, profile: 
         let deadline = Date().addingTimeInterval(3.0)
         while Date() < deadline {
             pumpRunLoop(0.03)
-            if let d = appState.activeStudioSession as? StudioDraftSession, !d.isOpening { break }
+            if let d = appState.activeStudioSession as? StudioDraftSession, !d.isOpening && !d.isLoadingSources { break }
         }
         guard let draft = appState.activeStudioSession as? StudioDraftSession, !draft.isOpening else {
             expect(false, "Suite A1: StudioSeriesEditorView opens trim_intro draft")
@@ -666,11 +938,9 @@ private func runSeriesDraftSessionChecks(stub: Phase2StudioStubServer, profile: 
         expect(draft.sources.count == 2 && draft.project?.id == 20,
                "Suite A1: loaded 2 sources for trim_intro project 20 (sources=\(draft.sources.count))")
 
-        // Verify top-bar Back button hitTest works in titled + fullSizeContentView + toolbar window
         let backPt = NSPoint(x: 106, y: win.frame.height - 27)
         expect(hosting.hitTest(backPt) != nil, "Suite A1: StudioSeriesEditorView top-bar Back button receives hitTest")
 
-        // Edit trim_intro intro cut to manual [0, 75000) and immediately close window before 350ms debounce
         draft.updateRecipe { recipe in
             recipe.trimIntro?.items[0].cuts?[0].status = VideoEditCutStatus.manual
             recipe.trimIntro?.items[0].cuts?[0].endMS = 75_000
@@ -684,7 +954,6 @@ private func runSeriesDraftSessionChecks(stub: Phase2StudioStubServer, profile: 
         }
         expect(stub.seriesIntroEndMS == 75_000 && stub.seriesIntroStatus == VideoEditCutStatus.manual,
                "Suite A1 (close-flush): server persisted trim_intro manual endMS=75000 (got status=\(stub.seriesIntroStatus), endMS=\(stub.seriesIntroEndMS))")
-        _ = backClosed
     }
 
     // A2: Same view identity close with slow 200ms PUT + immediate reopen -> waits for drain & loads updated trim_intro cut
@@ -723,7 +992,6 @@ private func runSeriesDraftSessionChecks(stub: Phase2StudioStubServer, profile: 
         win1.close()
         pumpRunLoop(0.03)
 
-        // Re-attach EXACT SAME hosting view immediately while 200ms PUT is in flight
         let win2 = makeStrictStudioWindow()
         win2.contentView = hosting
         hosting.frame = win2.contentView!.bounds
@@ -783,7 +1051,7 @@ private func runSeriesDraftSessionChecks(stub: Phase2StudioStubServer, profile: 
             pumpRunLoop(0.03)
         }
         expect(stub.dup120Created && stub.dup120IntroEndMS == 82_000 && stub.seriesIntroEndMS == 90_000,
-               "Suite A3 (conflict duplicate): saved 82000 into dup 120 without overwriting 20 (dup=\(stub.dup120IntroEndMS), orig=\(stub.seriesIntroEndMS))")
+               "Suite A3 (conflict duplicate): saved 82000 into dup 120 without overwriting 20")
         expect(appState.lastToast == nil && appState.deferredToastText != nil,
                "Suite A3: duplicate notice deferred while window hidden")
         appState.setMainWindowVisible(true)
@@ -837,101 +1105,325 @@ private func runSeriesDraftSessionChecks(stub: Phase2StudioStubServer, profile: 
             pumpRunLoop(0.03)
         }
         expect(promptCount == 1 && stub.seriesIntroEndMS == 71_000 && !StudioPendingSaveRegistry.shared.hasPendingDrains,
-               "Suite A4 (failure retry): prompted once and saved 71000 on retry (prompts=\(promptCount), endMS=\(stub.seriesIntroEndMS))")
+               "Suite A4 (failure retry): prompted once and saved 71000 on retry")
+    }
+
+    func waitForSemaphore(_ semaphore: DispatchSemaphore, timeout: TimeInterval = 2.0) -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if semaphore.wait(timeout: .now()) == .success {
+                return true
+            }
+            pumpRunLoop(0.01)
+        }
+        return semaphore.wait(timeout: .now()) == .success
+    }
+
+    // A5 (Item 1): Mid-flight edit of trim_intro recipe, mode, and title while PUT #1 is blocked
+    // MUST NOT be overwritten by PUT #1's stale response; PUT #2 must carry all new edits!
+    stub.resetSeries()
+    stub.blockFirstSeriesPut = true
+    do {
+        let api = APIClient(profile: profile)
+        let draft = StudioDraftSession()
+        draft.open(request: StudioEditorRequest(kind: .trimIntro, videoIDs: [10, 11]), api: api, loadSources: false)
+        let openDeadline = Date().addingTimeInterval(2.0)
+        while Date() < openDeadline && draft.isOpening { pumpRunLoop(0.02) }
+
+        // First edit triggers PUT #1 (which blocks on semaphore)
+        draft.updateRecipe { recipe in
+            recipe.trimIntro?.items[0].cuts?[0].status = VideoEditCutStatus.manual
+            recipe.trimIntro?.items[0].cuts?[0].endMS = 55_000
+        }
+        Task { @MainActor in _ = await draft.flushSavesNow() }
+
+        // Wait until PUT #1 has actually entered the server handler (pumping RunLoop so MainActor Task executes)
+        let entered = waitForSemaphore(stub.firstSeriesPutEntered, timeout: 2.0)
+        expect(entered, "Suite A5 (Item 1): PUT #1 reached stub server and is blocked in flight")
+
+        // While PUT #1 is in flight, user modifies recipe, mode, AND title!
+        draft.updateRecipe { recipe in
+            recipe.trimIntro?.items[0].cuts?[0].status = VideoEditCutStatus.manual
+            recipe.trimIntro?.items[0].cuts?[0].endMS = 77_000
+        }
+        draft.updateMode(VideoEditMode.fast)
+        draft.updateTitle("雾港 重命名版")
+
+        // Unblock PUT #1 -> returns old 55_000 / precise / 旧标题; session MUST keep 77_000 / fast / 重命名版 and send PUT #2!
+        stub.firstSeriesPutRelease.signal()
+
+        let drainDeadline = Date().addingTimeInterval(3.0)
+        while Date() < drainDeadline && (stub.seriesRecordedPuts.count < 2 || draft.saveState != .saved) {
+            pumpRunLoop(0.03)
+        }
+        expect(stub.seriesRecordedPuts.count == 2,
+               "Suite A5 (Item 1): sent 2 serial PUTs (got \(stub.seriesRecordedPuts.count))")
+        if stub.seriesRecordedPuts.count >= 2 {
+            let put2 = stub.seriesRecordedPuts[1]
+            expect(put2.introEndMS == 77_000 && put2.mode == VideoEditMode.fast && put2.title == "雾港 重命名版",
+                   "Suite A5 (Item 1): PUT #2 carried new recipe/mode/title (got endMS=\(put2.introEndMS), mode=\(put2.mode), title=\(put2.title))")
+        }
+        expect(draft.recipe.trimIntro?.items[0].cuts?[0].endMS == 77_000 &&
+               draft.mode == VideoEditMode.fast &&
+               draft.title == "雾港 重命名版" &&
+               draft.saveState == .saved,
+               "Suite A5 (Item 1): final local state retains new recipe/mode/title (endMS=\(String(describing: draft.recipe.trimIntro?.items[0].cuts?[0].endMS)), mode=\(draft.mode), title=\(draft.title))")
+        draft.shutdownImmediately()
+    }
+
+    // A6 (Item 2): performSpecialSave evaluates recipeProvider AFTER waiting for in-flight PUT #1
+    stub.resetSeries()
+    stub.blockFirstSeriesPut = true
+    do {
+        let api = APIClient(profile: profile)
+        let draft = StudioDraftSession()
+        draft.open(request: StudioEditorRequest(kind: .trimIntro, videoIDs: [10, 11]), api: api, loadSources: false)
+        let openDeadline = Date().addingTimeInterval(2.0)
+        while Date() < openDeadline && draft.isOpening { pumpRunLoop(0.02) }
+
+        draft.updateRecipe { recipe in
+            recipe.trimIntro?.items[0].cuts?[0].status = VideoEditCutStatus.manual
+            recipe.trimIntro?.items[0].cuts?[0].endMS = 51_000
+        }
+        Task { @MainActor in _ = await draft.flushSavesNow() }
+        expect(waitForSemaphore(stub.firstSeriesPutEntered, timeout: 2.0),
+               "Suite A6 (Item 2): PUT #1 blocked in flight")
+
+        // Queue performSpecialSave while PUT #1 is still in flight
+        var specialSaveDone = false
+        Task { @MainActor in
+            _ = await draft.performSpecialSave(recipeProvider: { draft.recipe })
+            specialSaveDone = true
+        }
+        pumpRunLoop(0.04)
+
+        // Mutate recipe while performSpecialSave is waiting for PUT #1
+        draft.updateRecipe { recipe in
+            recipe.trimIntro?.items[0].cuts?[0].status = VideoEditCutStatus.manual
+            recipe.trimIntro?.items[0].cuts?[0].endMS = 88_000
+        }
+        stub.firstSeriesPutRelease.signal()
+
+        let waitDone = Date().addingTimeInterval(3.0)
+        while Date() < waitDone && !specialSaveDone { pumpRunLoop(0.03) }
+        expect(specialSaveDone, "Suite A6 (Item 2): performSpecialSave completed")
+        expect(stub.seriesIntroEndMS == 88_000 && draft.recipe.trimIntro?.items[0].cuts?[0].endMS == 88_000,
+               "Suite A6 (Item 2): performSpecialSave assembled recipe AFTER wait and persisted 88000 (server=\(stub.seriesIntroEndMS))")
+        draft.shutdownImmediately()
+    }
+
+    // A7 (Item 3): Non-blocking sources load, error doesn't block open, reloadSources() discards stale response
+    stub.resetSeries()
+    stub.sourcesBlockFirstCall = true
+    stub.sourcesFailFirstCall = true
+    stub.sourcesSecondDelayMS = 220
+    stub.sourcesSecondReturnsStaleID = 999
+    do {
+        let api = APIClient(profile: profile)
+        let draft = StudioDraftSession()
+        draft.open(request: StudioEditorRequest(kind: .trimIntro, videoIDs: [10, 11]), api: api, loadSources: true)
+
+        // Project MUST become ready IMMEDIATELY while sources call #1 is still blocked!
+        let openDeadline = Date().addingTimeInterval(2.0)
+        while Date() < openDeadline && draft.isOpening { pumpRunLoop(0.02) }
+        expect(!draft.isOpening && draft.openError == nil && draft.project?.id == 20,
+               "Suite A7 (Item 3): project opens immediately without waiting for slow /sources")
+        expect(waitForSemaphore(stub.sourcesFirstEntered, timeout: 2.0),
+               "Suite A7 (Item 3): /sources call #1 started in background")
+        expect(draft.isLoadingSources, "Suite A7 (Item 3): isLoadingSources is true while /sources is in flight")
+
+        // Release call #1 -> fails with 500; project stays open and sourcesError is reported
+        stub.sourcesFirstRelease.signal()
+        let failDeadline = Date().addingTimeInterval(2.0)
+        while Date() < failDeadline && draft.isLoadingSources { pumpRunLoop(0.02) }
+        expect(draft.openError == nil && draft.sourcesError != nil && !draft.isLoadingSources,
+               "Suite A7 (Item 3): /sources failure sets sourcesError without failing project open")
+
+        // Trigger slow stale reload (#2, 220ms -> [999]), then quickly trigger fresh reload (#3, 0ms -> [10, 11])
+        draft.reloadSources()
+        pumpRunLoop(0.04)
+        draft.reloadSources()
+
+        let reloadDeadline = Date().addingTimeInterval(2.0)
+        while Date() < reloadDeadline && (draft.isLoadingSources || draft.sources.isEmpty) { pumpRunLoop(0.02) }
+        pumpRunLoop(0.28) // wait past slow call #2 to prove it never overwrites call #3!
+        expect(draft.sources.map(\.videoID) == [10, 11] && draft.sourcesError == nil,
+               "Suite A7 (Item 3): reloadSources succeeded and slow stale response [999] did NOT overwrite [10, 11] (got \(draft.sources.map(\.videoID)))")
+        draft.shutdownImmediately()
+    }
+
+    // A8 (Items 5 & 6): Newly created draft that is analyzing or has analysis is NOT auto-deleted and NOT cancelled on close
+    stub.resetSeries()
+    do {
+        let api = APIClient(profile: profile)
+        // Project 21: created=true, status=analyzing
+        let analyzingDraft = StudioDraftSession()
+        analyzingDraft.open(request: StudioEditorRequest(kind: .trimIntro, videoIDs: [21, 22]), api: api, loadSources: false)
+        let d1 = Date().addingTimeInterval(2.0)
+        while Date() < d1 && analyzingDraft.isOpening { pumpRunLoop(0.02) }
+        expect(!analyzingDraft.isUntouchedEmptyDraft, "Suite A8 (Item 5): created + analyzing draft is NOT an empty draft")
+        var closed1 = false
+        analyzingDraft.closeCleanly { closed1 = true }
+        let c1 = Date().addingTimeInterval(1.5)
+        while Date() < c1 && !closed1 { pumpRunLoop(0.02) }
+        expect(closed1 && !stub.deletedProjectIDs.contains(21) && !stub.cancelledProjectIDs.contains(21),
+               "Suite A8 (Items 5 & 6): leaving analyzing series draft neither deletes nor cancels it (deleted=\(stub.deletedProjectIDs), cancelled=\(stub.cancelledProjectIDs))")
+
+        // Project 22: created=true, status=draft, analysis != nil
+        let analyzedDraft = StudioDraftSession()
+        analyzedDraft.open(request: StudioEditorRequest(kind: .trimIntro, videoIDs: [22, 23]), api: api, loadSources: false)
+        let d2 = Date().addingTimeInterval(2.0)
+        while Date() < d2 && analyzedDraft.isOpening { pumpRunLoop(0.02) }
+        expect(!analyzedDraft.isUntouchedEmptyDraft, "Suite A8 (Item 5): created + analyzed draft is NOT an empty draft")
+        var closed2 = false
+        analyzedDraft.closeCleanly { closed2 = true }
+        let c2 = Date().addingTimeInterval(1.5)
+        while Date() < c2 && !closed2 { pumpRunLoop(0.02) }
+        expect(closed2 && !stub.deletedProjectIDs.contains(22),
+               "Suite A8 (Item 5): leaving analyzed draft does NOT delete project 22 (deleted=\(stub.deletedProjectIDs))")
     }
 }
 
-// MARK: - Suite B: StudioSourceCleanupSheet Real Clicks (Gate + Partial Failure + source_version)
+// MARK: - Suite B: StudioSourceCleanupSheet Real Clicks (Gate + Output Existence Verification + Merge Dedup)
 
 @MainActor
 private func runSourceCleanupSheetChecks(stub: Phase2StudioStubServer, profile: ServerProfile) {
+    // B1: Partial trim_intro (301->901 OK, 302->902 404 missing output, 303->903 500 check error; 304 failed episode excluded)
     stub.resetTrashAndQueue()
-    stub.failTrashVideoIDs = [302] // 301 succeeds, 302 fails with 409 source_changed; 303 must not appear!
+    stub.videoDetailStatusOverrides = [902: 404, 903: 500]
 
-    let api = APIClient(profile: profile)
-    var didTrashCount = 0
-    let sheet = StudioSourceCleanupSheet(
-        projectID: 50,
-        projectTitle: "雾港 整季",
-        api: api,
-        onDidTrashAny: { didTrashCount += 1 },
-        onDismiss: {}
-    )
-    .frame(width: 560, height: 520)
+    do {
+        let api = APIClient(profile: profile)
+        var didTrashCount = 0
+        let sheet = StudioSourceCleanupSheet(
+            projectID: 50,
+            projectTitle: "雾港 整季",
+            api: api,
+            onDidTrashAny: { didTrashCount += 1 },
+            onDismiss: {}
+        )
+        .frame(width: 560, height: 540)
 
-    let hosting = FirstMouseHostingView(rootView: sheet)
-    let win = makeStrictStudioWindow(width: 560, height: 520)
-    win.contentView = hosting
-    hosting.frame = win.contentView!.bounds
-    win.orderBack(nil)
-    win.layoutIfNeeded()
-    hosting.layoutSubtreeIfNeeded()
-
-    let loadDeadline = Date().addingTimeInterval(3.0)
-    while Date() < loadDeadline {
-        pumpRunLoop(0.05)
+        let hosting = FirstMouseHostingView(rootView: sheet)
+        let win = makeStrictStudioWindow(width: 560, height: 540)
+        win.contentView = hosting
+        hosting.frame = win.contentView!.bounds
+        win.orderBack(nil)
         win.layoutIfNeeded()
         hosting.layoutSubtreeIfNeeded()
-        let btns = findButtonFrames(in: hosting)
-        if btns.inScroll.count == 2 && btns.outsideScroll.count >= 3 {
-            break
-        }
-    }
 
-    let initialButtons = findButtonFrames(in: hosting)
-    expect(initialButtons.inScroll.count == 2,
-           "Suite B: partial project renders exactly 2 completed source rows (excludes failed E03; got \(initialButtons.inScroll.count))")
-    // Outside scrollview: review gate checkbox is widest (> 300pt); trash CTA is bottom-rightmost button
-    let gateRect = initialButtons.outsideScroll.first(where: { $0.width > 300 })
-    let trashBtnRect = initialButtons.outsideScroll
-        .filter { $0.width <= 300 }
-        .max(by: { $0.maxX < $1.maxX })
-    expect(gateRect != nil, "Suite B: review gate checkbox is mounted and locatable")
-    expect(trashBtnRect != nil, "Suite B: trash CTA button is mounted and locatable")
-
-    // 1. Clicking '移到废纸篓' BEFORE checking review gate MUST NOT call trash API
-    if let trashBtnRect {
-        sendClick(in: win, atWindowPoint: NSPoint(x: trashBtnRect.midX, y: trashBtnRect.midY))
-        pumpRunLoop(0.15)
-        expect(stub.trashedCalls.isEmpty, "Suite B: trash button is blocked before review gate is checked (calls=\(stub.trashedCalls.count))")
-    }
-
-    // 2. Real click on review gate checkbox, then real click on '移到废纸篓'
-    if let gateRect, let trashBtnRect {
-        sendClick(in: win, atWindowPoint: NSPoint(x: gateRect.midX, y: gateRect.midY))
-        pumpRunLoop(0.1)
-        win.layoutIfNeeded()
-        hosting.layoutSubtreeIfNeeded()
-        sendClick(in: win, atWindowPoint: NSPoint(x: trashBtnRect.midX, y: trashBtnRect.midY))
-
-        let trashDeadline = Date().addingTimeInterval(3.0)
-        while Date() < trashDeadline && stub.trashedCalls.count < 2 {
+        let loadDeadline = Date().addingTimeInterval(3.0)
+        while Date() < loadDeadline {
             pumpRunLoop(0.05)
+            win.layoutIfNeeded()
+            hosting.layoutSubtreeIfNeeded()
+            let btns = findButtonFrames(in: hosting)
+            if btns.inScroll.count == 3 && btns.outsideScroll.count >= 3 {
+                break
+            }
         }
-        pumpRunLoop(0.15)
-        win.layoutIfNeeded()
-        hosting.layoutSubtreeIfNeeded()
+
+        let initialButtons = findButtonFrames(in: hosting)
+        expect(initialButtons.inScroll.count == 3,
+               "Suite B1: partial project renders exactly 3 completed source rows (excludes failed E04; got \(initialButtons.inScroll.count))")
+        let gateRect = initialButtons.outsideScroll.first(where: { $0.width > 300 })
+        let trashBtnRect = initialButtons.outsideScroll
+            .filter { $0.width <= 300 }
+            .max(by: { $0.maxX < $1.maxX })
+        expect(gateRect != nil && trashBtnRect != nil, "Suite B1: gate checkbox and trash button are mounted")
+
+        // Clicking trash BEFORE checking review gate MUST NOT call detail or trash APIs
+        if let trashBtnRect {
+            sendClick(in: win, atWindowPoint: NSPoint(x: trashBtnRect.midX, y: trashBtnRect.midY))
+            pumpRunLoop(0.15)
+            expect(stub.trashedCalls.isEmpty && stub.videoDetailCallCounts.isEmpty,
+                   "Suite B1: trash button blocked before review gate is checked")
+        }
+
+        if let gateRect, let trashBtnRect {
+            sendClick(in: win, atWindowPoint: NSPoint(x: gateRect.midX, y: gateRect.midY))
+            pumpRunLoop(0.1)
+            win.layoutIfNeeded()
+            hosting.layoutSubtreeIfNeeded()
+            sendClick(in: win, atWindowPoint: NSPoint(x: trashBtnRect.midX, y: trashBtnRect.midY))
+
+            let waitDeadline = Date().addingTimeInterval(3.0)
+            while Date() < waitDeadline && (stub.videoDetailCallCounts[903] ?? 0) == 0 {
+                pumpRunLoop(0.05)
+            }
+            pumpRunLoop(0.2)
+            win.layoutIfNeeded()
+            hosting.layoutSubtreeIfNeeded()
+        }
+
+        expect(stub.trashedCalls.count == 1,
+               "Suite B1 (Item 7): ONLY video 301 (whose output 901 exists) was trashed (got \(stub.trashedCalls.count))")
+        expect(stub.trashedCalls.contains { $0.videoID == 301 && $0.deleteFile && $0.sourceVersion == "sv301" },
+               "Suite B1 (Item 7): video 301 trashed with delete_file=true and source_version=sv301")
+        expect(!stub.trashedCalls.contains { $0.videoID == 302 },
+               "Suite B1 (Item 7): video 302 (output 902 returned 404) was NOT trashed")
+        expect(!stub.trashedCalls.contains { $0.videoID == 303 },
+               "Suite B1 (Item 7): video 303 (output 903 returned 500) was NOT trashed")
+        expect(!stub.trashedCalls.contains { $0.videoID == 304 },
+               "Suite B1: failed episode 304 was never included")
+        expect(didTrashCount == 1, "Suite B1: onDidTrashAny invoked for succeeded item")
+
+        let afterButtons = findButtonFrames(in: hosting)
+        expect(afterButtons.inScroll.count == 2,
+               "Suite B1 (Item 7): 301 removed while 302 (404 output) & 303 (500 check error) stay in list (rows=\(afterButtons.inScroll.count))")
+
+        win.contentView = nil
+        win.close()
     }
 
-    expect(stub.trashedCalls.count == 2, "Suite B: trashed exactly the 2 completed episodes' sources (got \(stub.trashedCalls.count))")
-    expect(stub.trashedCalls.contains { $0.videoID == 301 && $0.deleteFile && $0.sourceVersion == "sv301" },
-           "Suite B: video 301 trashed with delete_file=true and source_version=sv301")
-    expect(stub.trashedCalls.contains { $0.videoID == 302 && $0.deleteFile && $0.sourceVersion == "sv302" },
-           "Suite B: video 302 attempted with delete_file=true and source_version=sv302")
-    expect(!stub.trashedCalls.contains { $0.videoID == 303 },
-           "Suite B: failed episode 303 source was NEVER included or trashed")
-    expect(didTrashCount == 1, "Suite B: onDidTrashAny invoked after partial success")
+    // B2 (Item 7): Merge project 55 with 3 sources sharing output_video_id=955 checks output 955 ONLY ONCE
+    stub.resetTrashAndQueue()
+    do {
+        let api = APIClient(profile: profile)
+        let sheet = StudioSourceCleanupSheet(
+            projectID: 55,
+            projectTitle: "旅行合并",
+            api: api,
+            onDidTrashAny: {},
+            onDismiss: {}
+        )
+        .frame(width: 560, height: 540)
 
-    // Failed item 302 remains visible in sheet list (1 row), succeeded item 301 removed
-    let afterButtons = findButtonFrames(in: hosting)
-    expect(afterButtons.inScroll.count == 1,
-           "Suite B: succeeded source E01 removed while failed source E02 stays in list (rows=\(afterButtons.inScroll.count))")
+        let hosting = FirstMouseHostingView(rootView: sheet)
+        let win = makeStrictStudioWindow(width: 560, height: 540)
+        win.contentView = hosting
+        hosting.frame = win.contentView!.bounds
+        win.orderBack(nil)
+        let d = Date().addingTimeInterval(3.0)
+        while Date() < d {
+            pumpRunLoop(0.05)
+            win.layoutIfNeeded()
+            hosting.layoutSubtreeIfNeeded()
+            let btns = findButtonFrames(in: hosting)
+            if btns.inScroll.count == 3 && btns.outsideScroll.count >= 3 { break }
+        }
 
-    win.contentView = nil
-    win.close()
+        let btns = findButtonFrames(in: hosting)
+        if let gateRect = btns.outsideScroll.first(where: { $0.width > 300 }),
+           let trashRect = btns.outsideScroll.filter({ $0.width <= 300 }).max(by: { $0.maxX < $1.maxX }) {
+            sendClick(in: win, atWindowPoint: NSPoint(x: gateRect.midX, y: gateRect.midY))
+            pumpRunLoop(0.08)
+            sendClick(in: win, atWindowPoint: NSPoint(x: trashRect.midX, y: trashRect.midY))
+            let waitDone = Date().addingTimeInterval(3.0)
+            while Date() < waitDone && stub.trashedCalls.count < 3 { pumpRunLoop(0.05) }
+        }
+
+        expect(stub.videoDetailCallCounts[955] == 1,
+               "Suite B2 (Item 7): merge project checks shared output 955 EXACTLY ONCE for 3 sources (calls=\(stub.videoDetailCallCounts[955] ?? 0))")
+        expect(stub.trashedCalls.map(\.videoID) == [311, 312, 313],
+               "Suite B2 (Item 7): all 3 merge sources trashed after single output check (trashed=\(stub.trashedCalls.map(\.videoID)))")
+
+        win.contentView = nil
+        win.close()
+    }
 }
 
-// MARK: - Suite C: StudioCommonExportSheet Real Click on Merged 200 Warnings Submits All 200 Keys
+// MARK: - Suite C (Item 4): StudioCommonExportSheet Real Click on 200 Real-Format Backend Warnings
 
 @MainActor
 private func runMergedWarningsExportChecks(stub: Phase2StudioStubServer, profile: ServerProfile) {
@@ -977,22 +1469,21 @@ private func runMergedWarningsExportChecks(stub: Phase2StudioStubServer, profile
         }
     }
 
+    // 200 per-episode `《雾港 E1..200.mkv》的杜比视界元数据无法保留` warnings collapse into:
+    // 1 checkbox button (topmost/widest in scroll) + 1 expand-details button (below it) = 2 buttons total (NOT 200!)
     let exportButtons = findButtonFrames(in: hosting)
-    expect(exportButtons.inScroll.count == 1,
-           "Suite C: 200 identical warnings collapsed into exactly 1 clickable checkbox (got \(exportButtons.inScroll.count))")
-    let mergedWarnRect = exportButtons.inScroll.first
+    expect(exportButtons.inScroll.count == 2,
+           "Suite C (Item 4): 200 real per-episode dolby_vision warnings collapse into 1 checkbox + 1 expand toggle (got \(exportButtons.inScroll.count))")
+    let mergedWarnRect = exportButtons.inScroll.max(by: { $0.midY < $1.midY })
     let exportBtnRect = exportButtons.outsideScroll.max(by: { $0.maxX < $1.maxX })
-    expect(mergedWarnRect != nil, "Suite C: merged warning checkbox is locatable")
-    expect(exportBtnRect != nil, "Suite C: Export CTA button is locatable")
+    expect(mergedWarnRect != nil && exportBtnRect != nil, "Suite C: merged warning checkbox and Export button locatable")
 
-    // Clicking Export before checking merged warning MUST NOT submit
     if let exportBtnRect {
         sendClick(in: win, atWindowPoint: NSPoint(x: exportBtnRect.midX, y: exportBtnRect.midY))
         pumpRunLoop(0.15)
         expect(stub.queueCallCount == 0, "Suite C: Export disabled before checking merged warning")
     }
 
-    // Check the SINGLE merged warning checkbox, then click Export
     if let mergedWarnRect, let exportBtnRect {
         sendClick(in: win, atWindowPoint: NSPoint(x: mergedWarnRect.midX, y: mergedWarnRect.midY))
         pumpRunLoop(0.1)
@@ -1006,11 +1497,11 @@ private func runMergedWarningsExportChecks(stub: Phase2StudioStubServer, profile
         }
     }
 
-    expect(stub.queueCallCount == 1, "Suite C: POST /queue called once after checking merged warning")
+    expect(stub.queueCallCount == 1, "Suite C (Item 4): POST /queue called once after checking merged dolby_vision warning")
     expect(stub.lastAcknowledgedWarnings.count == 200,
-           "Suite C: submitted ALL 200 acknowledged_warnings keys (got \(stub.lastAcknowledgedWarnings.count))")
-    expect(stub.lastAcknowledgedWarnings.first == "w_1" && stub.lastAcknowledgedWarnings.last == "w_200",
-           "Suite C: keys include w_1 through w_200")
+           "Suite C (Item 4): submitted ALL 200 acknowledged_warnings keys (got \(stub.lastAcknowledgedWarnings.count))")
+    expect(stub.lastAcknowledgedWarnings.first == "dolby_vision:1" && stub.lastAcknowledgedWarnings.last == "dolby_vision:200",
+           "Suite C (Item 4): keys span dolby_vision:1 through dolby_vision:200")
     expect(enqueuedCount == 1, "Suite C: onEnqueued fired after queue success")
 
     win.contentView = nil
@@ -1032,7 +1523,130 @@ private func runHDPickerLogicChecks() {
     expect(candidates[0].isSameVersionGroup && !candidates[1].isSameVersionGroup, "Suite D: version-group flag set accurately")
     expect(StudioHDPickerLogic.warnings(longVideo: longVideo, hdVideo: vgHD).isEmpty, "Suite D: higher-res matching-duration HD video has no warnings")
     let warns = StudioHDPickerLogic.warnings(longVideo: longVideo, hdVideo: searchOther)
-    expect(warns.count == 2, "Suite D: equal-or-lower resolution AND large duration difference both produce non-blocking warnings (got \(warns.count))")
+    expect(warns.count == 2, "Suite D: equal-or-lower resolution AND large duration difference both produce non-blocking warnings")
+}
+
+// MARK: - Suite E (Item 8): StudioHDPickerSheet Unified Search Task (Typing During Slow Initial Load)
+
+@MainActor
+private func runHDPickerSearchRaceChecks(stub: Phase2StudioStubServer, profile: ServerProfile) {
+    stub.resetPickerAndDiscovery()
+    stub.slowQueryKeyword = "长夜"
+    stub.slowQueryDelayMS = 320
+
+    let appState = AppState()
+    appState.activeProfile = profile
+    appState.api = APIClient(profile: profile)
+
+    let longVideo = VideoCard(id: 1, title: "长夜", duration: 7200, width: 1280, height: 720)
+    let sheet = StudioHDPickerSheet(
+        longVideo: longVideo,
+        onSelectHD: { _ in },
+        onCancel: {}
+    )
+    .environment(appState)
+    .frame(width: 580, height: 520)
+
+    let hosting = FirstMouseHostingView(rootView: sheet)
+    let win = makeStrictStudioWindow(width: 580, height: 520)
+    win.contentView = hosting
+    hosting.frame = win.contentView!.bounds
+    win.orderBack(nil)
+    win.layoutIfNeeded()
+    hosting.layoutSubtreeIfNeeded()
+    pumpRunLoop(0.06) // Initial "长夜" query is now in flight (delayed 320ms)
+
+    let searchField = findFirstTextField(in: hosting)
+    expect(searchField != nil, "Suite E (Item 8): search NSTextField is mounted")
+    if let tf = searchField {
+        tf.stringValue = "晴天"
+        // Notify SwiftUI TextField binding while slow initial query is still in flight
+        NotificationCenter.default.post(name: NSControl.textDidChangeNotification, object: tf)
+        tf.sendAction(tf.action, to: tf.target)
+    }
+
+    // Wait past debounce (240ms) + slow initial query (320ms)
+    let deadline = Date().addingTimeInterval(1.5)
+    while Date() < deadline && !stub.queryKeywordsReceived.contains("晴天") {
+        pumpRunLoop(0.05)
+    }
+    pumpRunLoop(0.45)
+    win.layoutIfNeeded()
+    hosting.layoutSubtreeIfNeeded()
+
+    expect(stub.queryKeywordsReceived.contains("晴天"),
+           "Suite E (Item 8): query typed during slow initial load was NOT dropped (received=\(stub.queryKeywordsReceived))")
+    // "晴天" returns 1 candidate; slow "长夜" returns 2 candidates -> scroll view must show 1 row, proving slow initial response did not overwrite!
+    let btns = findButtonFrames(in: hosting)
+    expect(btns.inScroll.count == 1,
+           "Suite E (Item 8): slow initial '长夜' (2 rows) did NOT overwrite newer '晴天' (1 row) (got \(btns.inScroll.count))")
+
+    win.contentView = nil
+    win.close()
+}
+
+// MARK: - Suite F (Item 9): StudioMergeDiscoverySection Close/Reopen While Loading Resets & Reloads
+
+@MainActor
+private func runMergeDiscoveryReopenChecks(stub: Phase2StudioStubServer, profile: ServerProfile) {
+    stub.resetPickerAndDiscovery()
+    stub.discoverFirstDelayMS = 280
+
+    let api = APIClient(profile: profile)
+    let hosting = FirstMouseHostingView(
+        rootView: StudioMergeDiscoverySection(api: api, onDraftsCreated: { _ in })
+            .frame(width: 720, height: 320)
+    )
+
+    let win1 = makeStrictStudioWindow(width: 720, height: 320)
+    win1.contentView = hosting
+    hosting.frame = win1.contentView!.bounds
+    win1.orderBack(nil)
+    win1.layoutIfNeeded()
+    hosting.layoutSubtreeIfNeeded()
+    pumpRunLoop(0.08)
+
+    // Click the collapsed header button ("可以合并的短视频") to expand & start slow discover #1
+    let collapsedButtons = findButtonFrames(in: hosting)
+    expect(collapsedButtons.outsideScroll.count == 1,
+           "Suite F (Item 9): merge discovery starts collapsed with 1 header toggle button (got \(collapsedButtons.outsideScroll.count))")
+    if let headerRect = collapsedButtons.outsideScroll.first {
+        sendClick(in: win1, atWindowPoint: NSPoint(x: headerRect.midX, y: headerRect.midY))
+    }
+    pumpRunLoop(0.06) // discover #1 is in flight (280ms delay)
+
+    // Simulate single-Window close (detaches SAME hosting view -> onDisappear cancels task & resets isLoading)
+    win1.contentView = nil
+    win1.close()
+    pumpRunLoop(0.04)
+
+    // Reopen SAME hosting view in win2 -> onAppear sees isExpanded == true and reloads cleanly
+    let win2 = makeStrictStudioWindow(width: 720, height: 320)
+    win2.contentView = hosting
+    hosting.frame = win2.contentView!.bounds
+    win2.orderBack(nil)
+    win2.layoutIfNeeded()
+    hosting.layoutSubtreeIfNeeded()
+
+    let waitReload = Date().addingTimeInterval(2.5)
+    while Date() < waitReload {
+        pumpRunLoop(0.05)
+        win2.layoutIfNeeded()
+        hosting.layoutSubtreeIfNeeded()
+        // When expanded & loaded: header(1) + 5 duration chips + refresh(1) + 1 directory "查看分组…" = 8 buttons
+        if stub.discoverCallCount >= 2 && findButtonFrames(in: hosting).outsideScroll.count >= 8 {
+            break
+        }
+    }
+
+    let finalButtons = findButtonFrames(in: hosting)
+    expect(stub.discoverCallCount >= 2,
+           "Suite F (Item 9): reopening expanded discovery section triggered reload (calls=\(stub.discoverCallCount))")
+    expect(finalButtons.outsideScroll.count >= 8,
+           "Suite F (Item 9): discovery section is NOT stuck in loading and rendered directory row button (buttons=\(finalButtons.outsideScroll.count))")
+
+    win2.contentView = nil
+    win2.close()
 }
 
 MainActor.assumeIsolated {
@@ -1057,6 +1671,8 @@ MainActor.assumeIsolated {
     runSeriesDraftSessionChecks(stub: stub, profile: profile)
     runSourceCleanupSheetChecks(stub: stub, profile: profile)
     runMergedWarningsExportChecks(stub: stub, profile: profile)
+    runHDPickerSearchRaceChecks(stub: stub, profile: profile)
+    runMergeDiscoveryReopenChecks(stub: stub, profile: profile)
 
     if failures > 0 {
         fputs("StudioPhase2Check: \(failures) failed out of \(checks) assertions\n", stderr)

@@ -58,15 +58,27 @@ struct StudioHDPickerSheet: View {
 
     @Environment(AppState.self) private var appState
 
-    @State private var query: String = ""
+    @State private var query: String
     @State private var versionGroupMembers: [VideoCard] = []
     @State private var searchResults: [VideoCard] = []
     @State private var selectedVideoID: Int?
     @State private var isLoading: Bool = true
     @State private var loadError: String?
-    @State private var hasLoadedInitial: Bool = false
+    @State private var searchGeneration: Int = 0
     @State private var searchTask: Task<Void, Never>?
+    @State private var versionGroupTask: Task<Void, Never>?
     @FocusState private var isSearchFocused: Bool
+
+    init(
+        longVideo: VideoCard,
+        onSelectHD: @escaping (VideoCard) -> Void,
+        onCancel: @escaping () -> Void
+    ) {
+        self.longVideo = longVideo
+        self.onSelectHD = onSelectHD
+        self.onCancel = onCancel
+        self._query = State(initialValue: longVideo.effectiveTitle)
+    }
 
     private var candidates: [StudioHDPickerCandidate] {
         StudioHDPickerLogic.candidates(
@@ -111,7 +123,7 @@ struct StudioHDPickerSheet: View {
                     .foregroundStyle(CinemaTheme.inkPrimary)
                     .focused($isSearchFocused)
                     .onSubmit {
-                        triggerSearch(immediate: true)
+                        triggerSearch(keyword: query, immediate: true)
                     }
                 if !query.isEmpty {
                     Button {
@@ -154,7 +166,7 @@ struct StudioHDPickerSheet: View {
                             .foregroundStyle(CinemaTheme.inkSecondary)
                             .multilineTextAlignment(.center)
                         StudioPillButton(title: "重试") {
-                            triggerSearch(immediate: true)
+                            triggerSearch(keyword: query, immediate: true)
                         }
                     }
                     .frame(maxWidth: .infinity, minHeight: 280)
@@ -206,7 +218,7 @@ struct StudioHDPickerSheet: View {
             HStack(spacing: 10) {
                 Spacer()
                 StudioPillButton(title: "取消") {
-                    searchTask?.cancel()
+                    cancelTasks()
                     onCancel()
                 }
                 StudioPrimaryButton(
@@ -214,7 +226,7 @@ struct StudioHDPickerSheet: View {
                     isDisabled: selectedVideo == nil
                 ) {
                     if let selectedVideo {
-                        searchTask?.cancel()
+                        cancelTasks()
                         onSelectHD(selectedVideo)
                     }
                 }
@@ -224,19 +236,15 @@ struct StudioHDPickerSheet: View {
         .frame(width: 560)
         .background(CinemaTheme.surface)
         .onAppear {
-            query = longVideo.effectiveTitle
             isSearchFocused = true
-            Task {
-                await loadInitialData()
-                hasLoadedInitial = true
-            }
+            startVersionGroupLoad()
+            triggerSearch(keyword: query, immediate: true)
         }
-        .onChange(of: query) { _, _ in
-            guard hasLoadedInitial else { return }
-            triggerSearch(immediate: false)
+        .onChange(of: query) { _, newValue in
+            triggerSearch(keyword: newValue, immediate: false)
         }
         .onDisappear {
-            searchTask?.cancel()
+            cancelTasks()
         }
     }
 
@@ -322,54 +330,57 @@ struct StudioHDPickerSheet: View {
         .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 
-    private func loadInitialData() async {
-        isLoading = true
-        loadError = nil
-        async let detailTask = try? appState.api.fetchVideoDetail(id: longVideo.id)
-        let keyword = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        do {
-            let res = try await appState.api.queryVideos(
-                keyword: keyword,
-                collapseVersions: false,
-                limit: 40
-            )
-            searchResults = res.videos
-        } catch {
-            loadError = error.localizedDescription
-        }
-        if let detail = await detailTask, let vg = detail.versionGroup {
-            versionGroupMembers = vg.members
-                .filter { $0.videoID != longVideo.id }
-                .map { $0.toVideoCard() }
-        }
-        isLoading = false
+    private func cancelTasks() {
+        searchTask?.cancel()
+        searchTask = nil
+        searchGeneration += 1
+        versionGroupTask?.cancel()
+        versionGroupTask = nil
     }
 
-    private func triggerSearch(immediate: Bool) {
+    private func startVersionGroupLoad() {
+        versionGroupTask?.cancel()
+        let videoID = longVideo.id
+        versionGroupTask = Task {
+            if let detail = try? await appState.api.fetchVideoDetail(id: videoID),
+               !Task.isCancelled,
+               let vg = detail.versionGroup {
+                versionGroupMembers = vg.members
+                    .filter { $0.videoID != videoID }
+                    .map { $0.toVideoCard() }
+            }
+        }
+    }
+
+    private func triggerSearch(keyword rawKeyword: String, immediate: Bool) {
         searchTask?.cancel()
-        let keyword = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        searchGeneration += 1
+        let gen = searchGeneration
+        let keyword = rawKeyword.trimmingCharacters(in: .whitespacesAndNewlines)
+        isLoading = true
+        loadError = nil
+
         searchTask = Task {
             if !immediate {
                 try? await Task.sleep(for: .milliseconds(240))
             }
-            guard !Task.isCancelled else { return }
-            isLoading = true
-            loadError = nil
+            guard gen == searchGeneration, !Task.isCancelled else { return }
             do {
                 let res = try await appState.api.queryVideos(
                     keyword: keyword,
                     collapseVersions: false,
                     limit: 40
                 )
-                guard !Task.isCancelled else { return }
+                guard gen == searchGeneration, !Task.isCancelled else { return }
                 searchResults = res.videos
+                isLoading = false
             } catch is CancellationError {
                 return
             } catch {
-                guard !Task.isCancelled else { return }
+                guard gen == searchGeneration, !Task.isCancelled else { return }
                 loadError = error.localizedDescription
+                isLoading = false
             }
-            isLoading = false
         }
     }
 }

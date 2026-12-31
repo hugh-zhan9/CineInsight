@@ -84,6 +84,7 @@ build_and_run_phase2_check() {
     "$ROOT_DIR/macos/CineInsightMac/Features/Studio/StudioSourceCleanupModel.swift" \
     "$ROOT_DIR/macos/CineInsightMac/Features/Studio/StudioSourceCleanupSheet.swift" \
     "$ROOT_DIR/macos/CineInsightMac/Features/Studio/StudioHDPickerSheet.swift" \
+    "$ROOT_DIR/macos/CineInsightMac/Features/Studio/StudioMergeDiscoverySection.swift" \
     "$ROOT_DIR/macos/Tests/StudioPhase2Check/main.swift" \
     -o "$TMP_DIR/StudioPhase2Check"
   "$TMP_DIR/StudioPhase2Check"

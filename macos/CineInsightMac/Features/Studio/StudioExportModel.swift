@@ -2,12 +2,21 @@ import Foundation
 
 // MARK: - Pure Export Sheet Models & Aggregation Helpers (Testable without UI)
 
+struct StudioExportWarningEntry: Identifiable, Equatable, Sendable {
+    let id: String
+    let key: String
+    let itemLabel: String
+    let message: String
+}
+
 struct StudioExportWarningGroup: Identifiable, Equatable, Sendable {
     let id: String
     let code: String
     let message: String
     let keys: [String]
     let itemLabels: [String]
+    let rawEntries: [StudioExportWarningEntry]
+    let hasDistinctRawMessages: Bool
 
     var count: Int { keys.count }
 
@@ -15,7 +24,7 @@ struct StudioExportWarningGroup: Identifiable, Equatable, Sendable {
         if count > 1 {
             return "\(message)（共 \(count) 项）"
         }
-        if let label = itemLabels.first, !label.isEmpty {
+        if let label = itemLabels.first, !label.isEmpty, !message.contains("《") {
             return "\(label)：\(message)"
         }
         return message
@@ -27,6 +36,10 @@ struct StudioExportWarningGroup: Identifiable, Equatable, Sendable {
             return itemLabels.joined(separator: "、")
         }
         return "\(itemLabels.prefix(3).joined(separator: "、")) 等 \(itemLabels.count) 项"
+    }
+
+    var canExpandDetails: Bool {
+        count > 1 && (hasDistinctRawMessages || rawEntries.count > 1)
     }
 
     func isAcknowledged(in acknowledgedKeys: Set<String>) -> Bool {
@@ -55,6 +68,12 @@ struct StudioExportErrorGroup: Identifiable, Equatable, Sendable {
     let issues: [EditIssue]
 }
 
+struct StudioExportMultiDisplay: Equatable, Sendable {
+    let outputCountText: String
+    let durationText: String
+    let sizeText: String
+}
+
 struct StudioExportMultiSummary: Equatable, Sendable {
     let outputCount: Int
     let totalSourceDurationMS: Int64
@@ -64,6 +83,58 @@ struct StudioExportMultiSummary: Equatable, Sendable {
 
     var durationDeltaMS: Int64 {
         totalOutputDurationMS - totalSourceDurationMS
+    }
+
+    static func display(
+        preflight: EditPreflight?,
+        isChecking: Bool = false,
+        fallbackItemCount: Int = 0
+    ) -> StudioExportMultiDisplay {
+        if isChecking || preflight == nil {
+            let countText = fallbackItemCount > 0 ? "\(fallbackItemCount) 集（检查中…）" : "检查中…"
+            return StudioExportMultiDisplay(
+                outputCountText: countText,
+                durationText: "检查中…",
+                sizeText: "检查中…"
+            )
+        }
+        guard let preflight, !preflight.outputs.isEmpty else {
+            return StudioExportMultiDisplay(
+                outputCountText: "没有可导出的内容",
+                durationText: "—",
+                sizeText: "—"
+            )
+        }
+
+        let stats = summarize(preflight: preflight)
+        let durationText: String = {
+            guard stats.totalSourceDurationMS > 0 || stats.totalOutputDurationMS > 0 else {
+                return "—"
+            }
+            let base = "\(MediaFormatting.durationString(milliseconds: stats.totalSourceDurationMS)) → \(MediaFormatting.durationString(milliseconds: stats.totalOutputDurationMS))"
+            let delta = stats.durationDeltaMS
+            if delta < 0 {
+                return "\(base)（共去掉 \(MediaFormatting.durationString(milliseconds: -delta))）"
+            }
+            return base
+        }()
+
+        let sizeText: String = {
+            var parts: [String] = []
+            if stats.totalEstimatedBytes > 0 {
+                parts.append(MediaFormatting.fileSizeString(bytes: stats.totalEstimatedBytes))
+            }
+            if stats.freeBytes > 0 {
+                parts.append("磁盘可用 \(MediaFormatting.fileSizeString(bytes: stats.freeBytes))")
+            }
+            return parts.isEmpty ? "—" : parts.joined(separator: "，")
+        }()
+
+        return StudioExportMultiDisplay(
+            outputCountText: "\(stats.outputCount) 集（全部另存为新视频，原片不动）",
+            durationText: durationText,
+            sizeText: sizeText
+        )
     }
 
     static func summarize(preflight: EditPreflight) -> StudioExportMultiSummary {
@@ -115,10 +186,40 @@ enum StudioExportIssueOrganizer {
         return ""
     }
 
+    /// Generic per-code summary title used when multi-output warnings share a code
+    /// but have item-specific messages (e.g. containing `《片名》` or per-item stream counts).
+    static func genericTitle(forWarningCode code: String, fallback: String) -> String {
+        switch code {
+        case "dolby_vision":
+            return "杜比视界元数据无法保留"
+        case "sidecar_unsupported":
+            return "非 .srt 旁挂字幕不随成品复制"
+        case "crop_subtitle_position":
+            return "含内嵌字幕，裁剪后字幕定位可能受影响"
+        case "graphic_subtitle_cut":
+            return "图形字幕跨切点的一条会被截断或丢失"
+        case "track_fill":
+            return "部分片段的音轨将填充静音或字幕留空"
+        case "track_unused":
+            return "部分音轨或字幕轨不在输出中"
+        case "scale":
+            return "画面尺寸不一致，将按比例缩放并居中加黑边"
+        case "upscale":
+            return "长版画面将按比例缩放并居中加黑边"
+        case "fps":
+            return "帧率不一致，将按目标帧率转换"
+        case "fast_cut_points":
+            return "快速模式按关键帧切，切点会前移"
+        default:
+            return fallback
+        }
+    }
+
     /// Groups preflight warnings.
-    /// For single-output exports, preserves each warning individually.
-    /// For multi-output exports (e.g. `trim_intro`), merges warnings sharing `(code, message)` so users
-    /// don't have to tick 200 checkboxes while submitting EVERY underlying `key` in `acknowledged_warnings`.
+    /// - Single-output exports keep every warning individually.
+    /// - Multi-output exports (e.g. `trim_intro`) group by `code` (so warnings with per-episode `《片名》`
+    ///   collapse into one checkbox with a generic headline + expandable raw details), while still
+    ///   preserving and submitting EVERY underlying `key` in `acknowledged_warnings`.
     static func groupWarnings(
         _ warnings: [EditIssue],
         sources: [EditPreflightSource],
@@ -129,25 +230,38 @@ enum StudioExportIssueOrganizer {
         if !isMultiOutput {
             return warnings.map { warn in
                 let msg = warn.message.isEmpty ? warn.code : warn.message
+                let entry = StudioExportWarningEntry(id: warn.id, key: warn.key, itemLabel: "", message: msg)
                 return StudioExportWarningGroup(
                     id: warn.id,
                     code: warn.code,
                     message: msg,
                     keys: warn.key.isEmpty ? [] : [warn.key],
-                    itemLabels: []
+                    itemLabels: [],
+                    rawEntries: [entry],
+                    hasDistinctRawMessages: false
                 )
             }
         }
 
+        struct Bucket {
+            let code: String
+            var keys: [String] = []
+            var seenKeys: Set<String> = []
+            var labels: [String] = []
+            var seenLabels: Set<String> = []
+            var entries: [StudioExportWarningEntry] = []
+            var distinctMessages: Set<String> = []
+        }
+
         var order: [String] = []
-        var bucketMap: [String: (code: String, message: String, keys: [String], seenKeys: Set<String>, labels: [String], seenLabels: Set<String>)] = [:]
+        var bucketMap: [String: Bucket] = [:]
 
         for warn in warnings {
             let msg = warn.message.isEmpty ? warn.code : warn.message
-            let groupKey = "\(warn.code)\u{1F}\(msg)"
+            let groupKey = warn.code.isEmpty ? msg : warn.code
             if bucketMap[groupKey] == nil {
                 order.append(groupKey)
-                bucketMap[groupKey] = (warn.code, msg, [], [], [], [])
+                bucketMap[groupKey] = Bucket(code: warn.code)
             }
             var bucket = bucketMap[groupKey]!
             if !warn.key.isEmpty && !bucket.seenKeys.contains(warn.key) {
@@ -159,17 +273,36 @@ enum StudioExportIssueOrganizer {
                 bucket.seenLabels.insert(label)
                 bucket.labels.append(label)
             }
+            bucket.distinctMessages.insert(msg)
+            bucket.entries.append(
+                StudioExportWarningEntry(
+                    id: warn.id,
+                    key: warn.key,
+                    itemLabel: label,
+                    message: msg
+                )
+            )
             bucketMap[groupKey] = bucket
         }
 
         return order.compactMap { groupKey in
             guard let b = bucketMap[groupKey] else { return nil }
+            let hasDistinct = b.distinctMessages.count > 1
+            let firstMsg = b.entries.first?.message ?? b.code
+            let title: String
+            if b.entries.count > 1 && hasDistinct {
+                title = genericTitle(forWarningCode: b.code, fallback: firstMsg)
+            } else {
+                title = firstMsg
+            }
             return StudioExportWarningGroup(
                 id: groupKey,
                 code: b.code,
-                message: b.message,
+                message: title,
                 keys: b.keys,
-                itemLabels: b.labels
+                itemLabels: b.labels,
+                rawEntries: b.entries,
+                hasDistinctRawMessages: hasDistinct
             )
         }
     }

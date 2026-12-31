@@ -535,18 +535,28 @@ struct LibraryView: View {
     private func installSelectionKeyMonitor() {
         removeSelectionKeyMonitor()
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
-            guard canUseVideoMultiSelect else { return event }
-            guard appState.activeDetailVideoID == nil,
-                  appState.activeStudioEditor == nil,
-                  appState.activePlayer == nil,
-                  appState.hdPickerLongVideo == nil,
-                  !appState.showQuickSearchSheet,
-                  tagEditVideo == nil,
-                  trashVideoCandidate == nil
-            else { return event }
+            let hasOverlayOrSheet =
+                appState.activeDetailVideoID != nil ||
+                appState.activeStudioEditor != nil ||
+                appState.activePlayer != nil ||
+                appState.hdPickerLongVideo != nil ||
+                appState.showQuickSearchSheet ||
+                appState.showAuthSheet ||
+                tagEditVideo != nil ||
+                trashVideoCandidate != nil
 
-            if let responder = NSApp.keyWindow?.firstResponder,
-               (responder is NSTextView || responder is NSTextField) {
+            let eventWindow = event.window
+            let responder = eventWindow?.firstResponder ?? NSApp.keyWindow?.firstResponder
+            let isTextInputFocused = (responder is NSTextView || responder is NSTextField)
+
+            guard LibrarySelectionShortcutGuard.shouldHandle(
+                canUseMultiSelect: canUseVideoMultiSelect,
+                hasActiveOverlayOrSheet: hasOverlayOrSheet,
+                eventWindowIdentifier: eventWindow?.identifier?.rawValue,
+                mainWindowIdentifier: AppDelegate.mainWindowID,
+                windowHasAttachedSheet: eventWindow?.attachedSheet != nil,
+                isTextInputFocused: isTextInputFocused
+            ) else {
                 return event
             }
 

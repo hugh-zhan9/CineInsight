@@ -159,3 +159,21 @@ struct LibrarySelectionState: Equatable, Sendable {
         return result
     }
 }
+
+/// Pure guard determining whether the library multi-select key monitor should handle ⌘A / Esc.
+enum LibrarySelectionShortcutGuard {
+    static func shouldHandle(
+        canUseMultiSelect: Bool,
+        hasActiveOverlayOrSheet: Bool,
+        eventWindowIdentifier: String?,
+        mainWindowIdentifier: String,
+        windowHasAttachedSheet: Bool,
+        isTextInputFocused: Bool
+    ) -> Bool {
+        guard canUseMultiSelect, !hasActiveOverlayOrSheet else { return false }
+        guard eventWindowIdentifier == mainWindowIdentifier else { return false }
+        guard !windowHasAttachedSheet else { return false }
+        guard !isTextInputFocused else { return false }
+        return true
+    }
+}

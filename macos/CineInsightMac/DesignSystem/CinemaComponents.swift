@@ -487,10 +487,11 @@ struct VideoPosterCard: View {
         .scaleEffect((isHovered && !reduceMotion) ? 1.015 : 1.0)
         .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: isHovered)
         .onHover { isHovered = $0 }
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel(video.effectiveTitle)
-        .accessibilityValue(isSelectionMode || isSelected ? (isSelected ? "已选中" : "未选中") : "")
-        .accessibilityAddTraits(isSelected ? .isSelected : [])
+        .modifier(VideoCardSelectionAccessibilityModifier(
+            isActive: isSelectionMode || isSelected,
+            isSelected: isSelected,
+            title: video.effectiveTitle
+        ))
         .modifier(OptionalTapGestureModifier(action: resolvedTapAction))
         .contextMenu {
             Button {
@@ -569,6 +570,24 @@ struct VideoPosterCard: View {
                     Label("移入废纸篓…", systemImage: "trash")
                 }
             }
+        }
+    }
+}
+
+struct VideoCardSelectionAccessibilityModifier: ViewModifier {
+    let isActive: Bool
+    let isSelected: Bool
+    let title: String
+
+    func body(content: Content) -> some View {
+        if isActive {
+            content
+                .accessibilityElement(children: .combine)
+                .accessibilityLabel(title)
+                .accessibilityValue(isSelected ? "已选中" : "未选中")
+                .accessibilityAddTraits(isSelected ? .isSelected : [])
+        } else {
+            content
         }
     }
 }

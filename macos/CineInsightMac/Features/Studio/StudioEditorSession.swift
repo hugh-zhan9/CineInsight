@@ -1160,7 +1160,9 @@ final class StudioEditorSession: StudioActiveEditorSession {
 
             // Step 1: Wait for any in-flight PUT, then save with confirmed=false on the single serial channel
             let preSaved = await self.draft.performSpecialSave(
-                recipeOverride: self.buildCurrentRecipe(confirmedOverride: false)
+                recipeProvider: { [weak self] in
+                    self?.buildCurrentRecipe(confirmedOverride: false) ?? EditRecipe()
+                }
             )
             guard gen == self.sessionGeneration, self.detectCropTaskToken == token, !Task.isCancelled else {
                 if gen == self.sessionGeneration {
@@ -1583,8 +1585,11 @@ final class StudioEditorSession: StudioActiveEditorSession {
         }
         draft.markEdited(scheduleAutoSave: false)
         return await draft.performSpecialSave(
-            recipeOverride: buildCurrentRecipe(publishPolicyOverride: model.recipePublishPolicyToPersist),
-            modeOverride: mode,
+            recipeProvider: { [weak self] in
+                guard let self else { return EditRecipe() }
+                return self.buildCurrentRecipe(publishPolicyOverride: self.model.recipePublishPolicyToPersist)
+            },
+            modeProvider: mode.map { m in { m } },
             tracksOverride: tracks
         )
     }

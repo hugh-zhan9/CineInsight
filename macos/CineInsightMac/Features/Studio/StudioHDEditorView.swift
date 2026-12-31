@@ -87,9 +87,35 @@ struct StudioHDEditorView: View {
     private var sourcesPlaceholderList: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 10) {
-                Text("已载入对比素材")
-                    .font(CinemaTheme.cardTitle(13.5))
-                    .foregroundStyle(CinemaTheme.inkSecondary)
+                HStack(spacing: 10) {
+                    Text("已载入对比素材")
+                        .font(CinemaTheme.cardTitle(13.5))
+                        .foregroundStyle(CinemaTheme.inkSecondary)
+                    if draft.isLoadingSources {
+                        ProgressView().controlSize(.small)
+                        Text("正在读取来源信息…")
+                            .font(CinemaTheme.caption(11.5))
+                            .foregroundStyle(CinemaTheme.inkSecondary)
+                    }
+                    Spacer()
+                }
+
+                if let sourcesError = draft.sourcesError {
+                    HStack(spacing: 10) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .foregroundStyle(CinemaTheme.crimson)
+                        Text(sourcesError)
+                            .font(.system(size: 12.5))
+                            .foregroundStyle(CinemaTheme.inkPrimary)
+                        Spacer()
+                        StudioPillButton(title: "重试读取") {
+                            draft.reloadSources()
+                        }
+                    }
+                    .padding(10)
+                    .background(CinemaTheme.crimson.opacity(0.10))
+                    .clipShape(RoundedRectangle(cornerRadius: CinemaTheme.radiusSM, style: .continuous))
+                }
 
                 ForEach(Array(draft.sources.enumerated()), id: \.element.id) { idx, source in
                     HStack(spacing: 12) {

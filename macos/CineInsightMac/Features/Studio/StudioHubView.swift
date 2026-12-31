@@ -315,6 +315,12 @@ struct StudioHubView: View {
                 Task { await recoverReplacement(item) }
             }
         } else if VideoEditProjectStatus.isActiveWork(item.status) {
+            if VideoEditProjectStatus.canOpenWhileAnalyzing(kind: item.kind, status: item.status),
+               let editorKind = StudioEditorKind(apiKind: item.kind) {
+                StudioPillButton(title: "打开", isDisabled: isBusy) {
+                    appState.openStudioProject(id: item.id, kind: editorKind, videoIDs: item.videoIDs, title: item.title)
+                }
+            }
             StudioPillButton(title: isBusy ? "取消中…" : "取消", isDisabled: isBusy) {
                 Task { await cancelJob(item) }
             }

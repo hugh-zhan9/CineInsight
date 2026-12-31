@@ -1054,18 +1054,22 @@ do {
     expect(sel.mergeDisabledReason?.contains("500") == true, "merge disabled reason explains 500 limit")
 }
 
-// MARK: - 22. Multi-Output Export Summary, Per-Episode Errors & Grouped Warnings (200 Warnings -> 2 Checkboxes -> 200 Keys)
+// MARK: - 22. Multi-Output Export Summary, Per-Episode Errors & Code-Grouped Warnings (Real Backend Formats)
 
 do {
     var warningsJSON: [String] = []
     var outputsJSON: [String] = []
     var sourcesJSON: [String] = []
     for i in 1...200 {
-        sourcesJSON.append("{\"video_id\":\(i),\"name\":\"雾港 E\(i).mkv\",\"duration_ms\":2700000,\"display_width\":1920,\"display_height\":1080,\"source_version\":\"v\(i)\"}")
+        let epName = "雾港 E\(i).mkv"
+        sourcesJSON.append("{\"video_id\":\(i),\"name\":\"\(epName)\",\"duration_ms\":2700000,\"display_width\":1920,\"display_height\":1080,\"source_version\":\"v\(i)\"}")
         outputsJSON.append("{\"publish_mode\":\"save_copy\",\"seq\":\(i),\"video_ids\":[\(i)],\"planned_name\":\"雾港 E\(i) (去片头).mkv\",\"duration_ms\":2520000,\"estimated_bytes\":100000000,\"free_bytes\":50000000000}")
-        let code = i <= 120 ? "subtitle_shift" : "hdr_tonemap"
-        let msg = i <= 120 ? "内嵌字幕位置可能偏移" : "HDR 画面将转为 SDR"
-        warningsJSON.append("{\"code\":\"\(code)\",\"key\":\"\(code):\(i)\",\"message\":\"\(msg)\",\"video_id\":\(i),\"seq\":\(i)}")
+        // Real backend warning formats from services/video_edit_preflight.go (unique 《片名》 per episode!)
+        if i <= 120 {
+            warningsJSON.append("{\"code\":\"dolby_vision\",\"key\":\"dolby_vision:\(i)\",\"message\":\"《\(epName)》的杜比视界元数据无法保留\",\"video_id\":\(i),\"seq\":\(i)}")
+        } else {
+            warningsJSON.append("{\"code\":\"sidecar_unsupported\",\"key\":\"sidecar_unsupported:\(i)\",\"message\":\"《\(epName)》的旁挂字幕 .ass 不随成品复制（只处理同名 .srt）\",\"video_id\":\(i),\"seq\":\(i)}")
+        }
     }
     let preflightRaw = """
     {
@@ -1094,25 +1098,42 @@ do {
     expectEqual(summary.totalEstimatedBytes, Int64(200) * 100_000_000, "total estimated bytes summed")
     expectEqual(summary.freeBytes, 50_000_000_000, "min free bytes tracked")
 
+    // Multi-output display distinguishes checking vs empty outputs (Item 10)
+    let checkingDisplay = StudioExportMultiSummary.display(preflight: nil, isChecking: true, fallbackItemCount: 8)
+    expect(checkingDisplay.outputCountText.contains("检查中"), "nil/checking preflight shows checking state")
+    let emptyOutputsRaw = """
+    {"project_id":89,"revision":1,"kind":"trim_intro","mode":"precise","sources":[],"outputs":[],"conflicts":[],"warnings":[],"errors":[{"code":"nothing_to_export","key":"nothing_to_export","message":"全部集都设置为不剪","video_id":0,"seq":0}],"ready":false}
+    """
+    let emptyPreflight = try JSONDecoder().decode(EditPreflight.self, from: Data(emptyOutputsRaw.utf8))
+    let emptyDisplay = StudioExportMultiSummary.display(preflight: emptyPreflight, isChecking: false, fallbackItemCount: 8)
+    expectEqual(emptyDisplay.outputCountText, "没有可导出的内容", "finished preflight with 0 outputs shows '没有可导出的内容' instead of '计算中…'")
+    expect(!emptyDisplay.durationText.contains("计算中") && !emptyDisplay.sizeText.contains("计算中"), "0 outputs never shows '计算中…'")
+
     let errorGroups = StudioExportIssueOrganizer.groupErrors(preflight.errors, sources: preflight.sources, isMultiOutput: true)
     expectEqual(errorGroups.count, 2, "errors grouped into 2 episodes (ep 4 and ep 7)")
     expectEqual(errorGroups[0].issues.count, 2, "ep 4 has 2 errors")
     expectEqual(errorGroups[1].issues.count, 1, "ep 7 has 1 error")
 
     let warningGroups = StudioExportIssueOrganizer.groupWarnings(preflight.warnings, sources: preflight.sources, isMultiOutput: true)
-    expectEqual(warningGroups.count, 2, "200 warnings collapsed into 2 grouped checkboxes")
-    expectEqual(warningGroups[0].count, 120, "first warning group holds 120 keys")
-    expectEqual(warningGroups[1].count, 80, "second warning group holds 80 keys")
-    expect(warningGroups[0].headlineText.contains("120"), "grouped warning headline displays count")
+    expectEqual(warningGroups.count, 2, "200 real per-episode warnings collapsed into 2 code-grouped checkboxes")
+    expectEqual(warningGroups[0].count, 120, "first code group (dolby_vision) holds 120 keys")
+    expectEqual(warningGroups[1].count, 80, "second code group (sidecar_unsupported) holds 80 keys")
+    expectEqual(warningGroups[0].headlineText, "杜比视界元数据无法保留（共 120 项）", "dolby_vision uses generic code headline + count")
+    expectEqual(warningGroups[1].headlineText, "非 .srt 旁挂字幕不随成品复制（共 80 项）", "sidecar_unsupported uses generic code headline + count")
+    expect(warningGroups[0].canExpandDetails && warningGroups[0].rawEntries.count == 120, "grouped warnings retain all 120 raw messages for expansion")
+
+    // Single-output mode must keep every warning individually (never collapse)
+    let singleGroups = StudioExportIssueOrganizer.groupWarnings(Array(preflight.warnings.prefix(3)), sources: preflight.sources, isMultiOutput: false)
+    expectEqual(singleGroups.count, 3, "single-output keeps all warnings individually")
 
     var ackSet: Set<String> = []
-    var hiSet: Set<String> = ["subtitle_shift:1", "hdr_tonemap:121"]
+    var hiSet: Set<String> = ["dolby_vision:1", "sidecar_unsupported:121"]
     warningGroups[0].toggle(in: &ackSet, highlightedKeys: &hiSet)
     warningGroups[1].toggle(in: &ackSet, highlightedKeys: &hiSet)
     let orderedKeys = StudioExportIssueOrganizer.orderedAcknowledgedKeys(from: preflight.warnings, acknowledgedSet: ackSet)
     expectEqual(orderedKeys.count, 200, "checking 2 merged warning groups yields all 200 individual acknowledged_warnings keys")
-    expectEqual(orderedKeys.first, "subtitle_shift:1", "first key preserved")
-    expectEqual(orderedKeys.last, "hdr_tonemap:200", "last key preserved")
+    expectEqual(orderedKeys.first, "dolby_vision:1", "first key preserved")
+    expectEqual(orderedKeys.last, "sidecar_unsupported:200", "last key preserved")
     expect(hiSet.isEmpty, "highlighted keys cleared when groups checked")
 }
 
@@ -1144,6 +1165,7 @@ do {
     ]
     var state = StudioSourceCleanupLogic.buildState(project: partialProject, sources: sources)
     expectEqual(state.items.map(\.videoID), [301, 302], "partial project lists ONLY completed episodes' sources (excludes failed 303)")
+    expectEqual(state.items.map(\.outputVideoID), [901, 902], "each cleanup row records its corresponding completed output_video_id")
     expect(state.items[0].isSelected && state.items[0].isAvailable, "available trim_intro source default checked")
     expect(!state.items[1].isSelected && !state.items[1].isAvailable, "missing source unchecked and unavailable")
     expect(!state.canSubmit, "cannot submit before checking review confirmation gate")
@@ -1186,6 +1208,66 @@ do {
     expectEqual(hdState.items.count, 2, "HD replace lists both long and HD sources")
     expect(hdState.items[0].videoID == 401 && hdState.items[0].isSelected && hdState.items[0].roleLabel == "长版", "HD replace defaults to checking ONLY long version")
     expect(hdState.items[1].videoID == 402 && !hdState.items[1].isSelected && hdState.items[1].roleLabel == "高清版", "HD replace leaves HD version unchecked by default")
+    expectEqual(hdState.items.map(\.outputVideoID), [910, 910], "both HD replace sources link to output_video_id 910")
+}
+
+// MARK: - 24. Library Multi-Select Shortcut Window & Sheet Guard
+
+do {
+    expect(
+        LibrarySelectionShortcutGuard.shouldHandle(
+            canUseMultiSelect: true,
+            hasActiveOverlayOrSheet: false,
+            eventWindowIdentifier: "main",
+            mainWindowIdentifier: "main",
+            windowHasAttachedSheet: false,
+            isTextInputFocused: false
+        ),
+        "handles shortcut on main window with no sheet/overlay/text focus"
+    )
+    expect(
+        !LibrarySelectionShortcutGuard.shouldHandle(
+            canUseMultiSelect: true,
+            hasActiveOverlayOrSheet: false,
+            eventWindowIdentifier: "settings",
+            mainWindowIdentifier: "main",
+            windowHasAttachedSheet: false,
+            isTextInputFocused: false
+        ),
+        "ignores shortcut when event belongs to non-main window (e.g. Settings)"
+    )
+    expect(
+        !LibrarySelectionShortcutGuard.shouldHandle(
+            canUseMultiSelect: true,
+            hasActiveOverlayOrSheet: false,
+            eventWindowIdentifier: "main",
+            mainWindowIdentifier: "main",
+            windowHasAttachedSheet: true,
+            isTextInputFocused: false
+        ),
+        "ignores shortcut when main window has an attached sheet"
+    )
+    expect(
+        !LibrarySelectionShortcutGuard.shouldHandle(
+            canUseMultiSelect: true,
+            hasActiveOverlayOrSheet: false,
+            eventWindowIdentifier: nil,
+            mainWindowIdentifier: "main",
+            windowHasAttachedSheet: false,
+            isTextInputFocused: false
+        ),
+        "ignores shortcut when event window identifier is nil"
+    )
+
+    // Hub analyzing '打开' gate (Item 6)
+    expect(VideoEditProjectStatus.canOpenWhileAnalyzing(kind: VideoEditKind.trimIntro, status: VideoEditProjectStatus.analyzing),
+           "Hub allows opening analyzing trim_intro project")
+    expect(VideoEditProjectStatus.canOpenWhileAnalyzing(kind: VideoEditKind.hdReplace, status: VideoEditProjectStatus.analyzing),
+           "Hub allows opening analyzing hd_replace project")
+    expect(!VideoEditProjectStatus.canOpenWhileAnalyzing(kind: VideoEditKind.crop, status: VideoEditProjectStatus.analyzing),
+           "Hub does NOT add open button for single-video analyzing crop")
+    expect(!VideoEditProjectStatus.canOpenWhileAnalyzing(kind: VideoEditKind.trimIntro, status: VideoEditProjectStatus.running),
+           "Hub does NOT show open button for running export")
 }
 
 if failures > 0 {

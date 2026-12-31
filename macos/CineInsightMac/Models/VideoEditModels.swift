@@ -79,6 +79,10 @@ enum VideoEditProjectStatus {
     static func isRequeueable(_ status: String) -> Bool {
         status == partial || status == failed || status == interrupted
     }
+
+    static func canOpenWhileAnalyzing(kind: String, status: String) -> Bool {
+        status == analyzing && (kind == VideoEditKind.trimIntro || kind == VideoEditKind.hdReplace)
+    }
 }
 
 enum VideoEditPublishPolicy {

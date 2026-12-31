@@ -50,10 +50,6 @@ final class StudioPendingSaveRegistry {
         entries.append(Entry(id: id, kind: kind, videoIDs: cleanIDs, projectID: projectID, task: task))
     }
 
-    func register(id: UUID, videoID: Int, projectID: Int?, task: Task<Void, Never>) {
-        register(id: id, kind: VideoEditKind.crop, videoIDs: videoID > 0 ? [videoID] : [], projectID: projectID, task: task)
-    }
-
     func unregister(id: UUID) {
         entries.removeAll { $0.id == id }
     }
@@ -78,14 +74,6 @@ final class StudioPendingSaveRegistry {
                 await entry.task.value
             }
         }
-    }
-
-    func waitForPendingDrains(videoID: Int, projectID: Int?) async {
-        await waitForPendingDrains(
-            kind: VideoEditKind.crop,
-            videoIDs: videoID > 0 ? [videoID] : [],
-            projectID: projectID
-        )
     }
 
     func waitForAllPendingDrains() async {
@@ -135,6 +123,8 @@ final class StudioDraftSession: StudioActiveEditorSession {
 
     private(set) var project: EditProjectView?
     private(set) var sources: [EditSourceInfo] = []
+    private(set) var isLoadingSources: Bool = false
+    private(set) var sourcesError: String?
     private(set) var created: Bool = false
     private(set) var serverRevision: UInt64 = 0
     private(set) var hasUserEdited: Bool = false
@@ -168,6 +158,8 @@ final class StudioDraftSession: StudioActiveEditorSession {
 
     @ObservationIgnored private var openTask: Task<Void, Never>?
     @ObservationIgnored private var openTaskToken: Int = 0
+    @ObservationIgnored private var sourcesTask: Task<Void, Never>?
+    @ObservationIgnored private var sourcesTaskToken: Int = 0
     @ObservationIgnored private var saveDebounceTask: Task<Void, Never>?
     @ObservationIgnored private var saveDebounceTaskToken: Int = 0
     @ObservationIgnored private var saveInFlightTask: Task<Void, Never>?
@@ -189,7 +181,12 @@ final class StudioDraftSession: StudioActiveEditorSession {
         if let check = isUntouchedEmptyDraftCheck {
             return check()
         }
-        return created && !hasUserEdited
+        guard created, !hasUserEdited else { return false }
+        if let project {
+            if project.status == VideoEditProjectStatus.analyzing { return false }
+            if project.analysis != nil { return false }
+        }
+        return true
     }
 
     var displayTitle: String {
@@ -286,14 +283,7 @@ final class StudioDraftSession: StudioActiveEditorSession {
             }
             guard generation == sessionGeneration, !Task.isCancelled else { return }
 
-            var loadedSources: [EditSourceInfo] = []
-            if loadSources {
-                loadedSources = try await api.fetchVideoEditSources(projectID: resolvedProject.id)
-                guard generation == sessionGeneration, !Task.isCancelled else { return }
-            }
-
             self.project = resolvedProject
-            self.sources = loadedSources
             self.created = resolvedCreated
             self.serverRevision = resolvedProject.revision
             self.recipe = resolvedProject.recipe
@@ -301,10 +291,14 @@ final class StudioDraftSession: StudioActiveEditorSession {
             self.title = resolvedProject.title
             self.sessionKind = resolvedProject.kind.isEmpty ? request.kind.apiKind : resolvedProject.kind
             if self.sessionVideoIDs.isEmpty {
-                self.sessionVideoIDs = Self.extractVideoIDs(from: resolvedProject, sources: loadedSources)
+                self.sessionVideoIDs = Self.extractVideoIDs(from: resolvedProject, sources: [])
             }
             self.isOpening = false
             self.onProjectUpdated?(resolvedProject)
+
+            if loadSources {
+                self.reloadSources()
+            }
         } catch is CancellationError {
             if generation == sessionGeneration && !isTerminated {
                 self.openError = "载入已中断，请点击重试"
@@ -315,6 +309,47 @@ final class StudioDraftSession: StudioActiveEditorSession {
             guard generation == sessionGeneration else { return }
             self.openError = error.localizedDescription
             self.isOpening = false
+        }
+    }
+
+    /// Loads or refreshes `/projects/{id}/sources` asynchronously without blocking editor opening.
+    /// Older in-flight responses are discarded via generation + request token checks.
+    func reloadSources() {
+        sourcesTask?.cancel()
+        sourcesTask = nil
+        sourcesTaskToken += 1
+        let token = sourcesTaskToken
+        let gen = sessionGeneration
+
+        guard let api, let projectID = project?.id, !isTerminated else {
+            isLoadingSources = false
+            return
+        }
+
+        isLoadingSources = true
+        sourcesError = nil
+
+        sourcesTask = Task { [weak self] in
+            defer {
+                if let self, gen == self.sessionGeneration, self.sourcesTaskToken == token {
+                    self.sourcesTask = nil
+                    self.isLoadingSources = false
+                }
+            }
+            do {
+                let loaded = try await api.fetchVideoEditSources(projectID: projectID)
+                guard let self, gen == self.sessionGeneration, self.sourcesTaskToken == token, !Task.isCancelled else { return }
+                self.sources = loaded
+                self.sourcesError = nil
+                if self.sessionVideoIDs.isEmpty, let proj = self.project {
+                    self.sessionVideoIDs = Self.extractVideoIDs(from: proj, sources: loaded)
+                }
+            } catch is CancellationError {
+                return
+            } catch {
+                guard let self, gen == self.sessionGeneration, self.sourcesTaskToken == token else { return }
+                self.sourcesError = error.localizedDescription
+            }
         }
     }
 
@@ -358,6 +393,8 @@ final class StudioDraftSession: StudioActiveEditorSession {
         hasStartedDisappearDrain = false
         project = nil
         sources = []
+        isLoadingSources = false
+        sourcesError = nil
         created = false
         serverRevision = 0
         hasUserEdited = false
@@ -374,6 +411,16 @@ final class StudioDraftSession: StudioActiveEditorSession {
 
     func updateRecipe(_ mutate: (inout EditRecipe) -> Void) {
         mutate(&recipe)
+        markEdited()
+    }
+
+    func updateMode(_ newMode: String) {
+        mode = newMode
+        markEdited()
+    }
+
+    func updateTitle(_ newTitle: String) {
+        title = newTitle
         markEdited()
     }
 
@@ -497,20 +544,21 @@ final class StudioDraftSession: StudioActiveEditorSession {
     }
 
     /// Runs a special PUT (export options, detect-crop `confirmed=false`, duplicate-save, track conflict choice)
-    /// on the exact same single serial channel.
+    /// on the exact same single serial channel. Closures are evaluated AFTER any in-flight PUT finishes so edits
+    /// arriving while waiting are never dropped or overwritten.
     @discardableResult
     func performSpecialSave(
-        recipeOverride: EditRecipe? = nil,
-        modeOverride: String? = nil,
-        titleOverride: String? = nil,
+        recipeProvider: (() -> EditRecipe)? = nil,
+        modeProvider: (() -> String)? = nil,
+        titleProvider: (() -> String)? = nil,
         tracksOverride: EditTrackChoices? = nil
     ) async -> Bool {
         let gen = sessionGeneration
         return await performSpecialSave(
             generation: gen,
-            recipeOverride: recipeOverride,
-            modeOverride: modeOverride,
-            titleOverride: titleOverride,
+            recipeProvider: recipeProvider,
+            modeProvider: modeProvider,
+            titleProvider: titleProvider,
             tracksOverride: tracksOverride
         )
     }
@@ -518,9 +566,9 @@ final class StudioDraftSession: StudioActiveEditorSession {
     @discardableResult
     private func performSpecialSave(
         generation: Int,
-        recipeOverride: EditRecipe? = nil,
-        modeOverride: String? = nil,
-        titleOverride: String? = nil,
+        recipeProvider: (() -> EditRecipe)? = nil,
+        modeProvider: (() -> String)? = nil,
+        titleProvider: (() -> String)? = nil,
         tracksOverride: EditTrackChoices? = nil
     ) async -> Bool {
         saveDebounceTask?.cancel()
@@ -543,9 +591,9 @@ final class StudioDraftSession: StudioActiveEditorSession {
             resultOK = await self.performSingleSave(
                 generation: generation,
                 sentVersion: sentVersion,
-                recipeOverride: recipeOverride,
-                modeOverride: modeOverride,
-                titleOverride: titleOverride,
+                recipeProvider: recipeProvider,
+                modeProvider: modeProvider,
+                titleProvider: titleProvider,
                 tracksOverride: tracksOverride
             )
             if resultOK && !self.saveCoordinator.isSuspended && self.saveCoordinator.hasUnsavedEdits {
@@ -561,9 +609,9 @@ final class StudioDraftSession: StudioActiveEditorSession {
     private func performSingleSave(
         generation: Int,
         sentVersion: UInt64,
-        recipeOverride: EditRecipe? = nil,
-        modeOverride: String? = nil,
-        titleOverride: String? = nil,
+        recipeProvider: (() -> EditRecipe)? = nil,
+        modeProvider: (() -> String)? = nil,
+        titleProvider: (() -> String)? = nil,
         tracksOverride: EditTrackChoices? = nil,
         didRetryTimeout: Bool = false
     ) async -> Bool {
@@ -573,12 +621,12 @@ final class StudioDraftSession: StudioActiveEditorSession {
         }
         saveState = .saving
 
-        var recipeToSend = recipeOverride ?? recipeBuilder?() ?? recipe
+        var recipeToSend = recipeProvider?() ?? recipeBuilder?() ?? recipe
         if let tracksOverride {
             recipeToSend.tracks = tracksOverride
         }
-        let modeToSend = modeOverride ?? mode
-        let titleToSend = titleOverride ?? title
+        let modeToSend = modeProvider?() ?? mode
+        let titleToSend = titleProvider?() ?? title
         let expectedRev = serverRevision
 
         do {
@@ -593,13 +641,15 @@ final class StudioDraftSession: StudioActiveEditorSession {
                 saveCoordinator.completeSaveCancelled(sentVersion: sentVersion)
                 return false
             }
+            let stillDirty = saveCoordinator.completeSaveSuccess(sentVersion: sentVersion)
             self.project = updated
             self.serverRevision = updated.revision
-            self.recipe = updated.recipe
-            self.mode = updated.mode.isEmpty ? modeToSend : updated.mode
-            self.title = updated.title
+            if !stillDirty {
+                self.recipe = updated.recipe
+                self.mode = updated.mode.isEmpty ? modeToSend : updated.mode
+                self.title = updated.title
+            }
             self.onProjectUpdated?(updated)
-            let stillDirty = saveCoordinator.completeSaveSuccess(sentVersion: sentVersion)
             self.saveState = stillDirty ? .saving : .saved
             return true
         } catch is CancellationError {
@@ -628,13 +678,15 @@ final class StudioDraftSession: StudioActiveEditorSession {
                             serverProject: latest
                         ) {
                         case .alreadyApplied:
+                            let stillDirty = saveCoordinator.completeSaveSuccess(sentVersion: sentVersion)
                             self.project = latest
                             self.serverRevision = latest.revision
-                            self.recipe = latest.recipe
-                            self.mode = latest.mode.isEmpty ? modeToSend : latest.mode
-                            self.title = latest.title
+                            if !stillDirty {
+                                self.recipe = latest.recipe
+                                self.mode = latest.mode.isEmpty ? modeToSend : latest.mode
+                                self.title = latest.title
+                            }
                             self.onProjectUpdated?(latest)
-                            let stillDirty = saveCoordinator.completeSaveSuccess(sentVersion: sentVersion)
                             self.saveState = stillDirty ? .saving : .saved
                             return true
                         case .canRetryOnce:
@@ -642,9 +694,9 @@ final class StudioDraftSession: StudioActiveEditorSession {
                                 return await performSingleSave(
                                     generation: generation,
                                     sentVersion: sentVersion,
-                                    recipeOverride: recipeOverride,
-                                    modeOverride: modeOverride,
-                                    titleOverride: titleOverride,
+                                    recipeProvider: recipeProvider,
+                                    modeProvider: modeProvider,
+                                    titleProvider: titleProvider,
                                     tracksOverride: tracksOverride,
                                     didRetryTimeout: true
                                 )
@@ -690,7 +742,7 @@ final class StudioDraftSession: StudioActiveEditorSession {
         hasUserEdited = true
         saveCoordinator.markEdited()
         return await performSpecialSave(
-            modeOverride: mode,
+            modeProvider: mode.map { m in { m } },
             tracksOverride: tracks
         )
     }
@@ -816,6 +868,10 @@ final class StudioDraftSession: StudioActiveEditorSession {
         openTask?.cancel()
         openTask = nil
         openTaskToken += 1
+        sourcesTask?.cancel()
+        sourcesTask = nil
+        sourcesTaskToken += 1
+        isLoadingSources = false
 
         guard !isOpening, openError == nil, project != nil, hasPendingUnsavedWork else {
             shutdownImmediately()
@@ -1021,6 +1077,7 @@ final class StudioDraftSession: StudioActiveEditorSession {
 
     private func cancelAllTasks() {
         openTask?.cancel(); openTask = nil; openTaskToken += 1
+        sourcesTask?.cancel(); sourcesTask = nil; sourcesTaskToken += 1; isLoadingSources = false
         saveDebounceTask?.cancel(); saveDebounceTask = nil; saveDebounceTaskToken += 1
         saveInFlightTask?.cancel(); saveInFlightTask = nil; saveInFlightTaskToken += 1
     }

@@ -26,6 +26,7 @@ struct StudioCommonExportSheet<SummaryContent: View, ExtraOptions: View>: View {
     @State private var errorMessage: String?
     @State private var acknowledgedWarnings: Set<String> = []
     @State private var highlightedUnacknowledged: Set<String> = []
+    @State private var expandedWarningGroupIDs: Set<String> = []
     @State private var checkGeneration: Int = 0
     @State private var checkTask: Task<Void, Never>?
 
@@ -232,43 +233,79 @@ struct StudioCommonExportSheet<SummaryContent: View, ExtraOptions: View>: View {
                     highlightedKeys: highlightedUnacknowledged,
                     acknowledgedKeys: acknowledgedWarnings
                 )
+                let isExpanded = expandedWarningGroupIDs.contains(group.id)
 
-                Button {
-                    group.toggle(in: &acknowledgedWarnings, highlightedKeys: &highlightedUnacknowledged)
-                } label: {
-                    HStack(alignment: .top, spacing: 9) {
-                        Image(systemName: isChecked ? "checkmark.square.fill" : "square")
-                            .font(.system(size: 14))
-                            .foregroundStyle(isChecked ? CinemaTheme.coralBright : (needsAttention ? CinemaTheme.crimson : CinemaTheme.inkSecondary))
-                            .padding(.top, 1)
+                VStack(alignment: .leading, spacing: 8) {
+                    Button {
+                        group.toggle(in: &acknowledgedWarnings, highlightedKeys: &highlightedUnacknowledged)
+                    } label: {
+                        HStack(alignment: .top, spacing: 9) {
+                            Image(systemName: isChecked ? "checkmark.square.fill" : "square")
+                                .font(.system(size: 14))
+                                .foregroundStyle(isChecked ? CinemaTheme.coralBright : (needsAttention ? CinemaTheme.crimson : CinemaTheme.inkSecondary))
+                                .padding(.top, 1)
 
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(group.headlineText)
-                                .font(.system(size: 12.5))
-                                .foregroundStyle(CinemaTheme.inkPrimary)
-                                .multilineTextAlignment(.leading)
-                            if let affected = group.affectedItemsSummary {
-                                Text(affected)
-                                    .font(CinemaTheme.caption(11.5))
-                                    .foregroundStyle(CinemaTheme.inkSecondary)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(group.headlineText)
+                                    .font(.system(size: 12.5))
+                                    .foregroundStyle(CinemaTheme.inkPrimary)
+                                    .multilineTextAlignment(.leading)
+                                if let affected = group.affectedItemsSummary {
+                                    Text(affected)
+                                        .font(CinemaTheme.caption(11.5))
+                                        .foregroundStyle(CinemaTheme.inkSecondary)
+                                }
+                                if needsAttention {
+                                    Text("请勾选确认后再导出")
+                                        .font(CinemaTheme.caption(11.5))
+                                        .foregroundStyle(CinemaTheme.crimson)
+                                }
                             }
-                            if needsAttention {
-                                Text("请勾选确认后再导出")
-                                    .font(CinemaTheme.caption(11.5))
-                                    .foregroundStyle(CinemaTheme.crimson)
-                            }
+                            Spacer(minLength: 0)
                         }
-                        Spacer(minLength: 0)
+                        .contentShape(Rectangle())
                     }
-                    .padding(10)
-                    .background(needsAttention ? CinemaTheme.crimson.opacity(0.08) : CinemaTheme.surfaceElevated)
-                    .clipShape(RoundedRectangle(cornerRadius: CinemaTheme.radiusSM, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: CinemaTheme.radiusSM, style: .continuous)
-                            .stroke(needsAttention ? CinemaTheme.crimson.opacity(0.4) : CinemaTheme.hairline, lineWidth: 1)
-                    )
+                    .buttonStyle(.plain)
+
+                    if group.canExpandDetails {
+                        Button {
+                            if isExpanded {
+                                expandedWarningGroupIDs.remove(group.id)
+                            } else {
+                                expandedWarningGroupIDs.insert(group.id)
+                            }
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
+                                    .font(.system(size: 10, weight: .semibold))
+                                Text(isExpanded ? "收起明细" : "查看全部 \(group.rawEntries.count) 条原文")
+                                    .font(CinemaTheme.caption(11.5))
+                            }
+                            .foregroundStyle(CinemaTheme.inkSecondary)
+                            .padding(.leading, 23)
+                        }
+                        .buttonStyle(.plain)
+
+                        if isExpanded {
+                            VStack(alignment: .leading, spacing: 4) {
+                                ForEach(group.rawEntries) { entry in
+                                    Text(entry.message)
+                                        .font(CinemaTheme.caption(11.5))
+                                        .foregroundStyle(CinemaTheme.inkSecondary)
+                                        .multilineTextAlignment(.leading)
+                                }
+                            }
+                            .padding(.leading, 23)
+                        }
+                    }
                 }
-                .buttonStyle(.plain)
+                .padding(10)
+                .background(needsAttention ? CinemaTheme.crimson.opacity(0.08) : CinemaTheme.surfaceElevated)
+                .clipShape(RoundedRectangle(cornerRadius: CinemaTheme.radiusSM, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: CinemaTheme.radiusSM, style: .continuous)
+                        .stroke(needsAttention ? CinemaTheme.crimson.opacity(0.4) : CinemaTheme.hairline, lineWidth: 1)
+                )
             }
         }
     }
@@ -468,40 +505,20 @@ extension StudioCommonExportSheet {
 /// Reusable multi-output export summary view (used for `trim_intro` series export and any multi-item export).
 struct StudioMultiOutputExportSummaryView: View {
     let preflight: EditPreflight?
+    var isChecking: Bool = false
     let fallbackItemCount: Int
 
     var body: some View {
-        let stats = preflight.map { StudioExportMultiSummary.summarize(preflight: $0) }
-        let count = stats?.outputCount ?? fallbackItemCount
-
-        let durationText: String = {
-            guard let stats, stats.totalSourceDurationMS > 0 || stats.totalOutputDurationMS > 0 else {
-                return "计算中…"
-            }
-            let base = "\(MediaFormatting.durationString(milliseconds: stats.totalSourceDurationMS)) → \(MediaFormatting.durationString(milliseconds: stats.totalOutputDurationMS))"
-            let delta = stats.durationDeltaMS
-            if delta < 0 {
-                return "\(base)（共去掉 \(MediaFormatting.durationString(milliseconds: -delta))）"
-            }
-            return base
-        }()
-
-        let sizeText: String = {
-            guard let stats else { return "计算中…" }
-            var parts: [String] = []
-            if stats.totalEstimatedBytes > 0 {
-                parts.append(MediaFormatting.fileSizeString(bytes: stats.totalEstimatedBytes))
-            }
-            if stats.freeBytes > 0 {
-                parts.append("磁盘可用 \(MediaFormatting.fileSizeString(bytes: stats.freeBytes))")
-            }
-            return parts.isEmpty ? "计算中…" : parts.joined(separator: "，")
-        }()
+        let display = StudioExportMultiSummary.display(
+            preflight: preflight,
+            isChecking: isChecking,
+            fallbackItemCount: fallbackItemCount
+        )
 
         VStack(spacing: 6) {
-            summaryRow("输出集数", count > 0 ? "\(count) 集（全部另存为新视频，原片不动）" : "计算中…")
-            summaryRow("总时长变化", durationText)
-            summaryRow("预计总大小", sizeText)
+            summaryRow("输出集数", display.outputCountText)
+            summaryRow("总时长变化", display.durationText)
+            summaryRow("预计总大小", display.sizeText)
         }
     }
 
