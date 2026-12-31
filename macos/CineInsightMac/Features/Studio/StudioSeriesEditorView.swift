@@ -10,6 +10,7 @@ struct StudioSeriesEditorView: View {
 
     @State private var session = StudioSeriesEditorSession()
     @State private var keyMonitor: Any?
+    @State private var visibleRowIDs: Set<Int> = []
 
     var body: some View {
         ZStack {
@@ -64,7 +65,7 @@ struct StudioSeriesEditorView: View {
                     StudioCommonExportSheet(
                         draft: session.draft,
                         api: appState.api,
-                        title: "导出 \(session.displayTitle)",
+                        title: StudioSeriesEditorModel.exportSheetTitle(exportableCount: session.exportableEpisodeCount),
                         primaryButtonTitle: "导出 \(session.exportableEpisodeCount) 集",
                         isMultiOutput: true,
                         onEnqueued: {
@@ -84,20 +85,7 @@ struct StudioSeriesEditorView: View {
                                 fallbackItemCount: session.exportableEpisodeCount
                             )
                         },
-                        extraOptions: { _, _ in
-                            HStack(spacing: 8) {
-                                Image(systemName: "doc.on.doc")
-                                    .font(.system(size: 12, weight: .medium))
-                                    .foregroundStyle(CinemaTheme.inkSecondary)
-                                Text("一律另存为新视频，原片不动")
-                                    .font(.system(size: 12.5))
-                                    .foregroundStyle(CinemaTheme.inkSecondary)
-                                Spacer(minLength: 0)
-                            }
-                            .padding(10)
-                            .background(CinemaTheme.surfaceElevated)
-                            .clipShape(RoundedRectangle(cornerRadius: CinemaTheme.radiusSM, style: .continuous))
-                        }
+                        extraOptions: { _, _ in EmptyView() }
                     )
                 }
                 .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.98)))
@@ -259,29 +247,58 @@ struct StudioSeriesEditorView: View {
 
     private var analyzingBanner: some View {
         let percent = Int((max(0, min(1, session.analysisProgress)) * 100).rounded())
-        return HStack(spacing: 12) {
-            ProgressView()
-                .controlSize(.small)
-            Text("正在识别片头片尾… \(percent)%")
-                .font(CinemaTheme.metadata(12))
-                .foregroundStyle(CinemaTheme.inkPrimary)
-                .fixedSize()
-            StudioLinearProgressBar(progress: session.analysisProgress)
-                .frame(maxWidth: 260)
-            Spacer(minLength: 8)
-            StudioPillButton(
-                title: session.isCancellingAnalysis ? "正在取消…" : "取消",
-                isDisabled: session.isCancellingAnalysis
-            ) {
-                session.cancelAnalysis { msg, isErr in
-                    appState.showToast(msg, isError: isErr)
+        return VStack(spacing: 0) {
+            HStack(spacing: 12) {
+                ProgressView()
+                    .controlSize(.small)
+                Text("正在识别片头片尾… \(percent)%")
+                    .font(CinemaTheme.metadata(12))
+                    .foregroundStyle(CinemaTheme.inkPrimary)
+                    .fixedSize()
+                StudioLinearProgressBar(progress: session.analysisProgress)
+                    .frame(maxWidth: 260)
+                if let pollErr = session.analysisPollError {
+                    HStack(spacing: 5) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(CinemaTheme.crimson)
+                        Text(pollErr)
+                            .font(CinemaTheme.caption(11.5))
+                            .foregroundStyle(CinemaTheme.crimson)
+                            .lineLimit(1)
+                    }
+                } else if let cancelErr = session.analysisError {
+                    HStack(spacing: 5) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(CinemaTheme.crimson)
+                        Text(cancelErr)
+                            .font(CinemaTheme.caption(11.5))
+                            .foregroundStyle(CinemaTheme.crimson)
+                            .lineLimit(1)
+                    }
                 }
+                Spacer(minLength: 8)
+                if session.analysisPollError != nil {
+                    StudioPillButton(title: "重试") {
+                        session.retryFollowAnalysis()
+                    }
+                    .accessibilityIdentifier("studio.series.retryFollow")
+                }
+                StudioPillButton(
+                    title: session.isCancellingAnalysis ? "正在取消…" : "取消",
+                    isDisabled: session.isCancellingAnalysis
+                ) {
+                    session.cancelAnalysis { msg, isErr in
+                        appState.showToast(msg, isError: isErr)
+                    }
+                }
+                .accessibilityIdentifier("studio.series.cancelAnalyze")
             }
-            .accessibilityIdentifier("studio.series.cancelAnalyze")
+            .padding(.horizontal, 18)
+            .padding(.vertical, 9)
+            .background(CinemaTheme.surface, ignoresSafeAreaEdges: [])
         }
-        .padding(.horizontal, 18)
-        .padding(.vertical, 9)
-        .background(CinemaTheme.surface, ignoresSafeAreaEdges: [])
     }
 
     private func analysisMessageBanner(text: String, isError: Bool) -> some View {
@@ -345,10 +362,10 @@ struct StudioSeriesEditorView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
-    // MARK: - Left Episode List (Lazy for 200+ Episodes)
+    // MARK: - Left Episode List (Single Flat ForEach in LazyVStack + Auto-Scroll When Offscreen)
 
     private var episodeListColumn: some View {
-        let grouped = session.groupedRows
+        let items = session.flatListItems
         return VStack(spacing: 0) {
             // Column headers ("开头 10 分钟" / "结尾 5 分钟")
             HStack(spacing: 14) {
@@ -379,18 +396,37 @@ struct StudioSeriesEditorView: View {
 
             Divider().overlay(CinemaTheme.hairline, ignoresSafeAreaEdges: [])
 
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 0) {
-                    if !grouped.needsAttention.isEmpty {
-                        groupHeader("需要你看一下")
-                        ForEach(grouped.needsAttention) { row in
-                            episodeRowView(row)
+            ScrollViewReader { proxy in
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 0) {
+                        ForEach(items) { item in
+                            switch item {
+                            case .header(let group):
+                                groupHeader(group == .needsAttention ? "需要你看一下" : "都处理好了")
+                                    .id(item.id)
+                            case .episode(let row):
+                                episodeRowView(row)
+                                    .id(item.id)
+                                    .onScrollVisibilityChange(threshold: 0.9) { visible in
+                                        if visible {
+                                            visibleRowIDs.insert(row.videoID)
+                                        } else {
+                                            visibleRowIDs.remove(row.videoID)
+                                        }
+                                    }
+                            }
                         }
                     }
-                    if !grouped.resolved.isEmpty {
-                        groupHeader("都处理好了")
-                        ForEach(grouped.resolved) { row in
-                            episodeRowView(row)
+                }
+                .onChange(of: session.selectedVideoID) { _, newID in
+                    guard let newID else { return }
+                    guard !visibleRowIDs.contains(newID) else { return }
+                    guard let anchorID = session.scrollAnchorID(for: newID) else { return }
+                    if reduceMotion {
+                        proxy.scrollTo(anchorID, anchor: .center)
+                    } else {
+                        withAnimation(.easeOut(duration: 0.18)) {
+                            proxy.scrollTo(anchorID, anchor: .center)
                         }
                     }
                 }
@@ -492,6 +528,18 @@ struct StudioSeriesEditorView: View {
                     .font(.system(size: 12))
                     .foregroundStyle(CinemaTheme.inkSecondary)
                     .fixedSize(horizontal: false, vertical: true)
+
+                if let frameErr = session.frameActionError {
+                    HStack(spacing: 6) {
+                        Image(systemName: "exclamationmark.circle.fill")
+                            .font(.system(size: 12))
+                            .foregroundStyle(CinemaTheme.crimson)
+                        Text(frameErr)
+                            .font(CinemaTheme.caption(11.5))
+                            .foregroundStyle(CinemaTheme.crimson)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
 
                 if let previewErr = session.previewError {
                     HStack(spacing: 6) {
@@ -664,6 +712,8 @@ struct StudioSeriesEditorView: View {
         hasRange: Bool,
         sourceAvailable: Bool
     ) -> some View {
+        let visibleRange = session.visibleFilmstripRange
+        let showDetailedTime = visibleRange.durationMS < 60_000
         let displayRange: StudioTimeRange? = {
             if let drag = session.dragPreviewRange {
                 return drag
@@ -675,14 +725,55 @@ struct StudioSeriesEditorView: View {
         }()
 
         return VStack(alignment: .leading, spacing: 6) {
-            HStack {
-                Text(StudioTimeFormatting.formatClock(ms: window.startMS))
+            HStack(spacing: 6) {
+                Text(showDetailedTime
+                     ? StudioTimeFormatting.formatMilliseconds(ms: visibleRange.startMS)
+                     : StudioTimeFormatting.formatClock(ms: visibleRange.startMS))
                     .font(CinemaTheme.caption(11.5))
                     .foregroundStyle(CinemaTheme.inkSecondary)
-                Spacer()
-                Text(StudioTimeFormatting.formatClock(ms: window.endMS))
+
+                Spacer(minLength: 4)
+
+                HStack(spacing: 4) {
+                    StudioIconButton(
+                        systemImage: "minus.magnifyingglass",
+                        label: "缩小胶片",
+                        isDisabled: !session.canZoomOutFilmstrip,
+                        size: 22
+                    ) {
+                        session.zoomOutFilmstrip()
+                    }
+                    .accessibilityIdentifier("studio.series.zoomOut")
+
+                    StudioIconButton(
+                        systemImage: "plus.magnifyingglass",
+                        label: "放大胶片",
+                        isDisabled: !session.canZoomInFilmstrip,
+                        size: 22
+                    ) {
+                        session.zoomInFilmstrip()
+                    }
+                    .accessibilityIdentifier("studio.series.zoomIn")
+
+                    if session.isFilmstripZoomedIn {
+                        StudioChipButton(title: "全部") {
+                            session.resetFilmstripZoom()
+                        }
+                        .accessibilityIdentifier("studio.series.zoomReset")
+                    }
+                }
+
+                Spacer(minLength: 4)
+
+                Text(showDetailedTime
+                     ? StudioTimeFormatting.formatMilliseconds(ms: visibleRange.endMS)
+                     : StudioTimeFormatting.formatClock(ms: visibleRange.endMS))
                     .font(CinemaTheme.caption(11.5))
                     .foregroundStyle(CinemaTheme.inkSecondary)
+            }
+
+            if session.isFilmstripZoomedIn {
+                filmstripOverviewBar(window: window, visibleRange: visibleRange, selectedRange: displayRange)
             }
 
             StudioSeriesFilmstripControl(
@@ -691,13 +782,13 @@ struct StudioSeriesEditorView: View {
                     : nil,
                 isLoading: session.isLoadingFilmstrip,
                 errorMessage: sourceAvailable ? session.filmstripError : nil,
-                window: window,
+                visibleRange: visibleRange,
                 selectedRange: displayRange,
                 selectedEndpoint: session.selectedEndpoint,
                 isInteractive: !session.isAnalyzing && sourceAvailable && row.durationMS > 0,
                 onRetry: { session.retrySelectedMedia() },
                 onTapNormalizedX: { nx in
-                    let ms = StudioSeriesEditorModel.timeMS(forNormalizedX: nx, in: window)
+                    let ms = StudioSeriesEditorModel.timeMS(forNormalizedX: nx, in: visibleRange)
                     session.requestStill(atMS: ms)
                 },
                 onSelectEndpoint: { ep in
@@ -706,10 +797,10 @@ struct StudioSeriesEditorView: View {
                 onDragChanged: { startNX, endNX in
                     let lo = min(startNX, endNX)
                     let hi = max(startNX, endNX)
-                    let startMS = StudioSeriesEditorModel.timeMS(forNormalizedX: lo, in: window)
-                    let endMS = StudioSeriesEditorModel.timeMS(forNormalizedX: hi, in: window)
+                    let startMS = StudioSeriesEditorModel.timeMS(forNormalizedX: lo, in: visibleRange)
+                    let endMS = StudioSeriesEditorModel.timeMS(forNormalizedX: hi, in: visibleRange)
                     let preview = endMS > startMS ? StudioTimeRange(startMS: startMS, endMS: endMS) : nil
-                    let currentMS = StudioSeriesEditorModel.timeMS(forNormalizedX: endNX, in: window)
+                    let currentMS = StudioSeriesEditorModel.timeMS(forNormalizedX: endNX, in: visibleRange)
                     session.updateDragPreview(preview, throttleStillMS: currentMS)
                 },
                 onDragEnded: { startNX, endNX in
@@ -717,16 +808,20 @@ struct StudioSeriesEditorView: View {
                 },
                 onEndpointDragChanged: { ep, nx in
                     guard let existing = displayRange ?? (hasRange ? StudioTimeRange(startMS: cut.startMS, endMS: cut.endMS) : nil) else { return }
-                    let rawMS = StudioSeriesEditorModel.timeMS(forNormalizedX: nx, in: window)
+                    let rawMS = StudioSeriesEditorModel.clampedEndpointTimeMS(
+                        forNormalizedX: nx,
+                        in: visibleRange,
+                        durationMS: row.durationMS
+                    )
                     let preview: StudioTimeRange
                     switch ep {
                     case .start:
-                        let s = max(0, min(existing.endMS - 100, rawMS))
-                        preview = StudioTimeRange(startMS: s, endMS: existing.endMS)
+                        let s = min(existing.endMS - 1, rawMS)
+                        preview = StudioTimeRange(startMS: max(0, s), endMS: existing.endMS)
                     case .end:
-                        let limit = row.durationMS > 0 ? row.durationMS : window.endMS
-                        let e = min(limit, max(existing.startMS + 100, rawMS))
-                        preview = StudioTimeRange(startMS: existing.startMS, endMS: e)
+                        let limit = row.durationMS > 0 ? row.durationMS : visibleRange.endMS
+                        let e = max(existing.startMS + 1, rawMS)
+                        preview = StudioTimeRange(startMS: existing.startMS, endMS: min(limit, e))
                     }
                     session.updateDragPreview(preview, throttleStillMS: ep == .start ? preview.startMS : preview.endMS)
                 },
@@ -738,6 +833,54 @@ struct StudioSeriesEditorView: View {
             .accessibilityLabel("窗口胶片")
             .accessibilityIdentifier("studio.series.filmstrip")
         }
+    }
+
+    private func filmstripOverviewBar(
+        window: StudioTimeRange,
+        visibleRange: StudioTimeRange,
+        selectedRange: StudioTimeRange?
+    ) -> some View {
+        GeometryReader { geo in
+            let w = max(1, geo.size.width)
+            let vpX = CGFloat(StudioSeriesEditorModel.normalizedX(forTimeMS: visibleRange.startMS, in: window)) * w
+            let vpX2 = CGFloat(StudioSeriesEditorModel.normalizedX(forTimeMS: visibleRange.endMS, in: window)) * w
+            let vpW = max(10, vpX2 - vpX)
+
+            ZStack(alignment: .leading) {
+                RoundedRectangle(cornerRadius: 4, style: .continuous)
+                    .fill(CinemaTheme.surfaceElevated)
+
+                if let sel = selectedRange, sel.endMS > sel.startMS {
+                    let sx1 = CGFloat(StudioSeriesEditorModel.normalizedX(forTimeMS: sel.startMS, in: window)) * w
+                    let sx2 = CGFloat(StudioSeriesEditorModel.normalizedX(forTimeMS: sel.endMS, in: window)) * w
+                    Rectangle()
+                        .fill(CinemaTheme.coral.opacity(0.55))
+                        .frame(width: max(2, sx2 - sx1), height: geo.size.height)
+                        .offset(x: sx1)
+                }
+
+                RoundedRectangle(cornerRadius: 4, style: .continuous)
+                    .fill(CinemaTheme.inkPrimary.opacity(0.14))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 4, style: .continuous)
+                            .stroke(CinemaTheme.inkPrimary, lineWidth: 1.5)
+                    )
+                    .frame(width: vpW, height: geo.size.height)
+                    .offset(x: min(max(0, vpX), max(0, w - vpW)))
+            }
+            .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+            .contentShape(Rectangle())
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { value in
+                        let frac = max(0, min(1, Double(value.location.x / w)))
+                        let centerMS = StudioSeriesEditorModel.timeMS(forNormalizedX: frac, in: window)
+                        session.panFilmstrip(toCenterMS: centerMS)
+                    }
+            )
+        }
+        .frame(height: 10)
+        .accessibilityLabel("窗口位置条")
     }
 
     private func endpointFineTuneBar(cut: EditTrimCut, sourceAvailable: Bool) -> some View {
@@ -1052,7 +1195,7 @@ private struct StudioSeriesFilmstripControl: View {
     let filmstripImage: NSImage?
     let isLoading: Bool
     let errorMessage: String?
-    let window: StudioTimeRange
+    let visibleRange: StudioTimeRange
     let selectedRange: StudioTimeRange?
     let selectedEndpoint: StudioSeriesCutEndpoint
     let isInteractive: Bool
@@ -1108,10 +1251,15 @@ private struct StudioSeriesFilmstripControl: View {
                     .frame(width: w, height: h)
                 }
 
-                if let range = selectedRange, range.endMS > range.startMS {
-                    let x1 = CGFloat(StudioSeriesEditorModel.normalizedX(forTimeMS: range.startMS, in: window)) * w
-                    let x2 = CGFloat(StudioSeriesEditorModel.normalizedX(forTimeMS: range.endMS, in: window)) * w
+                if let range = selectedRange,
+                   range.endMS > range.startMS,
+                   range.endMS > visibleRange.startMS,
+                   range.startMS < visibleRange.endMS {
+                    let x1 = CGFloat(StudioSeriesEditorModel.normalizedX(forTimeMS: range.startMS, in: visibleRange)) * w
+                    let x2 = CGFloat(StudioSeriesEditorModel.normalizedX(forTimeMS: range.endMS, in: visibleRange)) * w
                     let boxW = max(4, x2 - x1)
+                    let startVisible = range.startMS >= visibleRange.startMS && range.startMS <= visibleRange.endMS
+                    let endVisible = range.endMS >= visibleRange.startMS && range.endMS <= visibleRange.endMS
 
                     RoundedRectangle(cornerRadius: 4, style: .continuous)
                         .fill(CinemaTheme.coral.opacity(0.22))
@@ -1123,15 +1271,17 @@ private struct StudioSeriesFilmstripControl: View {
                         .offset(x: x1)
                         .allowsHitTesting(false)
 
-                    // Start handle
-                    endpointHandleBar(isSelected: selectedEndpoint == .start, height: h)
-                        .offset(x: max(0, min(w - 4, x1 - 2)))
-                        .allowsHitTesting(false)
+                    if startVisible {
+                        endpointHandleBar(isSelected: selectedEndpoint == .start, height: h)
+                            .offset(x: max(0, min(w - 4, x1 - 2)))
+                            .allowsHitTesting(false)
+                    }
 
-                    // End handle
-                    endpointHandleBar(isSelected: selectedEndpoint == .end, height: h)
-                        .offset(x: max(0, min(w - 4, x2 - 2)))
-                        .allowsHitTesting(false)
+                    if endVisible {
+                        endpointHandleBar(isSelected: selectedEndpoint == .end, height: h)
+                            .offset(x: max(0, min(w - 4, x2 - 2)))
+                            .allowsHitTesting(false)
+                    }
                 }
             }
             .clipShape(RoundedRectangle(cornerRadius: CinemaTheme.radiusSM, style: .continuous))
@@ -1149,11 +1299,13 @@ private struct StudioSeriesFilmstripControl: View {
 
                         if dragMode == nil {
                             if let range = selectedRange, range.endMS > range.startMS {
-                                let x1 = CGFloat(StudioSeriesEditorModel.normalizedX(forTimeMS: range.startMS, in: window)) * w
-                                let x2 = CGFloat(StudioSeriesEditorModel.normalizedX(forTimeMS: range.endMS, in: window)) * w
+                                let startVisible = range.startMS >= visibleRange.startMS && range.startMS <= visibleRange.endMS
+                                let endVisible = range.endMS >= visibleRange.startMS && range.endMS <= visibleRange.endMS
+                                let x1 = CGFloat(StudioSeriesEditorModel.normalizedX(forTimeMS: range.startMS, in: visibleRange)) * w
+                                let x2 = CGFloat(StudioSeriesEditorModel.normalizedX(forTimeMS: range.endMS, in: visibleRange)) * w
                                 let handleHitRadius: CGFloat = 10
-                                let dStart = abs(value.startLocation.x - x1)
-                                let dEnd = abs(value.startLocation.x - x2)
+                                let dStart = startVisible ? abs(value.startLocation.x - x1) : CGFloat.infinity
+                                let dEnd = endVisible ? abs(value.startLocation.x - x2) : CGFloat.infinity
                                 if dStart <= handleHitRadius && dStart <= dEnd {
                                     dragMode = .endpoint(.start)
                                     onSelectEndpoint(.start)

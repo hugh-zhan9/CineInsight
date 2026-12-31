@@ -58,6 +58,67 @@ enum StudioSeriesGroup: Equatable, Hashable, Sendable {
     case resolved
 }
 
+/// Flat list item for a single `ForEach` inside `LazyVStack`, preventing SwiftUI's
+/// cross-ForEach duplicate-ID cell recycling bug when episodes move between groups.
+enum StudioSeriesListItem: Identifiable, Equatable, Sendable {
+    case header(StudioSeriesGroup)
+    case episode(StudioSeriesEpisodeRow)
+
+    var id: String {
+        switch self {
+        case .header(let group):
+            return "hdr:\(group == .needsAttention ? "needs" : "done")"
+        case .episode(let row):
+            return "ep:\(row.displayGroup == .needsAttention ? "needs" : "done"):\(row.videoID)"
+        }
+    }
+}
+
+/// Zoomable / pannable viewport over an episode's intro or outro window, reusing Phase 1's `StudioTimelineViewport`.
+struct StudioSeriesWindowViewport: Equatable, Sendable {
+    let window: StudioTimeRange
+    var viewport: StudioTimelineViewport
+
+    init(window: StudioTimeRange, fps: Double = 24.0) {
+        let safeStart = max(0, window.startMS)
+        let safeEnd = max(safeStart + 1, window.endMS)
+        let safeWin = StudioTimeRange(startMS: safeStart, endMS: safeEnd)
+        self.window = safeWin
+        let minSpan = StudioTimelineModel.minZoomSpanMS(fps: fps, durationMS: safeWin.durationMS)
+        self.viewport = StudioTimelineViewport(durationMS: safeWin.durationMS, minSpanMS: minSpan)
+    }
+
+    var visibleStartMS: Int64 { window.startMS + viewport.visibleStartMS }
+    var visibleEndMS: Int64 { window.startMS + viewport.visibleEndMS }
+    var visibleRange: StudioTimeRange { StudioTimeRange(startMS: visibleStartMS, endMS: visibleEndMS) }
+    var isZoomedIn: Bool { viewport.isZoomedIn }
+    var canZoomIn: Bool { viewport.visibleSpanMS > viewport.minSpanMS }
+    var canZoomOut: Bool { viewport.isZoomedIn }
+
+    mutating func zoomIn(anchorMS: Int64) {
+        let anchorOffset = max(0, min(window.durationMS, anchorMS - window.startMS))
+        viewport.zoom(aroundAnchorMS: anchorOffset, newSpanMS: viewport.visibleSpanMS / 3, anchorFraction: 0.5)
+    }
+
+    mutating func zoomOut(anchorMS: Int64) {
+        let anchorOffset = max(0, min(window.durationMS, anchorMS - window.startMS))
+        viewport.zoom(aroundAnchorMS: anchorOffset, newSpanMS: viewport.visibleSpanMS * 3, anchorFraction: 0.5)
+    }
+
+    mutating func zoomToFitAll() {
+        viewport.zoomToFitAll()
+    }
+
+    mutating func pan(toCenterMS centerMS: Int64) {
+        let offset = max(0, min(window.durationMS, centerMS - window.startMS))
+        viewport.pan(toCenterMS: offset)
+    }
+
+    mutating func pan(byDeltaMS deltaMS: Int64) {
+        viewport.pan(byDeltaMS: deltaMS)
+    }
+}
+
 // MARK: - EDL Segment for Seamless Cross-Cut Preview (libmpv)
 
 struct StudioEDLSegment: Equatable, Hashable, Sendable {
@@ -413,6 +474,48 @@ enum StudioSeriesEditorModel {
             }
         }
         return (attentionRows, resolvedRows)
+    }
+
+    /// Flattens grouped rows with section headers into a single list for one `ForEach` in `LazyVStack`.
+    static func buildFlatListItems(
+        trim: EditTrimRecipe,
+        analysis: EditAnalysisResult?,
+        sourcesByID: [Int: EditSourceInfo],
+        pinnedGroupByVideoID: [Int: StudioSeriesGroup] = [:]
+    ) -> [StudioSeriesListItem] {
+        let grouped = buildEpisodeRows(
+            trim: trim,
+            analysis: analysis,
+            sourcesByID: sourcesByID,
+            pinnedGroupByVideoID: pinnedGroupByVideoID
+        )
+        var result: [StudioSeriesListItem] = []
+        result.reserveCapacity(grouped.needsAttention.count + grouped.resolved.count + 2)
+        if !grouped.needsAttention.isEmpty {
+            result.append(.header(.needsAttention))
+            result.append(contentsOf: grouped.needsAttention.map(StudioSeriesListItem.episode))
+        }
+        if !grouped.resolved.isEmpty {
+            result.append(.header(.resolved))
+            result.append(contentsOf: grouped.resolved.map(StudioSeriesListItem.episode))
+        }
+        return result
+    }
+
+    /// Clamps an endpoint timestamp dragged on a (possibly zoomed) visible range strictly inside `[visibleRange]` and `[0, durationMS]`.
+    static func clampedEndpointTimeMS(
+        forNormalizedX x: Double,
+        in visibleRange: StudioTimeRange,
+        durationMS: Int64
+    ) -> Int64 {
+        let raw = timeMS(forNormalizedX: x, in: visibleRange)
+        let upperBound = durationMS > 0 ? min(durationMS, visibleRange.endMS) : visibleRange.endMS
+        let lowerBound = max(0, min(upperBound, visibleRange.startMS))
+        return max(lowerBound, min(upperBound, raw))
+    }
+
+    static func exportSheetTitle(exportableCount: Int) -> String {
+        exportableCount > 0 ? "导出 \(exportableCount) 集" : "导出"
     }
 
     /// Computes the next selection after the user resolves `(videoID, kind)`:
