@@ -181,3 +181,34 @@ func findButtonFrames(in root: NSView) -> (inScroll: [NSRect], outsideScroll: [N
     walk(root)
     return (inScroll, outsideScroll)
 }
+
+@MainActor
+func sendKey(in window: NSWindow, code: UInt16, characters: String, modifiers: NSEvent.ModifierFlags = []) {
+    for type in [NSEvent.EventType.keyDown, .keyUp] {
+        let event = NSEvent.keyEvent(with: type, location: .zero, modifierFlags: modifiers,
+            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+            context: nil, characters: characters, charactersIgnoringModifiers: characters,
+            isARepeat: false, keyCode: code)!
+        if code == 123 || code == 124 {
+            window.sendEvent(event)
+        } else {
+            NSApp.sendEvent(event)
+        }
+        pumpRunLoop(0.05)
+    }
+}
+
+/// Look for the accent on the circular handle, away from the timeline and the inspector.
+/// The stub's black frames make this independent of movie content.
+@MainActor
+func focusedHandleX(in hosting: NSView) -> CGFloat? {
+    let frame = hosting.convert(NSRect(x: 330, y: 410, width: 128, height: 44), from: nil)
+    guard let bitmap = hosting.bitmapImageRepForCachingDisplay(in: frame) else { return nil }
+    hosting.cacheDisplay(in: frame, to: bitmap)
+    let accent = (0..<bitmap.pixelsWide).filter { x in
+        guard let c = bitmap.colorAt(x: x, y: bitmap.pixelsHigh / 2)?.usingColorSpace(.sRGB) else { return false }
+        return c.redComponent > 0.75 && c.greenComponent < 0.5 && c.blueComponent < 0.6
+    }
+    guard let left = accent.first, let right = accent.last else { return nil }
+    return frame.minX + CGFloat(left + right) * frame.width / CGFloat(2 * bitmap.pixelsWide)
+}

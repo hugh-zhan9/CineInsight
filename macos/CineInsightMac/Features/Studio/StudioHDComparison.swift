@@ -139,7 +139,11 @@ struct StudioHDComparison: View {
             .frame(maxHeight: .infinity, alignment: .top)
             ZStack {
                 Rectangle().frame(width: 2)
-                Circle().frame(width: 28, height: 28)
+                Circle()
+                    .frame(width: 28, height: 28)
+                    .overlay {
+                        if focused { Circle().strokeBorder(CinemaTheme.coral, lineWidth: 3) }
+                    }
             }
             .foregroundStyle(CinemaTheme.inkPrimary)
             .frame(width: 32, height: height)
@@ -149,13 +153,16 @@ struct StudioHDComparison: View {
                 focused = true
                 split = min(0.97, max(0.03, event.location.x / max(1, width)))
             })
-            .focusable()
+            .focusable(!session.showingExport)
+            .focusEffectDisabled()
             .focused($focused)
             .onKeyPress(.leftArrow) { split = max(0.03, split - 0.03); return .handled }
             .onKeyPress(.rightArrow) { split = min(0.97, split + 0.03); return .handled }
             .accessibilityLabel("对比分割线")
             .accessibilityValue("长版 \(Int(split * 100))%")
-            .onAppear { focused = true }
+            .onChange(of: session.showingExport, initial: true) { _, showing in
+                focused = !showing
+            }
             if let message = session.playbackError ?? frameError, session.playback == nil {
                 VStack(spacing: 8) {
                     Text(message)
