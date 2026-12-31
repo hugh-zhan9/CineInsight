@@ -456,7 +456,7 @@ func (s *VideoEditService) analyzeSeasonCuts(ctx context.Context, projectID uint
 		return err
 	}
 	var videos []models.Video
-	var durations []int64
+	durations := make(map[uint]int64, len(ids))
 	chapters := map[uint]map[string]EditCutSuggestion{}
 	for _, id := range ids {
 		sc := sources[id]
@@ -475,7 +475,7 @@ func (s *VideoEditService) analyzeSeasonCuts(ctx context.Context, projectID uint
 		}
 		chapters[id] = chapterCuts(ch, sc.probe.DurationMS)
 		videos = append(videos, sc.video)
-		durations = append(durations, sc.probe.DurationMS)
+		durations[id] = sc.probe.DurationMS
 	}
 	for k, kind := range trim.Targets {
 		needMatch := false

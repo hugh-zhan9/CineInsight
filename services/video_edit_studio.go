@@ -93,28 +93,40 @@ func (s *VideoEditService) OpenProject(ctx context.Context, kind string, ids []u
 			v.Name = scrubAbsolutePaths(v.Name)
 			videos[v.ID] = v
 		}
+		var sorted []EditMergeSource
+		if recipe.TrimIntro != nil || recipe.Merge != nil {
+			sorted, err = s.sortMergeSources(ctx, SortEditMergeSourcesRequest{VideoIDs: ids, SortBy: "natural"}, videos)
+			if err != nil {
+				return err
+			}
+		}
 		if trim := recipe.TrimIntro; trim != nil {
+			for i, source := range sorted {
+				trim.Items[i].VideoID = source.VideoID
+			}
 			trim.Targets = []string{"intro", "outro"}
 			if err := validateTrimStructure(trim); err != nil {
 				return err
 			}
 		}
 		if merge := recipe.Merge; merge != nil {
-			merge.Sources, err = s.sortMergeSources(ctx, SortEditMergeSourcesRequest{VideoIDs: ids, SortBy: "natural"}, videos)
-			if err != nil {
-				return err
-			}
+			merge.Sources = sorted
 			merge.WriteChapters, merge.InheritTags, merge.InheritCollections = true, true, true
 			if err := validateMergeStructure(merge); err != nil {
 				return err
 			}
-			ids = recipe.VideoIDs()
+		}
+		var title string
+		if recipe.TrimIntro != nil {
+			title = editVideoDisplayName(videos[sorted[0].VideoID])
+		} else {
+			title = defaultEditTitle(kind, recipe.VideoIDs(), videos)
 		}
 		raw, err := encodeEditRecipe(recipe)
 		if err != nil {
 			return err
 		}
-		project = models.VideoEditProject{Kind: kind, Title: clampEditTitle(defaultEditTitle(kind, ids, videos)), Status: models.VideoEditStatusDraft, Revision: 1, Mode: models.VideoEditModePrecise, RecipeJSON: raw, AcknowledgedJSON: "[]"}
+		project = models.VideoEditProject{Kind: kind, Title: clampEditTitle(title), Status: models.VideoEditStatusDraft, Revision: 1, Mode: models.VideoEditModePrecise, RecipeJSON: raw, AcknowledgedJSON: "[]"}
 		created = true
 		return tx.Create(&project).Error
 	})

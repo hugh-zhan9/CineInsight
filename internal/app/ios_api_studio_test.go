@@ -68,7 +68,7 @@ func TestVideoEditStudioHTTP(t *testing.T) {
 		}
 	}
 	decodeTestJSON(t, call("GET", route+"sources", nil, 200), &sources)
-	if len(sources.Sources) != 2 || sources.Sources[0].Code != "probe_failed" || sources.Sources[1].Code != "source_missing" || sources.Sources[1].Duration != 10000 || sources.Sources[1].Name != b.Name {
+	if len(sources.Sources) != 2 || sources.Sources[0].Code != "source_missing" || sources.Sources[0].Duration != 10000 || sources.Sources[0].Name != b.Name || sources.Sources[1].Code != "probe_failed" {
 		t.Fatal(sources)
 	}
 	call("POST", route+"analyze", map[string]int{"expected_revision": 99}, 409)
@@ -100,7 +100,7 @@ func TestVideoEditStudioHTTP(t *testing.T) {
 		}
 	}
 	decodeTestJSON(t, call("GET", route+"sources", nil, 200), &sources)
-	if sources.Sources[0].ID != ids[0] || sources.Sources[1].Version == "" || sources.Sources[1].Duration != 2000 {
+	if sources.Sources[0].ID != b.ID || sources.Sources[1].ID != h.video.ID || sources.Sources[1].Version == "" || sources.Sources[1].Duration != 2000 {
 		t.Fatal(sources)
 	}
 	var sorted struct{ Sources []services.EditMergeSource }
