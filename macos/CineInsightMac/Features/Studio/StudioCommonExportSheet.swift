@@ -28,6 +28,7 @@ struct StudioCommonExportSheet<SummaryContent: View, ExtraOptions: View>: View {
     @State private var acknowledgedWarnings: Set<String> = []
     @State private var highlightedUnacknowledged: Set<String> = []
     @State private var expandedWarningGroupIDs: Set<String> = []
+    @State private var issueContentHeight: CGFloat = .infinity
     @State private var checkGeneration: Int = 0
     @State private var checkTask: Task<Void, Never>?
 
@@ -120,8 +121,10 @@ struct StudioCommonExportSheet<SummaryContent: View, ExtraOptions: View>: View {
                             warningsSection(warningGroups)
                         }
                     }
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { issueContentHeight = $0 }
                 }
-                .frame(maxHeight: 240)
+                .frame(maxHeight: min(issueContentHeight, 240))
+                .scrollBounceBehavior(.basedOnSize)
             }
 
             HStack(spacing: 10) {
@@ -135,6 +138,7 @@ struct StudioCommonExportSheet<SummaryContent: View, ExtraOptions: View>: View {
                     checkTask?.cancel()
                     onDismiss()
                 }
+                .keyboardShortcut(.cancelAction)
                 StudioPrimaryButton(
                     title: primaryButtonTitle,
                     isDisabled: !awaitingConfirmation && !canSubmitExport,

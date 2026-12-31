@@ -109,6 +109,7 @@ private struct StudioHDWorkspace: View {
                     session.stop()
                     draft.closeCleanly(onFinished: onClose)
                 }
+                .keyboardShortcut(session.showingExport || appState.activePlayer != nil ? nil : .cancelAction)
                 Text("《\(title)》换成高清画面").font(CinemaTheme.cardTitle()).lineLimit(1)
                 if let status = draft.saveStatusText {
                     Text(status).foregroundStyle(CinemaTheme.inkSecondary)
@@ -336,7 +337,6 @@ private struct StudioHDWorkspace: View {
                 Text("自动对上的 \(matched) 段会一起换")
                     .font(CinemaTheme.cardTitle())
                     .onChange(of: submitting, initial: true) { _, value in submittingExport = value }
-                    .onExitCommand { if !submitting { owner.cancelExport() } }
             }
         )
     }

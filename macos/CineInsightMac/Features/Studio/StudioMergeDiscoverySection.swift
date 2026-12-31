@@ -227,6 +227,32 @@ enum StudioMergePreviewFormatting {
         return "\(base) · \(fps)"
     }
 
+    /// Formats the secondary spec line under a merge preview group title.
+    /// Omits resolution when `displayTitle` already contains it; retains resolution otherwise.
+    static func groupSubtitle(group: MergeGroupPreview, displayTitle: String? = nil) -> String {
+        let title = displayTitle ?? groupDisplayTitle(group: group)
+        var parts: [String] = ["\(String(group.videoIDs.count)) 段"]
+        if group.totalDurationSeconds > 0 {
+            parts.append(MediaFormatting.durationString(seconds: group.totalDurationSeconds))
+        }
+        if group.width > 0 && group.height > 0 {
+            let compact = "\(String(group.width))×\(String(group.height))"
+            let spaced = StudioSpecFormatting.resolution(width: group.width, height: group.height)
+            let asciiX = "\(String(group.width))x\(String(group.height))"
+            let titleHasResolution =
+                title.contains(compact) ||
+                title.contains(spaced) ||
+                title.lowercased().contains(asciiX.lowercased())
+            if !titleHasResolution {
+                parts.append(compact)
+            }
+        }
+        if group.totalSizeBytes > 0 {
+            parts.append(MediaFormatting.fileSizeString(bytes: group.totalSizeBytes))
+        }
+        return parts.joined(separator: " · ")
+    }
+
     /// Resolves ordered clip filenames belonging to `group` from the preview's `clips`.
     static func clipFileNames(for group: MergeGroupPreview, clips: [MergeClipInfo]) -> [String] {
         let clipMap = Dictionary(clips.map { ($0.videoID, $0) }, uniquingKeysWith: { first, _ in first })
@@ -427,20 +453,8 @@ struct StudioMergePreviewSheet: View {
         let isSelected = selectedGroupKeys.contains(group.groupKey)
         let isExpanded = expandedGroupKeys.contains(group.groupKey)
         let title = StudioMergePreviewFormatting.groupDisplayTitle(group: group)
+        let subtitle = StudioMergePreviewFormatting.groupSubtitle(group: group, displayTitle: title)
         let fileNames = isExpanded ? StudioMergePreviewFormatting.clipFileNames(for: group, clips: clips) : []
-        let specParts: [String] = {
-            var parts: [String] = ["\(group.videoIDs.count) 段"]
-            if group.totalDurationSeconds > 0 {
-                parts.append(MediaFormatting.durationString(seconds: group.totalDurationSeconds))
-            }
-            if group.width > 0 && group.height > 0 {
-                parts.append("\(group.width)×\(group.height)")
-            }
-            if group.totalSizeBytes > 0 {
-                parts.append(MediaFormatting.fileSizeString(bytes: group.totalSizeBytes))
-            }
-            return parts
-        }()
 
         return VStack(alignment: .leading, spacing: 0) {
             HStack(alignment: .center, spacing: 8) {
@@ -458,12 +472,12 @@ struct StudioMergePreviewSheet: View {
                             .padding(.top, 2)
 
                         VStack(alignment: .leading, spacing: 4) {
-                            Text(title)
+                            Text(verbatim: title)
                                 .font(CinemaTheme.cardTitle(13.5))
                                 .foregroundStyle(CinemaTheme.inkPrimary)
                                 .lineLimit(1)
 
-                            Text(specParts.joined(separator: " · "))
+                            Text(verbatim: subtitle)
                                 .font(CinemaTheme.metadata(12))
                                 .foregroundStyle(CinemaTheme.inkSecondary)
                         }
