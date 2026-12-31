@@ -84,19 +84,29 @@ type EditMergeSource struct {
 
 // EditTrimRecipe：每项单独产出一个成品。analysis_window_ms 为 0 时用默认 10 分钟。
 type EditTrimRecipe struct {
+	Targets          []string       `json:"targets,omitempty"`
 	Items            []EditTrimItem `json:"items"`
 	AnalysisWindowMS int64          `json:"analysis_window_ms"`
 }
 
-// EditTrimItem 是一个来源的移除区间 [remove_start_ms, remove_end_ms)。
+type EditCut struct {
+	Kind      string  `json:"kind"`
+	Status    string  `json:"status"`
+	StartMS   int64   `json:"start_ms"`
+	EndMS     int64   `json:"end_ms"`
+	MatchRate float64 `json:"match_rate"`
+}
+
+// targets 非空时只使用 Cuts，否则沿用旧的单移除区间。
 type EditTrimItem struct {
-	VideoID       uint    `json:"video_id"`
-	RemoveStartMS int64   `json:"remove_start_ms"`
-	RemoveEndMS   int64   `json:"remove_end_ms"`
-	Origin        string  `json:"origin"`
-	Confidence    float64 `json:"confidence"`
-	DetectStatus  string  `json:"detect_status"`
-	Confirmed     bool    `json:"confirmed"`
+	Cuts          []EditCut `json:"cuts,omitempty"`
+	VideoID       uint      `json:"video_id"`
+	RemoveStartMS int64     `json:"remove_start_ms"`
+	RemoveEndMS   int64     `json:"remove_end_ms"`
+	Origin        string    `json:"origin"`
+	Confidence    float64   `json:"confidence"`
+	DetectStatus  string    `json:"detect_status"`
+	Confirmed     bool      `json:"confirmed"`
 }
 
 // EditHDRecipe：长版是主时间线；未被 segments 覆盖的长版区间保留长版画面。
@@ -336,12 +346,47 @@ func validateTrimStructure(trim *EditTrimRecipe) error {
 	if trim.AnalysisWindowMS != 0 && (trim.AnalysisWindowMS < videoEditMinIntroWindowMS || trim.AnalysisWindowMS > videoEditMaxIntroWindowMS) {
 		return editError("recipe_invalid", "片头分析窗口必须在 1–20 分钟之间")
 	}
+	targets := map[string]bool{}
+	for _, kind := range trim.Targets {
+		if !oneOf(kind, "intro", "outro") || targets[kind] {
+			return editError("recipe_invalid", "片头片尾种类无效或重复")
+		}
+		targets[kind] = true
+	}
 	seen := map[uint]bool{}
 	for index, item := range trim.Items {
 		if item.VideoID == 0 || seen[item.VideoID] {
 			return editError("recipe_invalid", "第 %d 项的来源为空或重复", index+1)
 		}
 		seen[item.VideoID] = true
+		if len(trim.Targets) > 0 {
+			seenCuts := map[string]bool{}
+			for _, cut := range item.Cuts {
+				if !oneOf(cut.Kind, "intro", "outro") || seenCuts[cut.Kind] {
+					return editError("recipe_invalid", "第 %d 项的剪切种类无效或重复", index+1)
+				}
+				seenCuts[cut.Kind] = true
+				switch cut.Status {
+				case EditDetectDetected, EditOriginManual:
+					if cut.StartMS < 0 || cut.EndMS <= cut.StartMS {
+						return editError("recipe_invalid", "第 %d 项的剪切区间无效", index+1)
+					}
+				case "", "skipped", EditDetectUndetected, EditDetectAmbiguous, "unreadable":
+					if cut.StartMS != 0 || cut.EndMS != 0 {
+						return editError("recipe_invalid", "第 %d 项当前状态不能设置区间", index+1)
+					}
+				default:
+					return editError("recipe_invalid", "第 %d 项的剪切状态无效", index+1)
+				}
+			}
+			for _, kind := range trim.Targets {
+				if !seenCuts[kind] {
+					item.Cuts = append(item.Cuts, EditCut{Kind: kind})
+				}
+			}
+			trim.Items[index] = EditTrimItem{VideoID: item.VideoID, Origin: EditOriginManual, Cuts: item.Cuts}
+			continue
+		}
 		if item.RemoveStartMS < 0 || item.RemoveEndMS < 0 {
 			return editError("recipe_invalid", "第 %d 项的时间不能为负数", index+1)
 		}

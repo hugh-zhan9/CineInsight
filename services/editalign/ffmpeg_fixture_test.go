@@ -89,7 +89,7 @@ func makeCut(t *testing.T, ffmpeg, dir, name, size string, spans []span) (string
 
 func ffmpegSource(t *testing.T, ffmpeg, path string, id uint, duration int64) Source {
 	t.Helper()
-	seq, err := ReadHashSequence(context.Background(), ffmpeg, path, 0, 0, 250)
+	seq, err := ReadHashSequence(context.Background(), ffmpeg, path, 0, 0, 250, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -104,11 +104,11 @@ func TestFFmpegFixtures(t *testing.T) {
 	const frame = 1000 / fixtureFPS
 
 	t.Run("readers", func(t *testing.T) {
-		full, err := ReadHashSequence(ctx, ffmpeg, master, 0, 20000, 250)
+		full, err := ReadHashSequence(ctx, ffmpeg, master, 0, 20000, 250, nil)
 		if err != nil || full.StartMS != 0 || full.StepMS != 250 || len(full.Hashes) != 80 {
 			t.Fatalf("full: %d hashes, %+v, err=%v", len(full.Hashes), full.StepMS, err)
 		}
-		part, err := ReadHashSequence(ctx, ffmpeg, master, 10000, 5000, 250)
+		part, err := ReadHashSequence(ctx, ffmpeg, master, 10000, 5000, 250, nil)
 		if err != nil || part.StartMS != 10000 || len(part.Hashes) != 20 {
 			t.Fatalf("part: %d hashes start %d err=%v", len(part.Hashes), part.StartMS, err)
 		}
@@ -136,7 +136,7 @@ func TestFFmpegFixtures(t *testing.T) {
 func testFFmpegReaderErrors(t *testing.T, ffmpeg, dir, master string) {
 	ctx := context.Background()
 	missing := filepath.Join(dir, "no such dir", "missing.mp4")
-	_, err := ReadHashSequence(ctx, ffmpeg, missing, 0, 0, 250)
+	_, err := ReadHashSequence(ctx, ffmpeg, missing, 0, 0, 250, nil)
 	if err == nil || strings.Contains(err.Error(), dir) || strings.Contains(err.Error(), "missing.mp4") {
 		t.Fatalf("missing file error must exist and hide the path: %v", err)
 	}
@@ -146,12 +146,12 @@ func testFFmpegReaderErrors(t *testing.T, ffmpeg, dir, master string) {
 	if _, err := NewFFmpegGrayReader(ffmpeg, master, 32)(ctx, 0, maxGrayWindowMS+1); err == nil {
 		t.Fatal("expected window bound error")
 	}
-	if _, err := ReadHashSequence(ctx, ffmpeg, master, 0, 0, 0); err == nil {
+	if _, err := ReadHashSequence(ctx, ffmpeg, master, 0, 0, 0, nil); err == nil {
 		t.Fatal("expected step error")
 	}
 	cancelled, cancel := context.WithCancel(ctx)
 	cancel()
-	if _, err := ReadHashSequence(cancelled, ffmpeg, master, 0, 0, 250); !errors.Is(err, context.Canceled) {
+	if _, err := ReadHashSequence(cancelled, ffmpeg, master, 0, 0, 250, nil); !errors.Is(err, context.Canceled) {
 		t.Fatalf("cancelled read: %v", err)
 	}
 }

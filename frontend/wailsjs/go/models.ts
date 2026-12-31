@@ -8619,7 +8619,38 @@ export namespace services {
 		    return a;
 		}
 	}
+	export class EditCutResult {
+	    video_id: number;
+	    kind: string;
+	    status: string;
+	    start_ms: number;
+	    end_ms: number;
+	    match_rate: number;
+	    matched_with: number;
+	    source: string;
+	    applied: boolean;
+	    duration_ms: number;
+
+	    static createFrom(source: any = {}) {
+	        return new EditCutResult(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.video_id = source["video_id"];
+	        this.kind = source["kind"];
+	        this.status = source["status"];
+	        this.start_ms = source["start_ms"];
+	        this.end_ms = source["end_ms"];
+	        this.match_rate = source["match_rate"];
+	        this.matched_with = source["matched_with"];
+	        this.source = source["source"];
+	        this.applied = source["applied"];
+	        this.duration_ms = source["duration_ms"];
+	    }
+	}
 	export class EditAnalysisResult {
+	    cuts?: EditCutResult[];
 	    kind: string;
 	    crops: EditCropResult[];
 	    status: string;
@@ -8636,6 +8667,7 @@ export namespace services {
 	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.cuts = this.convertValues(source["cuts"], EditCutResult);
 	        this.kind = source["kind"];
 	        this.crops = this.convertValues(source["crops"], EditCropResult);
 	        this.status = source["status"];
@@ -8768,6 +8800,26 @@ export namespace services {
 	}
 
 
+	export class EditCut {
+	    kind: string;
+	    status: string;
+	    start_ms: number;
+	    end_ms: number;
+	    match_rate: number;
+
+	    static createFrom(source: any = {}) {
+	        return new EditCut(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.kind = source["kind"];
+	        this.status = source["status"];
+	        this.start_ms = source["start_ms"];
+	        this.end_ms = source["end_ms"];
+	        this.match_rate = source["match_rate"];
+	    }
+	}
 	export class EditCutPoint {
 	    seq: number;
 	    segment: number;
@@ -9534,6 +9586,7 @@ export namespace services {
 		}
 	}
 	export class EditTrimItem {
+	    cuts?: EditCut[];
 	    video_id: number;
 	    remove_start_ms: number;
 	    remove_end_ms: number;
@@ -9548,6 +9601,7 @@ export namespace services {
 	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.cuts = this.convertValues(source["cuts"], EditCut);
 	        this.video_id = source["video_id"];
 	        this.remove_start_ms = source["remove_start_ms"];
 	        this.remove_end_ms = source["remove_end_ms"];
@@ -9556,8 +9610,27 @@ export namespace services {
 	        this.detect_status = source["detect_status"];
 	        this.confirmed = source["confirmed"];
 	    }
+
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
 	}
 	export class EditTrimRecipe {
+	    targets?: string[];
 	    items: EditTrimItem[];
 	    analysis_window_ms: number;
 	
@@ -9567,6 +9640,7 @@ export namespace services {
 	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.targets = source["targets"];
 	        this.items = this.convertValues(source["items"], EditTrimItem);
 	        this.analysis_window_ms = source["analysis_window_ms"];
 	    }

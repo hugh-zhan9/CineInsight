@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"os/exec"
 	"path/filepath"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -137,7 +139,7 @@ func TestVideoEditRealIntroAnalysis(t *testing.T) {
 		requireWithin(t, fmt.Sprintf("ep%d remove_start", i+1), item.RemoveStartMS, episodes[i].introStart, 100)
 		requireWithin(t, fmt.Sprintf("ep%d remove_end", i+1), item.RemoveEndMS, episodes[i].introStart+12000, 100)
 	}
-	if items[3] != manual {
+	if !reflect.DeepEqual(items[3], manual) {
 		t.Fatalf("已确认项不能被分析覆盖: %+v", items[3])
 	}
 	if done.Revision != view.Revision+1 || len(done.Analysis.Intros) != 4 || done.Analysis.Intros[3].Applied {
@@ -160,10 +162,29 @@ func TestVideoEditRealAlignmentAnalysis(t *testing.T) {
 			{fromMS: 28000, toMS: 30000}, bars, {fromMS: 30000, toMS: 40000}})
 	long, hd := insertEditVideo(t, longPath), insertEditVideo(t, hdPath)
 	view := mustEditProject(t, service, models.VideoEditKindHDReplace, long.ID, hd.ID)
+	var progress []float64
+	service.SetEventEmitter(func(e VideoEditStateEvent) {
+		if e.Status == models.VideoEditStatusAnalyzing {
+			progress = append(progress, e.Progress)
+		}
+	})
 	if _, err := service.AnalyzeProject(context.Background(), EditAnalyzeRequest{ProjectID: view.ID, ExpectedRevision: view.Revision}); err != nil {
 		t.Fatal(err)
 	}
 	done := waitEditAnalysis(t, service, view.ID)
+	service.analysis.Wait()
+	var longUpdates, hdUpdates int
+	for _, p := range progress {
+		if p > 0 && p < 0.3 {
+			longUpdates++
+		}
+		if p > 0.3 && p < 0.6 {
+			hdUpdates++
+		}
+	}
+	if !slices.IsSorted(progress) || longUpdates < 10 || hdUpdates < 10 {
+		t.Errorf("两个来源读指纹期间均须持续上报进度: %v", progress)
+	}
 	segments := done.Recipe.HDReplace.Segments
 	want := []struct{ longStart, longEnd, hdStart, hdEnd int64 }{
 		{0, 12000, 0, 12000}, {18000, 28000, 12000, 22000}, {28000, 44000, 28000, 44000},

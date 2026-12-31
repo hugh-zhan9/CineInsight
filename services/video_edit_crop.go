@@ -223,35 +223,42 @@ func validateCropStructure(crop *EditCropRecipe) error {
 		if item.Range != nil && (item.Range.StartMS < 0 || item.Range.EndMS <= item.Range.StartMS) {
 			return editError("range_invalid", "裁剪保留区间无效（起点须非负且早于终点）")
 		}
-		ranges := item.RemoveRanges
-		sort.Slice(ranges, func(i, j int) bool { return ranges[i].StartMS < ranges[j].StartMS })
-		merged := ranges[:0]
-		for _, r := range ranges {
-			if r.StartMS < 0 || r.EndMS <= r.StartMS {
-				return editError("recipe_invalid", "移除区间起点须非负且早于终点")
-			}
-			if n := len(merged); n > 0 && r.StartMS <= merged[n-1].EndMS {
-				merged[n-1].EndMS = max(merged[n-1].EndMS, r.EndMS)
-			} else {
-				merged = append(merged, r)
-			}
+		merged, err := mergeEditRanges(item.RemoveRanges)
+		if err != nil {
+			return err
 		}
 		item.RemoveRanges = merged
 	}
 	return nil
 }
 
+func mergeEditRanges(ranges []EditCropRange) ([]EditCropRange, error) {
+	sort.Slice(ranges, func(i, j int) bool { return ranges[i].StartMS < ranges[j].StartMS })
+	merged := ranges[:0]
+	for _, r := range ranges {
+		if r.StartMS < 0 || r.EndMS <= r.StartMS {
+			return nil, editError("recipe_invalid", "移除区间起点须非负且早于终点")
+		}
+		if n := len(merged); n > 0 && r.StartMS <= merged[n-1].EndMS {
+			merged[n-1].EndMS = max(merged[n-1].EndMS, r.EndMS)
+		} else {
+			merged = append(merged, r)
+		}
+	}
+	return merged, nil
+}
+
 // 结构校验已合并移除区间。旧 range 只限定保留窗口，不改写草稿。
-func (item EditCropItem) keptRanges(duration int64) []EditCropRange {
+func keptEditRanges(duration int64, keep *EditCropRange, removed []EditCropRange) []EditCropRange {
 	start, end := int64(0), duration
-	if item.Range != nil {
-		start, end = item.Range.StartMS, item.Range.EndMS
+	if keep != nil {
+		start, end = keep.StartMS, keep.EndMS
 	}
 	if end > duration {
 		return nil
 	}
 	var kept []EditCropRange
-	for _, r := range item.RemoveRanges {
+	for _, r := range removed {
 		if r.EndMS > end {
 			return nil
 		}
@@ -295,7 +302,6 @@ func editCropValid(r *EditCropRect, width, height int) bool {
 
 func (s *VideoEditService) buildCropPlans(ctx context.Context, pre *EditPreflight, mode string, recipe EditRecipe, sources map[uint]*editSourceCtx, completed map[int]bool) []editPlan {
 	plans := []editPlan{}
-items:
 	for index, item := range recipe.Crop.Items {
 		seq := index + 1
 		if completed[seq] {
@@ -307,7 +313,7 @@ items:
 		}
 		width, height := editDisplaySize(sc.probe.Video)
 		key := fmt.Sprint(seq)
-		kept := item.keptRanges(sc.probe.DurationMS)
+		kept := keptEditRanges(sc.probe.DurationMS, item.Range, item.RemoveRanges)
 		if len(kept) == 0 {
 			pre.addError("range_invalid", "range_invalid:"+key, item.VideoID, seq, "第 %d 项的保留区间无效或超出视频时长", seq)
 			continue
@@ -320,19 +326,8 @@ items:
 			pre.addError("source_changed", "source_changed:"+key, item.VideoID, seq, "第 %d 项的来源已变化，请重新预览并设置裁剪框", seq)
 		}
 		timed := item.Range != nil || len(item.RemoveRanges) > 0
-		if timed {
-			for _, r := range kept {
-				hasFrame, err := s.cropRangeHasFrame(ctx, sc, r.StartMS, r.EndMS)
-				if err != nil {
-					code := VideoEditErrorCode(err)
-					pre.addError(code, code+":"+key, item.VideoID, seq, "第 %d 项无法核实保留区间的画面：%s", seq, err.Error())
-					continue items
-				}
-				if !hasFrame {
-					pre.addError("range_invalid", "range_invalid:"+key, item.VideoID, seq, "第 %d 项的区间内没有实际画面帧，请用逐帧按钮重新设置入点和出点", seq)
-					continue items
-				}
-			}
+		if timed && !s.checkKeptFrames(ctx, pre, sc, seq, kept) {
+			continue
 		}
 
 		b := newEditPlanBuilder(seq, models.VideoEditKindCrop, mode)
@@ -367,6 +362,23 @@ items:
 		plans = append(plans, b.plan)
 	}
 	return plans
+}
+
+func (s *VideoEditService) checkKeptFrames(ctx context.Context, pre *EditPreflight, sc *editSourceCtx, seq int, kept []EditCropRange) bool {
+	key := fmt.Sprint(seq)
+	for _, r := range kept {
+		hasFrame, err := s.cropRangeHasFrame(ctx, sc, r.StartMS, r.EndMS)
+		if err != nil {
+			code := VideoEditErrorCode(err)
+			pre.addError(code, code+":"+key, sc.video.ID, seq, "第 %d 项无法核实保留区间的画面：%s", seq, err.Error())
+			return false
+		}
+		if !hasFrame {
+			pre.addError("range_invalid", "range_invalid:"+key, sc.video.ID, seq, "第 %d 项的区间内没有实际画面帧，请用逐帧按钮重新设置入点和出点", seq)
+			return false
+		}
+	}
+	return true
 }
 
 // cropRangeHasFrame 与成品准确 seek 使用同一保留区间，只解码首帧，避免扫描长选区。

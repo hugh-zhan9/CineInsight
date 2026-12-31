@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { services } from '../../wailsjs/go/models';
 
 import {
   addManualSegment, applyUniformTrim, confirmAllTrim, editErrorCode, editErrorText, editFrameURL, fastCutActual,
@@ -50,6 +51,25 @@ describe('视频工作台展示口径', () => {
 });
 
 describe('配方变换（不改入参）', () => {
+  it('Wails 读取、旧界面修改和保存保留整季配方及分析字段', () => {
+    const recipe = trimRecipe();
+    const targets = ['intro', 'outro'];
+    const cuts = [
+      { kind: 'intro', status: 'detected', start_ms: 1000, end_ms: 9000, match_rate: 0.96 },
+      { kind: 'outro', status: 'skipped', start_ms: 0, end_ms: 0, match_rate: 0 }
+    ];
+    recipe.trim_intro.targets = targets;
+    recipe.trim_intro.items[0].cuts = cuts;
+    const analysis = { cuts: [{ ...cuts[0], video_id: 1, source: 'episodes', applied: true, matched_with: 2, duration_ms: 80000 }] };
+    const view = services.EditProjectView.createFrom({ recipe, analysis });
+    const edited = setTrimRange(applyUniformTrim(view.recipe, 0, 1000), 0, 100, 200);
+    const request = services.EditRecipeUpdateRequest.createFrom({ recipe: edited });
+    const saved = JSON.parse(JSON.stringify(request)).recipe.trim_intro;
+    expect(saved.targets).toEqual(targets);
+    expect(saved.items[0].cuts).toEqual(cuts);
+    expect(view.analysis.cuts).toEqual(analysis.cuts);
+  });
+
   it('合并来源换序与移出；移出规格来源时回到第一个来源', () => {
     const recipe = { v: 1, merge: { sources: [{ video_id: 1 }, { video_id: 2 }, { video_id: 3 }], spec_source_video_id: 2 } };
     expect(moveMergeSource(recipe, 2, -1).merge.sources.map(s => s.video_id)).toEqual([1, 3, 2]);

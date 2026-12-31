@@ -97,7 +97,7 @@ func TestVideoEditCutSuggestionsChaptersAndAmbiguity(t *testing.T) {
 	v := m.addFakeSource(t, dir, "Film.mkv", 1200000)
 	other := m.addFakeSource(t, dir, "Another.mkv", 1200000)
 	ctx := context.Background()
-	s.readHashes = func(context.Context, string, string, int64, int64, int64) (editalign.Sequence, error) {
+	s.readHashes = func(context.Context, string, string, int64, int64, int64, func(float64)) (editalign.Sequence, error) {
 		t.Fatal("non-episode comparison")
 		return editalign.Sequence{}, nil
 	}
@@ -128,7 +128,7 @@ func TestVideoEditCutSuggestionsChaptersAndAmbiguity(t *testing.T) {
 		t.Fatal(err)
 	}
 	calls := 0
-	s.readHashes = func(_ context.Context, _, _ string, start, window, step int64) (editalign.Sequence, error) {
+	s.readHashes = func(_ context.Context, _, _ string, start, window, step int64, progress func(float64)) (editalign.Sequence, error) {
 		if start != 900000 || window != 300000 {
 			t.Fatalf("unexpected window %d %d", start, window)
 		}
@@ -189,7 +189,7 @@ func TestVideoEditCutSuggestionsBadNeighbors(t *testing.T) {
 		}
 	}
 	var failCurrent error
-	s.readHashes = func(_ context.Context, _, path string, start, dur, step int64) (editalign.Sequence, error) {
+	s.readHashes = func(_ context.Context, _, path string, start, dur, step int64, progress func(float64)) (editalign.Sequence, error) {
 		switch path {
 		case offline.Path:
 			t.Fatal("unprobeable source compared")
@@ -245,7 +245,7 @@ func TestVideoEditCutSuggestionsBadNeighbors(t *testing.T) {
 	}
 	run, cancel := context.WithCancel(ctx)
 	defer cancel()
-	s.readHashes = func(context.Context, string, string, int64, int64, int64) (editalign.Sequence, error) {
+	s.readHashes = func(context.Context, string, string, int64, int64, int64, func(float64)) (editalign.Sequence, error) {
 		cancel()
 		return editalign.Sequence{}, context.Canceled
 	}

@@ -3,6 +3,7 @@ package services
 import (
 	"cmp"
 	"context"
+	"crypto/sha256"
 	"fmt"
 	"math"
 	"path/filepath"
@@ -435,12 +436,17 @@ func (s *VideoEditService) SortEditMergeSources(ctx context.Context, req SortEdi
 	if err != nil {
 		return nil, err
 	}
+	return s.sortMergeSources(ctx, req, byID)
+}
+
+func (s *VideoEditService) sortMergeSources(ctx context.Context, req SortEditMergeSourcesRequest, byID map[uint]models.Video) ([]EditMergeSource, error) {
 	videos := make([]models.Video, 0, len(req.VideoIDs))
 	for _, id := range req.VideoIDs {
 		videos = append(videos, byID[id])
 	}
 	clips := make([]ShortVideoMergeClipInfo, 0, len(videos))
 	if req.SortBy == "recorded_at" {
+		var err error
 		clips, _, err = s.probeMergeClips(ctx, videos)
 		if err != nil {
 			return nil, err
@@ -539,4 +545,31 @@ func (s *VideoEditService) CreateBatchMergeProjects(ctx context.Context, req Bat
 		views = append(views, *buildEditProjectView(project, nil))
 	}
 	return views, nil
+}
+
+// HTTP 只公开目录标识。预览重新校验当前片库范围，不保存目录映射。
+func MergeDirectoryID(directory string) string {
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(directory)))
+}
+
+func (s *VideoEditService) PreviewMergeDirectory(ctx context.Context, id string, req ShortVideoMergeDirPreviewRequest) (*ShortVideoMergeDirPreview, error) {
+	db, err := editDB(ctx)
+	if err != nil {
+		return nil, err
+	}
+	q, err := applyLibraryFilterWithRootPolicy(db.Model(&models.Video{}), LibraryFilter{}, s.now(), true)
+	if err != nil {
+		return nil, err
+	}
+	var dirs []string
+	if err := q.Distinct("videos.directory").Pluck("videos.directory", &dirs).Error; err != nil {
+		return nil, err
+	}
+	for _, dir := range dirs {
+		if MergeDirectoryID(dir) == id {
+			req.Directory = dir
+			return s.PreviewShortVideoMergeDirectory(ctx, req)
+		}
+	}
+	return nil, editError("merge_directory_not_found", "目录不存在或不可访问")
 }

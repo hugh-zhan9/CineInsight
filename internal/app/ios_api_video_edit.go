@@ -35,7 +35,7 @@ func writeVideoEditError(w http.ResponseWriter, err error) {
 	case errors.Is(err, context.DeadlineExceeded):
 		writeIOSError(w, http.StatusGatewayTimeout, "video_edit_timeout", "视频编辑请求超时")
 		return
-	case code == "edit_project_not_found" || code == "source_missing" || code == "video_not_found":
+	case code == "edit_project_not_found" || code == "source_missing" || code == "video_not_found" || code == "merge_directory_not_found":
 		status = http.StatusNotFound
 	case code == "edit_project_conflict":
 		status = http.StatusConflict
@@ -45,23 +45,81 @@ func writeVideoEditError(w http.ResponseWriter, err error) {
 		writeIOSError(w, http.StatusInternalServerError, "internal_error", "视频编辑请求失败")
 		return
 	}
-	writeIOSError(w, status, code, strings.TrimPrefix(services.WithoutAbsolutePaths(err).Error(), code+": "))
+	writeIOSError(w, status, code, editPublicText(strings.TrimPrefix(services.WithoutAbsolutePaths(err).Error(), code+": ")))
 }
 
 // 旧草稿标题和存量错误文案也可能含有本机绝对路径。
 func editPublicText(text string) string {
+	// 默认项目标题和预检文案也可能把路径紧接在中文标点后。
+	text = strings.ReplaceAll(text, "：/", "： /")
+	text = strings.ReplaceAll(text, "《/", "《 /")
 	return services.WithoutAbsolutePaths(errors.New(text)).Error()
 }
 
 func scrubEditProject(view *services.EditProjectView) {
 	view.Title = editPublicText(view.Title)
+	if view.Recipe.Merge != nil {
+		view.Recipe.Merge.OutputBaseName = editPublicText(view.Recipe.Merge.OutputBaseName)
+		scrubMergeSources(view.Recipe.Merge.Sources)
+	}
 	view.ErrorMessage = editPublicText(view.ErrorMessage)
 	if view.Analysis != nil {
 		view.Analysis.Error = editPublicText(view.Analysis.Error)
 	}
 	for i := range view.Items {
+		view.Items[i].OutputName = editPublicText(view.Items[i].OutputName)
 		view.Items[i].ErrorMessage = editPublicText(view.Items[i].ErrorMessage)
 	}
+}
+
+func scrubEditPreflight(pre *services.EditPreflight) {
+	for _, issues := range [][]services.EditIssue{pre.Errors, pre.Warnings} {
+		for i := range issues {
+			issues[i].Message = editPublicText(issues[i].Message)
+		}
+	}
+	for i := range pre.Sources {
+		source := &pre.Sources[i]
+		source.Name, source.Error = editPublicText(source.Name), editPublicText(source.Error)
+		if source.Video != nil {
+			source.Video.Title = editPublicText(source.Video.Title)
+		}
+		for _, streams := range [][]services.EditStreamInfo{source.Audio, source.Subtitles} {
+			for j := range streams {
+				streams[j].Title = editPublicText(streams[j].Title)
+			}
+		}
+	}
+	for _, conflict := range pre.Conflicts {
+		for i := range conflict.Candidates {
+			conflict.Candidates[i].Title = editPublicText(conflict.Candidates[i].Title)
+		}
+	}
+	for _, out := range pre.Outputs {
+		for _, tracks := range [][]services.EditOutputTrack{out.AudioTracks, out.SubtitleTracks} {
+			for i := range tracks {
+				tracks[i].Title = editPublicText(tracks[i].Title)
+			}
+		}
+	}
+}
+
+func scrubMergeSources(sources []services.EditMergeSource) {
+	for i := range sources {
+		sources[i].ChapterTitle = editPublicText(sources[i].ChapterTitle)
+	}
+}
+
+type mergeDirectory struct {
+	DirID                   string  `json:"dir_id"`
+	Name                    string  `json:"name"`
+	VideoCount              int     `json:"video_count"`
+	TotalDurationSeconds    float64 `json:"total_duration_seconds"`
+	TotalSizeBytes          int64   `json:"total_size_bytes"`
+	LandscapeCount          int     `json:"landscape_count"`
+	PortraitCount           int     `json:"portrait_count"`
+	SquareCount             int     `json:"square_count"`
+	UnknownOrientationCount int     `json:"unknown_orientation_count"`
 }
 
 func (s *iosHTTPServer) handleVideoEdit(w http.ResponseWriter, r *http.Request, route string) {
@@ -77,7 +135,7 @@ func (s *iosHTTPServer) handleVideoEdit(w http.ResponseWriter, r *http.Request, 
 	}
 	parts := strings.Split(route, "/")
 	var id uint
-	if len(parts) > 1 {
+	if len(parts) > 1 && parts[0] != "merge" {
 		var ok bool
 		id, ok = parseIOSUintParam(parts[1])
 		if !ok || len(parts) > 3 || (len(parts) == 2 && parts[0] != "projects") || (len(parts) == 3 && parts[2] == "") {
@@ -91,7 +149,7 @@ func (s *iosHTTPServer) handleVideoEdit(w http.ResponseWriter, r *http.Request, 
 	switch route {
 	case "status":
 		timeout = 5 * time.Second
-	case "projects/{id}/preflight", "projects/{id}/queue", "projects/{id}/requeue", "items/{id}/recover":
+	case "projects/{id}/sources", "merge/sort", "merge/preview", "projects/{id}/preflight", "projects/{id}/queue", "projects/{id}/requeue", "items/{id}/recover":
 		timeout = videoEditPreflightTimeout
 	case "videos/{id}/cut-suggestions":
 		timeout = 120 * time.Second
@@ -107,11 +165,16 @@ func (s *iosHTTPServer) handleVideoEdit(w http.ResponseWriter, r *http.Request, 
 			return
 		}
 		switch v := value.(type) {
+		case *services.EditOpenProjectResult:
+			scrubEditProject(v.Project)
 		case *services.EditOpenResult:
 			scrubEditProject(v.Project)
 		case *services.EditProjectView:
 			scrubEditProject(v)
+		case *services.EditPreflight:
+			scrubEditPreflight(v)
 		case *services.EditQueueResult:
+			scrubEditPreflight(v.Preflight)
 			if v.Project != nil {
 				scrubEditProject(v.Project)
 			}
@@ -133,6 +196,111 @@ func (s *iosHTTPServer) handleVideoEdit(w http.ResponseWriter, r *http.Request, 
 	}
 	ok := map[string]bool{"ok": true}
 	switch r.Method + " " + route {
+	case "POST open-project":
+		var req struct {
+			Kind     string `json:"kind"`
+			VideoIDs []uint `json:"video_ids"`
+		}
+		if !decodeIOSJSON(w, r, &req) {
+			return
+		}
+		if err := services.ValidateEditOpenSources(req.Kind, req.VideoIDs); err != nil {
+			reply(nil, err)
+			return
+		}
+		if visible(req.VideoIDs...) {
+			reply(svc.OpenProject(ctx, req.Kind, req.VideoIDs))
+		}
+	case "GET projects/{id}/sources":
+		sources, err := svc.ProjectSources(ctx, id)
+		reply(map[string]any{"sources": sources}, err)
+	case "POST projects/{id}/version-group":
+		project, err := svc.GetProject(ctx, id)
+		if err != nil {
+			reply(nil, err)
+			return
+		}
+		reply(services.NewVersionGroupService().LinkEditOutputs(ctx, project))
+	case "POST merge/sort":
+		var req services.SortEditMergeSourcesRequest
+		if !decodeIOSJSON(w, r, &req) || !visible(req.VideoIDs...) {
+			return
+		}
+		if !slices.Contains([]string{"natural", "duration", "recorded_at", "mtime"}, req.SortBy) {
+			writeIOSError(w, 400, "recipe_invalid", "排序方式无效")
+			return
+		}
+		sources, err := svc.SortEditMergeSources(ctx, req)
+		scrubMergeSources(sources)
+		reply(map[string]any{"sources": sources}, err)
+	case "POST merge/discover":
+		var req struct {
+			MaxDurationSeconds float64 `json:"max_duration_seconds"`
+			MinCount           int     `json:"min_count"`
+		}
+		if !decodeIOSJSON(w, r, &req) {
+			return
+		}
+		got, err := svc.DiscoverShortVideoMergeDirs(ctx, services.ShortVideoMergeDiscoveryRequest{MaxDurationSeconds: req.MaxDurationSeconds, MinCount: req.MinCount})
+		if err != nil {
+			reply(nil, err)
+			return
+		}
+		dirs := make([]mergeDirectory, len(got.Directories))
+		for i, d := range got.Directories {
+			dirs[i] = mergeDirectory{
+				DirID: services.MergeDirectoryID(d.Directory), Name: editPublicText(d.Name), VideoCount: d.VideoCount,
+				TotalDurationSeconds: d.TotalDurationSeconds, TotalSizeBytes: d.TotalSizeBytes,
+				LandscapeCount: d.LandscapeCount, PortraitCount: d.PortraitCount,
+				SquareCount: d.SquareCount, UnknownOrientationCount: d.UnknownOrientationCount,
+			}
+		}
+		reply(map[string]any{"directories": dirs}, nil)
+	case "POST merge/preview":
+		var req struct {
+			DirID              string  `json:"dir_id"`
+			MaxDurationSeconds float64 `json:"max_duration_seconds"`
+			SortBy             string  `json:"sort_by"`
+			GroupMode          string  `json:"group_mode"`
+		}
+		if !decodeIOSJSON(w, r, &req) {
+			return
+		}
+		preview, err := svc.PreviewMergeDirectory(ctx, req.DirID, services.ShortVideoMergeDirPreviewRequest{MaxDurationSeconds: req.MaxDurationSeconds, SortBy: req.SortBy, GroupMode: req.GroupMode})
+		if err != nil {
+			reply(nil, err)
+			return
+		}
+		for i := range preview.Clips {
+			c := &preview.Clips[i]
+			c.Name, c.ChapterTitle = editPublicText(c.Name), editPublicText(c.ChapterTitle)
+		}
+		reply(map[string]any{
+			"dir_id": req.DirID, "dir_name": editPublicText(preview.DirName), "sort_by": preview.SortBy,
+			"descending": preview.Descending, "group_mode": preview.GroupMode, "clips": preview.Clips,
+			"groups": preview.Groups, "ungrouped_video_ids": preview.UngroupedVideoIDs,
+		}, nil)
+	case "POST merge/create":
+		var req services.BatchMergeProjectCreateRequest
+		if !decodeIOSJSON(w, r, &req) {
+			return
+		}
+		for i := range req.Groups {
+			group := &req.Groups[i]
+			if !visible(group.VideoIDs...) {
+				return
+			}
+			group.Title = editPublicText(group.Title)
+			group.OutputBaseName = editPublicText(group.OutputBaseName)
+			for id, title := range group.ChapterTitles {
+				group.ChapterTitles[id] = editPublicText(title)
+			}
+		}
+		projects, err := svc.CreateBatchMergeProjects(ctx, req)
+		for i := range projects {
+			scrubEditProject(&projects[i])
+		}
+		reply(map[string]any{"projects": projects}, err)
 	case "POST open":
 		var req struct {
 			VideoID uint `json:"video_id"`
@@ -159,6 +327,11 @@ func (s *iosHTTPServer) handleVideoEdit(w http.ResponseWriter, r *http.Request, 
 			return
 		}
 		req.ProjectID = id
+		req.Title = editPublicText(req.Title)
+		if req.Recipe.Merge != nil {
+			scrubMergeSources(req.Recipe.Merge.Sources)
+			req.Recipe.Merge.OutputBaseName = editPublicText(req.Recipe.Merge.OutputBaseName)
+		}
 		reply(svc.UpdateRecipe(ctx, req))
 	case "POST projects/{id}/duplicate":
 		reply(svc.DuplicateProject(ctx, id))
@@ -175,27 +348,33 @@ func (s *iosHTTPServer) handleVideoEdit(w http.ResponseWriter, r *http.Request, 
 		} else {
 			reply(ok, svc.CancelProject(ctx, id))
 		}
-	case "POST projects/{id}/detect-crop", "POST projects/{id}/preflight", "POST projects/{id}/queue", "POST projects/{id}/requeue":
+	case "POST projects/{id}/analyze", "POST projects/{id}/detect-crop", "POST projects/{id}/preflight", "POST projects/{id}/queue", "POST projects/{id}/requeue":
 		project, err := svc.GetProject(ctx, id)
 		if err != nil {
 			reply(nil, err)
 			return
 		}
 		ids := project.Recipe.VideoIDs()
-		// 续做时已完成的来源允许缺失，沿用预检和重排队的规则。
-		if project.Status == models.VideoEditStatusPartial || project.Status == models.VideoEditStatusInterrupted || project.Status == models.VideoEditStatusFailed {
-			for _, item := range project.Items {
-				if item.Status == models.VideoEditStatusCompleted {
-					ids = slices.DeleteFunc(ids, func(id uint) bool { return slices.Contains(item.SourceVideoIDs, id) })
+		if parts[2] != "analyze" && parts[2] != "detect-crop" {
+			// 全跳过的集和续做时已完成的集都不参与本次导出。
+			completed := map[int]bool{}
+			if project.Status == models.VideoEditStatusPartial || project.Status == models.VideoEditStatusInterrupted || project.Status == models.VideoEditStatusFailed {
+				for _, item := range project.Items {
+					if item.Status == models.VideoEditStatusCompleted {
+						completed[item.Seq] = true
+					}
 				}
 			}
+			ids = project.Recipe.PreflightVideoIDs(completed)
 		}
-		if !visible(ids...) {
+		// 整季识别由服务逐集检查可见性，不可见的集记为 unreadable。
+		season := parts[2] == "analyze" && project.Kind == models.VideoEditKindTrimIntro && len(project.Recipe.TrimIntro.Targets) > 0
+		if !season && !visible(ids...) {
 			return
 		}
 		switch parts[2] {
-		case "detect-crop":
-			if project.Kind != models.VideoEditKindCrop {
+		case "analyze", "detect-crop":
+			if parts[2] == "detect-crop" && project.Kind != models.VideoEditKindCrop {
 				writeIOSError(w, 400, "analysis_not_applicable", "仅裁剪项目可检测画面")
 				return
 			}
