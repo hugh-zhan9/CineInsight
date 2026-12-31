@@ -91,3 +91,59 @@ func TestVideoEditPreflightEncoderUnavailable(t *testing.T) {
 		t.Fatalf("应报 encoder_unavailable: %v %+v", err, pre.Errors)
 	}
 }
+
+func TestVideoEditFormatFrameRate(t *testing.T) {
+	for _, tc := range []struct{ rate, want string }{
+		{"30/1", "30 帧/秒"},
+		{"25", "25 帧/秒"},
+		{"25/2", "12.5 帧/秒"},
+		{"30000/1001", "29.97 帧/秒"},
+		{"24000/1001", "23.98 帧/秒"},
+		{"", "未知帧率"},
+		{"invalid/1", "未知帧率"},
+		{"1/0", "未知帧率"},
+		{"0/1", "未知帧率"},
+		{"-30", "未知帧率"},
+		{"NaN", "未知帧率"},
+		{"+Inf", "未知帧率"},
+	} {
+		if got := formatEditFrameRate(tc.rate); got != tc.want {
+			t.Errorf("formatEditFrameRate(%q) = %q, want %q", tc.rate, got, tc.want)
+		}
+	}
+}
+
+func TestVideoEditPreflightFrameRateWarnings(t *testing.T) {
+	service, media := newFakeEditService(t)
+	dir := t.TempDir()
+	src := media.addFakeSource(t, dir, "source.mkv", 4000)
+	spec := media.addFakeSource(t, dir, "spec.mkv", 4000)
+	probe := fakeEditProbeJSON(320, 180, 4000, nil, 0)
+	for _, tc := range []struct {
+		kind, from, to, message string
+	}{
+		{models.VideoEditKindMerge, "30/1", "25/1", "《source.mkv》的帧率 30 帧/秒 将转换为 25 帧/秒"},
+		{models.VideoEditKindHDReplace, "30000/1001", "24000/1001", "长版帧率 29.97 帧/秒 将转换为 23.98 帧/秒"},
+	} {
+		t.Run(tc.kind, func(t *testing.T) {
+			media.setProbe(src.Path, strings.ReplaceAll(probe, "25/1", tc.from))
+			media.setProbe(spec.Path, strings.ReplaceAll(probe, "25/1", tc.to))
+			view := mustEditProject(t, service, tc.kind, src.ID, spec.ID)
+			mustUpdateRecipe(t, service, view, func(recipe *EditRecipe) {
+				if recipe.Merge != nil {
+					recipe.Merge.SpecSourceVideoID = spec.ID
+				} else {
+					recipe.HDReplace.Segments = []EditHDSegment{{LongEndMS: 2000, HDEndMS: 2000, Confirmed: true}}
+				}
+			})
+			pre, err := service.PreflightProject(context.Background(), view.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := EditIssue{Code: "fps", Key: fmt.Sprintf("fps:%d:%s", src.ID, tc.to), Message: tc.message, VideoID: src.ID, Seq: 1}
+			if !pre.Ready || len(pre.Warnings) != 1 || pre.Warnings[0] != want {
+				t.Fatalf("errors=%+v warnings=%+v, want %+v", pre.Errors, pre.Warnings, want)
+			}
+		})
+	}
+}

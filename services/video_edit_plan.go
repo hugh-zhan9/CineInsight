@@ -507,6 +507,15 @@ func checkEditHDRMix(pre *EditPreflight, seq int, sources []*editSourceCtx) bool
 	return true
 }
 
+func formatEditFrameRate(rate string) string {
+	fps := editFrameRateValue(rate)
+	if fps <= 0 || math.IsNaN(fps) || math.IsInf(fps, 0) {
+		return "未知帧率"
+	}
+	value := strconv.FormatFloat(fps, 'f', 2, 64)
+	return strings.TrimSuffix(strings.TrimRight(value, "0"), ".") + " 帧/秒"
+}
+
 // buildMergePlan：按用户顺序首尾相接；规格取所选来源（默认第一个），其余来源缩放加黑边、转帧率。
 func (s *VideoEditService) buildMergePlan(pre *EditPreflight, mode string, recipe EditRecipe, sources map[uint]*editSourceCtx) (editPlan, bool) {
 	merge := recipe.Merge
@@ -558,7 +567,7 @@ func (s *VideoEditService) buildMergePlan(pre *EditPreflight, mode string, recip
 		}
 		if math.Abs(editFrameRateValue(v.FrameRate)-editFrameRateValue(spec.probe.Video.FrameRate)) >= 0.01 {
 			pre.addWarning("fps", fmt.Sprintf("fps:%d:%s", sc.video.ID, builder.plan.Video.FrameRate), sc.video.ID, 1,
-				"《%s》的帧率 %s 将转换为 %s", sc.video.Name, v.FrameRate, builder.plan.Video.FrameRate)
+				"《%s》的帧率 %s 将转换为 %s", sc.video.Name, formatEditFrameRate(v.FrameRate), formatEditFrameRate(builder.plan.Video.FrameRate))
 		}
 	}
 	audio := mapEditTracks(pre, 1, editTrackAudio, spec.video.ID, "source", spec.probe.Audio, others, recipe.Tracks.Audio, mode)
@@ -893,7 +902,7 @@ func (s *VideoEditService) buildHDPlan(pre *EditPreflight, mode string, recipe E
 	}
 	if math.Abs(editFrameRateValue(lv.FrameRate)-editFrameRateValue(hv.FrameRate)) >= 0.01 {
 		pre.addWarning("fps", fmt.Sprintf("fps:%d:%s", long.video.ID, builder.plan.Video.FrameRate), long.video.ID, 1,
-			"长版帧率 %s 将转换为 %s", lv.FrameRate, builder.plan.Video.FrameRate)
+			"长版帧率 %s 将转换为 %s", formatEditFrameRate(lv.FrameRate), formatEditFrameRate(builder.plan.Video.FrameRate))
 	}
 	audioOthers := []editMapSource{}
 	if usesHDAudio {
