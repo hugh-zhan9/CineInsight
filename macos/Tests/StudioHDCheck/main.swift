@@ -52,6 +52,22 @@ private func logic() {
     session.cancelExport()
     expect(session.segments.map(\.confirmed) == [false, true], "Cancel after warnings only reverts batch acceptance")
 
+    let long = EditSourceInfo(videoID: 10, durationMS: 10_000)
+    let hd = EditSourceInfo(videoID: 20, displayWidth: 1920, displayHeight: 1080, frameRate: "25/1")
+    let initial = StudioHDEditorView.exportRows(output: nil, long: long, hd: hd, segmentCount: 2)
+    expect(initial.map(\.label) == ["合并内容", "输出画面", "文件影响"], "Omit unknown name and size before preflight")
+    expect(initial.map(\.value) == ["替换 2 段 · 共 00:10", "1920 × 1080 · 25 帧/秒", "另存为新视频，原片不动"],
+           "Summary uses full long duration, HD picture and copy-only policy")
+    let output = try! JSONDecoder().decode(EditPreflightOutput.self, from: Data("""
+    {"planned_name":"长夜 (高清).mp4","duration_ms":10000,"width":1280,"height":720,"frame_rate":"30/1",
+     "estimated_bytes":1048576,"free_bytes":4194304}
+    """.utf8))
+    let checked = StudioHDEditorView.exportRows(output: output, long: long, hd: hd, segmentCount: 2)
+    expect(checked.map(\.label) == ["成品名称", "合并内容", "输出画面", "大小约", "文件影响"], "Match merge summary order")
+    expect(checked.first?.value == "长夜 (高清).mp4" && checked.first { $0.label == "输出画面" }?.value == "1280 × 720 · 30 帧/秒",
+           "Preflight supplies final name and output specification")
+    expect(checked.first { $0.label == "大小约" }?.value.contains("磁盘可用") == true, "Include known disk space")
+
     expect(StudioHDCalibration.correction(longMS: 100, hdMS: 141) == .advanceLong, "Long lags 41 ms")
     expect(StudioHDCalibration.correction(longMS: 141, hdMS: 100) == .advanceHD, "HD lags 41 ms")
     expect(StudioHDCalibration.correction(longMS: 100, hdMS: 140) == .none, "At threshold")
@@ -292,6 +308,28 @@ private func windowFlow(_ appearance: NSAppearance.Name) {
         draft?.recipe.hdReplace?.segments.map(\.audioSource) == ["hd", "hd"] && draft?.sources.count == 2
     }
     pumpRunLoop(0.15)
+    if appearance == .aqua {
+        let longAudio = buttons.filter { $0.height == 26 && $0.midY == audio?.midY }.min { $0.midX < $1.midX }
+        let original = draft?.recipe
+        let saves = server.snapshot.puts
+        let panel = NSPoint(x: 980, y: 90)
+        let light = sampleBrightness(in: hosting, at: panel)
+        click(export, "导出…")
+        expect(sheet.count == 2, "Export sheet visible before clicking its backdrop")
+        let shaded = sampleBrightness(in: hosting, at: panel)
+        expect(light > 0.9 && shaded < 0.5, "Light inspector is dark under the backdrop (before \(light), after \(shaded))")
+        if let export {
+            let button = sampleBrightness(in: hosting, at: NSPoint(x: export.minX + 10, y: export.midY))
+            expect(button < 0.12, "Enabled export button stays dark without disabled-state fading (\(button))")
+        }
+        sendKey(in: win, code: 49, characters: " ")
+        click(longAudio, "遮罩下的用长版")
+        expect(sheet.isEmpty, "Click over a covered button dismisses the sheet")
+        expect(original?.hdReplace?.segments.first?.audioSource == "hd" && draft?.recipe == original,
+               "Backdrop click must not reach the audio selector")
+        expect(server.snapshot.puts == saves && server.snapshot.exportCalls.isEmpty,
+               "Backdrop dismisses without confirming, checking or queueing")
+    }
     let beforeExport = focusedHandleX(in: hosting)
     click(export, "导出…")
     expect(sheet.count == 2, "Top bar opens the common sheet")
