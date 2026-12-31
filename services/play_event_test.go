@@ -32,9 +32,11 @@ func createPlayEventFixtureVideo(t *testing.T, root, name string) models.Video {
 
 func stubSuccessfulPlaybackLaunch(t *testing.T) {
 	t.Helper()
-	previous := openWithDefaultFn
+	previousOpen, previousLookup := openWithDefaultFn, iinaCLILookup
 	openWithDefaultFn = func(path string, isDir bool) error { return nil }
-	t.Cleanup(func() { openWithDefaultFn = previous })
+	// 有断点的视频会改走 iina-cli；不挡住它，装了 IINA 的机器上跑测试会真的弹出播放器。
+	iinaCLILookup = func() (string, bool) { return "", false }
+	t.Cleanup(func() { openWithDefaultFn, iinaCLILookup = previousOpen, previousLookup })
 }
 
 // 桌面正式播放写一条 desktop_play。
