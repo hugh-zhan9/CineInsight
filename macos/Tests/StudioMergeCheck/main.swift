@@ -2495,6 +2495,195 @@ private func runSecondReviewRegressionTests(stub: MergeStudioStubServer, profile
     }
 }
 
+final class KeyableStudioWindow: NSWindow {
+    private var forcedKey = false
+    override var canBecomeKey: Bool { true }
+    override var isKeyWindow: Bool { forcedKey || super.isKeyWindow }
+    func setForcedKey(_ active: Bool) {
+        forcedKey = active
+        if active { makeKey() }
+    }
+}
+
+@MainActor
+private func makeKeyableStrictStudioWindow(width: CGFloat = 1060, height: CGFloat = 700) -> KeyableStudioWindow {
+    let window = KeyableStudioWindow(
+        contentRect: NSRect(x: -10_000, y: -10_000, width: width, height: height),
+        styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
+        backing: .buffered,
+        defer: false
+    )
+    window.titleVisibility = .hidden
+    window.titlebarAppearsTransparent = true
+    window.isMovableByWindowBackground = false
+    let tb = NSToolbar(identifier: "MergeKeyableCheckToolbar")
+    window.toolbar = tb
+    window.toolbarStyle = .unified
+    return window
+}
+
+@MainActor
+private func runModalFocusContainmentTests(stub: MergeStudioStubServer, profile: ServerProfile) {
+    stub.resetStandardProject()
+    stub.project.recipe.merge = EditMergeRecipe(
+        sources: [
+            EditMergeSource(videoID: 1, chapterTitle: "旅行 1"),
+            EditMergeSource(videoID: 2, chapterTitle: "旅行 2"),
+        ],
+        specSourceVideoID: 1,
+        outputBaseName: "两段合集",
+        writeChapters: true,
+        inheritTags: true,
+        inheritCollections: true
+    )
+
+    let appState = AppState()
+    appState.activeProfile = profile
+    appState.api = APIClient(profile: profile)
+
+    let req = StudioEditorRequest(kind: .merge, videoIDs: [1, 2], projectID: 70, title: "两段合集")
+    let view = StudioMergeEditorView(request: req) {}
+        .environment(appState)
+        .frame(width: 1060, height: 700)
+
+    let hosting = FirstMouseHostingView(rootView: view)
+    let win = makeKeyableStrictStudioWindow(width: 1060, height: 700)
+    win.contentView = hosting
+    hosting.frame = win.contentView!.bounds
+    win.orderBack(nil)
+    win.setForcedKey(true)
+    win.layoutIfNeeded()
+    hosting.layoutSubtreeIfNeeded()
+
+    let waitOpen = Date().addingTimeInterval(3.0)
+    while Date() < waitOpen {
+        pumpRunLoop(0.04)
+        if let d = appState.activeStudioSession as? StudioDraftSession, !d.isOpening && !d.isLoadingSources && d.sources.count == 2 {
+            break
+        }
+    }
+    pumpRunLoop(0.10)
+    win.layoutIfNeeded()
+    hosting.layoutSubtreeIfNeeded()
+
+    guard let draft = appState.activeStudioSession as? StudioDraftSession else {
+        expect(false, "S8: opened 2-segment merge editor in key window")
+        win.close()
+        return
+    }
+    expect(win.isKeyWindow, "S8: test window is genuinely key window")
+
+    let bgFieldsBefore = findAllEditableTextFields(in: hosting)
+    let bgFieldIDs = Set(bgFieldsBefore.map(ObjectIdentifier.init))
+    expect(bgFieldsBefore.count == 2, "S8: 2 background editable text fields (chapterTitle + outputBaseName) mounted initially")
+
+    // 1. Click trailing "添加片段…" card via real mouse event (2 cards: card0 [18..182], seam0 [182..226], card1 [226..390], add card [406..538])
+    sendClick(in: win, atWindowPoint: NSPoint(x: 472, y: 95))
+    let waitPicker = Date().addingTimeInterval(2.5)
+    while Date() < waitPicker && stub.queryReceived.isEmpty {
+        pumpRunLoop(0.04)
+    }
+    pumpRunLoop(0.12)
+    win.layoutIfNeeded()
+    hosting.layoutSubtreeIfNeeded()
+
+    let currentFields = findAllEditableTextFields(in: hosting)
+    let searchTF = currentFields.first { !bgFieldIDs.contains(ObjectIdentifier($0)) }
+    expect(searchTF != nil, "S8 (Req 1): Add-Clip sheet opened with search TextField")
+
+    // 2. Immediately type "Q" without clicking anywhere! Must go into search box, NOT background chapterTitle!
+    sendKeyDown(in: win, keyCode: 12, characters: "Q")
+    pumpRunLoop(0.08)
+    win.layoutIfNeeded()
+    hosting.layoutSubtreeIfNeeded()
+
+    let searchText = (win.firstResponder as? NSTextView)?.string ?? searchTF?.stringValue ?? ""
+    let chapterAfterQ = draft.recipe.merge?.sources.first(where: { $0.videoID == 1 })?.chapterTitle ?? ""
+    let outputNameAfterQ = draft.recipe.merge?.outputBaseName ?? ""
+    expect(searchText == "Q" || searchTF?.stringValue == "Q",
+           "S8 (Req 1): typing 'Q' right after clicking '添加片段…' entered search box (searchText='\(searchText)', tf='\(searchTF?.stringValue ?? "nil")')")
+    expect(chapterAfterQ == "旅行 1",
+           "S8 (Req 1): background chapterTitle remained '旅行 1' instead of becoming 'Q' (got '\(chapterAfterQ)')")
+    expect(outputNameAfterQ == "两段合集",
+           "S8 (Req 1): background outputBaseName remained untouched (got '\(outputNameAfterQ)')")
+
+    // 3. Press Tab 5 times -> focus must NEVER leak to background inputs/controls!
+    let bgEditableDuringSheet = findAllEditableTextFields(in: hosting).filter { bgFieldIDs.contains(ObjectIdentifier($0)) }
+    expect(bgEditableDuringSheet.isEmpty,
+           "S8 (Req 2): background text fields are not focusable NSTextFields while modal sheet is open (found \(bgEditableDuringSheet.count))")
+    var leakedOutsideModal = false
+    for _ in 0..<5 {
+        sendKeyDown(in: win, keyCode: 48, characters: "\t")
+        if let frView = win.firstResponder as? NSView {
+            let frWindowRect = frView.convert(frView.bounds, to: nil)
+            // Modal sheet is centered (width 560 -> x in [250..810]); background sidebar is x > 784 with full height, cards y < 158
+            let isInSheetBounds = frWindowRect.midX >= 240 && frWindowRect.midX <= 820 && frWindowRect.midY >= 90 && frWindowRect.midY <= 610
+            if !isInSheetBounds && frView !== win.contentView {
+                leakedOutsideModal = true
+            }
+        }
+    }
+    expect(!leakedOutsideModal, "S8 (Req 2): pressing Tab 5 times kept focus strictly inside Add-Clip sheet")
+
+    // 4. Press Esc once to close Add-Clip sheet -> focus must NOT jump to chapterTitle, and Right arrow immediately moves card!
+    sendKeyDown(in: win, keyCode: 53, characters: "\u{1B}")
+    pumpRunLoop(0.15)
+    win.layoutIfNeeded()
+    hosting.layoutSubtreeIfNeeded()
+    expect(!(win.firstResponder is NSTextView) && !(win.firstResponder is NSTextField),
+           "S8 (Req 4): closing Add-Clip sheet did NOT drop focus onto background chapterTitle (fr=\(String(describing: win.firstResponder)))")
+
+    sendKeyDown(in: win, keyCode: 124, characters: "")
+    let orderAfterClose = draft.recipe.merge?.sources.map(\.videoID) ?? []
+    expect(orderAfterClose == [2, 1],
+           "S8 (Req 4): Right arrow immediately moved card after closing Add-Clip sheet (got \(orderAfterClose))")
+
+    // 5. Open Export sheet via real top-bar click -> background inputs must NOT receive focus on open, typing, or Tab!
+    let topBtns = findButtonFrames(in: hosting)
+        .filter { $0.midY > win.frame.height - 54 }
+        .sorted { $0.midX < $1.midX }
+    if let expBtn = topBtns.last {
+        sendClick(in: win, atWindowPoint: NSPoint(x: expBtn.midX, y: expBtn.midY))
+    }
+    let waitPre = Date().addingTimeInterval(2.5)
+    while Date() < waitPre && stub.preflightCallCount == 0 {
+        pumpRunLoop(0.04)
+    }
+    pumpRunLoop(0.12)
+    win.layoutIfNeeded()
+    hosting.layoutSubtreeIfNeeded()
+
+    expect(!(win.firstResponder is NSTextView) && !(win.firstResponder is NSTextField),
+           "S8 (Req 3): opening Export sheet did NOT give focus to any background TextField (fr=\(String(describing: win.firstResponder)))")
+    sendKeyDown(in: win, keyCode: 48, characters: "\t")
+    sendKeyDown(in: win, keyCode: 48, characters: "\t")
+    sendKeyDown(in: win, keyCode: 12, characters: "X")
+    pumpRunLoop(0.06)
+    expect(draft.recipe.merge?.sources.first(where: { $0.videoID == 1 })?.chapterTitle == "旅行 1",
+           "S8 (Req 3): Tab + typing during Export sheet did NOT modify background chapterTitle")
+    expect(draft.recipe.merge?.outputBaseName == "两段合集",
+           "S8 (Req 3): Tab + typing during Export sheet did NOT modify background outputBaseName")
+
+    // Close Export sheet via Esc -> focus stays clear -> Left arrow immediately moves card back!
+    sendKeyDown(in: win, keyCode: 53, characters: "\u{1B}")
+    pumpRunLoop(0.15)
+    win.layoutIfNeeded()
+    hosting.layoutSubtreeIfNeeded()
+    expect(!(win.firstResponder is NSTextView) && !(win.firstResponder is NSTextField),
+           "S8 (Req 4): closing Export sheet did NOT drop focus onto chapterTitle")
+    sendKeyDown(in: win, keyCode: 123, characters: "")
+    let orderAfterExportClose = draft.recipe.merge?.sources.map(\.videoID) ?? []
+    expect(orderAfterExportClose == [1, 2],
+           "S8 (Req 4): Left arrow immediately moved card back to [1, 2] after closing Export sheet (got \(orderAfterExportClose))")
+
+    win.contentView = nil
+    win.close()
+    let drainWait = Date().addingTimeInterval(2.0)
+    while Date() < drainWait && StudioPendingSaveRegistry.shared.hasPendingDrains {
+        pumpRunLoop(0.03)
+    }
+}
+
 MainActor.assumeIsolated {
     let app = NSApplication.shared
     app.setActivationPolicy(.prohibited)
@@ -2521,6 +2710,7 @@ MainActor.assumeIsolated {
     runScaleAndFastModeTests(stub: stub, profile: profile)
     runReviewRegressionTests(stub: stub, profile: profile)
     runSecondReviewRegressionTests(stub: stub, profile: profile)
+    runModalFocusContainmentTests(stub: stub, profile: profile)
 
     if failures > 0 {
         fputs("StudioMergeCheck: \(failures) failed out of \(checks) assertions\n", stderr)

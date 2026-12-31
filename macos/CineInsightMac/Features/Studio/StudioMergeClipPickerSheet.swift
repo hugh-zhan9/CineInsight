@@ -1,4 +1,48 @@
+import AppKit
 import SwiftUI
+
+/// Reliably focuses the picker's search `NSTextField` once the modal overlay enters the key window,
+/// preventing SwiftUI overlay transition animations from dropping `@FocusState` focus.
+private struct PickerSearchFocusAnchor: NSViewRepresentable {
+    func makeNSView(context: Context) -> AnchorNSView { AnchorNSView() }
+    func updateNSView(_ nsView: AnchorNSView, context: Context) {}
+
+    final class AnchorNSView: NSView {
+        private var didRequestFocus = false
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            guard window != nil, !didRequestFocus else { return }
+            didRequestFocus = true
+            DispatchQueue.main.async { [weak self] in
+                guard let self, let win = self.window, let root = win.contentView else { return }
+                let anchorRect = self.convert(self.bounds, to: nil)
+                if let tf = Self.findClosestEditableTextField(in: root, toWindowRect: anchorRect) {
+                    win.makeFirstResponder(tf)
+                }
+            }
+        }
+
+        private static func findClosestEditableTextField(in root: NSView, toWindowRect anchor: NSRect) -> NSTextField? {
+            var best: (tf: NSTextField, dist: CGFloat)?
+            func walk(_ view: NSView) {
+                if let tf = view as? NSTextField, tf.isEditable, !tf.isHiddenOrHasHiddenAncestor {
+                    let r = tf.convert(tf.bounds, to: nil)
+                    let d = hypot(r.midX - anchor.midX, r.midY - anchor.midY)
+                    if best == nil || d < best!.dist {
+                        best = (tf, d)
+                    }
+                }
+                for sub in view.subviews { walk(sub) }
+            }
+            walk(root)
+            if let best, best.dist < 120 {
+                return best.tf
+            }
+            return nil
+        }
+    }
+}
 
 /// Multi-select video picker sheet opened from the merge editor's trailing「添加片段…」card.
 /// Reuses `api.queryVideos` with cursor pagination, disables already-present videos (no duplicates),
@@ -80,7 +124,12 @@ struct StudioMergeClipPickerSheet: View {
             }
             .padding(.horizontal, 12)
             .frame(height: 34)
-            .background(CinemaTheme.surfaceElevated)
+            .background(
+                ZStack {
+                    CinemaTheme.surfaceElevated
+                    PickerSearchFocusAnchor().allowsHitTesting(false)
+                }
+            )
             .clipShape(RoundedRectangle(cornerRadius: CinemaTheme.radiusSM, style: .continuous))
             .overlay(
                 RoundedRectangle(cornerRadius: CinemaTheme.radiusSM, style: .continuous)
