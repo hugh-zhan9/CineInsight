@@ -76,9 +76,27 @@ final class AppState {
     var lastVideoEditEvent: VideoEditStateEvent?
     var activeStudioSession: StudioEditorSession?
     var lastToast: String?
+    private(set) var isMainWindowVisible: Bool = true
+    private(set) var deferredToastText: String?
 
     func showToast(_ message: String, isError: Bool = false) {
         lastToast = message
+    }
+
+    func showToastOrDefer(_ message: String, isError: Bool = false) {
+        if isMainWindowVisible {
+            showToast(message, isError: isError)
+        } else {
+            deferredToastText = message
+        }
+    }
+
+    func setMainWindowVisible(_ visible: Bool) {
+        isMainWindowVisible = visible
+        if visible, let pending = deferredToastText {
+            deferredToastText = nil
+            showToast(pending, isError: false)
+        }
     }
 
     func refreshVideoEditStatusCount() async {}
@@ -104,6 +122,8 @@ final class LoopbackStudioStubServer: @unchecked Sendable {
     var project3FailServerError: Bool = false
     var project3PutDelayMS: Int = 0
     var project103Created: Bool = false
+    var project103DuplicateCalls: Int = 0
+    var project103FailPutOnce: Bool = false
     var project103Rect = (x: 0, y: 0, w: 1920, h: 1080)
     var project103Revision: UInt64 = 1
     var project103PutCount: Int = 0
@@ -117,6 +137,8 @@ final class LoopbackStudioStubServer: @unchecked Sendable {
         project3FailServerError = false
         project3PutDelayMS = 0
         project103Created = false
+        project103DuplicateCalls = 0
+        project103FailPutOnce = false
         project103Rect = (x: 0, y: 0, w: 1920, h: 1080)
         project103Revision = 1
         project103PutCount = 0
@@ -662,6 +684,7 @@ final class LoopbackStudioStubServer: @unchecked Sendable {
         if method == "POST" && path == "/api/ios/v1/video-edit/projects/3/duplicate" {
             lock.lock()
             project103Created = true
+            project103DuplicateCalls += 1
             project103Rect = project3Rect
             project103Revision = 1
             let r = project103Rect
@@ -695,6 +718,11 @@ final class LoopbackStudioStubServer: @unchecked Sendable {
         if method == "PUT" && path == "/api/ios/v1/video-edit/projects/103/recipe" {
             lock.lock()
             project103PutCount += 1
+            if project103FailPutOnce {
+                project103FailPutOnce = false
+                lock.unlock()
+                return ("500 Internal Server Error", "application/json", Data("{\"code\":\"internal_error\",\"message\":\"temp error\"}".utf8))
+            }
             if let rect = parseCropRect(from: body) {
                 project103Rect = rect
             }
@@ -1597,13 +1625,25 @@ private func runWindowCloseSaveChecks() {
         win2.close()
     }
 
-    // --- Scenario E: Non-conflict failure on window close shows app-level toast ('刚才的修改没有保存'), never silent ---
+    // --- Scenario E1: Non-conflict failure on window close -> injectable alert -> Retry succeeds & persists ---
+    let originalPresenter = StudioWindowCloseAlertPresenter.presentFailure
+    defer { StudioWindowCloseAlertPresenter.presentFailure = originalPresenter }
+
     stub.resetProject3()
     stub.project3FailServerError = true
     do {
+        var promptReasons: [String] = []
+        StudioWindowCloseAlertPresenter.presentFailure = { reason in
+            promptReasons.append(reason)
+            // First retry fixes the transient error so the second attempt persists
+            stub.project3FailServerError = false
+            return .retry
+        }
+
         let appState = AppState()
         appState.activeProfile = profile
         appState.api = APIClient(profile: profile)
+        appState.setMainWindowVisible(true)
         let (win, session) = mountEditorWindow(appState: appState, videoID: 3)
         if let session {
             let base = session.model.cropRect
@@ -1613,13 +1653,90 @@ private func runWindowCloseSaveChecks() {
         }
         win.contentView = nil
         win.close()
+        appState.setMainWindowVisible(false)
 
-        let toastDeadline = Date().addingTimeInterval(2.0)
-        while Date() < toastDeadline && appState.lastToast == nil {
+        let waitDeadline = Date().addingTimeInterval(2.0)
+        while Date() < waitDeadline && (StudioPendingSaveRegistry.shared.hasPendingDrains || stub.project3Rect.y != 18) {
             pumpRunLoop(0.03)
         }
-        expect(appState.lastToast == "刚才的修改没有保存",
-               "Scenario E: non-conflict failure on window close shows '刚才的修改没有保存' toast (got: \(String(describing: appState.lastToast)))")
+        expect(promptReasons.count == 1 && !promptReasons[0].isEmpty,
+               "Scenario E1: non-conflict failure prompts once with reason (calls=\(promptReasons.count), reason=\(promptReasons.first ?? ""))")
+        expect(stub.project3Rect.y == 18 && !StudioPendingSaveRegistry.shared.hasPendingDrains,
+               "Scenario E1: choosing Retry saves y=18 to server and clears registry (server y=\(stub.project3Rect.y))")
+    }
+
+    // --- Scenario E2: Non-conflict failure on window close -> Discard exits cleanly without overwriting ---
+    stub.resetProject3()
+    stub.project3FailServerError = true
+    do {
+        var promptCount = 0
+        StudioWindowCloseAlertPresenter.presentFailure = { _ in
+            promptCount += 1
+            return .discard
+        }
+
+        let appState = AppState()
+        appState.activeProfile = profile
+        appState.api = APIClient(profile: profile)
+        let (win, session) = mountEditorWindow(appState: appState, videoID: 3)
+        if let session {
+            let base = session.model.cropRect
+            session.beginCropGesture(handle: .top)
+            session.updateCropResize(from: base, handle: .top, deltaX: 0, deltaY: 20)
+            _ = session.endCropGesture()
+        }
+        win.contentView = nil
+        win.close()
+
+        let waitDeadline = Date().addingTimeInterval(2.0)
+        while Date() < waitDeadline && (StudioPendingSaveRegistry.shared.hasPendingDrains || promptCount == 0) {
+            pumpRunLoop(0.03)
+        }
+        expect(promptCount == 1, "Scenario E2: non-conflict failure prompts once before discard (count=\(promptCount))")
+        expect(stub.project3Rect.y == 0 && !StudioPendingSaveRegistry.shared.hasPendingDrains,
+               "Scenario E2: Discard leaves server at y=0 and clears pending drain registry")
+    }
+
+    // --- Scenario E3: Conflict duplicate PUT fails once -> Retry succeeds without re-duplicating -> toast deferred until window reappears ---
+    stub.resetProject3()
+    stub.project3FailConflict = true
+    stub.project103FailPutOnce = true
+    do {
+        var promptCount = 0
+        StudioWindowCloseAlertPresenter.presentFailure = { _ in
+            promptCount += 1
+            return .retry
+        }
+
+        let appState = AppState()
+        appState.activeProfile = profile
+        appState.api = APIClient(profile: profile)
+        appState.setMainWindowVisible(true)
+        let (win, session) = mountEditorWindow(appState: appState, videoID: 3)
+        if let session {
+            let base = session.model.cropRect
+            session.beginCropGesture(handle: .top)
+            session.updateCropResize(from: base, handle: .top, deltaX: 0, deltaY: 22)
+            _ = session.endCropGesture()
+        }
+        win.contentView = nil
+        win.close()
+        appState.setMainWindowVisible(false)
+
+        let waitDeadline = Date().addingTimeInterval(2.0)
+        while Date() < waitDeadline && (StudioPendingSaveRegistry.shared.hasPendingDrains || stub.project103Rect.y != 22) {
+            pumpRunLoop(0.03)
+        }
+        expect(promptCount == 1, "Scenario E3: duplicate PUT failure prompts once (count=\(promptCount))")
+        expect(stub.project103DuplicateCalls == 1 && stub.project103Rect.y == 22,
+               "Scenario E3: retry saves y=22 to existing duplicate 103 without creating another copy (dupCalls=\(stub.project103DuplicateCalls), y=\(stub.project103Rect.y))")
+        expect(appState.lastToast == nil && appState.deferredToastText != nil,
+               "Scenario E3: conflict-duplicate success toast is deferred while main window is hidden (lastToast=\(String(describing: appState.lastToast)), deferred=\(String(describing: appState.deferredToastText)))")
+
+        // Main window reappears -> deferred toast is shown now (and its timer starts now)
+        appState.setMainWindowVisible(true)
+        expect(appState.lastToast == "草稿已在别处更新，已将刚才的修改另存为新草稿" && appState.deferredToastText == nil,
+               "Scenario E3: deferred conflict-duplicate toast displays when main window becomes visible (lastToast=\(String(describing: appState.lastToast)))")
     }
 
     // --- Scenario F: Quit waiting for in-flight window-close background drain ---
@@ -1657,6 +1774,207 @@ private func runWindowCloseSaveChecks() {
     }
 }
 
+// MARK: - Suite 4: Same View Identity / Preserved @State Close & Immediate Reopen (Round 6 Issue 1)
+
+@MainActor
+private func makeReopenWindow(width: CGFloat = 1060, height: CGFloat = 700) -> NSWindow {
+    let window = NSWindow(
+        contentRect: NSRect(x: -10_000, y: -10_000, width: width, height: height),
+        styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
+        backing: .buffered,
+        defer: false
+    )
+    return window
+}
+
+@MainActor
+private func runSameViewReopenChecks() {
+    let stub = LoopbackStudioStubServer()
+    expect(stub.start(), "Suite 4 loopback stub server starts")
+    defer { stub.stop() }
+
+    let profile = ServerProfile(
+        id: "studio-reopen-test",
+        name: "Stub",
+        host: "127.0.0.1",
+        port: Int(stub.port),
+        useTLS: false,
+        fingerprint: "",
+        isLocal: true
+    )
+
+    // --- Test 4A: Slow save (220ms) with SAME NSHostingView (same view identity & preserved @State) ---
+    stub.resetProject3()
+    stub.project3PutDelayMS = 220
+    do {
+        let appState = AppState()
+        appState.activeProfile = profile
+        appState.api = APIClient(profile: profile)
+
+        let req = StudioEditorRequest(videoID: 3, projectID: nil, title: "Close Save Movie")
+        let hosting = FirstMouseHostingView(
+            rootView: StudioEditorView(request: req, onClose: {})
+                .environment(appState)
+                .frame(width: 1060, height: 700)
+        )
+
+        let win1 = makeReopenWindow()
+        win1.contentView = hosting
+        hosting.frame = win1.contentView!.bounds
+        win1.orderBack(nil)
+        win1.layoutIfNeeded()
+        hosting.layoutSubtreeIfNeeded()
+
+        let open1Deadline = Date().addingTimeInterval(3.0)
+        while Date() < open1Deadline {
+            pumpRunLoop(0.03)
+            if let s = appState.activeStudioSession, !s.isOpening { break }
+        }
+        guard let session1 = appState.activeStudioSession, !session1.isOpening else {
+            expect(false, "Test 4A: initial open succeeds")
+            win1.contentView = nil
+            win1.close()
+            return
+        }
+
+        // Edit left edge to x=66 (exact repro from bug report)
+        let base = session1.model.cropRect
+        session1.beginCropGesture(handle: .left)
+        session1.updateCropResize(from: base, handle: .left, deltaX: 66, deltaY: 0)
+        _ = session1.endCropGesture()
+        expect(session1.model.cropRect.x == 66, "Test 4A: local crop updated to x=66")
+
+        // Detach SAME hosting view from win1 (simulating single-Window close where SwiftUI keeps @State)
+        win1.contentView = nil
+        win1.close()
+        pumpRunLoop(0.04)
+        expect(appState.activeStudioSession == nil,
+               "Test 4A: onDisappear fired when hosting detached from win1")
+
+        // Immediately re-attach the EXACT SAME hosting view into win2 while 220ms PUT is in flight
+        let win2 = makeReopenWindow()
+        win2.contentView = hosting
+        hosting.frame = win2.contentView!.bounds
+        win2.orderBack(nil)
+        win2.layoutIfNeeded()
+        hosting.layoutSubtreeIfNeeded()
+        pumpRunLoop(0.04)
+        expect(appState.activeStudioSession != nil,
+               "Test 4A: onAppear fired when SAME hosting re-attached to win2")
+
+        let open2Deadline = Date().addingTimeInterval(2.5)
+        while Date() < open2Deadline {
+            pumpRunLoop(0.04)
+            if let s2 = appState.activeStudioSession, !s2.isOpening { break }
+        }
+
+        let reopened = appState.activeStudioSession
+        expect(reopened != nil && reopened !== session1,
+               "Test 4A: reopened view uses a fresh StudioEditorSession distinct from retiring session1")
+        expect(stub.project3Rect.x == 66,
+               "Test 4A (slow 220ms PUT, same view): server persisted x=66 (server x=\(stub.project3Rect.x))")
+        expect(reopened != nil && reopened?.isOpening == false && reopened?.openError == nil,
+               "Test 4A (slow 220ms PUT, same view): reopened editor is NOT stuck in loading (isOpening=\(String(describing: reopened?.isOpening)), rev=\(String(describing: reopened?.serverRevision)))")
+        expect(reopened?.model.cropRect.x == 66,
+               "Test 4A (slow 220ms PUT, same view): reopened session loaded x=66 (got x=\(String(describing: reopened?.model.cropRect.x)))")
+        expect(reopened?.serverRevision == stub.project3Revision && stub.project3Revision >= 2,
+               "Test 4A (slow 220ms PUT, same view): reopened session has latest rev \(stub.project3Revision) (got \(String(describing: reopened?.serverRevision)))")
+
+        reopened?.shutdownImmediately()
+        win2.contentView = nil
+        win2.close()
+    }
+
+    // --- Test 4B: Fast save (0ms delay) with SAME NSHostingView ---
+    stub.resetProject3()
+    stub.project3PutDelayMS = 0
+    do {
+        let appState = AppState()
+        appState.activeProfile = profile
+        appState.api = APIClient(profile: profile)
+
+        let req = StudioEditorRequest(videoID: 3, projectID: nil, title: "Close Save Movie")
+        let hosting = FirstMouseHostingView(
+            rootView: StudioEditorView(request: req, onClose: {})
+                .environment(appState)
+                .frame(width: 1060, height: 700)
+        )
+
+        let win1 = makeReopenWindow()
+        win1.contentView = hosting
+        hosting.frame = win1.contentView!.bounds
+        win1.orderBack(nil)
+        let d1 = Date().addingTimeInterval(3.0)
+        while Date() < d1 {
+            pumpRunLoop(0.03)
+            if let s = appState.activeStudioSession, !s.isOpening { break }
+        }
+        if let s1 = appState.activeStudioSession {
+            let base = s1.model.cropRect
+            s1.beginCropGesture(handle: .left)
+            s1.updateCropResize(from: base, handle: .left, deltaX: 34, deltaY: 0)
+            _ = s1.endCropGesture()
+        }
+        win1.contentView = nil
+        win1.close()
+        pumpRunLoop(0.03)
+
+        let win2 = makeReopenWindow()
+        win2.contentView = hosting
+        hosting.frame = win2.contentView!.bounds
+        win2.orderBack(nil)
+        let d2 = Date().addingTimeInterval(2.5)
+        while Date() < d2 {
+            pumpRunLoop(0.03)
+            if let s = appState.activeStudioSession, !s.isOpening { break }
+        }
+        let reopened = appState.activeStudioSession
+        expect(stub.project3Rect.x == 34 && reopened?.isOpening == false && reopened?.model.cropRect.x == 34,
+               "Test 4B (fast PUT, same view): server x=\(stub.project3Rect.x), isOpening=\(String(describing: reopened?.isOpening)), loaded x=\(String(describing: reopened?.model.cropRect.x))")
+
+        // --- Test 4C: Consecutive second close & reopen on the SAME hosting view ---
+        if let s2 = reopened {
+            let base2 = s2.model.cropRect
+            s2.beginCropGesture(handle: .top)
+            s2.updateCropResize(from: base2, handle: .top, deltaX: 0, deltaY: 28)
+            _ = s2.endCropGesture()
+        }
+        stub.project3PutDelayMS = 220
+        win2.contentView = nil
+        win2.close()
+        pumpRunLoop(0.03)
+
+        // Rapid close #2a -> reopen #2a (while PUT in flight) -> immediately close #2b -> reopen #2b
+        let win3 = makeReopenWindow()
+        win3.contentView = hosting
+        hosting.frame = win3.contentView!.bounds
+        win3.orderBack(nil)
+        pumpRunLoop(0.04)
+        win3.contentView = nil
+        win3.close()
+        pumpRunLoop(0.03)
+
+        let win4 = makeReopenWindow()
+        win4.contentView = hosting
+        hosting.frame = win4.contentView!.bounds
+        win4.orderBack(nil)
+        let d4 = Date().addingTimeInterval(3.0)
+        while Date() < d4 {
+            pumpRunLoop(0.04)
+            if let s = appState.activeStudioSession, !s.isOpening { break }
+        }
+        let finalSession = appState.activeStudioSession
+        expect(stub.project3Rect.x == 34 && stub.project3Rect.y == 28,
+               "Test 4C (consecutive close-reopen twice): server persisted x=34,y=28 (got x=\(stub.project3Rect.x),y=\(stub.project3Rect.y))")
+        expect(finalSession?.isOpening == false && finalSession?.model.cropRect.x == 34 && finalSession?.model.cropRect.y == 28,
+               "Test 4C (consecutive close-reopen twice): final session not stuck & loaded x=34,y=28 (isOpening=\(String(describing: finalSession?.isOpening)), rect=\(String(describing: finalSession?.model.cropRect)))")
+
+        finalSession?.shutdownImmediately()
+        win4.contentView = nil
+        win4.close()
+    }
+}
+
 MainActor.assumeIsolated {
     let app = NSApplication.shared
     app.setActivationPolicy(.prohibited)
@@ -1664,6 +1982,7 @@ MainActor.assumeIsolated {
     runTimelineHitTestChecks()
     runFullEditorWindowChecks()
     runWindowCloseSaveChecks()
+    runSameViewReopenChecks()
 
     if failures > 0 {
         fputs("StudioHitTestCheck: \(failures) failed out of \(checks) assertions\n", stderr)

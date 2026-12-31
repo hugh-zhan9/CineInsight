@@ -115,6 +115,12 @@ struct ContentView: View {
         .task {
             await appState.bootstrapIfNeeded()
         }
+        .onAppear {
+            appState.setMainWindowVisible(true)
+        }
+        .onDisappear {
+            appState.setMainWindowVisible(false)
+        }
         .sheet(isPresented: $state.showAuthSheet) {
             AuthGateSheet()
         }

@@ -89,7 +89,7 @@ struct StudioEditorView: View {
         }
         .ignoresSafeArea(.container, edges: .top)
         .task(id: request.id) {
-            session.open(request: request, api: appState.api, profile: appState.activeProfile)
+            session.openIfNeeded(request: request, api: appState.api, profile: appState.activeProfile)
         }
         .onChange(of: appState.videoEditEventToken) { _, _ in
             if let ev = appState.lastVideoEditEvent {
@@ -99,15 +99,20 @@ struct StudioEditorView: View {
         .onAppear {
             appState.activeStudioSession = session
             installKeyMonitor()
+            session.openIfNeeded(request: request, api: appState.api, profile: appState.activeProfile)
         }
         .onDisappear {
-            if appState.activeStudioSession === session {
+            let retiringSession = session
+            if appState.activeStudioSession === retiringSession {
                 appState.activeStudioSession = nil
             }
             removeKeyMonitor()
-            session.handleViewDisappear { msg, isError in
-                appState.showToast(msg, isError: isError)
+            retiringSession.handleViewDisappear { msg in
+                appState.showToastOrDefer(msg, isError: false)
             }
+            // Swap to a fresh session so if SwiftUI preserves @State across single-Window close/reopen,
+            // reopening never collides with retiringSession's background save or shutdown.
+            session = StudioEditorSession()
         }
     }
 

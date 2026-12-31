@@ -2,8 +2,31 @@ import AppKit
 import Foundation
 import Observation
 
+enum StudioSaveFailureDecision: Equatable, Sendable {
+    case retry
+    case discard
+}
+
+/// Modal failure prompt shown when a window-close background save fails (non-conflict or conflict-duplicate failure).
+/// Uses the same NSAlert pattern as `AppDelegate.applicationShouldTerminate`, and is injectable for tests.
+@MainActor
+enum StudioWindowCloseAlertPresenter {
+    static var presentFailure: @MainActor (_ reason: String) -> StudioSaveFailureDecision = { reason in
+        NSApp.activate(ignoringOtherApps: true)
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "刚才的修改没有保存"
+        alert.informativeText = reason.isEmpty
+            ? "保存剪辑草稿时出现问题。你可以重试保存，或放弃刚才未保存的修改。"
+            : "\(reason)\n\n你可以重试保存，或放弃刚才未保存的修改。"
+        alert.addButton(withTitle: "重试")
+        alert.addButton(withTitle: "放弃修改")
+        return alert.runModal() == .alertFirstButtonReturn ? .retry : .discard
+    }
+}
+
 /// Tracks in-flight window-close save drains so reopening the same draft, switching server,
-/// or quitting the app waits for the previous session's save to settle before proceeding.
+/// or quitting the app waits for the previous session's save (and any failure prompt) to settle before proceeding.
 @MainActor
 final class StudioPendingSaveRegistry {
     static let shared = StudioPendingSaveRegistry()
@@ -275,6 +298,16 @@ final class StudioEditorSession {
 
     // MARK: - Open & Switch Video
 
+    /// Starts `open(...)` unless this session is already opening or has already opened the same request.
+    func openIfNeeded(request: StudioEditorRequest, api: APIClient, profile: ServerProfile) {
+        if activeRequest?.id == request.id,
+           !isTerminated,
+           (openTask != nil || (!isOpening && openError == nil && project != nil)) {
+            return
+        }
+        open(request: request, api: api, profile: profile)
+    }
+
     func open(request: StudioEditorRequest, api: APIClient, profile: ServerProfile) {
         cancelAllTasks()
         sessionGeneration += 1
@@ -433,6 +466,11 @@ final class StudioEditorSession {
             self.requestFilmstrip(immediate: true)
             self.startBackgroundCutSuggestions(videoID: request.videoID, generation: generation)
         } catch is CancellationError {
+            // Never leave an active visible session stuck forever in loading state if openTask was cancelled unexpectedly.
+            if generation == sessionGeneration && !isTerminated {
+                self.openError = "载入已中断，请点击重试"
+                self.isOpening = false
+            }
             return
         } catch {
             guard generation == sessionGeneration else { return }
@@ -1876,10 +1914,28 @@ final class StudioEditorSession {
         )
     }
 
+    private func currentSaveFailureMessage() -> String {
+        if case .failed(let msg, _) = saveState, !msg.isEmpty {
+            return msg
+        }
+        if let msg = saveCoordinator.lastFailure?.message, !msg.isEmpty {
+            return msg
+        }
+        if sourceChangedNotice != nil {
+            return "原视频已变化，请重新打开核对后再保存"
+        }
+        return "保存草稿未完成"
+    }
+
     /// Shared duplicate-and-save flow used by both UI conflict recovery and window-close conflict drain.
-    private func performDuplicateAndSave(generation: Int) async -> Result<Void, Error> {
+    /// When `alreadyDuplicated` is true (retrying after `POST /duplicate` succeeded but `PUT` failed),
+    /// retries saving directly to the already-created duplicate draft instead of creating another empty copy.
+    private func performDuplicateAndSave(
+        generation: Int,
+        alreadyDuplicated: Bool = false
+    ) async -> (result: Result<Void, Error>, didCreateDuplicate: Bool) {
         guard let api, let project else {
-            return .failure(APIError.networkError("草稿未就绪"))
+            return (.failure(APIError.networkError("草稿未就绪")), alreadyDuplicated)
         }
         saveDebounceTask?.cancel()
         saveDebounceTask = nil
@@ -1887,28 +1943,33 @@ final class StudioEditorSession {
 
         await waitForInFlightSaveToFinish()
         guard generation == sessionGeneration else {
-            return .failure(CancellationError())
+            return (.failure(CancellationError()), alreadyDuplicated)
         }
+
+        var createdDup = alreadyDuplicated
         do {
-            let dup = try await api.duplicateVideoEditProject(id: project.id)
-            guard generation == sessionGeneration else {
-                return .failure(CancellationError())
+            if !createdDup {
+                let dup = try await api.duplicateVideoEditProject(id: project.id)
+                guard generation == sessionGeneration else {
+                    return (.failure(CancellationError()), false)
+                }
+                self.project = dup
+                self.serverRevision = dup.revision
+                self.created = false
+                createdDup = true
             }
-            self.project = dup
-            self.serverRevision = dup.revision
-            self.created = false
             self.saveCoordinator.markEdited()
             let ok = await self.performSerializedSpecialSave(generation: generation)
             if ok {
                 self.pendingCloseFailure = nil
-                return .success(())
+                return (.success(()), createdDup)
             }
             if case .failed(let msg, _) = self.saveState {
-                return .failure(APIError.networkError(msg))
+                return (.failure(APIError.networkError(msg)), createdDup)
             }
-            return .failure(APIError.networkError("保存新草稿未完成"))
+            return (.failure(APIError.networkError("保存新草稿未完成")), createdDup)
         } catch {
-            return .failure(error)
+            return (.failure(error), createdDup)
         }
     }
 
@@ -1917,9 +1978,9 @@ final class StudioEditorSession {
         let gen = sessionGeneration
         Task { [weak self] in
             guard let self else { return }
-            let result = await self.performDuplicateAndSave(generation: gen)
+            let outcome = await self.performDuplicateAndSave(generation: gen)
             guard gen == self.sessionGeneration else { return }
-            switch result {
+            switch outcome.result {
             case .success:
                 toast("已另存为新草稿", false)
                 if closeAfterSave, let finish = self.pendingCloseCallback {
@@ -1951,9 +2012,10 @@ final class StudioEditorSession {
     /// Invoked from `StudioEditorView.onDisappear`.
     /// - If already cleanly terminated (via Back / Export / Quit / Profile Switch), does nothing.
     /// - If unsaved edits / analyzing / conflict remain (e.g. red close button or ⌘W), stops playback immediately,
-    ///   keeps `self` alive in a registered background task to drain via `flushSavesNow()` (and duplicate on 409 conflict),
-    ///   then shuts down cleanly.
-    func handleViewDisappear(onToast: @escaping (String, Bool) -> Void) {
+    ///   keeps `self` alive in a registered background task to drain via `flushSavesNow()` (and duplicate on 409 conflict).
+    /// - Non-conflict failures and conflict-duplicate failures prompt the user with Retry / Discard via
+    ///   `StudioWindowCloseAlertPresenter.presentFailure` so edits are never silently lost.
+    func handleViewDisappear(onDeferredNotice: @escaping (String) -> Void) {
         guard !isTerminated, !hasStartedDisappearDrain else { return }
 
         // Stop playback and UI-only background fetches immediately
@@ -1977,34 +2039,71 @@ final class StudioEditorSession {
                 StudioPendingSaveRegistry.shared.unregister(id: drainID)
             }
 
+            enum DrainPhase {
+                case normalFlush
+                case duplicateAsNewDraft
+            }
+
             let alreadyConflicted = (
                 self.saveInFlightTask == nil &&
                 !self.isDetectingCrop &&
                 self.saveCoordinator.lastFailure?.isConflict == true
             )
+            var phase: DrainPhase = alreadyConflicted ? .duplicateAsNewDraft : .normalFlush
+            var didCreateDuplicate = false
 
-            let saved: Bool
-            if alreadyConflicted {
-                saved = false
-            } else {
-                saved = await self.flushSavesNow()
-            }
-            guard !saved else { return }
+            while true {
+                switch phase {
+                case .normalFlush:
+                    let saved = await self.flushSavesNow()
+                    if saved {
+                        return
+                    }
+                    let isConflict: Bool = {
+                        if case .failed(_, let conflict) = self.saveState, conflict { return true }
+                        return self.saveCoordinator.lastFailure?.isConflict == true
+                    }()
+                    if isConflict {
+                        phase = .duplicateAsNewDraft
+                        continue
+                    }
 
-            let isConflict: Bool = {
-                if case .failed(_, let conflict) = self.saveState, conflict { return true }
-                return self.saveCoordinator.lastFailure?.isConflict == true
-            }()
+                    let reason = self.currentSaveFailureMessage()
+                    let decision = StudioWindowCloseAlertPresenter.presentFailure(reason)
+                    switch decision {
+                    case .retry:
+                        self.saveCoordinator.markEdited()
+                        continue
+                    case .discard:
+                        return
+                    }
 
-            if isConflict {
-                let dupResult = await self.performDuplicateAndSave(generation: gen)
-                if case .success = dupResult {
-                    onToast("草稿已在别处更新，已将刚才的修改另存为新草稿", false)
-                } else {
-                    onToast("刚才的修改没有保存", true)
+                case .duplicateAsNewDraft:
+                    let outcome = await self.performDuplicateAndSave(
+                        generation: gen,
+                        alreadyDuplicated: didCreateDuplicate
+                    )
+                    didCreateDuplicate = outcome.didCreateDuplicate
+                    switch outcome.result {
+                    case .success:
+                        onDeferredNotice("草稿已在别处更新，已将刚才的修改另存为新草稿")
+                        return
+                    case .failure(let error):
+                        let reason: String
+                        if case .failed(let msg, _) = self.saveState, !msg.isEmpty {
+                            reason = msg
+                        } else {
+                            reason = "另存新草稿失败：\(error.localizedDescription)"
+                        }
+                        let decision = StudioWindowCloseAlertPresenter.presentFailure(reason)
+                        switch decision {
+                        case .retry:
+                            continue
+                        case .discard:
+                            return
+                        }
+                    }
                 }
-            } else {
-                onToast("刚才的修改没有保存", true)
             }
         }
         StudioPendingSaveRegistry.shared.register(id: drainID, videoID: vid, projectID: pid, task: drainTask)
