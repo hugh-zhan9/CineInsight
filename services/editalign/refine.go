@@ -122,7 +122,7 @@ type refinedSpan struct {
 	refined              bool
 }
 
-// refineSpan 把粗区间细化到帧：先用两端内部帧的平均绝对差在 ±offRadius 内选定唯一偏移
+// refineSpan 把粗区间细化到帧：先用两端内部帧在 ±offRadius 内选定唯一偏移
 // （两端合算，静止的一端由另一端定），再在两端 ±1 秒内按"失配→匹配"变点定位首/末匹配帧。
 // a 或 b 没有读取器时原样返回粗结果。
 func refineSpan(ctx context.Context, a, b *frameCache, est spanEstimate) (refinedSpan, error) {
@@ -149,8 +149,8 @@ func refineSpan(ctx context.Context, a, b *frameCache, est spanEstimate) (refine
 		}
 		*read.into = frames
 	}
-	// 内部帧取粗区间两端各 1 秒（含粗边界那一步）：越靠近边界越能区分相差几帧的偏移，
-	// 粗边界外侧混进来的几帧对每个候选偏移都是同样的失配，不改变排序。
+	// 粗匹配允许相邻采样命中，末端还要加一步。窗口内可能混入插播帧，
+	// 且偏移不同，混入的帧数也不同。保留整个窗口供后续变点定位。
 	lastSample := est.aEnd - est.stepMS
 	headInterior := framesBetween(aHead, est.aStart, min(est.aStart+window, est.aEnd))
 	tailInterior := framesBetween(aTail, max(est.aEnd-window, est.aStart), est.aEnd)
@@ -162,7 +162,9 @@ func refineSpan(ctx context.Context, a, b *frameCache, est spanEstimate) (refine
 	offsets := slices.Concat(candidateOffsets(headInterior, bHead, offLo, offHi), candidateOffsets(tailInterior, bTail, offLo, offHi))
 	slices.Sort(offsets)
 	offsets = slices.Compact(offsets)
-	bestOffset, bestCost, found := int64(0), 0.0, false
+	var bestOffset int64
+	var bestCost float64
+	var bestDiffs []float64
 	required := max(3, (len(headInterior)+len(tailInterior))/2)
 	for _, offset := range offsets {
 		headDiffs, err := interiorDiffs(headInterior, bHead, offset, tolerance)
@@ -173,21 +175,22 @@ func refineSpan(ctx context.Context, a, b *frameCache, est spanEstimate) (refine
 		if err != nil {
 			return refinedSpan{}, err
 		}
-		diffs := slices.Concat(headDiffs, tailDiffs)
-		if len(diffs) < required {
+		n := len(headDiffs) + len(tailDiffs)
+		if n < required {
 			continue
 		}
-		cost := mean(diffs)
-		if !found || cost < bestCost || (cost == bestCost && absInt64(offset-est.offCenter) < absInt64(bestOffset-est.offCenter)) {
-			bestOffset, bestCost, found = offset, cost, true
+		// 首尾各取帧差中位数，少数跨界帧的巨大失配不能拉高代价。
+		// 分开统计再按有效帧数加权，避免静止端的零帧差淹没另一端的运动。
+		cost := (medianDiff(headDiffs)*float64(len(headDiffs)) + medianDiff(tailDiffs)*float64(len(tailDiffs))) / float64(n)
+		if bestDiffs == nil || cost < bestCost || (cost == bestCost && absInt64(offset-est.offCenter) < absInt64(bestOffset-est.offCenter)) {
+			bestOffset, bestCost = offset, cost
+			bestDiffs = slices.Concat(headDiffs, tailDiffs)
 		}
 	}
-	if !found {
+	if bestDiffs == nil {
 		return coarse, nil
 	}
-	headDiffs, _ := interiorDiffs(headInterior, bHead, bestOffset, tolerance)
-	tailDiffs, _ := interiorDiffs(tailInterior, bTail, bestOffset, tolerance)
-	threshold := madThreshold(slices.Concat(headDiffs, tailDiffs))
+	threshold := madThreshold(bestDiffs)
 
 	result := refinedSpan{aStart: est.aStart, aEnd: est.aEnd, offset: bestOffset, refined: true}
 	headFrames := framesBetween(aHead, est.aStart-window, lastSample+1)
@@ -248,12 +251,13 @@ func interiorDiffs(aFrames, bFrames []GrayFrame, offset, tolerance int64) ([]flo
 	return diffs, nil
 }
 
-func mean(values []float64) float64 {
-	total := 0.0
-	for _, value := range values {
-		total += value
+// 每个候选的帧差只用于统计，可原地排序。缺帧的一端权重为零。
+func medianDiff(diffs []float64) float64 {
+	if len(diffs) == 0 {
+		return 0
 	}
-	return total / float64(len(values))
+	slices.Sort(diffs)
+	return diffs[(len(diffs)-1)/2]
 }
 
 // madThreshold：同一画面判定阈值 = 2×内部帧差 90 分位 + 3，夹在 [8, 20]。
