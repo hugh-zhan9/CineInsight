@@ -98,6 +98,7 @@ final class Phase2StudioStubServer: @unchecked Sendable {
 
     // Series project 20 (duplicate -> 120)
     struct RecordedSeriesPut {
+        let itemCount: Int
         let introStatus: String
         let introEndMS: Int64
         let mode: String
@@ -109,11 +110,14 @@ final class Phase2StudioStubServer: @unchecked Sendable {
     var seriesMode: String = VideoEditMode.precise
     var seriesTitle: String = "雾港 第 1-3 集"
     var seriesRevision: UInt64 = 1
+    var seriesItemCount = 2
+    var timeoutAfterFirstSeriesPut = false
     var seriesPutCount: Int = 0
     var seriesRecordedPuts: [RecordedSeriesPut] = []
     var seriesPutDelayMS: Int = 0
     var seriesFailConflict: Bool = false
     var seriesFailServerError: Bool = false
+    var dup120SubmittedTitle: String?
     var dup120Created: Bool = false
     var dup120DuplicateCalls: Int = 0
     var dup120IntroEndMS: Int64 = 90_000
@@ -166,6 +170,8 @@ final class Phase2StudioStubServer: @unchecked Sendable {
         seriesMode = VideoEditMode.precise
         seriesTitle = "雾港 第 1-3 集"
         seriesRevision = 1
+        seriesItemCount = 2
+        timeoutAfterFirstSeriesPut = false
         seriesPutCount = 0
         seriesRecordedPuts = []
         seriesPutDelayMS = 0
@@ -183,6 +189,7 @@ final class Phase2StudioStubServer: @unchecked Sendable {
         sourcesSecondReturnsStaleID = nil
         deletedProjectIDs = []
         cancelledProjectIDs = []
+        dup120SubmittedTitle = nil
         dup120Created = false
         dup120DuplicateCalls = 0
         dup120IntroEndMS = 90_000
@@ -358,8 +365,8 @@ final class Phase2StudioStubServer: @unchecked Sendable {
               let endMS = (intro["end_ms"] as? NSNumber)?.int64Value
         else { return nil }
         let mode = (obj["mode"] as? String) ?? VideoEditMode.precise
-        let title = (obj["title"] as? String) ?? ""
-        return RecordedSeriesPut(introStatus: status, introEndMS: endMS, mode: mode, title: title)
+        guard let title = obj["title"] as? String else { return nil }
+        return RecordedSeriesPut(itemCount: items.count, introStatus: status, introEndMS: endMS, mode: mode, title: title)
     }
 
     private func seriesProjectJSON(
@@ -370,12 +377,29 @@ final class Phase2StudioStubServer: @unchecked Sendable {
         title: String = "雾港 第 1-3 集",
         introStatus: String,
         introEndMS: Int64,
+        itemCount: Int = 2,
         includeAnalysis: Bool = false
     ) -> String {
         let escapedTitle = title.replacingOccurrences(of: "\"", with: "\\\"")
         let analysisField = includeAnalysis
             ? ",\"analysis\":{\"kind\":\"trim_intro\",\"status\":\"completed\",\"error\":\"\",\"window_ms\":600000,\"cuts\":[{\"video_id\":10,\"kind\":\"intro\",\"status\":\"detected\",\"start_ms\":0,\"end_ms\":90000,\"match_rate\":0.94,\"matched_with\":2,\"source\":\"episodes\",\"applied\":true,\"duration_ms\":2700000}]}"
             : ""
+        let secondItem = itemCount == 2 ? """
+        ,
+                {
+                  "video_id": 11,
+                  "remove_start_ms": 0,
+                  "remove_end_ms": 0,
+                  "origin": "manual",
+                  "confidence": 0,
+                  "detect_status": "",
+                  "confirmed": false,
+                  "cuts": [
+                    {"kind": "intro", "status": "detected", "start_ms": 0, "end_ms": 88000, "match_rate": 0.92},
+                    {"kind": "outro", "status": "skipped", "start_ms": 0, "end_ms": 0, "match_rate": 0}
+                  ]
+                }
+        """ : ""
         return """
         {
           "id": \(id),
@@ -402,20 +426,7 @@ final class Phase2StudioStubServer: @unchecked Sendable {
                     {"kind": "intro", "status": "\(introStatus)", "start_ms": 0, "end_ms": \(introEndMS), "match_rate": 0.94},
                     {"kind": "outro", "status": "skipped", "start_ms": 0, "end_ms": 0, "match_rate": 0}
                   ]
-                },
-                {
-                  "video_id": 11,
-                  "remove_start_ms": 0,
-                  "remove_end_ms": 0,
-                  "origin": "manual",
-                  "confidence": 0,
-                  "detect_status": "",
-                  "confirmed": false,
-                  "cuts": [
-                    {"kind": "intro", "status": "detected", "start_ms": 0, "end_ms": 88000, "match_rate": 0.92},
-                    {"kind": "outro", "status": "skipped", "start_ms": 0, "end_ms": 0, "match_rate": 0}
-                  ]
-                }
+                }\(secondItem)
               ]
             },
             "tracks": {"audio": [], "subtitle": []}
@@ -445,8 +456,9 @@ final class Phase2StudioStubServer: @unchecked Sendable {
             let endMS = seriesIntroEndMS
             let mode = seriesMode
             let title = seriesTitle
+            let itemCount = seriesItemCount
             lock.unlock()
-            let proj = seriesProjectJSON(id: 20, rev: rev, mode: mode, title: title, introStatus: status, introEndMS: endMS)
+            let proj = seriesProjectJSON(id: 20, rev: rev, mode: mode, title: title, introStatus: status, introEndMS: endMS, itemCount: itemCount)
             return ("200 OK", "application/json", Data("{\"project\":\(proj),\"created\":false}".utf8))
         }
 
@@ -457,8 +469,9 @@ final class Phase2StudioStubServer: @unchecked Sendable {
             let endMS = seriesIntroEndMS
             let mode = seriesMode
             let title = seriesTitle
+            let itemCount = seriesItemCount
             lock.unlock()
-            let proj = seriesProjectJSON(id: 20, rev: rev, mode: mode, title: title, introStatus: status, introEndMS: endMS)
+            let proj = seriesProjectJSON(id: 20, rev: rev, mode: mode, title: title, introStatus: status, introEndMS: endMS, itemCount: itemCount)
             return ("200 OK", "application/json", Data(proj.utf8))
         }
 
@@ -555,7 +568,12 @@ final class Phase2StudioStubServer: @unchecked Sendable {
                 seriesIntroStatus = parsed.introStatus
                 seriesIntroEndMS = parsed.introEndMS
                 if !parsed.mode.isEmpty { seriesMode = parsed.mode }
-                if !parsed.title.isEmpty { seriesTitle = parsed.title }
+                if !parsed.title.isEmpty && parsed.title != seriesTitle {
+                    seriesTitle = parsed.title
+                } else if parsed.itemCount != seriesItemCount {
+                    seriesTitle = "去片头：雾港 第1集 等 \(parsed.itemCount) 个"
+                }
+                seriesItemCount = parsed.itemCount
             }
             seriesRevision += 1
             let rev = seriesRevision
@@ -563,8 +581,13 @@ final class Phase2StudioStubServer: @unchecked Sendable {
             let endMS = seriesIntroEndMS
             let mode = seriesMode
             let title = seriesTitle
+            let itemCount = seriesItemCount
+            let timedOut = timeoutAfterFirstSeriesPut && thisPutNum == 1
             lock.unlock()
-            let proj = seriesProjectJSON(id: 20, rev: rev, mode: mode, title: title, introStatus: status, introEndMS: endMS)
+            if timedOut {
+                return ("504 Gateway Timeout", "application/json", Data(#"{"code":"video_edit_timeout","message":"保存超时"}"#.utf8))
+            }
+            let proj = seriesProjectJSON(id: 20, rev: rev, mode: mode, title: title, introStatus: status, introEndMS: endMS, itemCount: itemCount)
             return ("200 OK", "application/json", Data(proj.utf8))
         }
 
@@ -578,13 +601,14 @@ final class Phase2StudioStubServer: @unchecked Sendable {
             let status = dup120IntroStatus
             let endMS = dup120IntroEndMS
             lock.unlock()
-            let proj = seriesProjectJSON(id: 120, rev: 1, introStatus: status, introEndMS: endMS)
+            let proj = seriesProjectJSON(id: 120, rev: 1, title: "雾港 第 1-3 集（副本）", introStatus: status, introEndMS: endMS)
             return ("200 OK", "application/json", Data(proj.utf8))
         }
 
         if method == "PUT" && path == "/api/ios/v1/video-edit/projects/120/recipe" {
             lock.lock()
             if let parsed = parseSeriesPut(from: body) {
+                dup120SubmittedTitle = parsed.title
                 dup120IntroStatus = parsed.introStatus
                 dup120IntroEndMS = parsed.introEndMS
             }
@@ -593,7 +617,7 @@ final class Phase2StudioStubServer: @unchecked Sendable {
             let status = dup120IntroStatus
             let endMS = dup120IntroEndMS
             lock.unlock()
-            let proj = seriesProjectJSON(id: 120, rev: rev, introStatus: status, introEndMS: endMS)
+            let proj = seriesProjectJSON(id: 120, rev: rev, title: "雾港 第 1-3 集（副本）", introStatus: status, introEndMS: endMS)
             return ("200 OK", "application/json", Data(proj.utf8))
         }
 
@@ -1031,7 +1055,7 @@ private func findFirstTextField(in root: NSView) -> NSTextField? {
 
 // MARK: - Suite A: Shared StudioDraftSession on Series (trim_intro) Recipe
 // Covers: close-flush, immediate reopen, conflict duplicate, failure retry,
-// Item 1 (mid-flight edit preserves recipe/mode/title), Item 2 (lazy performSpecialSave),
+// Item 1 (mid-flight edits preserve recipe/mode and follow server titles), Item 2 (lazy performSpecialSave),
 // Item 3 (non-blocking sources + reloadSources + stale discard), Item 5 & 6 (analyzing/analyzed empty-draft protection).
 
 @MainActor
@@ -1183,6 +1207,7 @@ private func runSeriesDraftSessionChecks(stub: Phase2StudioStubServer, profile: 
         }
         expect(stub.dup120Created && stub.dup120IntroEndMS == 82_000 && stub.seriesIntroEndMS == 90_000,
                "Suite A3 (conflict duplicate): saved 82000 into dup 120 without overwriting 20")
+        expect(stub.dup120SubmittedTitle == "", "Suite A3: saving the duplicate leaves its server-assigned title intact")
         expect(appState.lastToast == nil && appState.deferredToastText != nil,
                "Suite A3: duplicate notice deferred while window hidden")
         appState.setMainWindowVisible(true)
@@ -1250,9 +1275,11 @@ private func runSeriesDraftSessionChecks(stub: Phase2StudioStubServer, profile: 
         return semaphore.wait(timeout: .now()) == .success
     }
 
-    // A5 (Item 1): Mid-flight edit of trim_intro recipe, mode, and title while PUT #1 is blocked
-    // MUST NOT be overwritten by PUT #1's stale response; PUT #2 must carry all new edits!
+    // A5: Removing an episode changes the default title while another edit is pending.
+    let originalTitle = "去片头：雾港 第1集 等 2 个"
+    let updatedTitle = "去片头：雾港 第1集 等 1 个"
     stub.resetSeries()
+    stub.seriesTitle = originalTitle
     stub.blockFirstSeriesPut = true
     do {
         let api = APIClient(profile: profile)
@@ -1261,9 +1288,15 @@ private func runSeriesDraftSessionChecks(stub: Phase2StudioStubServer, profile: 
         let openDeadline = Date().addingTimeInterval(2.0)
         while Date() < openDeadline && draft.isOpening { pumpRunLoop(0.02) }
 
+        var displayedTitles: [String] = []
+        draft.onProjectUpdated = { [weak draft] _ in
+            if let draft { displayedTitles.append(draft.displayTitle) }
+        }
+
         // First edit triggers PUT #1 (which blocks on semaphore)
         draft.updateRecipe { recipe in
             recipe.trimIntro?.items[0].cuts?[0].status = VideoEditCutStatus.manual
+            recipe.trimIntro?.items.removeLast()
             recipe.trimIntro?.items[0].cuts?[0].endMS = 55_000
         }
         Task { @MainActor in _ = await draft.flushSavesNow() }
@@ -1272,15 +1305,12 @@ private func runSeriesDraftSessionChecks(stub: Phase2StudioStubServer, profile: 
         let entered = waitForSemaphore(stub.firstSeriesPutEntered, timeout: 2.0)
         expect(entered, "Suite A5 (Item 1): PUT #1 reached stub server and is blocked in flight")
 
-        // While PUT #1 is in flight, user modifies recipe, mode, AND title!
+        // Edit the remaining episode and mode before the first response arrives.
         draft.updateRecipe { recipe in
             recipe.trimIntro?.items[0].cuts?[0].status = VideoEditCutStatus.manual
             recipe.trimIntro?.items[0].cuts?[0].endMS = 77_000
         }
         draft.updateMode(VideoEditMode.fast)
-        draft.updateTitle("雾港 重命名版")
-
-        // Unblock PUT #1 -> returns old 55_000 / precise / 旧标题; session MUST keep 77_000 / fast / 重命名版 and send PUT #2!
         stub.firstSeriesPutRelease.signal()
 
         let drainDeadline = Date().addingTimeInterval(3.0)
@@ -1291,14 +1321,41 @@ private func runSeriesDraftSessionChecks(stub: Phase2StudioStubServer, profile: 
                "Suite A5 (Item 1): sent 2 serial PUTs (got \(stub.seriesRecordedPuts.count))")
         if stub.seriesRecordedPuts.count >= 2 {
             let put2 = stub.seriesRecordedPuts[1]
-            expect(put2.introEndMS == 77_000 && put2.mode == VideoEditMode.fast && put2.title == "雾港 重命名版",
-                   "Suite A5 (Item 1): PUT #2 carried new recipe/mode/title (got endMS=\(put2.introEndMS), mode=\(put2.mode), title=\(put2.title))")
+            expect(stub.seriesRecordedPuts.map(\.title) == ["", ""],
+                   "Suite A5: both PUTs leave titles to the server, got \(stub.seriesRecordedPuts.map(\.title))")
+            expect(put2.introEndMS == 77_000 && put2.mode == VideoEditMode.fast && put2.itemCount == 1,
+                   "Suite A5: second PUT carries the newer recipe and mode")
         }
+        expect(displayedTitles == [updatedTitle, updatedTitle],
+               "Suite A5: title follows both responses, even while dirty, got \(displayedTitles)")
         expect(draft.recipe.trimIntro?.items[0].cuts?[0].endMS == 77_000 &&
-               draft.mode == VideoEditMode.fast &&
-               draft.title == "雾港 重命名版" &&
-               draft.saveState == .saved,
-               "Suite A5 (Item 1): final local state retains new recipe/mode/title (endMS=\(String(describing: draft.recipe.trimIntro?.items[0].cuts?[0].endMS)), mode=\(draft.mode), title=\(draft.title))")
+               draft.mode == VideoEditMode.fast && draft.displayTitle == updatedTitle &&
+               draft.saveState == .saved && draft.serverRevision == 3,
+               "Suite A5: final state has latest recipe, mode and server title")
+        draft.shutdownImmediately()
+    }
+
+    // A5b: PUT committed the removal and changed the title, but returned a timeout.
+    stub.resetSeries()
+    stub.seriesTitle = originalTitle
+    stub.timeoutAfterFirstSeriesPut = true
+    do {
+        let api = APIClient(profile: profile)
+        let draft = StudioDraftSession()
+        draft.open(request: StudioEditorRequest(kind: .trimIntro, videoIDs: [10, 11]), api: api, loadSources: false)
+        let openDeadline = Date().addingTimeInterval(2.0)
+        while Date() < openDeadline && draft.isOpening { pumpRunLoop(0.02) }
+
+        draft.updateRecipe { recipe in recipe.trimIntro?.items.removeLast() }
+        var flushed: Bool?
+        Task { @MainActor in flushed = await draft.flushSavesNow() }
+        let deadline = Date().addingTimeInterval(3.0)
+        while Date() < deadline && flushed == nil { pumpRunLoop(0.02) }
+        expect(flushed == true && draft.saveState == .saved && draft.saveCoordinator.lastFailure == nil,
+               "Suite A5b: committed PUT reconciles without conflict, got \(draft.saveState)")
+        expect(stub.seriesPutCount == 1 && draft.serverRevision == 2 &&
+               draft.displayTitle == updatedTitle && draft.recipe.trimIntro?.items.count == 1,
+               "Suite A5b: timeout refreshes server title and revision without retrying PUT")
         draft.shutdownImmediately()
     }
 

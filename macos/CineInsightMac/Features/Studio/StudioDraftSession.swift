@@ -131,7 +131,6 @@ final class StudioDraftSession: StudioActiveEditorSession {
 
     var recipe: EditRecipe = EditRecipe()
     var mode: String = VideoEditMode.precise
-    var title: String = ""
 
     private(set) var saveCoordinator = StudioSaveCoordinatorState()
     private(set) var saveState: StudioSaveState = .idle
@@ -190,12 +189,9 @@ final class StudioDraftSession: StudioActiveEditorSession {
     }
 
     var displayTitle: String {
-        if !title.isEmpty { return title }
+        if let title = project?.title, !title.isEmpty { return title }
         if let reqTitle = activeRequest?.title, !reqTitle.isEmpty {
             return reqTitle
-        }
-        if let pTitle = project?.title, !pTitle.isEmpty {
-            return pTitle
         }
         return StudioCopy.kindLabel(sessionKind)
     }
@@ -288,7 +284,6 @@ final class StudioDraftSession: StudioActiveEditorSession {
             self.serverRevision = resolvedProject.revision
             self.recipe = resolvedProject.recipe
             self.mode = resolvedProject.mode.isEmpty ? VideoEditMode.precise : resolvedProject.mode
-            self.title = resolvedProject.title
             self.sessionKind = resolvedProject.kind.isEmpty ? request.kind.apiKind : resolvedProject.kind
             if self.sessionVideoIDs.isEmpty {
                 self.sessionVideoIDs = Self.extractVideoIDs(from: resolvedProject, sources: [])
@@ -371,7 +366,6 @@ final class StudioDraftSession: StudioActiveEditorSession {
         self.serverRevision = project.revision
         self.recipe = project.recipe
         self.mode = project.mode.isEmpty ? VideoEditMode.precise : project.mode
-        self.title = project.title
         self.sessionKind = project.kind.isEmpty ? sessionKind : project.kind
         if suspendAutoSave {
             self.saveCoordinator.suspendAutoSave()
@@ -400,7 +394,6 @@ final class StudioDraftSession: StudioActiveEditorSession {
         hasUserEdited = false
         recipe = EditRecipe()
         mode = VideoEditMode.precise
-        title = ""
         saveCoordinator.resetClean()
         saveState = .idle
         pendingCloseFailure = nil
@@ -416,11 +409,6 @@ final class StudioDraftSession: StudioActiveEditorSession {
 
     func updateMode(_ newMode: String) {
         mode = newMode
-        markEdited()
-    }
-
-    func updateTitle(_ newTitle: String) {
-        title = newTitle
         markEdited()
     }
 
@@ -460,7 +448,6 @@ final class StudioDraftSession: StudioActiveEditorSession {
         if replaceRecipe {
             self.recipe = updated.recipe
             self.mode = updated.mode.isEmpty ? self.mode : updated.mode
-            self.title = updated.title
         } else {
             self.recipe.unknownFields = updated.recipe.unknownFields
             self.recipe.tracks = updated.recipe.tracks
@@ -550,7 +537,6 @@ final class StudioDraftSession: StudioActiveEditorSession {
     func performSpecialSave(
         recipeProvider: (() -> EditRecipe)? = nil,
         modeProvider: (() -> String)? = nil,
-        titleProvider: (() -> String)? = nil,
         tracksOverride: EditTrackChoices? = nil
     ) async -> Bool {
         let gen = sessionGeneration
@@ -558,7 +544,6 @@ final class StudioDraftSession: StudioActiveEditorSession {
             generation: gen,
             recipeProvider: recipeProvider,
             modeProvider: modeProvider,
-            titleProvider: titleProvider,
             tracksOverride: tracksOverride
         )
     }
@@ -568,7 +553,6 @@ final class StudioDraftSession: StudioActiveEditorSession {
         generation: Int,
         recipeProvider: (() -> EditRecipe)? = nil,
         modeProvider: (() -> String)? = nil,
-        titleProvider: (() -> String)? = nil,
         tracksOverride: EditTrackChoices? = nil
     ) async -> Bool {
         saveDebounceTask?.cancel()
@@ -593,7 +577,6 @@ final class StudioDraftSession: StudioActiveEditorSession {
                 sentVersion: sentVersion,
                 recipeProvider: recipeProvider,
                 modeProvider: modeProvider,
-                titleProvider: titleProvider,
                 tracksOverride: tracksOverride
             )
             if resultOK && !self.saveCoordinator.isSuspended && self.saveCoordinator.hasUnsavedEdits {
@@ -611,7 +594,6 @@ final class StudioDraftSession: StudioActiveEditorSession {
         sentVersion: UInt64,
         recipeProvider: (() -> EditRecipe)? = nil,
         modeProvider: (() -> String)? = nil,
-        titleProvider: (() -> String)? = nil,
         tracksOverride: EditTrackChoices? = nil,
         didRetryTimeout: Bool = false
     ) async -> Bool {
@@ -626,16 +608,15 @@ final class StudioDraftSession: StudioActiveEditorSession {
             recipeToSend.tracks = tracksOverride
         }
         let modeToSend = modeProvider?() ?? mode
-        let titleToSend = titleProvider?() ?? title
         let expectedRev = serverRevision
 
         do {
+            // 标题由服务端随来源更新。PUT 使用默认空标题，对账时也忽略标题变化。
             let updated = try await api.updateVideoEditRecipe(
                 projectID: project.id,
                 expectedRevision: expectedRev,
                 recipe: recipeToSend,
-                mode: modeToSend,
-                title: titleToSend
+                mode: modeToSend
             )
             guard generation == sessionGeneration, !Task.isCancelled else {
                 saveCoordinator.completeSaveCancelled(sentVersion: sentVersion)
@@ -647,7 +628,6 @@ final class StudioDraftSession: StudioActiveEditorSession {
             if !stillDirty {
                 self.recipe = updated.recipe
                 self.mode = updated.mode.isEmpty ? modeToSend : updated.mode
-                self.title = updated.title
             }
             self.onProjectUpdated?(updated)
             self.saveState = stillDirty ? .saving : .saved
@@ -673,7 +653,7 @@ final class StudioDraftSession: StudioActiveEditorSession {
                         switch reconcileRecipeTimeout(
                             sentRecipe: recipeToSend,
                             sentMode: modeToSend,
-                            sentTitle: titleToSend,
+                            sentTitle: "",
                             expectedRevision: expectedRev,
                             serverProject: latest
                         ) {
@@ -684,7 +664,6 @@ final class StudioDraftSession: StudioActiveEditorSession {
                             if !stillDirty {
                                 self.recipe = latest.recipe
                                 self.mode = latest.mode.isEmpty ? modeToSend : latest.mode
-                                self.title = latest.title
                             }
                             self.onProjectUpdated?(latest)
                             self.saveState = stillDirty ? .saving : .saved
@@ -696,7 +675,6 @@ final class StudioDraftSession: StudioActiveEditorSession {
                                     sentVersion: sentVersion,
                                     recipeProvider: recipeProvider,
                                     modeProvider: modeProvider,
-                                    titleProvider: titleProvider,
                                     tracksOverride: tracksOverride,
                                     didRetryTimeout: true
                                 )
