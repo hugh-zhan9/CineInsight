@@ -4,6 +4,12 @@ import Darwin
 import Observation
 import SwiftUI
 
+// MARK: - Test-Only NSHostingView Subclass for Inactive Offscreen First-Mouse Clicks
+
+final class FirstMouseHostingView<Content: View>: NSHostingView<Content> {
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+}
+
 // MARK: - Minimal Test-Only Shims for Non-Studio Symbols
 
 @MainActor
@@ -568,41 +574,6 @@ private func sendClick(in window: NSWindow, atWindowPoint pt: NSPoint) {
     pumpRunLoop(0.08)
 }
 
-/// Dispatches click directly to `window.contentView?.hitTest(pt)` (needed in offscreen unactivated titled windows
-/// where `NSWindow.sendEvent` treats clicks inside the unified toolbar region as inactive-window activation/drag).
-@MainActor
-private func sendClickToHitView(in window: NSWindow, atWindowPoint pt: NSPoint) {
-    let now = ProcessInfo.processInfo.systemUptime
-    guard let down = NSEvent.mouseEvent(
-        with: .leftMouseDown,
-        location: pt,
-        modifierFlags: [],
-        timestamp: now,
-        windowNumber: window.windowNumber,
-        context: nil,
-        eventNumber: 1,
-        clickCount: 1,
-        pressure: 1.0
-    ),
-    let up = NSEvent.mouseEvent(
-        with: .leftMouseUp,
-        location: pt,
-        modifierFlags: [],
-        timestamp: now + 0.02,
-        windowNumber: window.windowNumber,
-        context: nil,
-        eventNumber: 2,
-        clickCount: 1,
-        pressure: 0.0
-    ) else { return }
-    if let hit = window.contentView?.hitTest(pt) {
-        hit.mouseDown(with: down)
-        pumpRunLoop(0.03)
-        hit.mouseUp(with: up)
-        pumpRunLoop(0.08)
-    }
-}
-
 @MainActor
 private func sendKey(
     in window: NSWindow,
@@ -791,7 +762,7 @@ private func runFullEditorWindowChecks() {
     .environment(appState)
     .frame(width: 1200, height: 760)
 
-    let hosting = NSHostingView(rootView: editorView)
+    let hosting = FirstMouseHostingView(rootView: editorView)
     let window = NSWindow(
         contentRect: NSRect(x: -10_000, y: -10_000, width: 1200, height: 760),
         styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
@@ -835,74 +806,30 @@ private func runFullEditorWindowChecks() {
     pumpRunLoop(0.15)
     hosting.layoutSubtreeIfNeeded()
 
-    // --- Check Item 2: Top-bar '导出…' and '撤销' in right 268pt column are NOT swallowed by Inspector ScrollView ---
-    // Layout of editorTopBar (height 54, full width 1200, trailing padding 20, spacing 12):
-    //   '导出…' (StudioPrimaryButton, ~78pt wide) -> center x ≈ 1142, y = 760 - 27 = 733
-    //   '重做' (StudioIconButton, 32pt wide)      -> center x ≈ 1076, y = 733
-    //   '撤销' (StudioIconButton, 32pt wide)      -> center x ≈ 1032, y = 733
-    // Note: On a titled fullSizeContentView window when unactivated, SwiftUI may ignore a first drag,
-    // so we prime/click cleanly and also verify hitTest is never swallowed by Inspector's ScrollView.
+    // --- Check Item 1 (Round 4): Real window.sendEvent clicks on '导出…', '撤销', and banners in titled + fullSizeContentView + NSToolbar window ---
     let topBarMidY: CGFloat = window.frame.height - 27.0
     let exportWinPt = NSPoint(x: 1142, y: topBarMidY)
     let undoWinPt = NSPoint(x: 1032, y: topBarMidY)
+    let backWinPt = NSPoint(x: 106, y: topBarMidY)
 
-    // Note: NSView.hitTest(_:) takes coordinates in the receiver's SUPERVIEW (window coordinates for contentView).
     let hitExport = hosting.hitTest(exportWinPt)
     expect(hitExport != nil && !isInsideScrollView(hitExport),
            "Top bar '导出…' hitTest is NOT swallowed by StudioInspectorView ScrollView (hit: \(String(describing: hitExport.map { type(of: $0) })))")
 
-    // Probe: also check a borderless window hosting the same StudioEditorView to prove '导出…' and '撤销' clicks fire cleanly
-    // (In macOS, an inactive offscreen .titled + NSToolbar window intercepts mouseDown in the titlebar strip y > contentLayoutRect.maxY.)
-    let clickableWin = NSWindow(
-        contentRect: NSRect(x: -10_000, y: -10_000, width: 1200, height: 760),
-        styleMask: [.borderless],
-        backing: .buffered,
-        defer: false
-    )
-    let appState2 = AppState()
-    appState2.activeProfile = profile
-    appState2.api = APIClient(profile: profile)
-    let hosting2 = NSHostingView(
-        rootView: StudioEditorView(
-            request: StudioEditorRequest(videoID: 1, projectID: 1, title: "Test Movie"),
-            onClose: {}
-        )
-        .environment(appState2)
-        .frame(width: 1200, height: 760)
-    )
-    clickableWin.contentView = hosting2
-    hosting2.frame = clickableWin.contentView!.bounds
-    clickableWin.orderBack(nil)
-    clickableWin.layoutIfNeeded()
-    hosting2.layoutSubtreeIfNeeded()
-    let d2 = Date().addingTimeInterval(3.0)
-    while Date() < d2 {
-        pumpRunLoop(0.05)
-        if let s2 = appState2.activeStudioSession, !s2.isOpening { break }
-    }
-    if let s2 = appState2.activeStudioSession {
-        s2.model.addRemoveRange(startMS: 10_000, endMS: 15_000)
-        clickableWin.layoutIfNeeded()
-        hosting2.layoutSubtreeIfNeeded()
-        pumpRunLoop(0.12)
-        let exportPt2 = NSPoint(x: 1142, y: 760 - 27)
-        let undoPt2 = NSPoint(x: 1032, y: 760 - 27)
-        sendClick(in: clickableWin, atWindowPoint: exportPt2)
-        expect(s2.showExportSheet, "Clicking top bar '导出…' opens export sheet (not swallowed by ScrollView)")
-        s2.showExportSheet = false
-        pumpRunLoop(0.08)
-        expect(s2.model.canUndo, "Session has undoable edit before clicking top bar Undo")
-        sendClick(in: clickableWin, atWindowPoint: undoPt2)
-        expect(!s2.model.canUndo, "Clicking top bar '撤销' executes undo")
-        s2.shutdownImmediately()
-    }
-    clickableWin.contentView = nil
-    clickableWin.close()
-    pumpRunLoop(0.05)
+    sendClick(in: window, atWindowPoint: exportWinPt)
+    expect(session.showExportSheet,
+           "Real window.sendEvent click on '导出…' in titled+toolbar window opens export sheet")
+    session.showExportSheet = false
+    pumpRunLoop(0.1)
 
     let hitUndo = hosting.hitTest(undoWinPt)
     expect(hitUndo != nil && !isInsideScrollView(hitUndo),
            "Top bar '撤销' hitTest is NOT swallowed by StudioInspectorView ScrollView (hit: \(String(describing: hitUndo.map { type(of: $0) })))")
+
+    expect(session.model.canUndo, "Session has undoable edit before clicking top bar Undo")
+    sendClick(in: window, atWindowPoint: undoWinPt)
+    expect(!session.model.canUndo,
+           "Real window.sendEvent click on '撤销' in titled+toolbar window executes undo")
 
     // Check Item 2b: sourceChangedBanner, closeBlockedBanner, saveConflictBanner buttons in right 268pt column are clickable
     let bannerMidY: CGFloat = topBarMidY - 27.0 - 1.0 - 24.0
@@ -1114,16 +1041,74 @@ private func runFullEditorWindowChecks() {
         }
     }
 
-    // --- Check Item 7: Clicking crop handle / cut edge without dragging does NOT push an empty undo entry ---
+    // --- Check Item 2 (Round 4): Micro-drag commits; drag-out-and-back leaves undo & editVersion unchanged ---
     while session.model.undo() {}
     session.model.addRemoveRange(startMS: 10_000, endMS: 20_000, recordUndo: false)
-    expect(!session.model.canUndo, "Undo stack starts empty before no-drag clicks")
+    expect(!session.model.canUndo, "Undo stack starts empty before drag gesture tests")
+
+    // (a) Click without change -> .unchanged, no undo, no editVersion bump
+    let verBeforeClick = session.saveCoordinator.editVersion
     session.beginCropGesture(handle: .left)
+    expect(session.endCropGesture() == .unchanged, "No-move crop gesture returns .unchanged")
     session.cancelCropGestureWithoutChange()
-    expect(!session.model.canUndo, "Clicking crop edge without dragging leaves canUndo == false")
+    expect(!session.model.canUndo && session.saveCoordinator.editVersion == verBeforeClick,
+           "Clicking crop edge without dragging leaves canUndo=false and editVersion unchanged")
+
     session.beginCutEdgeDrag(cutIndex: 0, isEnd: false)
+    expect(session.endCutEdgeDrag() == .unchanged, "No-move cut edge gesture returns .unchanged")
     session.cancelCutEdgeDragWithoutChange()
-    expect(!session.model.canUndo, "Clicking cut edge handle without dragging leaves canUndo == false")
+    expect(!session.model.canUndo && session.saveCoordinator.editVersion == verBeforeClick,
+           "Clicking cut edge handle without dragging leaves canUndo=false and editVersion unchanged")
+
+    // (b) Drag crop out and back to exact original rect -> .unchanged, no undo, no editVersion bump
+    let origCrop = session.model.cropRect
+    session.beginCropGesture(handle: .left)
+    session.updateCropResize(from: origCrop, handle: .left, deltaX: 40, deltaY: 0)
+    session.updateCropResize(from: origCrop, handle: .left, deltaX: 0, deltaY: 0)
+    expect(session.endCropGesture() == .unchanged, "Crop drag-out-and-back returns .unchanged")
+    expect(session.model.cropRect == origCrop && !session.model.canUndo && session.saveCoordinator.editVersion == verBeforeClick,
+           "Crop drag-out-and-back keeps model, undoStack, and editVersion consistent")
+
+    // (c) Tiny fine crop drag (2px) -> .committedChange, pushes 1 undo entry, increments editVersion
+    session.beginCropGesture(handle: .left)
+    session.updateCropResize(from: origCrop, handle: .left, deltaX: 2, deltaY: 0)
+    expect(session.endCropGesture() == .committedChange, "2px fine crop drag commits")
+    expect(session.model.cropRect.x == origCrop.x + 2 && session.model.canUndo && session.saveCoordinator.editVersion == verBeforeClick + 1,
+           "2px fine crop drag marks edited and pushes undo")
+    session.undo()
+
+    // (d) Cut edge drag out and back to original ms -> .unchanged, no editVersion bump
+    let verBeforeCutBack = session.saveCoordinator.editVersion
+    let undoCountBeforeCutBack = session.model.undoStack.count
+    session.beginCutEdgeDrag(cutIndex: 0, isEnd: false)
+    session.updateCutEdgeDrag(toMS: 12_000)
+    session.updateCutEdgeDrag(toMS: 10_000)
+    expect(session.endCutEdgeDrag() == .unchanged, "Cut edge drag-out-and-back returns .unchanged")
+    expect(session.model.undoStack.count == undoCountBeforeCutBack && session.saveCoordinator.editVersion == verBeforeCutBack,
+           "Cut edge drag-out-and-back keeps undoStack and editVersion unchanged")
+
+    // --- Check Item 3 (Round 4): Selecting out-of-view cut edge / applying outro suggestion pans timeline while preserving zoom ---
+    session.model.viewport.zoomToTime(5_000, spanMS: 10_000) // visible [0, 10_000]
+    let zoomSpanBeforeSelect = session.model.viewport.visibleSpanMS
+    let outroSuggestion = VideoEditCutSuggestion(
+        kind: "outro",
+        startMS: 50_000,
+        endMS: 58_000,
+        source: "episodes",
+        matchedWith: 4
+    )
+    session.applySuggestion(outroSuggestion)
+    expect(session.model.viewport.visibleStartMS <= 50_000 && session.model.viewport.visibleEndMS >= 50_000,
+           "Applying outro suggestion pans timeline to show 50000ms cut edge (visible: [\(session.model.viewport.visibleStartMS), \(session.model.viewport.visibleEndMS)])")
+    expect(session.model.viewport.visibleSpanMS == zoomSpanBeforeSelect,
+           "Panning to selected cut edge preserves zoom span (\(zoomSpanBeforeSelect)ms, got \(session.model.viewport.visibleSpanMS)ms)")
+
+    // Select an earlier cut edge (10_000ms) while viewport is now near 50_000ms -> pans back to 10_000ms keeping zoom
+    session.selectCutEdge(cutIndex: 0, isEnd: false)
+    expect(session.model.viewport.visibleStartMS <= 10_000 && session.model.viewport.visibleEndMS >= 10_000,
+           "selectCutEdge pans viewport to out-of-view cut edge 10000ms (visible: [\(session.model.viewport.visibleStartMS), \(session.model.viewport.visibleEndMS)])")
+    expect(session.model.viewport.visibleSpanMS == zoomSpanBeforeSelect,
+           "selectCutEdge preserves current zoom level")
 
     // --- Check Item 4: Cut edge micro-nudge immediately marks dirty (saveCoordinator.editVersion increments) ---
     session.selectCutEdge(cutIndex: 0, isEnd: false)
@@ -1175,7 +1160,22 @@ private func runFullEditorWindowChecks() {
     expect(stub.deletedProjectIDs.contains(2),
            "Closing untouched empty draft during detectBlackBars deletes project 2 (deleted: \(stub.deletedProjectIDs))")
 
-    _ = closedCount
+    // --- Check Item 1 (Round 4): Real window.sendEvent click on '返回' in titled+toolbar window closes editor ---
+    // Flush any pending edits cleanly so '返回' closes immediately via onClose
+    let flushDone = Date().addingTimeInterval(1.5)
+    Task { _ = await session.flushSavesNow() }
+    while Date() < flushDone && session.hasPendingUnsavedWork {
+        pumpRunLoop(0.03)
+    }
+    let closedBefore = closedCount
+    sendClick(in: window, atWindowPoint: backWinPt)
+    let backDeadline = Date().addingTimeInterval(1.5)
+    while Date() < backDeadline && closedCount == closedBefore {
+        pumpRunLoop(0.03)
+    }
+    expect(closedCount == closedBefore + 1,
+           "Real window.sendEvent click on '返回' in titled+toolbar window triggers onClose (closedCount=\(closedCount))")
+
     session.shutdownImmediately()
     window.close()
 }
