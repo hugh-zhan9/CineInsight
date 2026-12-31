@@ -105,7 +105,9 @@ struct StudioEditorView: View {
                 appState.activeStudioSession = nil
             }
             removeKeyMonitor()
-            session.shutdownImmediately()
+            session.handleViewDisappear { msg, isError in
+                appState.showToast(msg, isError: isError)
+            }
         }
     }
 
