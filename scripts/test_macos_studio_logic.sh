@@ -8,7 +8,7 @@ trap 'rm -rf "$TMP_DIR"' EXIT
 DEVELOPER_DIR="${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer}"
 export DEVELOPER_DIR
 
-# Compile and run the 3 independent test targets in parallel to keep total time well under 90s.
+# Run at most two local compilers at once. HD reuses the native bridge built by the hit-test target.
 
 build_and_run_logic() {
   xcrun swiftc \
@@ -90,22 +90,55 @@ build_and_run_phase2_check() {
   "$TMP_DIR/StudioPhase2Check"
 }
 
+build_and_run_hd_check() {
+  xcrun swiftc -Onone -target arm64-apple-macos15.0 \
+    -import-objc-header "$ROOT_DIR/macos/CineInsightMac/Player/CineInsightMac-Bridging-Header.h" \
+    -I "$ROOT_DIR/native/playback/include" \
+    -framework AppKit -framework SwiftUI -framework OpenGL -framework QuartzCore -framework AVFoundation -framework AVKit -framework Security \
+    "$TMP_DIR/MPVNativeBridge.o" \
+    "$ROOT_DIR/macos/CineInsightMac/DesignSystem/CinemaTheme.swift" \
+    "$ROOT_DIR/macos/CineInsightMac/Models/CoreModels.swift" \
+    "$ROOT_DIR/macos/CineInsightMac/Models/FeatureModels.swift" \
+    "$ROOT_DIR/macos/CineInsightMac/Models/VideoEditModels.swift" \
+    "$ROOT_DIR/macos/CineInsightMac/Core/KeychainStore.swift" \
+    "$ROOT_DIR/macos/CineInsightMac/Core/TLSPinningDelegate.swift" \
+    "$ROOT_DIR/macos/CineInsightMac/Core/ImageCache.swift" \
+    "$ROOT_DIR/macos/CineInsightMac/Core/APIClient.swift" \
+    "$ROOT_DIR/macos/CineInsightMac/Core/APIClient+VideoEdit.swift" \
+    "$ROOT_DIR/macos/CineInsightMac/Player/LocalMediaRelay.swift" \
+    "$ROOT_DIR/macos/CineInsightMac/Features/Studio/StudioSharedComponents.swift" \
+    "$ROOT_DIR/macos/CineInsightMac/Features/Studio/StudioTimelineModel.swift" \
+    "$ROOT_DIR/macos/CineInsightMac/Features/Studio/StudioExportModel.swift" \
+    "$ROOT_DIR/macos/CineInsightMac/Features/Studio/StudioDraftSession.swift" \
+    "$ROOT_DIR/macos/CineInsightMac/Features/Studio/StudioCommonExportSheet.swift" \
+    "$ROOT_DIR/macos/CineInsightMac/Features/Studio/StudioHDPlayback.swift" \
+    "$ROOT_DIR/macos/CineInsightMac/Features/Studio/StudioHDEditorSession.swift" \
+    "$ROOT_DIR/macos/CineInsightMac/Features/Studio/StudioHDComparison.swift" \
+    "$ROOT_DIR/macos/CineInsightMac/Features/Studio/StudioHDEditorView.swift" \
+    "$ROOT_DIR/macos/Tests/StudioHDCheck/"*.swift -o "$TMP_DIR/StudioHDCheck"
+  "$TMP_DIR/StudioHDCheck"
+}
+
 build_and_run_logic >"$TMP_DIR/logic.log" 2>&1 &
 PID_LOGIC=$!
 
 build_and_run_phase1_hittest >"$TMP_DIR/phase1.log" 2>&1 &
 PID_P1=$!
 
-build_and_run_phase2_check >"$TMP_DIR/phase2.log" 2>&1 &
-PID_P2=$!
-
 STATUS=0
 wait "$PID_LOGIC" || STATUS=1
 wait "$PID_P1" || STATUS=1
+build_and_run_phase2_check >"$TMP_DIR/phase2.log" 2>&1 &
+PID_P2=$!
+
+build_and_run_hd_check >"$TMP_DIR/hd.log" 2>&1 &
+PID_HD=$!
 wait "$PID_P2" || STATUS=1
+wait "$PID_HD" || STATUS=1
 
 cat "$TMP_DIR/logic.log"
 cat "$TMP_DIR/phase1.log"
 cat "$TMP_DIR/phase2.log"
+cat "$TMP_DIR/hd.log"
 
 exit "$STATUS"

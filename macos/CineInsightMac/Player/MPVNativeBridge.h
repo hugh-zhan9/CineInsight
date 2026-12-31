@@ -18,6 +18,8 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, assign) BOOL paused;
 @property (nonatomic, assign) BOOL eofReached;
 @property (nonatomic, assign) BOOL buffering;
+/// A load or seek finished since the last capture.
+@property (nonatomic, assign) BOOL playbackRestarted;
 @property (nonatomic, assign) double volume;
 @property (nonatomic, assign) BOOL muted;
 @property (nonatomic, assign) double speed;
