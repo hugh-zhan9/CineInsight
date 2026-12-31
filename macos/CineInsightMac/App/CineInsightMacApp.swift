@@ -151,6 +151,7 @@ struct CineInsightMacApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @State private var appState = AppState.shared
     @Environment(\.openWindow) private var openWindow
+    @Environment(\.scenePhase) private var scenePhase
     @Environment(\.openSettings) private var openSettings
 
     var body: some Scene {
@@ -159,14 +160,15 @@ struct CineInsightMacApp: App {
                 .environment(appState)
                 .frame(minWidth: 1060, minHeight: 700)
                 .background(SeamlessWindowConfigurator())
-                .onAppear {
-                    appDelegate.openMainWindowHandler = {
-                        openWindow(id: AppDelegate.mainWindowID)
-                    }
-                }
         }
         .windowStyle(.hiddenTitleBar)
         .defaultSize(width: 1400, height: 880)
+        // Registered by the scene, not the window's onAppear, so the Dock icon works even if no window has appeared yet.
+        .onChange(of: scenePhase, initial: true) {
+            appDelegate.openMainWindowHandler = {
+                openWindow(id: AppDelegate.mainWindowID)
+            }
+        }
         .commands {
             CommandGroup(replacing: .appTermination) {
                 Button("退出析微影策") {
