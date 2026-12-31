@@ -11,6 +11,7 @@ struct StudioHubView: View {
 
     @State private var busyProjectIDs: Set<Int> = []
     @State private var deleteCandidate: EditProjectSummary?
+    @State private var cleanupCandidate: EditProjectSummary?
     @State private var requeueReview: RequeueReviewState?
 
     private let pageSize = 30
@@ -144,6 +145,18 @@ struct StudioHubView: View {
                         .padding(.top, 8)
                     }
                 }
+
+                Divider().overlay(CinemaTheme.hairline, ignoresSafeAreaEdges: [])
+
+                StudioMergeDiscoverySection(api: appState.api) { createdProjects in
+                    Task { await reloadAll(silent: true) }
+                    if createdProjects.count == 1, let first = createdProjects.first {
+                        let vids = first.recipe.merge?.sources.map(\.videoID) ?? []
+                        appState.openStudioProject(id: first.id, kind: .merge, videoIDs: vids, title: first.title)
+                    } else if createdProjects.count > 1 {
+                        appState.showToast("已建立 \(createdProjects.count) 个合并草稿")
+                    }
+                }
             }
             .padding(.horizontal, 36)
             .padding(.vertical, 24)
@@ -188,6 +201,20 @@ struct StudioHubView: View {
         .sheet(item: $requeueReview) { review in
             requeueReviewSheet(review)
         }
+        .sheet(item: $cleanupCandidate) { target in
+            StudioSourceCleanupSheet(
+                projectID: target.id,
+                projectTitle: target.title,
+                api: appState.api,
+                onDidTrashAny: {
+                    appState.libraryRefreshToken += 1
+                    Task { await reloadAll(silent: true) }
+                },
+                onDismiss: {
+                    cleanupCandidate = nil
+                }
+            )
+        }
     }
 
     // MARK: - Section & Row Rendering
@@ -209,9 +236,6 @@ struct StudioHubView: View {
     private func hubRow(_ item: EditProjectSummary) -> some View {
         let isBusy = busyProjectIDs.contains(item.id)
         let isActive = VideoEditProjectStatus.isActiveWork(item.status)
-        let isLegacyUneditable = !item.isSingleCropDraft &&
-            (item.status == VideoEditProjectStatus.draft ||
-             (item.status == VideoEditProjectStatus.cancelled && !(item.kind == VideoEditKind.crop && item.videoIDs.count == 1)))
 
         return HStack(alignment: .center, spacing: 16) {
             // Thumbnail
@@ -242,7 +266,7 @@ struct StudioHubView: View {
 
             // Title, subtitle & progress
             VStack(alignment: .leading, spacing: 5) {
-                Text(item.title.isEmpty ? "视频剪辑 #\(item.id)" : item.title)
+                Text(item.title.isEmpty ? "\(StudioCopy.kindLabel(item.kind)) #\(item.id)" : item.title)
                     .font(CinemaTheme.cardTitle(14))
                     .foregroundStyle(CinemaTheme.inkPrimary)
                     .lineLimit(1)
@@ -251,12 +275,6 @@ struct StudioHubView: View {
                     .font(CinemaTheme.metadata(12))
                     .foregroundStyle(item.isReplaceRecoveryPending || item.status == VideoEditProjectStatus.failed ? CinemaTheme.crimson : CinemaTheme.inkSecondary)
                     .lineLimit(2)
-
-                if isLegacyUneditable {
-                    Text("这类剪辑的编辑还在旧版里")
-                        .font(CinemaTheme.caption(11.5))
-                        .foregroundStyle(CinemaTheme.inkSecondary)
-                }
 
                 if isActive {
                     HStack(spacing: 10) {
@@ -279,6 +297,16 @@ struct StudioHubView: View {
         .padding(.vertical, 12)
     }
 
+    private func supportsSourceCleanup(_ item: EditProjectSummary) -> Bool {
+        item.kind == VideoEditKind.trimIntro ||
+        item.kind == VideoEditKind.merge ||
+        item.kind == VideoEditKind.hdReplace
+    }
+
+    private func supportsVersionGroup(_ item: EditProjectSummary) -> Bool {
+        item.kind == VideoEditKind.trimIntro || item.kind == VideoEditKind.hdReplace
+    }
+
     @ViewBuilder
     private func rowActions(_ item: EditProjectSummary, isBusy: Bool) -> some View {
         if item.isReplaceRecoveryPending {
@@ -294,20 +322,29 @@ struct StudioHubView: View {
             StudioPillButton(title: isBusy ? "提交中…" : "继续未完成项", isDisabled: isBusy) {
                 Task { await requeueJob(item, acknowledgedWarnings: []) }
             }
+            if item.status == VideoEditProjectStatus.partial && item.completedCount > 0 && supportsSourceCleanup(item) {
+                StudioPillButton(title: "清理原片…", isDisabled: isBusy) {
+                    cleanupCandidate = item
+                }
+            }
             StudioPillButton(title: "删除记录", destructive: true, isDisabled: isBusy) {
                 deleteCandidate = item
             }
         } else if item.status == VideoEditProjectStatus.draft {
-            if item.isSingleCropDraft, let vid = item.videoIDs.first {
+            if let editorKind = StudioEditorKind(apiKind: item.kind) {
                 StudioPillButton(title: "继续") {
-                    appState.openStudioEditor(videoID: vid, projectID: item.id, title: item.title)
+                    if editorKind == .crop, let vid = item.videoIDs.first {
+                        appState.openStudioEditor(videoID: vid, projectID: item.id, title: item.title)
+                    } else {
+                        appState.openStudioProject(id: item.id, kind: editorKind, videoIDs: item.videoIDs, title: item.title)
+                    }
                 }
             }
             StudioPillButton(title: "删除记录", destructive: true, isDisabled: isBusy) {
                 deleteCandidate = item
             }
         } else if item.status == VideoEditProjectStatus.cancelled {
-            if item.kind == VideoEditKind.crop && item.videoIDs.count == 1 {
+            if StudioEditorKind(apiKind: item.kind) != nil {
                 StudioPillButton(title: isBusy ? "准备中…" : "重新编辑", isDisabled: isBusy) {
                     Task { await duplicateAndEdit(item) }
                 }
@@ -319,6 +356,16 @@ struct StudioHubView: View {
             StudioPillButton(title: isBusy ? "打开中…" : "播放", systemImage: "play.fill", isDisabled: isBusy) {
                 Task { await playFinishedOutput(item) }
             }
+            if supportsVersionGroup(item) {
+                StudioPillButton(title: "和原片归为一组", isDisabled: isBusy) {
+                    Task { await linkVersionGroup(item) }
+                }
+            }
+            if supportsSourceCleanup(item) {
+                StudioPillButton(title: "清理原片…", isDisabled: isBusy) {
+                    cleanupCandidate = item
+                }
+            }
             StudioPillButton(title: "删除记录", destructive: true, isDisabled: isBusy) {
                 deleteCandidate = item
             }
@@ -327,36 +374,39 @@ struct StudioHubView: View {
 
     private func rowSubtitle(_ item: EditProjectSummary) -> String {
         let kind = StudioCopy.kindLabel(item.kind)
+        let sourcePart = StudioCopy.sourceSummary(kind: item.kind, videoCount: item.videoIDs.count)
+        let prefix = sourcePart.isEmpty ? kind : "\(kind) · \(sourcePart)"
+
         if item.isReplaceRecoveryPending {
             let reason = item.errorMessage.isEmpty ? "原文件替换尚未完成，请点「恢复」完成收尾" : item.errorMessage
-            return "\(kind) · \(reason)"
+            return "\(prefix) · \(reason)"
         }
         switch item.status {
         case VideoEditProjectStatus.queued:
-            return "\(kind) · 排队等待导出"
+            return "\(prefix) · 排队等待导出"
         case VideoEditProjectStatus.running:
             return item.itemCount > 1
-                ? "\(kind) · 正在导出（已完成 \(item.completedCount)/\(item.itemCount)）"
-                : "\(kind) · 正在导出"
+                ? "\(prefix) · 正在导出（已完成 \(item.completedCount)/\(item.itemCount)）"
+                : "\(prefix) · 正在导出"
         case VideoEditProjectStatus.analyzing:
-            return "\(kind) · 正在分析画面"
+            return "\(prefix) · 正在分析"
         case VideoEditProjectStatus.draft:
             let updated = item.updatedAt.isEmpty ? "" : " · \(MediaFormatting.shortDate(item.updatedAt))"
-            return "\(kind)草稿\(updated)"
+            return "\(prefix) · 草稿\(updated)"
         case VideoEditProjectStatus.cancelled:
-            return "\(kind) · 已取消"
+            return "\(prefix) · 已取消"
         case VideoEditProjectStatus.completed:
             let doneCount = item.itemCount > 1 ? " · 共 \(item.itemCount) 项全部完成" : " · 已完成"
-            return "\(kind)\(doneCount)"
+            return "\(prefix)\(doneCount)"
         case VideoEditProjectStatus.partial:
-            return "\(kind) · 部分完成（\(item.completedCount)/\(item.itemCount)），可继续未完成项"
+            return "\(prefix) · 部分完成（\(item.completedCount)/\(item.itemCount)），可继续未完成项"
         case VideoEditProjectStatus.interrupted:
-            return "\(kind) · 已中断，可继续未完成项"
+            return "\(prefix) · 已中断，可继续未完成项"
         case VideoEditProjectStatus.failed:
             let msg = item.errorMessage.isEmpty ? "导出失败" : item.errorMessage
-            return "\(kind) · \(msg)"
+            return "\(prefix) · \(msg)"
         default:
-            return kind
+            return prefix
         }
     }
 
@@ -614,11 +664,42 @@ struct StudioHubView: View {
         do {
             let dup = try await appState.api.duplicateVideoEditProject(id: item.id)
             await reloadAll(silent: true)
-            if let vid = dup.recipe.crop?.items.first?.videoID ?? item.videoIDs.first {
-                appState.openStudioEditor(videoID: vid, projectID: dup.id, title: dup.title)
+            if let editorKind = StudioEditorKind(apiKind: dup.kind) {
+                if editorKind == .crop, let vid = dup.recipe.crop?.items.first?.videoID ?? item.videoIDs.first {
+                    appState.openStudioEditor(videoID: vid, projectID: dup.id, title: dup.title)
+                } else {
+                    appState.openStudioProject(id: dup.id, kind: editorKind, videoIDs: item.videoIDs, title: dup.title)
+                }
             }
         } catch {
             appState.showToast("创建新草稿失败：\(error.localizedDescription)", isError: true)
+        }
+    }
+
+    private func linkVersionGroup(_ item: EditProjectSummary) async {
+        busyProjectIDs.insert(item.id)
+        defer { busyProjectIDs.remove(item.id) }
+        do {
+            let res = try await appState.api.linkVideoEditVersionGroup(projectID: item.id)
+            if res.failed.isEmpty {
+                if res.linked > 0 && res.skipped > 0 {
+                    appState.showToast("已将 \(res.linked) 项与原片归为一组，另有 \(res.skipped) 项已在同组")
+                } else if res.linked > 0 {
+                    appState.showToast("已将 \(res.linked) 项与原片归为同一版本组")
+                } else if res.skipped > 0 {
+                    appState.showToast("成品与原片已在同一版本组")
+                } else {
+                    appState.showToast("没有可归组的已完成项")
+                }
+            } else {
+                let firstMsg = res.failed.first.map { $0.message.isEmpty ? $0.code : $0.message } ?? ""
+                appState.showToast("归组完成 \(res.linked) 项，\(res.failed.count) 项失败：\(firstMsg)", isError: true)
+            }
+            if res.linked > 0 {
+                appState.libraryRefreshToken += 1
+            }
+        } catch {
+            appState.showToast("归组失败：\(error.localizedDescription)", isError: true)
         }
     }
 
