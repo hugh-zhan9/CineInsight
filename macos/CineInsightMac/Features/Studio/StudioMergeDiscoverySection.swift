@@ -44,7 +44,7 @@ struct StudioMergeDiscoverySection: View {
                         .foregroundStyle(CinemaTheme.inkPrimary)
 
                     if hasLoadedOnce && !directories.isEmpty {
-                        Text("\(directories.count) 个目录")
+                        Text(verbatim: "\(directories.count) 个目录")
                             .font(CinemaTheme.metadata(12))
                             .foregroundStyle(CinemaTheme.inkSecondary)
                     }
@@ -130,7 +130,7 @@ struct StudioMergeDiscoverySection: View {
                                             .foregroundStyle(CinemaTheme.inkPrimary)
                                             .lineLimit(1)
 
-                                        Text("\(dir.videoCount) 段 · 总时长 \(MediaFormatting.durationString(seconds: dir.totalDurationSeconds))")
+                                        Text(verbatim: "\(dir.videoCount) 段 · 总时长 \(MediaFormatting.durationString(seconds: dir.totalDurationSeconds))")
                                             .font(CinemaTheme.metadata(12))
                                             .foregroundStyle(CinemaTheme.inkSecondary)
                                     }
@@ -210,6 +210,38 @@ struct StudioMergeDiscoverySection: View {
     }
 }
 
+/// Pure display helpers for `StudioMergePreviewSheet` (unit-testable).
+enum StudioMergePreviewFormatting {
+    /// Appends human-readable frame rate (e.g. "25 帧/秒", never "25/1") to the group title when available.
+    static func groupDisplayTitle(group: MergeGroupPreview) -> String {
+        let base = !group.suggestedTitle.isEmpty ? group.suggestedTitle : group.label
+        guard let fps = StudioSpecFormatting.frameRate(group.frameRate) else {
+            return base
+        }
+        if base.isEmpty {
+            return fps
+        }
+        if base.contains(fps) {
+            return base
+        }
+        return "\(base) · \(fps)"
+    }
+
+    /// Resolves ordered clip filenames belonging to `group` from the preview's `clips`.
+    static func clipFileNames(for group: MergeGroupPreview, clips: [MergeClipInfo]) -> [String] {
+        let clipMap = Dictionary(clips.map { ($0.videoID, $0) }, uniquingKeysWith: { first, _ in first })
+        return group.videoIDs.map { vid in
+            if let clip = clipMap[vid] {
+                let name = clip.name.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !name.isEmpty { return name }
+                let chapter = clip.chapterTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !chapter.isEmpty { return chapter }
+            }
+            return "视频 #\(vid)"
+        }
+    }
+}
+
 /// Preview & group selection modal for a short-video directory (`POST /merge/preview` -> `POST /merge/create`).
 struct StudioMergePreviewSheet: View {
     let directory: MergeDirectory
@@ -235,6 +267,7 @@ struct StudioMergePreviewSheet: View {
     @State private var groupMode: String = VideoEditMergeGroupMode.autoSpec
     @State private var preview: MergeDirectoryPreview?
     @State private var selectedGroupKeys: Set<String> = []
+    @State private var expandedGroupKeys: Set<String> = []
     @State private var isLoading: Bool = true
     @State private var loadError: String?
     @State private var isCreating: Bool = false
@@ -339,14 +372,14 @@ struct StudioMergePreviewSheet: View {
                         ScrollView {
                             VStack(spacing: 8) {
                                 ForEach(preview.groups) { group in
-                                    groupRow(group)
+                                    groupRow(group, clips: preview.clips)
                                 }
                             }
                         }
                         .frame(maxHeight: 280)
 
                         if !preview.ungroupedVideoIDs.isEmpty {
-                            Text("另有 \(preview.ungroupedVideoIDs.count) 段单独视频未成组")
+                            Text(verbatim: "另有 \(preview.ungroupedVideoIDs.count) 段单独视频未成组")
                                 .font(CinemaTheme.caption(11.5))
                                 .foregroundStyle(CinemaTheme.inkSecondary)
                         }
@@ -390,9 +423,11 @@ struct StudioMergePreviewSheet: View {
         }
     }
 
-    private func groupRow(_ group: MergeGroupPreview) -> some View {
+    private func groupRow(_ group: MergeGroupPreview, clips: [MergeClipInfo]) -> some View {
         let isSelected = selectedGroupKeys.contains(group.groupKey)
-        let title = !group.suggestedTitle.isEmpty ? group.suggestedTitle : group.label
+        let isExpanded = expandedGroupKeys.contains(group.groupKey)
+        let title = StudioMergePreviewFormatting.groupDisplayTitle(group: group)
+        let fileNames = isExpanded ? StudioMergePreviewFormatting.clipFileNames(for: group, clips: clips) : []
         let specParts: [String] = {
             var parts: [String] = ["\(group.videoIDs.count) 段"]
             if group.totalDurationSeconds > 0 {
@@ -407,43 +442,92 @@ struct StudioMergePreviewSheet: View {
             return parts
         }()
 
-        return Button {
-            if isSelected {
-                selectedGroupKeys.remove(group.groupKey)
-            } else {
-                selectedGroupKeys.insert(group.groupKey)
-            }
-        } label: {
-            HStack(alignment: .top, spacing: 10) {
-                Image(systemName: isSelected ? "checkmark.square.fill" : "square")
-                    .font(.system(size: 14))
-                    .foregroundStyle(isSelected ? CinemaTheme.coralBright : CinemaTheme.inkSecondary)
-                    .padding(.top, 2)
+        return VStack(alignment: .leading, spacing: 0) {
+            HStack(alignment: .center, spacing: 8) {
+                Button {
+                    if isSelected {
+                        selectedGroupKeys.remove(group.groupKey)
+                    } else {
+                        selectedGroupKeys.insert(group.groupKey)
+                    }
+                } label: {
+                    HStack(alignment: .top, spacing: 10) {
+                        Image(systemName: isSelected ? "checkmark.square.fill" : "square")
+                            .font(.system(size: 14))
+                            .foregroundStyle(isSelected ? CinemaTheme.coralBright : CinemaTheme.inkSecondary)
+                            .padding(.top, 2)
 
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(title)
-                        .font(CinemaTheme.cardTitle(13.5))
-                        .foregroundStyle(CinemaTheme.inkPrimary)
-                        .lineLimit(1)
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(title)
+                                .font(CinemaTheme.cardTitle(13.5))
+                                .foregroundStyle(CinemaTheme.inkPrimary)
+                                .lineLimit(1)
 
-                    Text(specParts.joined(separator: " · "))
-                        .font(CinemaTheme.metadata(12))
-                        .foregroundStyle(CinemaTheme.inkSecondary)
+                            Text(specParts.joined(separator: " · "))
+                                .font(CinemaTheme.metadata(12))
+                                .foregroundStyle(CinemaTheme.inkSecondary)
+                        }
+
+                        Spacer(minLength: 0)
+                    }
+                    .contentShape(Rectangle())
                 }
+                .buttonStyle(.plain)
+                .disabled(isCreating)
 
-                Spacer(minLength: 0)
+                Button {
+                    if isExpanded {
+                        expandedGroupKeys.remove(group.groupKey)
+                    } else {
+                        expandedGroupKeys.insert(group.groupKey)
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Text(isExpanded ? "收起" : "查看文件")
+                            .font(CinemaTheme.caption(11.5))
+                        Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
+                            .font(.system(size: 10, weight: .semibold))
+                    }
+                    .foregroundStyle(CinemaTheme.inkSecondary)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 5)
+                    .background(CinemaTheme.surface)
+                    .clipShape(Capsule())
+                    .overlay(Capsule().stroke(CinemaTheme.hairline, lineWidth: 1))
+                }
+                .buttonStyle(.plain)
+                .disabled(isCreating)
             }
             .padding(10)
-            .background(isSelected ? CinemaTheme.coral.opacity(0.08) : CinemaTheme.surfaceElevated)
-            .clipShape(RoundedRectangle(cornerRadius: CinemaTheme.radiusSM, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: CinemaTheme.radiusSM, style: .continuous)
-                    .stroke(isSelected ? CinemaTheme.coral : CinemaTheme.hairline, lineWidth: 1)
-            )
-            .contentShape(Rectangle())
+
+            if isExpanded && !fileNames.isEmpty {
+                Divider().overlay(CinemaTheme.hairline, ignoresSafeAreaEdges: [])
+                VStack(alignment: .leading, spacing: 4) {
+                    ForEach(Array(fileNames.enumerated()), id: \.offset) { idx, fileName in
+                        HStack(spacing: 8) {
+                            Text(verbatim: "\(idx + 1).")
+                                .font(CinemaTheme.metadata(11))
+                                .foregroundStyle(CinemaTheme.inkMuted)
+                                .frame(width: 24, alignment: .trailing)
+                            Text(verbatim: fileName)
+                                .font(CinemaTheme.metadata(11.5))
+                                .foregroundStyle(CinemaTheme.inkPrimary)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                            Spacer(minLength: 0)
+                        }
+                    }
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+            }
         }
-        .buttonStyle(.plain)
-        .disabled(isCreating)
+        .background(isSelected ? CinemaTheme.coral.opacity(0.08) : CinemaTheme.surfaceElevated)
+        .clipShape(RoundedRectangle(cornerRadius: CinemaTheme.radiusSM, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: CinemaTheme.radiusSM, style: .continuous)
+                .stroke(isSelected ? CinemaTheme.coral : CinemaTheme.hairline, lineWidth: 1)
+        )
     }
 
     private func loadPreview() {
@@ -451,6 +535,7 @@ struct StudioMergePreviewSheet: View {
         isLoading = true
         loadError = nil
         createError = nil
+        expandedGroupKeys = []
         let targetSort = sortBy
         let targetGroupMode = groupMode
         previewTask = Task {

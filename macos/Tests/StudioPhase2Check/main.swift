@@ -11,22 +11,6 @@ final class FirstMouseHostingView<Content: View>: NSHostingView<Content> {
 
 // MARK: - Minimal Test-Only Shims for Non-Studio Symbols
 
-struct CinemaFlowLayout: Layout {
-    var spacing: CGFloat = 6
-    var lineSpacing: CGFloat = 6
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        CGSize(width: proposal.width ?? 200, height: 28)
-    }
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        var x = bounds.minX
-        for sub in subviews {
-            let sz = sub.sizeThatFits(.unspecified)
-            sub.place(at: CGPoint(x: x, y: bounds.minY), proposal: ProposedViewSize(sz))
-            x += sz.width + spacing
-        }
-    }
-}
-
 struct WindowDragStrip: NSViewRepresentable {
     func makeNSView(context: Context) -> NSView { DraggableHeaderNSView() }
     func updateNSView(_ nsView: NSView, context: Context) {}
@@ -39,12 +23,8 @@ struct WindowDragStrip: NSViewRepresentable {
     }
 }
 
-struct RemoteAsyncImage<Placeholder: View>: View {
-    let path: String
-    var queryItems: [URLQueryItem] = []
-    var contentMode: ContentMode = .fill
-    @ViewBuilder let placeholder: () -> Placeholder
-    var body: some View { placeholder() }
+final class TestSSEStub {
+    func start() {}
 }
 
 @MainActor
@@ -52,11 +32,40 @@ struct RemoteAsyncImage<Placeholder: View>: View {
 final class AppState {
     var api = APIClient()
     var activeProfile = ServerProfile.localDefault
+    var allProfiles: [ServerProfile] = [ServerProfile.localDefault]
     var isWindowFullScreen: Bool = false
     var activeStudioSession: (any StudioActiveEditorSession)?
+    var activeStudioEditor: StudioEditorRequest?
+    var imageCacheEpoch: Int = 0
+    var libraryRefreshToken: Int = 0
+    var showAuthSheet: Bool = false
+    var sse = TestSSEStub()
     var lastToast: String?
+    var playedVideoIDs: [Int] = []
     private(set) var isMainWindowVisible: Bool = true
     private(set) var deferredToastText: String?
+
+    func playVideo(
+        id: Int,
+        title: String,
+        startSeconds: Double = 0,
+        duration: Double = 0,
+        forceEmbedded: Bool = false
+    ) {
+        playedVideoIDs.append(id)
+    }
+
+    func openVideoInIINA(videoID: Int) async {}
+    func revealVideoInFinder(videoID: Int) async {}
+    func openStudioEditor(videoID: Int, projectID: Int? = nil, title: String = "") {}
+    func openStudioProject(id: Int, kind: StudioEditorKind, videoIDs: [Int] = [], title: String = "") {}
+    func openHDPicker(for video: VideoCard) {}
+    func startOneClickContentAnalysis(videoID: Int) async {}
+    func refreshBadgeCounts() async {}
+    func invalidateThumbnailsAndRefreshLibrary() async {}
+    func addRemoteProfile(_ profile: ServerProfile, token: String) {}
+    func selectProfile(_ profile: ServerProfile) {}
+    func connectToActiveServer() async {}
 
     func showToast(_ message: String, isError: Bool = false) {
         lastToast = message
@@ -144,9 +153,11 @@ final class Phase2StudioStubServer: @unchecked Sendable {
     var slowQueryKeyword: String = ""
     var slowQueryDelayMS: Int = 0
 
-    // Merge discovery tracking (Item 9)
+    // Merge discovery & preview tracking (Item 9 & Review Item 3)
     var discoverCallCount: Int = 0
     var discoverFirstDelayMS: Int = 0
+    var hubProjectsJSON: String = "{\"projects\":[]}"
+    var hubProjectDetailCalls: Int = 0
 
     func resetSeries() {
         lock.lock()
@@ -755,6 +766,20 @@ final class Phase2StudioStubServer: @unchecked Sendable {
                 json = """
                 {"videos":[{"id":202,"title":"晴天 4K","name":"晴天 4K.mkv","duration":7200,"width":3840,"height":2160,"size":900000000}],"total":1,"has_more":false}
                 """
+            } else if keyword == "长夜 加长版 (720p)" {
+                // Only matches self (id=1), so prefill fallback must strip trailing tokens!
+                json = """
+                {"videos":[{"id":1,"title":"长夜 加长版 (720p)","name":"长夜 加长版 (720p).mkv","duration":7200,"width":1280,"height":720,"size":300000000}],"total":1,"has_more":false}
+                """
+            } else if keyword == "长夜 加长版" || keyword == "不存在 蓝光版" {
+                json = """
+                {"videos":[],"total":0,"has_more":false}
+                """
+            } else if keyword == "不存在" {
+                // Sentinel hit: if manual search wrongly stripped "蓝光版", it would wrongly hit this!
+                json = """
+                {"videos":[{"id":999,"title":"不存在 误命中","name":"不存在.mkv","duration":7200,"width":3840,"height":2160,"size":900000000}],"total":1,"has_more":false}
+                """
             } else {
                 json = """
                 {"videos":[{"id":101,"title":"长夜 旧版","name":"长夜 旧版.mkv","duration":7200,"width":1920,"height":1080,"size":400000000},{"id":102,"title":"长夜 备选","name":"长夜 备选.mkv","duration":7200,"width":1920,"height":1080,"size":400000000}],"total":2,"has_more":false}
@@ -777,6 +802,47 @@ final class Phase2StudioStubServer: @unchecked Sendable {
             {"directories":[{"dir_id":"dir_1","name":"北海道短片","video_count":5,"total_duration_seconds":210,"total_size_bytes":50000000,"landscape_count":5,"portrait_count":0,"square_count":0,"unknown_orientation_count":0}]}
             """
             return ("200 OK", "application/json", Data(json.utf8))
+        }
+
+        // Suite I: Merge preview with two groups differing only in frame_rate + one group with empty frame_rate
+        if method == "POST" && path == "/api/ios/v1/video-edit/merge/preview" {
+            let json = """
+            {
+              "dir_id": "dir_1",
+              "dir_name": "北海道短片",
+              "sort_by": "natural",
+              "descending": false,
+              "group_mode": "auto_spec",
+              "clips": [
+                {"video_id": 101, "name": "clip_25fps_01.mov", "duration_seconds": 30, "size_bytes": 10000000, "width": 1920, "height": 1080, "display_width": 1920, "display_height": 1080, "rotation": 0, "orientation": "landscape", "codec": "h264", "frame_rate": "25/1", "hdr": false, "recorded_at": "", "mod_time": "", "chapter_title": "clip_25fps_01"},
+                {"video_id": 102, "name": "clip_25fps_02.mov", "duration_seconds": 35, "size_bytes": 12000000, "width": 1920, "height": 1080, "display_width": 1920, "display_height": 1080, "rotation": 0, "orientation": "landscape", "codec": "h264", "frame_rate": "25/1", "hdr": false, "recorded_at": "", "mod_time": "", "chapter_title": "clip_25fps_02"},
+                {"video_id": 103, "name": "clip_60fps_01.mov", "duration_seconds": 20, "size_bytes": 15000000, "width": 1920, "height": 1080, "display_width": 1920, "display_height": 1080, "rotation": 0, "orientation": "landscape", "codec": "h264", "frame_rate": "60000/1001", "hdr": false, "recorded_at": "", "mod_time": "", "chapter_title": "clip_60fps_01"},
+                {"video_id": 104, "name": "clip_60fps_02.mov", "duration_seconds": 25, "size_bytes": 16000000, "width": 1920, "height": 1080, "display_width": 1920, "display_height": 1080, "rotation": 0, "orientation": "landscape", "codec": "h264", "frame_rate": "60000/1001", "hdr": false, "recorded_at": "", "mod_time": "", "chapter_title": "clip_60fps_02"},
+                {"video_id": 105, "name": "clip_nofps_01.mov", "duration_seconds": 15, "size_bytes": 8000000, "width": 1280, "height": 720, "display_width": 1280, "display_height": 720, "rotation": 0, "orientation": "landscape", "codec": "h264", "frame_rate": "", "hdr": false, "recorded_at": "", "mod_time": "", "chapter_title": "clip_nofps_01"},
+                {"video_id": 106, "name": "clip_nofps_02.mov", "duration_seconds": 15, "size_bytes": 8000000, "width": 1280, "height": 720, "display_width": 1280, "display_height": 720, "rotation": 0, "orientation": "landscape", "codec": "h264", "frame_rate": "", "hdr": false, "recorded_at": "", "mod_time": "", "chapter_title": "clip_nofps_02"}
+              ],
+              "groups": [
+                {"group_key": "g25", "label": "横屏 SDR · 1920×1080", "suggested_title": "北海道短片 横屏 SDR · 1920×1080", "suggested_output_name": "1 - 北海道短片 (合并)", "suggested_mode": "fast", "orientation": "landscape", "hdr": false, "width": 1920, "height": 1080, "frame_rate": "25/1", "video_ids": [101, 102], "total_duration_seconds": 65, "total_size_bytes": 22000000, "fast_eligible": true, "fast_ineligible_reason": ""},
+                {"group_key": "g60", "label": "横屏 SDR · 1920×1080", "suggested_title": "北海道短片 横屏 SDR · 1920×1080", "suggested_output_name": "2 - 北海道短片 (合并)", "suggested_mode": "fast", "orientation": "landscape", "hdr": false, "width": 1920, "height": 1080, "frame_rate": "60000/1001", "video_ids": [103, 104], "total_duration_seconds": 45, "total_size_bytes": 31000000, "fast_eligible": true, "fast_ineligible_reason": ""},
+                {"group_key": "gnofps", "label": "横屏 SDR · 1280×720", "suggested_title": "北海道短片 横屏 SDR · 1280×720", "suggested_output_name": "3 - 北海道短片 (合并)", "suggested_mode": "precise", "orientation": "landscape", "hdr": false, "width": 1280, "height": 720, "frame_rate": "", "video_ids": [105, 106], "total_duration_seconds": 30, "total_size_bytes": 16000000, "fast_eligible": false, "fast_ineligible_reason": ""}
+              ],
+              "ungrouped_video_ids": []
+            }
+            """
+            return ("200 OK", "application/json", Data(json.utf8))
+        }
+
+        // Suite J & K: StudioHubView projects list
+        if method == "GET" && path == "/api/ios/v1/video-edit/projects" {
+            lock.lock()
+            let json = hubProjectsJSON
+            lock.unlock()
+            return ("200 OK", "application/json", Data(json.utf8))
+        }
+        if method == "GET" && path.hasPrefix("/api/ios/v1/video-edit/projects/") {
+            lock.lock()
+            hubProjectDetailCalls += 1
+            lock.unlock()
         }
 
         return ("404 Not Found", "application/json", Data("{\"code\":\"not_found\",\"message\":\"stub\"}".utf8))
@@ -818,12 +884,17 @@ private func makeStrictStudioWindow(width: CGFloat = 1120, height: CGFloat = 740
 }
 
 @MainActor
-private func sendClick(in window: NSWindow, atWindowPoint pt: NSPoint) {
+private func sendClick(
+    in window: NSWindow,
+    atWindowPoint pt: NSPoint,
+    modifiers: NSEvent.ModifierFlags = [],
+    viaApp: Bool = false
+) {
     let now = ProcessInfo.processInfo.systemUptime
     guard let down = NSEvent.mouseEvent(
         with: .leftMouseDown,
         location: pt,
-        modifierFlags: [],
+        modifierFlags: modifiers,
         timestamp: now,
         windowNumber: window.windowNumber,
         context: nil,
@@ -834,7 +905,7 @@ private func sendClick(in window: NSWindow, atWindowPoint pt: NSPoint) {
     let up = NSEvent.mouseEvent(
         with: .leftMouseUp,
         location: pt,
-        modifierFlags: [],
+        modifierFlags: modifiers,
         timestamp: now + 0.02,
         windowNumber: window.windowNumber,
         context: nil,
@@ -842,10 +913,70 @@ private func sendClick(in window: NSWindow, atWindowPoint pt: NSPoint) {
         clickCount: 1,
         pressure: 0.0
     ) else { return }
-    window.sendEvent(down)
-    pumpRunLoop(0.03)
-    window.sendEvent(up)
+    if viaApp {
+        NSApp.postEvent(down, atStart: false)
+        NSApp.postEvent(up, atStart: false)
+        let deadline = Date().addingTimeInterval(0.12)
+        while let ev = NSApp.nextEvent(matching: .any, until: deadline, inMode: .default, dequeue: true) {
+            NSApp.sendEvent(ev)
+        }
+    } else {
+        window.sendEvent(down)
+        pumpRunLoop(0.03)
+        window.sendEvent(up)
+    }
     pumpRunLoop(0.08)
+}
+
+@MainActor
+private func sendMouseMove(in window: NSWindow, atWindowPoint pt: NSPoint) {
+    let now = ProcessInfo.processInfo.systemUptime
+    if let move = NSEvent.mouseEvent(
+        with: .mouseMoved,
+        location: pt,
+        modifierFlags: [],
+        timestamp: now,
+        windowNumber: window.windowNumber,
+        context: nil,
+        eventNumber: 10,
+        clickCount: 0,
+        pressure: 0
+    ) {
+        NSApp.sendEvent(move)
+        pumpRunLoop(0.04)
+    }
+}
+
+@MainActor
+private func findHorizontalDividerYPositions(in root: NSView) -> [CGFloat] {
+    var ys: [CGFloat] = []
+    func walkLayers(_ layer: CALayer, in host: NSView) {
+        let rectInWin = host.convert(layer.convert(layer.bounds, to: host.layer), to: nil)
+        if rectInWin.width >= 200 && rectInWin.height >= 0.4 && rectInWin.height <= 2.0 {
+            if !ys.contains(where: { abs($0 - rectInWin.midY) < 1.5 }) {
+                ys.append(rectInWin.midY)
+            }
+        }
+        for sub in layer.sublayers ?? [] {
+            walkLayers(sub, in: host)
+        }
+    }
+    func walkViews(_ view: NSView) {
+        let rectInWin = view.convert(view.bounds, to: nil)
+        if rectInWin.width >= 200 && rectInWin.height >= 0.4 && rectInWin.height <= 2.0 {
+            if !ys.contains(where: { abs($0 - rectInWin.midY) < 1.5 }) {
+                ys.append(rectInWin.midY)
+            }
+        }
+        for sub in view.subviews {
+            walkViews(sub)
+        }
+    }
+    walkViews(root)
+    if let rootLayer = root.layer {
+        walkLayers(rootLayer, in: root)
+    }
+    return ys.sorted(by: >) // top to bottom in AppKit window coordinates
 }
 
 /// Collects all SwiftUI Button hit-target rects (`_FocusRingView`) inside `root` in window coordinates,
@@ -1649,6 +1780,448 @@ private func runMergeDiscoveryReopenChecks(stub: Phase2StudioStubServer, profile
     win2.close()
 }
 
+// MARK: - Suite G (Review Item 1): VideoPosterCard Click Resolution & Real NSWindow Mouse Events
+
+@MainActor
+private func runPosterCardMultiSelectClickChecks(profile: ServerProfile) {
+    let video = VideoCard(id: 101, title: "雾港", duration: 3600, width: 1920, height: 1080)
+
+    // Pure play-overlay & card click decision checks (without relaxing @State private var isHovered)
+    expect(
+        VideoPosterCard.resolvePlayOverlayClick(
+            isSelectionMode: false, isSelected: false, hasSelectHandler: true, modifierFlags: .command
+        ) == .select(.command),
+        "Suite G (Item 1): ⌘-click on hover play button resolves to .select(.command), NOT .play"
+    )
+    expect(
+        VideoPosterCard.resolvePlayOverlayClick(
+            isSelectionMode: false, isSelected: false, hasSelectHandler: true, modifierFlags: .shift
+        ) == .select(.shift),
+        "Suite G (Item 1): ⇧-click on hover play button resolves to .select(.shift), NOT .play"
+    )
+    expect(
+        VideoPosterCard.resolvePlayOverlayClick(
+            isSelectionMode: false, isSelected: false, hasSelectHandler: true, modifierFlags: []
+        ) == .play,
+        "Suite G (Item 1): plain click on hover play button with nothing selected resolves to .play"
+    )
+    expect(
+        VideoPosterCard.resolvePlayOverlayClick(
+            isSelectionMode: true, isSelected: false, hasSelectHandler: true, modifierFlags: []
+        ) == .select(.none),
+        "Suite G (Item 1): plain click in selection mode resolves to .select(.none)"
+    )
+    expect(
+        VideoPosterCard.resolvePlayOverlayClick(
+            isSelectionMode: false, isSelected: true, hasSelectHandler: true, modifierFlags: []
+        ) == .select(.none),
+        "Suite G (Item 1): plain click on already-selected card resolves to .select(.none)"
+    )
+    expect(
+        VideoPosterCard.resolvePlayOverlayClick(
+            isSelectionMode: false, isSelected: false, hasSelectHandler: false, modifierFlags: .command
+        ) == .play,
+        "Suite G (Item 1): ⌘-click when multi-select is disabled keeps .play behavior"
+    )
+
+    // Real NSWindow + NSApp.postEvent/nextEvent mouse clicks on VideoPosterCard (unmodified @State private isHovered)
+    do {
+        let appState = AppState()
+        appState.activeProfile = profile
+        appState.api = APIClient(profile: profile)
+        var selectedModifiers: [LibrarySelectionModifier] = []
+        var openedDetailCount = 0
+
+        let card = VideoPosterCard(
+            video: video,
+            landscape: true,
+            isSelectionMode: false,
+            isSelected: false,
+            onSelectClick: { mod in selectedModifiers.append(mod) },
+            onOpenDetail: { openedDetailCount += 1 }
+        )
+        .environment(appState)
+        .frame(width: 280)
+        .padding(24)
+
+        let hosting = FirstMouseHostingView(rootView: card)
+        let win = makeStrictStudioWindow(width: 340, height: 300)
+        win.acceptsMouseMovedEvents = true
+        win.contentView = hosting
+        hosting.frame = win.contentView!.bounds
+        win.orderBack(nil)
+        win.layoutIfNeeded()
+        hosting.layoutSubtreeIfNeeded()
+        pumpRunLoop(0.08)
+
+        let posterCenter = NSPoint(x: 170, y: 165)
+
+        // ⌘-click on poster center -> MUST select with .command, MUST NOT play or open detail
+        sendClick(in: win, atWindowPoint: posterCenter, modifiers: .command, viaApp: true)
+        expect(appState.playedVideoIDs.isEmpty && openedDetailCount == 0 && selectedModifiers == [.command],
+               "Suite G (Item 1): real NSWindow ⌘-click selects (played=\(appState.playedVideoIDs), detail=\(openedDetailCount), selected=\(selectedModifiers))")
+
+        // ⇧-click on poster center -> MUST select with .shift, MUST NOT play or open detail
+        sendClick(in: win, atWindowPoint: posterCenter, modifiers: .shift, viaApp: true)
+        expect(appState.playedVideoIDs.isEmpty && openedDetailCount == 0 && selectedModifiers == [.command, .shift],
+               "Suite G (Item 1): real NSWindow ⇧-click selects (played=\(appState.playedVideoIDs), detail=\(openedDetailCount), selected=\(selectedModifiers))")
+
+        // Plain click (no modifiers, not selecting) -> opens detail as before
+        sendClick(in: win, atWindowPoint: posterCenter, modifiers: [], viaApp: true)
+        expect(appState.playedVideoIDs.isEmpty && openedDetailCount == 1,
+               "Suite G (Item 1): real NSWindow plain click outside play button opens detail (detail=\(openedDetailCount))")
+
+        win.contentView = nil
+        win.close()
+    }
+
+    // Case 2: Already in selection mode -> plain click anywhere selects without playing.
+    do {
+        let appState = AppState()
+        appState.activeProfile = profile
+        appState.api = APIClient(profile: profile)
+        var selectedModifiers: [LibrarySelectionModifier] = []
+
+        let card = VideoPosterCard(
+            video: video,
+            landscape: true,
+            isSelectionMode: true,
+            isSelected: false,
+            onSelectClick: { mod in selectedModifiers.append(mod) },
+            onOpenDetail: {}
+        )
+        .environment(appState)
+        .frame(width: 280)
+        .padding(24)
+
+        let hosting = FirstMouseHostingView(rootView: card)
+        let win = makeStrictStudioWindow(width: 340, height: 300)
+        win.acceptsMouseMovedEvents = true
+        win.contentView = hosting
+        hosting.frame = win.contentView!.bounds
+        win.orderBack(nil)
+        win.layoutIfNeeded()
+        hosting.layoutSubtreeIfNeeded()
+        pumpRunLoop(0.06)
+
+        let posterCenter = NSPoint(x: 170, y: 165)
+        sendClick(in: win, atWindowPoint: posterCenter, modifiers: [], viaApp: true)
+        expect(appState.playedVideoIDs.isEmpty && selectedModifiers == [.none],
+               "Suite G (Item 1): plain click anywhere in selection mode selects without playing (played=\(appState.playedVideoIDs), selected=\(selectedModifiers))")
+
+        win.contentView = nil
+        win.close()
+    }
+}
+
+// MARK: - Suite H (Review Item 2): HD Picker Auto-Prefill Fallback & Verbatim Manual Search
+
+@MainActor
+private func runHDPickerPrefillFallbackChecks(stub: Phase2StudioStubServer, profile: ServerProfile) {
+    stub.resetPickerAndDiscovery()
+
+    let appState = AppState()
+    appState.activeProfile = profile
+    appState.api = APIClient(profile: profile)
+
+    let longVideo = VideoCard(id: 1, title: "长夜 加长版 (720p)", duration: 7200, width: 1280, height: 720)
+    let sheet = StudioHDPickerSheet(
+        longVideo: longVideo,
+        onSelectHD: { _ in },
+        onCancel: {}
+    )
+    .environment(appState)
+    .frame(width: 580, height: 520)
+
+    let hosting = FirstMouseHostingView(rootView: sheet)
+    let win = makeStrictStudioWindow(width: 580, height: 520)
+    win.contentView = hosting
+    hosting.frame = win.contentView!.bounds
+    win.orderBack(nil)
+    win.layoutIfNeeded()
+    hosting.layoutSubtreeIfNeeded()
+
+    let deadline = Date().addingTimeInterval(2.0)
+    while Date() < deadline && !stub.queryKeywordsReceived.contains("长夜") {
+        pumpRunLoop(0.04)
+    }
+    pumpRunLoop(0.12)
+    win.layoutIfNeeded()
+    hosting.layoutSubtreeIfNeeded()
+
+    let searchField = findFirstTextField(in: hosting)
+    expect(stub.queryKeywordsReceived == ["长夜 加长版 (720p)", "长夜 加长版", "长夜"],
+           "Suite H (Item 2): prefill progressively stripped trailing words until non-self hit (received=\(stub.queryKeywordsReceived))")
+    expect(searchField?.stringValue == "长夜",
+           "Suite H (Item 2): search field shows actual fallback keyword '长夜' (got '\(searchField?.stringValue ?? "nil")')")
+    expect(findButtonFrames(in: hosting).inScroll.count == 2,
+           "Suite H (Item 2): fallback query loaded 2 HD candidates (got \(findButtonFrames(in: hosting).inScroll.count))")
+
+    // Pure fallback query generation checks (spaces, dots, underscores, parens, CJK brackets, single word)
+    expect(
+        StudioHDPickerLogic.prefillSearchFallbackQueries(for: "影片 加长版") == ["影片 加长版", "影片"],
+        "Suite H (Item 2): splits space-separated title"
+    )
+    expect(
+        StudioHDPickerLogic.prefillSearchFallbackQueries(for: "长夜.2024.1080p") == ["长夜.2024.1080p", "长夜.2024", "长夜"],
+        "Suite H (Item 2): splits dot-separated title"
+    )
+    expect(
+        StudioHDPickerLogic.prefillSearchFallbackQueries(for: "长夜_导演剪辑版_720p") == ["长夜_导演剪辑版_720p", "长夜_导演剪辑版", "长夜"],
+        "Suite H (Item 2): splits underscore-separated title"
+    )
+    expect(
+        StudioHDPickerLogic.prefillSearchFallbackQueries(for: "《长夜》（加长版）") == ["《长夜》（加长版）", "《长夜》", "长夜"],
+        "Suite H (Item 2): strips CJK brackets progressively down to first word"
+    )
+    expect(
+        StudioHDPickerLogic.prefillSearchFallbackQueries(for: "长夜") == ["长夜"],
+        "Suite H (Item 2): single-word title stays as single query"
+    )
+
+    // Manual input MUST be searched verbatim without fallback stripping!
+    stub.resetPickerAndDiscovery()
+    if let tf = searchField {
+        tf.stringValue = "不存在 蓝光版"
+        NotificationCenter.default.post(name: NSControl.textDidChangeNotification, object: tf)
+        tf.sendAction(tf.action, to: tf.target)
+    }
+    let manualDeadline = Date().addingTimeInterval(1.2)
+    while Date() < manualDeadline && !stub.queryKeywordsReceived.contains("不存在 蓝光版") {
+        pumpRunLoop(0.04)
+    }
+    pumpRunLoop(0.25)
+    expect(Set(stub.queryKeywordsReceived) == ["不存在 蓝光版"] && !stub.queryKeywordsReceived.contains("不存在"),
+           "Suite H (Item 2): manual query '不存在 蓝光版' searched verbatim without stripping to '不存在' (received=\(stub.queryKeywordsReceived))")
+
+    win.contentView = nil
+    win.close()
+}
+
+// MARK: - Suite I (Review Item 3): Merge Preview Group Frame Rate & Expandable File Names
+
+@MainActor
+private func runMergePreviewGroupDetailChecks(stub: Phase2StudioStubServer, profile: ServerProfile) {
+    let api = APIClient(profile: profile)
+    let dirJSON = """
+    {"dir_id":"dir_1","name":"北海道短片","video_count":6,"total_duration_seconds":140,"total_size_bytes":69000000,"landscape_count":6,"portrait_count":0,"square_count":0,"unknown_orientation_count":0}
+    """
+    guard let dir = try? JSONDecoder().decode(MergeDirectory.self, from: Data(dirJSON.utf8)) else {
+        expect(false, "Suite I (Item 3): decode MergeDirectory fixture")
+        return
+    }
+    let sheet = StudioMergePreviewSheet(
+        directory: dir,
+        maxDurationSeconds: 60,
+        api: api,
+        onCreated: { _ in },
+        onDismiss: {}
+    )
+    .frame(width: 580, height: 540)
+
+    let hosting = FirstMouseHostingView(rootView: sheet)
+    let win = makeStrictStudioWindow(width: 580, height: 540)
+    win.contentView = hosting
+    hosting.frame = win.contentView!.bounds
+    win.orderBack(nil)
+    win.layoutIfNeeded()
+    hosting.layoutSubtreeIfNeeded()
+
+    let deadline = Date().addingTimeInterval(2.0)
+    while Date() < deadline && findButtonFrames(in: hosting).inScroll.isEmpty {
+        pumpRunLoop(0.04)
+        win.layoutIfNeeded()
+        hosting.layoutSubtreeIfNeeded()
+    }
+    pumpRunLoop(0.08)
+
+    // Pure formatting checks on real preview response: frame rate & ordered file names
+    do {
+        let previewJSON = """
+        {
+          "dir_id": "dir_1",
+          "dir_name": "北海道短片",
+          "sort_by": "natural",
+          "descending": false,
+          "group_mode": "auto_spec",
+          "clips": [
+            {"video_id": 101, "name": "clip_25fps_01.mov", "duration_seconds": 30, "size_bytes": 10000000, "width": 1920, "height": 1080, "display_width": 1920, "display_height": 1080, "rotation": 0, "orientation": "landscape", "codec": "h264", "frame_rate": "25/1", "hdr": false, "recorded_at": "", "mod_time": "", "chapter_title": "clip_25fps_01"},
+            {"video_id": 102, "name": "clip_25fps_02.mov", "duration_seconds": 35, "size_bytes": 12000000, "width": 1920, "height": 1080, "display_width": 1920, "display_height": 1080, "rotation": 0, "orientation": "landscape", "codec": "h264", "frame_rate": "25/1", "hdr": false, "recorded_at": "", "mod_time": "", "chapter_title": "clip_25fps_02"}
+          ],
+          "groups": [
+            {"group_key": "g25", "label": "横屏 SDR · 1920×1080", "suggested_title": "北海道短片 横屏 SDR · 1920×1080", "suggested_output_name": "1", "suggested_mode": "fast", "orientation": "landscape", "hdr": false, "width": 1920, "height": 1080, "frame_rate": "25/1", "video_ids": [102, 101], "total_duration_seconds": 65, "total_size_bytes": 22000000, "fast_eligible": true, "fast_ineligible_reason": ""},
+            {"group_key": "g60", "label": "横屏 SDR · 1920×1080", "suggested_title": "北海道短片 横屏 SDR · 1920×1080", "suggested_output_name": "2", "suggested_mode": "fast", "orientation": "landscape", "hdr": false, "width": 1920, "height": 1080, "frame_rate": "60000/1001", "video_ids": [101], "total_duration_seconds": 30, "total_size_bytes": 10000000, "fast_eligible": true, "fast_ineligible_reason": ""},
+            {"group_key": "gnofps", "label": "横屏 SDR · 1280×720", "suggested_title": "北海道短片 横屏 SDR · 1280×720", "suggested_output_name": "3", "suggested_mode": "precise", "orientation": "landscape", "hdr": false, "width": 1280, "height": 720, "frame_rate": "", "video_ids": [101], "total_duration_seconds": 30, "total_size_bytes": 10000000, "fast_eligible": false, "fast_ineligible_reason": ""}
+          ],
+          "ungrouped_video_ids": []
+        }
+        """
+        if let decoded = try? JSONDecoder().decode(MergeDirectoryPreview.self, from: Data(previewJSON.utf8)) {
+            let t25 = StudioMergePreviewFormatting.groupDisplayTitle(group: decoded.groups[0])
+            let t60 = StudioMergePreviewFormatting.groupDisplayTitle(group: decoded.groups[1])
+            let tNo = StudioMergePreviewFormatting.groupDisplayTitle(group: decoded.groups[2])
+            expect(t25 == "北海道短片 横屏 SDR · 1920×1080 · 25 帧/秒",
+                   "Suite I (Item 3): 25/1 formatted as '25 帧/秒' in group title (got '\(t25)')")
+            expect(t60 == "北海道短片 横屏 SDR · 1920×1080 · 59.94 帧/秒",
+                   "Suite I (Item 3): 60000/1001 formatted as '59.94 帧/秒' in group title (got '\(t60)')")
+            expect(t25 != t60 && !t25.contains("25/1") && !t60.contains("60000/1001"),
+                   "Suite I (Item 3): fps-only differing groups have distinct human-readable titles")
+            expect(tNo == "北海道短片 横屏 SDR · 1280×720" && !tNo.contains("帧/秒"),
+                   "Suite I (Item 3): empty frameRate omits fps suffix (got '\(tNo)')")
+            let files = StudioMergePreviewFormatting.clipFileNames(for: decoded.groups[0], clips: decoded.clips)
+            expect(files == ["clip_25fps_02.mov", "clip_25fps_01.mov"],
+                   "Suite I (Item 3): clipFileNames resolves filenames in group.videoIDs order (got \(files))")
+        } else {
+            expect(false, "Suite I (Item 3): decode MergeDirectoryPreview fixture")
+        }
+    }
+
+    // Offscreen NSWindow verification: 3 groups expose separate select + expand buttons (6 total),
+    // and clicking expand on group 1 reveals its expanded file list (shifts group 2 down).
+    let scrollButtonsBefore = findButtonFrames(in: hosting).inScroll.sorted {
+        abs($0.midY - $1.midY) > 6 ? ($0.midY > $1.midY) : ($0.minX < $1.minX)
+    }
+    expect(scrollButtonsBefore.count == 6,
+           "Suite I (Item 3): 3 groups expose 6 buttons (select + expand each, got \(scrollButtonsBefore.count))")
+    let dividersBefore = findHorizontalDividerYPositions(in: hosting).count
+    if scrollButtonsBefore.count >= 2 {
+        let expandBtn = scrollButtonsBefore[1]
+        sendClick(in: win, atWindowPoint: NSPoint(x: expandBtn.midX, y: expandBtn.midY))
+        win.layoutIfNeeded()
+        hosting.layoutSubtreeIfNeeded()
+        pumpRunLoop(0.08)
+    }
+    let dividersAfter = findHorizontalDividerYPositions(in: hosting).count
+    expect(dividersAfter > dividersBefore,
+           "Suite I (Item 3): clicking expand button expands group 1 file list (dividers \(dividersBefore) -> \(dividersAfter))")
+
+    win.contentView = nil
+    win.close()
+}
+
+// MARK: - Suite J & K (Review Items 4 & 6): StudioHubView Single Divider & HD Duplicate Draft Subtitles
+
+@MainActor
+private func runStudioHubLayoutAndSubtitleChecks(stub: Phase2StudioStubServer, profile: ServerProfile) {
+    // Suite J (Item 4): Completed project + MergeDiscoverySection with hasMore=false -> NO two adjacent dividers
+    stub.hubProjectsJSON = """
+    {"projects":[
+      {"id":801,"kind":"crop","title":"雾港 成品","status":"completed","revision":2,"mode":"precise","item_count":1,"completed_count":1,"progress":1.0,"error_code":"","error_message":"","created_at":"2026-12-31T10:00:00+08:00","updated_at":"2026-12-31T10:05:00+08:00","video_ids":[10]}
+    ]}
+    """
+    do {
+        let appState = AppState()
+        appState.activeProfile = profile
+        appState.api = APIClient(profile: profile)
+
+        let hosting = FirstMouseHostingView(rootView: StudioHubView().environment(appState).frame(width: 900, height: 680))
+        let win = makeStrictStudioWindow(width: 900, height: 680)
+        win.contentView = hosting
+        hosting.frame = win.contentView!.bounds
+        win.orderBack(nil)
+        win.layoutIfNeeded()
+        hosting.layoutSubtreeIfNeeded()
+
+        let deadline = Date().addingTimeInterval(2.0)
+        while Date() < deadline {
+            pumpRunLoop(0.05)
+            win.layoutIfNeeded()
+            hosting.layoutSubtreeIfNeeded()
+            // Completed row renders 3 action buttons (播放 / 删除记录) + refresh + merge discovery header >= 4
+            if findButtonFrames(in: hosting).inScroll.count >= 4 {
+                break
+            }
+        }
+        pumpRunLoop(0.08)
+
+        expect(!StudioHubFormatting.shouldShowDividerBeforeMergeDiscovery(hasRenderedSection: true, hasMore: false),
+               "Suite J (Item 4): omits extra divider before merge discovery when section already ended with divider")
+        expect(StudioHubFormatting.shouldShowDividerBeforeMergeDiscovery(hasRenderedSection: true, hasMore: true),
+               "Suite J (Item 4): keeps divider when '加载更多' sits between section and merge discovery")
+        expect(StudioHubFormatting.shouldShowDividerBeforeMergeDiscovery(hasRenderedSection: false, hasMore: false),
+               "Suite J (Item 4): keeps divider when project list is empty")
+
+        let dividerYs = findHorizontalDividerYPositions(in: hosting)
+        // Top header divider + 1 divider below completed row -> total 2 dividers;
+        // if duplicate divider exists before MergeDiscoverySection, there will be 3 dividers with two within 35pt of each other!
+        var hasAdjacentDividers = false
+        for i in 0..<max(0, dividerYs.count - 1) {
+            if abs(dividerYs[i] - dividerYs[i + 1]) < 35 {
+                hasAdjacentDividers = true
+            }
+        }
+        expect(!hasAdjacentDividers && dividerYs.count == 2,
+               "Suite J (Item 4): only 1 divider between completed section and merge discovery (dividerYs=\(dividerYs))")
+
+        win.contentView = nil
+        win.close()
+    }
+
+    // Suite K (Item 6): StudioHubView reads only backend `hd_title` for hd_replace, falls back to exact original subtitle when absent
+    stub.resetTrashAndQueue()
+    stub.hubProjectDetailCalls = 0
+    stub.hubProjectsJSON = """
+    {"projects":[
+      {"id":901,"kind":"hd_replace","title":"长夜","hd_title":"长夜 4K 蓝光","status":"draft","revision":1,"mode":"precise","item_count":0,"completed_count":0,"progress":0,"error_code":"","error_message":"","created_at":"2026-12-31T14:00:00+08:00","updated_at":"2026-12-31T14:05:10+08:00","video_ids":[10,20]},
+      {"id":902,"kind":"hd_replace","title":"长夜","hd_title":"长夜 1080p 修复","status":"draft","revision":1,"mode":"precise","item_count":0,"completed_count":0,"progress":0,"error_code":"","error_message":"","created_at":"2026-12-31T14:00:00+08:00","updated_at":"2026-12-31T14:05:10+08:00","video_ids":[10,21]},
+      {"id":903,"kind":"hd_replace","title":"雾港","hd_title":"","status":"draft","revision":1,"mode":"precise","item_count":0,"completed_count":0,"progress":0,"error_code":"","error_message":"","created_at":"2026-12-31T14:00:00+08:00","updated_at":"2026-12-31T14:05:10+08:00","video_ids":[30,31]},
+      {"id":904,"kind":"hd_replace","title":"雾港","status":"completed","revision":1,"mode":"precise","item_count":1,"completed_count":1,"progress":1,"error_code":"","error_message":"","created_at":"2026-12-31T14:00:00+08:00","updated_at":"2026-12-31T15:20:30+08:00","video_ids":[30,32]}
+    ]}
+    """
+    do {
+        if let decoded = try? JSONDecoder().decode(VideoEditProjectsResponse.self, from: Data(stub.hubProjectsJSON.utf8)),
+           decoded.projects.count == 4 {
+            let sub901 = StudioHubFormatting.rowSubtitle(decoded.projects[0])
+            let sub902 = StudioHubFormatting.rowSubtitle(decoded.projects[1])
+            let sub903 = StudioHubFormatting.rowSubtitle(decoded.projects[2])
+            let sub904 = StudioHubFormatting.rowSubtitle(decoded.projects[3])
+
+            expect(sub901 == "换成高清 · 高清版：长夜 4K 蓝光 · 草稿 · 2026-12-31",
+                   "Suite K (Item 6): hd_replace draft with hd_title renders exact subtitle (got '\(sub901)')")
+            expect(sub902 == "换成高清 · 高清版：长夜 1080p 修复 · 草稿 · 2026-12-31" && sub901 != sub902,
+                   "Suite K (Item 6): two same-title HD drafts distinguished by hd_title (got '\(sub902)')")
+            expect(sub903 == "换成高清 · 长版与高清版 · 草稿 · 2026-12-31",
+                   "Suite K (Item 6): empty hd_title matches original subtitle verbatim (got '\(sub903)')")
+            expect(sub904 == "换成高清 · 长版与高清版 · 已完成" && !sub904.contains("更新于"),
+                   "Suite K (Item 6): missing hd_title on completed row matches original without '更新于' (got '\(sub904)')")
+        } else {
+            expect(false, "Suite K (Item 6): decode hub projects fixture")
+        }
+
+        let appState = AppState()
+        appState.activeProfile = profile
+        appState.api = APIClient(profile: profile)
+
+        let hosting = FirstMouseHostingView(rootView: StudioHubView().environment(appState).frame(width: 900, height: 760))
+        let win = makeStrictStudioWindow(width: 900, height: 760)
+        win.contentView = hosting
+        hosting.frame = win.contentView!.bounds
+        win.orderBack(nil)
+        win.layoutIfNeeded()
+        hosting.layoutSubtreeIfNeeded()
+
+        let deadline = Date().addingTimeInterval(2.0)
+        while Date() < deadline {
+            pumpRunLoop(0.05)
+            win.layoutIfNeeded()
+            hosting.layoutSubtreeIfNeeded()
+            // 4 draft rows * 2 buttons (继续 + 删除记录) + refresh + merge discovery header >= 10
+            if findButtonFrames(in: hosting).inScroll.count >= 10 {
+                break
+            }
+        }
+        pumpRunLoop(0.1)
+
+        expect(findButtonFrames(in: hosting).inScroll.count >= 10,
+               "Suite K (Item 6): StudioHubView loaded and rendered all 4 HD draft rows")
+        expect(stub.videoDetailCallCounts.isEmpty && stub.hubProjectDetailCalls == 0,
+               "Suite K (Item 6): ZERO extra per-row requests made (videoDetails=\(stub.videoDetailCallCounts), projectDetails=\(stub.hubProjectDetailCalls))")
+
+        win.contentView = nil
+        win.close()
+    }
+}
+
 MainActor.assumeIsolated {
     let app = NSApplication.shared
     app.setActivationPolicy(.prohibited)
@@ -1673,6 +2246,10 @@ MainActor.assumeIsolated {
     runMergedWarningsExportChecks(stub: stub, profile: profile)
     runHDPickerSearchRaceChecks(stub: stub, profile: profile)
     runMergeDiscoveryReopenChecks(stub: stub, profile: profile)
+    runPosterCardMultiSelectClickChecks(profile: profile)
+    runHDPickerPrefillFallbackChecks(stub: stub, profile: profile)
+    runMergePreviewGroupDetailChecks(stub: stub, profile: profile)
+    runStudioHubLayoutAndSubtitleChecks(stub: stub, profile: profile)
 
     if failures > 0 {
         fputs("StudioPhase2Check: \(failures) failed out of \(checks) assertions\n", stderr)

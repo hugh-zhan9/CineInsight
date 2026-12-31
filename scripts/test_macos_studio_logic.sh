@@ -67,6 +67,7 @@ build_and_run_phase2_check() {
   xcrun swiftc -Onone -target arm64-apple-macos15.0 \
     -framework AppKit -framework SwiftUI -framework AVFoundation -framework AVKit -framework Security \
     "$ROOT_DIR/macos/CineInsightMac/DesignSystem/CinemaTheme.swift" \
+    "$ROOT_DIR/macos/CineInsightMac/DesignSystem/CinemaComponents.swift" \
     "$ROOT_DIR/macos/CineInsightMac/Models/CoreModels.swift" \
     "$ROOT_DIR/macos/CineInsightMac/Models/FeatureModels.swift" \
     "$ROOT_DIR/macos/CineInsightMac/Models/VideoEditModels.swift" \
@@ -76,6 +77,7 @@ build_and_run_phase2_check() {
     "$ROOT_DIR/macos/CineInsightMac/Core/APIClient.swift" \
     "$ROOT_DIR/macos/CineInsightMac/Core/APIClient+VideoEdit.swift" \
     "$ROOT_DIR/macos/CineInsightMac/Player/LocalMediaRelay.swift" \
+    "$ROOT_DIR/macos/CineInsightMac/Features/Library/LibrarySelectionModel.swift" \
     "$ROOT_DIR/macos/CineInsightMac/Features/Studio/StudioSharedComponents.swift" \
     "$ROOT_DIR/macos/CineInsightMac/Features/Studio/StudioTimelineModel.swift" \
     "$ROOT_DIR/macos/CineInsightMac/Features/Studio/StudioExportModel.swift" \
@@ -88,6 +90,7 @@ build_and_run_phase2_check() {
     "$ROOT_DIR/macos/CineInsightMac/Features/Studio/StudioSourceCleanupSheet.swift" \
     "$ROOT_DIR/macos/CineInsightMac/Features/Studio/StudioHDPickerSheet.swift" \
     "$ROOT_DIR/macos/CineInsightMac/Features/Studio/StudioMergeDiscoverySection.swift" \
+    "$ROOT_DIR/macos/CineInsightMac/Features/Studio/StudioHubView.swift" \
     "$ROOT_DIR/macos/Tests/StudioSeriesCheck/Phase2CompatShim.swift" \
     "$ROOT_DIR/macos/Tests/StudioPhase2Check/main.swift" \
     -o "$TMP_DIR/StudioPhase2Check"

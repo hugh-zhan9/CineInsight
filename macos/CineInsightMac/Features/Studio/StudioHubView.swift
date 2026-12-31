@@ -1,5 +1,60 @@
 import SwiftUI
 
+/// Pure formatting & layout helpers for `StudioHubView` (unit-testable).
+enum StudioHubFormatting {
+    /// Avoids rendering two adjacent dividers between the last project section (whose rows already end with a divider)
+    /// and the short-video merge discovery section.
+    static func shouldShowDividerBeforeMergeDiscovery(hasRenderedSection: Bool, hasMore: Bool) -> Bool {
+        !hasRenderedSection || hasMore
+    }
+
+    static func rowSubtitle(_ item: EditProjectSummary) -> String {
+        let kind = StudioCopy.kindLabel(item.kind)
+        let trimmedHDTitle = item.kind == VideoEditKind.hdReplace
+            ? item.hdTitle?.trimmingCharacters(in: .whitespacesAndNewlines)
+            : nil
+        let sourcePart: String = {
+            if let trimmedHDTitle, !trimmedHDTitle.isEmpty {
+                return "高清版：\(trimmedHDTitle)"
+            }
+            return StudioCopy.sourceSummary(kind: item.kind, videoCount: item.videoIDs.count)
+        }()
+        let prefix = sourcePart.isEmpty ? kind : "\(kind) · \(sourcePart)"
+
+        if item.isReplaceRecoveryPending {
+            let reason = item.errorMessage.isEmpty ? "原文件替换尚未完成，请点「恢复」完成收尾" : item.errorMessage
+            return "\(prefix) · \(reason)"
+        }
+        switch item.status {
+        case VideoEditProjectStatus.queued:
+            return "\(prefix) · 排队等待导出"
+        case VideoEditProjectStatus.running:
+            return item.itemCount > 1
+                ? "\(prefix) · 正在导出（已完成 \(item.completedCount)/\(item.itemCount)）"
+                : "\(prefix) · 正在导出"
+        case VideoEditProjectStatus.analyzing:
+            return "\(prefix) · 正在分析"
+        case VideoEditProjectStatus.draft:
+            let updated = item.updatedAt.isEmpty ? "" : " · \(MediaFormatting.shortDate(item.updatedAt))"
+            return "\(prefix) · 草稿\(updated)"
+        case VideoEditProjectStatus.cancelled:
+            return "\(prefix) · 已取消"
+        case VideoEditProjectStatus.completed:
+            let doneCount = item.itemCount > 1 ? " · 共 \(item.itemCount) 项全部完成" : " · 已完成"
+            return "\(prefix)\(doneCount)"
+        case VideoEditProjectStatus.partial:
+            return "\(prefix) · 部分完成（\(item.completedCount)/\(item.itemCount)），可继续未完成项"
+        case VideoEditProjectStatus.interrupted:
+            return "\(prefix) · 已中断，可继续未完成项"
+        case VideoEditProjectStatus.failed:
+            let msg = item.errorMessage.isEmpty ? "导出失败" : item.errorMessage
+            return "\(prefix) · \(msg)"
+        default:
+            return prefix
+        }
+    }
+}
+
 struct StudioHubView: View {
     @Environment(AppState.self) private var appState
 
@@ -51,6 +106,13 @@ struct StudioHubView: View {
         summaries.filter { item in
             !item.isReplaceRecoveryPending && item.status == VideoEditProjectStatus.completed
         }
+    }
+
+    private var hasRenderedSection: Bool {
+        !needsAttentionItems.isEmpty ||
+        !inProgressItems.isEmpty ||
+        !draftItems.isEmpty ||
+        !completedItems.isEmpty
     }
 
     var body: some View {
@@ -146,7 +208,12 @@ struct StudioHubView: View {
                     }
                 }
 
-                Divider().overlay(CinemaTheme.hairline, ignoresSafeAreaEdges: [])
+                if StudioHubFormatting.shouldShowDividerBeforeMergeDiscovery(
+                    hasRenderedSection: !summaries.isEmpty && hasRenderedSection,
+                    hasMore: hasMore
+                ) {
+                    Divider().overlay(CinemaTheme.hairline, ignoresSafeAreaEdges: [])
+                }
 
                 StudioMergeDiscoverySection(api: appState.api) { createdProjects in
                     Task { await reloadAll(silent: true) }
@@ -280,7 +347,7 @@ struct StudioHubView: View {
                     HStack(spacing: 10) {
                         StudioLinearProgressBar(progress: item.progress)
                             .frame(maxWidth: 380)
-                        Text("\(Int((max(0, min(1, item.progress)) * 100).rounded()))%")
+                        Text(verbatim: "\(Int((max(0, min(1, item.progress)) * 100).rounded()))%")
                             .font(CinemaTheme.caption(11.5))
                             .foregroundStyle(CinemaTheme.inkSecondary)
                     }
@@ -379,41 +446,7 @@ struct StudioHubView: View {
     }
 
     private func rowSubtitle(_ item: EditProjectSummary) -> String {
-        let kind = StudioCopy.kindLabel(item.kind)
-        let sourcePart = StudioCopy.sourceSummary(kind: item.kind, videoCount: item.videoIDs.count)
-        let prefix = sourcePart.isEmpty ? kind : "\(kind) · \(sourcePart)"
-
-        if item.isReplaceRecoveryPending {
-            let reason = item.errorMessage.isEmpty ? "原文件替换尚未完成，请点「恢复」完成收尾" : item.errorMessage
-            return "\(prefix) · \(reason)"
-        }
-        switch item.status {
-        case VideoEditProjectStatus.queued:
-            return "\(prefix) · 排队等待导出"
-        case VideoEditProjectStatus.running:
-            return item.itemCount > 1
-                ? "\(prefix) · 正在导出（已完成 \(item.completedCount)/\(item.itemCount)）"
-                : "\(prefix) · 正在导出"
-        case VideoEditProjectStatus.analyzing:
-            return "\(prefix) · 正在分析"
-        case VideoEditProjectStatus.draft:
-            let updated = item.updatedAt.isEmpty ? "" : " · \(MediaFormatting.shortDate(item.updatedAt))"
-            return "\(prefix) · 草稿\(updated)"
-        case VideoEditProjectStatus.cancelled:
-            return "\(prefix) · 已取消"
-        case VideoEditProjectStatus.completed:
-            let doneCount = item.itemCount > 1 ? " · 共 \(item.itemCount) 项全部完成" : " · 已完成"
-            return "\(prefix)\(doneCount)"
-        case VideoEditProjectStatus.partial:
-            return "\(prefix) · 部分完成（\(item.completedCount)/\(item.itemCount)），可继续未完成项"
-        case VideoEditProjectStatus.interrupted:
-            return "\(prefix) · 已中断，可继续未完成项"
-        case VideoEditProjectStatus.failed:
-            let msg = item.errorMessage.isEmpty ? "导出失败" : item.errorMessage
-            return "\(prefix) · \(msg)"
-        default:
-            return prefix
-        }
+        StudioHubFormatting.rowSubtitle(item)
     }
 
     // MARK: - Requeue Warnings Review Sheet

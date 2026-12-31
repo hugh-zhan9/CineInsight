@@ -1270,6 +1270,35 @@ do {
            "Hub does NOT show open button for running export")
 }
 
+// MARK: - 25. Shared libmpv EDL Builder (Comma, Chinese, Emoji UTF-8 Bytes) & shortDateTime
+
+do {
+    let emojiPath = "/Users/影库/旅行🎬, 第01集;剪辑.mkv"
+    let expectedBytes = emojiPath.utf8.count
+    expect(expectedBytes > emojiPath.count, "Emoji + Chinese UTF-8 byte count exceeds Swift Character count")
+
+    let edl = StudioMPVEDLBuilder.buildURL(segments: [
+        StudioMPVEDLSegment(target: emojiPath, startMS: 1500, durationMS: 3102),
+        StudioMPVEDLSegment(target: "/a,b;c", startMS: 0, durationMS: 90),
+    ])
+    expectEqual(
+        edl,
+        "edl://%\(expectedBytes)%\(emojiPath),1.5,3.102;%6%/a,b;c,0,0.09",
+        "Shared StudioMPVEDLBuilder formats commas, Chinese, and 4-byte emoji using UTF-8 byte count"
+    )
+    expectEqual(StudioMPVEDLBuilder.buildURL(segments: []), nil, "empty segment list returns nil")
+    expectEqual(
+        StudioMPVEDLBuilder.buildURL(segments: [StudioMPVEDLSegment(target: "", startMS: 0, durationMS: 1000)]),
+        nil,
+        "empty target returns nil"
+    )
+    expectEqual(
+        StudioMPVEDLBuilder.buildURL(segments: [StudioMPVEDLSegment(target: "/a.mp4", startMS: 0, durationMS: 0)]),
+        nil,
+        "zero duration returns nil"
+    )
+}
+
 if failures > 0 {
     fputs("StudioLogicTests: \(failures) failed out of \(checks) assertions\n", stderr)
     exit(1)

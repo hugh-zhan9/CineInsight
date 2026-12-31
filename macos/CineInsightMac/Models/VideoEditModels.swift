@@ -1285,6 +1285,7 @@ struct EditProjectSummary: Decodable, Identifiable, Equatable, Hashable, Sendabl
     var updatedAt: String
     var finishedAt: String?
     var videoIDs: [Int]
+    var hdTitle: String?
 
     enum CodingKeys: String, CodingKey {
         case id, kind, title, status, revision, mode
@@ -1297,6 +1298,7 @@ struct EditProjectSummary: Decodable, Identifiable, Equatable, Hashable, Sendabl
         case updatedAt = "updated_at"
         case finishedAt = "finished_at"
         case videoIDs = "video_ids"
+        case hdTitle = "hd_title"
     }
 
     init(from decoder: Decoder) throws {
@@ -1316,6 +1318,7 @@ struct EditProjectSummary: Decodable, Identifiable, Equatable, Hashable, Sendabl
         updatedAt = c.decodeString(.updatedAt)
         finishedAt = c.decodeOptionalString(.finishedAt)
         videoIDs = c.decodeArray(Int.self, forKey: .videoIDs)
+        hdTitle = c.decodeOptionalString(.hdTitle)
     }
 
     var isSingleCropDraft: Bool {

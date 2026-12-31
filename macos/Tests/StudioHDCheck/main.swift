@@ -74,8 +74,11 @@ private func logic() {
     expect(StudioHDCalibration.correction(longMS: 100, hdMS: 73) == .none, "Within threshold")
     expect(StudioHDCalibration.correction(longMS: 151, hdMS: 100, previous: .advanceLong) == .none,
            "An overshoot must not send the opposite player seeking immediately")
-    let edl = studioHDEditList([("长夜, 1;.mp4", 1500, 3102), ("/a", 0, 90)])
-    expect(edl == "edl://%14%长夜, 1;.mp4,1.500,3.102;%2%/a,0.000,0.090", "EDL uses UTF-8 byte counts and exact ms")
+    let edl = StudioMPVEDLBuilder.buildURL(segments: [
+        StudioMPVEDLSegment(target: "长夜, 1;.mp4", startMS: 1500, durationMS: 3102),
+        StudioMPVEDLSegment(target: "/a", startMS: 0, durationMS: 90),
+    ])
+    expect(edl == "edl://%14%长夜, 1;.mp4,1.5,3.102;%2%/a,0,0.09", "Shared EDL uses UTF-8 byte counts and exact ms")
 }
 
 @MainActor

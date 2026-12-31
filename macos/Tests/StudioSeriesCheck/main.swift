@@ -1230,11 +1230,21 @@ private func runPureLogicTests() {
         let expectedBytes = chinesePath.utf8.count
         expect(expectedBytes != chinesePath.count, "Logic 7: UTF-8 byte count (\(expectedBytes)) differs from Character count (\(chinesePath.count))")
 
+        func buildSeriesEDL(_ segs: [StudioEDLSegment]) -> String? {
+            StudioMPVEDLBuilder.buildURL(segments: segs.map {
+                StudioMPVEDLSegment(
+                    target: $0.target,
+                    startMS: Int64(($0.startSeconds * 1000.0).rounded()),
+                    durationMS: Int64(($0.durationSeconds * 1000.0).rounded())
+                )
+            })
+        }
+
         // Middle cut [62_000, 152_000) -> 2s before [60, 2] + 2s after [152, 2]
         let midSegs = StudioSeriesEditorModel.cutPreviewSegments(
             target: chinesePath, cutStartMS: 62_000, cutEndMS: 152_000, durationMS: 2_700_000
         )
-        let midEDL = StudioSeriesEditorModel.buildEDLURL(segments: midSegs)
+        let midEDL = buildSeriesEDL(midSegs)
         let expectedMid = "edl://%\(expectedBytes)%\(chinesePath),60,2;%\(expectedBytes)%\(chinesePath),152,2"
         expect(midEDL == expectedMid, "Logic 7: middle cut EDL exact UTF-8 format (got \(String(describing: midEDL)))")
 
@@ -1242,7 +1252,7 @@ private func runPureLogicTests() {
         let startZeroSegs = StudioSeriesEditorModel.cutPreviewSegments(
             target: chinesePath, cutStartMS: 0, cutEndMS: 93_500, durationMS: 2_700_000
         )
-        let startZeroEDL = StudioSeriesEditorModel.buildEDLURL(segments: startZeroSegs)
+        let startZeroEDL = buildSeriesEDL(startZeroSegs)
         expect(startZeroEDL == "edl://%\(expectedBytes)%\(chinesePath),93.5,2",
                "Logic 7: start=0 intro produces only post-cut segment (got \(String(describing: startZeroEDL)))")
 
@@ -1250,7 +1260,7 @@ private func runPureLogicTests() {
         let eofSegs = StudioSeriesEditorModel.cutPreviewSegments(
             target: chinesePath, cutStartMS: 2_610_000, cutEndMS: 2_700_000, durationMS: 2_700_000
         )
-        let eofEDL = StudioSeriesEditorModel.buildEDLURL(segments: eofSegs)
+        let eofEDL = buildSeriesEDL(eofSegs)
         expect(eofEDL == "edl://%\(expectedBytes)%\(chinesePath),2608,2",
                "Logic 7: outro reaching EOF produces only pre-cut segment (got \(String(describing: eofEDL)))")
     }
