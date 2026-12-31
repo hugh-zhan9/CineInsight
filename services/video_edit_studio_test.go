@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"gorm.io/gorm"
+
 	"video-master/database"
 	"video-master/models"
 	"video-master/services/editalign"
@@ -535,5 +537,69 @@ func TestVideoEditStudioOpenSeasonNaturalOrder(t *testing.T) {
 	}
 	if reopened.Created || reopened.Project.ID != p.ID || !slices.Equal(reopened.Project.Recipe.VideoIDs(), p.Recipe.VideoIDs()) || reopened.Project.Title != p.Title {
 		t.Fatalf("draft changed on reopen: %+v", reopened.Project)
+	}
+}
+
+func TestVideoEditStudioListHDTitles(t *testing.T) {
+	s, _ := newFakeEditService(t)
+	root := studioScanDir(t)
+	ctx := context.Background()
+	// 列表只查库，即使测试文件不存在也能显示片名。
+	videos := []models.Video{
+		{Name: "长版.mp4"}, {Name: "first.mp4", DisplayTitle: "  蓝光修复版  "}, {Name: "导演剪辑版.1080p.mkv"},
+		{Name: "hidden.mp4", Directory: t.TempDir()}, {Name: "stale.mp4", IsStale: true}, {Name: "excluded.mp4"},
+	}
+	for i := range videos {
+		v := &videos[i]
+		if v.Directory == "" {
+			v.Directory = root
+		}
+		v.Path = filepath.Join(v.Directory, v.Name)
+	}
+	if err := database.DB.Create(&videos).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := database.DB.Model(&models.Settings{}).Where("id > 0").Update("scan_exclude_paths", videos[5].Path).Error; err != nil {
+		t.Fatal(err)
+	}
+	long := videos[0].ID
+	var projects []uint
+	for _, v := range videos[1:] {
+		p := mustEditProject(t, s, "hd_replace", long, v.ID)
+		projects = append(projects, p.ID)
+	}
+	crop := mustEditProject(t, s, "crop", long)
+	var queries int
+	count := func(*gorm.DB) { queries++ }
+	const hook = "test:edit_hd_titles"
+	if err := database.DB.Callback().Query().After("gorm:query").Register(hook, count); err != nil {
+		t.Fatal(err)
+	}
+	defer database.DB.Callback().Query().Remove(hook)
+	if err := database.DB.Callback().Row().After("gorm:row").Register(hook, count); err != nil {
+		t.Fatal(err)
+	}
+	defer database.DB.Callback().Row().Remove(hook)
+	first, err := s.ListProjects(ctx, 1)
+	if err != nil || len(first) != 1 || first[0].ID != crop.ID || queries != 2 {
+		t.Fatalf("non-HD page: %+v queries=%d err=%v", first, queries, err)
+	}
+	queries = 0
+	page, err := s.ListProjectsBefore(ctx, crop.ID, 50)
+	if err != nil || len(page) != 5 || queries != 3 {
+		t.Fatalf("HD page: rows=%d queries=%d err=%v", len(page), queries, err)
+	}
+	for i, want := range []string{"蓝光修复版", "导演剪辑版.1080p", "", "", ""} {
+		row := page[len(page)-1-i]
+		if row.ID != projects[i] || row.Title != "高清替换：长版" || row.HDTitle != want {
+			t.Errorf("project %d: title=%q hd_title=%q, want %q", row.ID, row.Title, row.HDTitle, want)
+		}
+	}
+	if err := database.DB.Delete(&videos[1]).Error; err != nil {
+		t.Fatal(err)
+	}
+	page, err = s.ListProjectsBefore(ctx, projects[2], 2)
+	if err != nil || len(page) != 2 || page[0].HDTitle != "导演剪辑版.1080p" || page[1].HDTitle != "" {
+		t.Fatalf("deleted HD: %+v %v", page, err)
 	}
 }

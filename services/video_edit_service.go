@@ -207,6 +207,7 @@ type EditProjectView struct {
 
 // EditProjectSummary 是项目列表的一行。
 type EditProjectSummary struct {
+	HDTitle        string     `json:"hd_title,omitempty"`
 	VideoIDs       []uint     `json:"video_ids"`
 	ID             uint       `json:"id"`
 	Kind           string     `json:"kind"`
@@ -484,6 +485,7 @@ func (s *VideoEditService) ListProjectsBefore(ctx context.Context, beforeID uint
 	for _, item := range items {
 		byProject[item.ProjectID] = append(byProject[item.ProjectID], item)
 	}
+	hdRows := make(map[uint][]int)
 	for _, project := range projects {
 		projectItems := byProject[project.ID]
 		completed := 0
@@ -501,6 +503,10 @@ func (s *VideoEditService) ListProjectsBefore(ctx context.Context, beforeID uint
 		if err != nil {
 			return nil, err
 		}
+		if project.Kind == models.VideoEditKindHDReplace && recipe.HDReplace != nil {
+			hdID := recipe.HDReplace.HDVideoID
+			hdRows[hdID] = append(hdRows[hdID], len(summaries))
+		}
 		summaries = append(summaries, EditProjectSummary{
 			VideoIDs: editRecipeVideoIDs(recipe),
 			ID:       project.ID, Kind: project.Kind, Title: project.Title, Status: project.Status,
@@ -509,7 +515,55 @@ func (s *VideoEditService) ListProjectsBefore(ctx context.Context, beforeID uint
 			CreatedAt: project.CreatedAt, UpdatedAt: project.UpdatedAt, FinishedAt: project.FinishedAt,
 		})
 	}
+	if len(hdRows) > 0 {
+		if err := fillEditHDTitles(db, summaries, hdRows); err != nil {
+			return nil, err
+		}
+	}
 	return summaries, nil
+}
+
+// 一条查询同时取本页高清版和可见范围。用 UNION ALL 避免每个视频重复返回所有扫描根。
+func fillEditHDTitles(db *gorm.DB, summaries []EditProjectSummary, hdRows map[uint][]int) error {
+	ids := make([]uint, 0, len(hdRows))
+	for id := range hdRows {
+		ids = append(ids, id)
+	}
+	var rows []struct {
+		models.Video
+		ScanRoot         string
+		ScanExcludePaths string
+	}
+	if err := db.Raw(`
+		SELECT id, name, display_title, directory, path, NULL AS scan_root, NULL AS scan_exclude_paths
+		FROM videos WHERE id IN ? AND deleted_at IS NULL AND is_stale = ?
+		UNION ALL
+		SELECT NULL, NULL, NULL, NULL, NULL, path, NULL FROM scan_directories WHERE deleted_at IS NULL
+		UNION ALL
+		SELECT NULL, NULL, NULL, NULL, NULL, NULL, scan_exclude_paths FROM settings WHERE id = (SELECT MIN(id) FROM settings)`, ids, false).Scan(&rows).Error; err != nil {
+		return err
+	}
+	var dirs []models.ScanDirectory
+	var excluded []string
+	for _, row := range rows {
+		if row.ScanRoot != "" {
+			dirs = append(dirs, models.ScanDirectory{Path: row.ScanRoot})
+		}
+		if row.ScanExcludePaths != "" {
+			excluded = parseScanExcludePaths(row.ScanExcludePaths)
+		}
+	}
+	roots := cleanScanRoots(dirs)
+	for _, row := range rows {
+		if row.ID == 0 || !videoBelongsToRoots(row.Video, roots) || isScanPathExcluded(row.Path, excluded) {
+			continue
+		}
+		title := scrubAbsolutePaths(editVideoDisplayName(row.Video))
+		for _, i := range hdRows[row.ID] {
+			summaries[i].HDTitle = title
+		}
+	}
+	return nil
 }
 
 // UpdateRecipe 以 CAS 更新草稿配方：WHERE id AND revision AND status='draft'，零行时重读并报

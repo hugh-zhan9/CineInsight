@@ -9496,6 +9496,7 @@ export namespace services {
 	    }
 	}
 	export class EditProjectSummary {
+	    hd_title?: string;
 	    id: number;
 	    kind: string;
 	    title: string;
@@ -9517,6 +9518,7 @@ export namespace services {
 	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.hd_title = source["hd_title"];
 	        this.id = source["id"];
 	        this.kind = source["kind"];
 	        this.title = source["title"];
