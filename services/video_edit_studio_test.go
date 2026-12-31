@@ -585,9 +585,15 @@ func TestVideoEditStudioListHDTitles(t *testing.T) {
 		t.Fatalf("non-HD page: %+v queries=%d err=%v", first, queries, err)
 	}
 	queries = 0
+	single, err := s.ListProjectsBefore(ctx, projects[1], 1)
+	if err != nil || len(single) != 1 || single[0].HDTitle != "蓝光修复版" {
+		t.Fatalf("single HD: %+v err=%v", single, err)
+	}
+	singleQueries := queries
+	queries = 0
 	page, err := s.ListProjectsBefore(ctx, crop.ID, 50)
-	if err != nil || len(page) != 5 || queries != 3 {
-		t.Fatalf("HD page: rows=%d queries=%d err=%v", len(page), queries, err)
+	if err != nil || len(page) != 5 || queries != singleQueries {
+		t.Fatalf("HD page: rows=%d queries=%d singleQueries=%d err=%v", len(page), queries, singleQueries, err)
 	}
 	for i, want := range []string{"蓝光修复版", "导演剪辑版.1080p", "", "", ""} {
 		row := page[len(page)-1-i]
