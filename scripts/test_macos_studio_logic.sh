@@ -65,7 +65,7 @@ build_and_run_phase1_hittest() {
 
 build_and_run_phase2_check() {
   xcrun swiftc -Onone -target arm64-apple-macos15.0 \
-    -framework AppKit -framework SwiftUI -framework Security \
+    -framework AppKit -framework SwiftUI -framework AVFoundation -framework AVKit -framework Security \
     "$ROOT_DIR/macos/CineInsightMac/DesignSystem/CinemaTheme.swift" \
     "$ROOT_DIR/macos/CineInsightMac/Models/CoreModels.swift" \
     "$ROOT_DIR/macos/CineInsightMac/Models/FeatureModels.swift" \
@@ -75,19 +75,49 @@ build_and_run_phase2_check() {
     "$ROOT_DIR/macos/CineInsightMac/Core/ImageCache.swift" \
     "$ROOT_DIR/macos/CineInsightMac/Core/APIClient.swift" \
     "$ROOT_DIR/macos/CineInsightMac/Core/APIClient+VideoEdit.swift" \
+    "$ROOT_DIR/macos/CineInsightMac/Player/LocalMediaRelay.swift" \
     "$ROOT_DIR/macos/CineInsightMac/Features/Studio/StudioSharedComponents.swift" \
     "$ROOT_DIR/macos/CineInsightMac/Features/Studio/StudioTimelineModel.swift" \
     "$ROOT_DIR/macos/CineInsightMac/Features/Studio/StudioExportModel.swift" \
     "$ROOT_DIR/macos/CineInsightMac/Features/Studio/StudioDraftSession.swift" \
+    "$ROOT_DIR/macos/CineInsightMac/Features/Studio/StudioSeriesEditorModel.swift" \
+    "$ROOT_DIR/macos/CineInsightMac/Features/Studio/StudioSeriesEditorSession.swift" \
     "$ROOT_DIR/macos/CineInsightMac/Features/Studio/StudioSeriesEditorView.swift" \
     "$ROOT_DIR/macos/CineInsightMac/Features/Studio/StudioCommonExportSheet.swift" \
     "$ROOT_DIR/macos/CineInsightMac/Features/Studio/StudioSourceCleanupModel.swift" \
     "$ROOT_DIR/macos/CineInsightMac/Features/Studio/StudioSourceCleanupSheet.swift" \
     "$ROOT_DIR/macos/CineInsightMac/Features/Studio/StudioHDPickerSheet.swift" \
     "$ROOT_DIR/macos/CineInsightMac/Features/Studio/StudioMergeDiscoverySection.swift" \
+    "$ROOT_DIR/macos/Tests/StudioSeriesCheck/Phase2CompatShim.swift" \
     "$ROOT_DIR/macos/Tests/StudioPhase2Check/main.swift" \
     -o "$TMP_DIR/StudioPhase2Check"
   "$TMP_DIR/StudioPhase2Check"
+}
+
+build_and_run_series_check() {
+  xcrun swiftc -Onone -target arm64-apple-macos15.0 \
+    -framework AppKit -framework SwiftUI -framework AVFoundation -framework AVKit -framework Security \
+    "$ROOT_DIR/macos/CineInsightMac/DesignSystem/CinemaTheme.swift" \
+    "$ROOT_DIR/macos/CineInsightMac/Models/CoreModels.swift" \
+    "$ROOT_DIR/macos/CineInsightMac/Models/FeatureModels.swift" \
+    "$ROOT_DIR/macos/CineInsightMac/Models/VideoEditModels.swift" \
+    "$ROOT_DIR/macos/CineInsightMac/Core/KeychainStore.swift" \
+    "$ROOT_DIR/macos/CineInsightMac/Core/TLSPinningDelegate.swift" \
+    "$ROOT_DIR/macos/CineInsightMac/Core/ImageCache.swift" \
+    "$ROOT_DIR/macos/CineInsightMac/Core/APIClient.swift" \
+    "$ROOT_DIR/macos/CineInsightMac/Core/APIClient+VideoEdit.swift" \
+    "$ROOT_DIR/macos/CineInsightMac/Player/LocalMediaRelay.swift" \
+    "$ROOT_DIR/macos/CineInsightMac/Features/Studio/StudioSharedComponents.swift" \
+    "$ROOT_DIR/macos/CineInsightMac/Features/Studio/StudioTimelineModel.swift" \
+    "$ROOT_DIR/macos/CineInsightMac/Features/Studio/StudioExportModel.swift" \
+    "$ROOT_DIR/macos/CineInsightMac/Features/Studio/StudioDraftSession.swift" \
+    "$ROOT_DIR/macos/CineInsightMac/Features/Studio/StudioCommonExportSheet.swift" \
+    "$ROOT_DIR/macos/CineInsightMac/Features/Studio/StudioSeriesEditorModel.swift" \
+    "$ROOT_DIR/macos/CineInsightMac/Features/Studio/StudioSeriesEditorSession.swift" \
+    "$ROOT_DIR/macos/CineInsightMac/Features/Studio/StudioSeriesEditorView.swift" \
+    "$ROOT_DIR/macos/Tests/StudioSeriesCheck/main.swift" \
+    -o "$TMP_DIR/StudioSeriesCheck"
+  "$TMP_DIR/StudioSeriesCheck"
 }
 
 build_and_run_merge_check() {
@@ -180,6 +210,6 @@ run_pair() {
 
 run_pair logic phase1_hittest
 run_pair phase2_check merge_check
-run_pair hd_check
+run_pair hd_check series_check
 
 exit "$STATUS"
