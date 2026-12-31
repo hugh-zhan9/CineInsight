@@ -96,6 +96,49 @@ final class LoopbackStudioStubServer: @unchecked Sendable {
     private var project2Analyzing: Bool = false
     var deletedProjectIDs: [Int] = []
 
+    // Stateful store for Round 5 window-close drain tests (video 3 -> project 3, duplicate -> project 103)
+    var project3Rect = (x: 0, y: 0, w: 1920, h: 1080)
+    var project3Revision: UInt64 = 1
+    var project3PutCount: Int = 0
+    var project3FailConflict: Bool = false
+    var project3FailServerError: Bool = false
+    var project3PutDelayMS: Int = 0
+    var project103Created: Bool = false
+    var project103Rect = (x: 0, y: 0, w: 1920, h: 1080)
+    var project103Revision: UInt64 = 1
+    var project103PutCount: Int = 0
+
+    func resetProject3() {
+        lock.lock()
+        project3Rect = (x: 0, y: 0, w: 1920, h: 1080)
+        project3Revision = 1
+        project3PutCount = 0
+        project3FailConflict = false
+        project3FailServerError = false
+        project3PutDelayMS = 0
+        project103Created = false
+        project103Rect = (x: 0, y: 0, w: 1920, h: 1080)
+        project103Revision = 1
+        project103PutCount = 0
+        lock.unlock()
+    }
+
+    private func parseCropRect(from body: String) -> (x: Int, y: Int, w: Int, h: Int)? {
+        guard let data = body.data(using: .utf8),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let recipe = obj["recipe"] as? [String: Any],
+              let crop = recipe["crop"] as? [String: Any],
+              let items = crop["items"] as? [[String: Any]],
+              let first = items.first,
+              let rect = first["rect"] as? [String: Any],
+              let x = (rect["x"] as? NSNumber)?.intValue,
+              let y = (rect["y"] as? NSNumber)?.intValue,
+              let w = (rect["width"] as? NSNumber)?.intValue,
+              let h = (rect["height"] as? NSNumber)?.intValue
+        else { return nil }
+        return (x, y, w, h)
+    }
+
     func start() -> Bool {
         let fd = socket(AF_INET, SOCK_STREAM, 0)
         guard fd >= 0 else { return false }
@@ -245,6 +288,60 @@ final class LoopbackStudioStubServer: @unchecked Sendable {
                let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                let vid = obj["video_id"] as? NSNumber {
                 requestedVideoID = vid.intValue
+            }
+            if requestedVideoID == 3 {
+                lock.lock()
+                let r = project3Rect
+                let rev = project3Revision
+                lock.unlock()
+                let json = """
+                {
+                  "created": false,
+                  "project": {
+                    "id": 3,
+                    "kind": "crop",
+                    "title": "Close Save Movie",
+                    "mode": "precise",
+                    "status": "draft",
+                    "revision": \(rev),
+                    "recipe": {
+                      "crop": {
+                        "publish_policy": "replace_full",
+                        "items": [
+                          {
+                            "video_id": 3,
+                            "source_version": "v3",
+                            "confirmed": true,
+                            "rect": {"x": \(r.x), "y": \(r.y), "width": \(r.w), "height": \(r.h)}
+                          }
+                        ]
+                      }
+                    }
+                  },
+                  "source": {
+                    "video_id": 3,
+                    "display_width": 1920,
+                    "display_height": 1080,
+                    "source_version": "v3",
+                    "name": "Close Save Movie.mkv",
+                    "duration_ms": 60000,
+                    "container": "mkv",
+                    "size": 52428800,
+                    "video": {
+                      "index": 0,
+                      "codec": "h264",
+                      "width": 1920,
+                      "height": 1080,
+                      "frame_rate": "24/1",
+                      "bit_rate": 6000000
+                    },
+                    "audio": [
+                      {"index": 1, "codec": "aac", "channels": 2}
+                    ]
+                  }
+                }
+                """
+                return ("200 OK", "application/json", Data(json.utf8))
             }
             if requestedVideoID == 2 {
                 let json = """
@@ -508,6 +605,127 @@ final class LoopbackStudioStubServer: @unchecked Sendable {
             deletedProjectIDs.append(2)
             lock.unlock()
             return ("200 OK", "application/json", Data("{}".utf8))
+        }
+
+        if method == "PUT" && path == "/api/ios/v1/video-edit/projects/3/recipe" {
+            lock.lock()
+            let delayMS = project3PutDelayMS
+            let shouldConflict = project3FailConflict
+            let shouldServerError = project3FailServerError
+            lock.unlock()
+            if delayMS > 0 {
+                Thread.sleep(forTimeInterval: Double(delayMS) / 1000.0)
+            }
+            lock.lock()
+            project3PutCount += 1
+            if shouldConflict {
+                lock.unlock()
+                return ("409 Conflict", "application/json", Data("{\"code\":\"edit_project_conflict\",\"message\":\"conflict\"}".utf8))
+            }
+            if shouldServerError {
+                lock.unlock()
+                return ("500 Internal Server Error", "application/json", Data("{\"code\":\"internal_error\",\"message\":\"disk full\"}".utf8))
+            }
+            if let rect = parseCropRect(from: body) {
+                project3Rect = rect
+            }
+            project3Revision += 1
+            let r = project3Rect
+            let rev = project3Revision
+            lock.unlock()
+            let json = """
+            {
+              "id": 3,
+              "kind": "crop",
+              "title": "Close Save Movie",
+              "mode": "precise",
+              "status": "draft",
+              "revision": \(rev),
+              "recipe": {
+                "crop": {
+                  "publish_policy": "replace_full",
+                  "items": [
+                    {
+                      "video_id": 3,
+                      "source_version": "v3",
+                      "confirmed": true,
+                      "rect": {"x": \(r.x), "y": \(r.y), "width": \(r.w), "height": \(r.h)}
+                    }
+                  ]
+                }
+              }
+            }
+            """
+            return ("200 OK", "application/json", Data(json.utf8))
+        }
+
+        if method == "POST" && path == "/api/ios/v1/video-edit/projects/3/duplicate" {
+            lock.lock()
+            project103Created = true
+            project103Rect = project3Rect
+            project103Revision = 1
+            let r = project103Rect
+            lock.unlock()
+            let json = """
+            {
+              "id": 103,
+              "kind": "crop",
+              "title": "Close Save Movie (副本)",
+              "mode": "precise",
+              "status": "draft",
+              "revision": 1,
+              "recipe": {
+                "crop": {
+                  "publish_policy": "replace_full",
+                  "items": [
+                    {
+                      "video_id": 3,
+                      "source_version": "v3",
+                      "confirmed": true,
+                      "rect": {"x": \(r.x), "y": \(r.y), "width": \(r.w), "height": \(r.h)}
+                    }
+                  ]
+                }
+              }
+            }
+            """
+            return ("200 OK", "application/json", Data(json.utf8))
+        }
+
+        if method == "PUT" && path == "/api/ios/v1/video-edit/projects/103/recipe" {
+            lock.lock()
+            project103PutCount += 1
+            if let rect = parseCropRect(from: body) {
+                project103Rect = rect
+            }
+            project103Revision += 1
+            let r = project103Rect
+            let rev = project103Revision
+            lock.unlock()
+            let json = """
+            {
+              "id": 103,
+              "kind": "crop",
+              "title": "Close Save Movie (副本)",
+              "mode": "precise",
+              "status": "draft",
+              "revision": \(rev),
+              "recipe": {
+                "crop": {
+                  "publish_policy": "replace_full",
+                  "items": [
+                    {
+                      "video_id": 3,
+                      "source_version": "v3",
+                      "confirmed": true,
+                      "rect": {"x": \(r.x), "y": \(r.y), "width": \(r.w), "height": \(r.h)}
+                    }
+                  ]
+                }
+              }
+            }
+            """
+            return ("200 OK", "application/json", Data(json.utf8))
         }
 
         if method == "GET" && path == "/api/ios/v1/video-edit/videos/1/cut-suggestions" {
@@ -1180,12 +1398,272 @@ private func runFullEditorWindowChecks() {
     window.close()
 }
 
+// MARK: - Suite 3: Window-Close Save Drain, Conflict Duplicate, No Double Save & Reopen Ordering (Round 5)
+
+@MainActor
+private func mountEditorWindow(
+    appState: AppState,
+    videoID: Int,
+    projectID: Int? = nil,
+    onClose: @escaping () -> Void = {}
+) -> (NSWindow, StudioEditorSession?) {
+    let view = StudioEditorView(
+        request: StudioEditorRequest(videoID: videoID, projectID: projectID, title: "Close Save Movie"),
+        onClose: onClose
+    )
+    .environment(appState)
+    .frame(width: 1060, height: 700)
+
+    let hosting = FirstMouseHostingView(rootView: view)
+    let window = NSWindow(
+        contentRect: NSRect(x: -10_000, y: -10_000, width: 1060, height: 700),
+        styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
+        backing: .buffered,
+        defer: false
+    )
+    window.contentView = hosting
+    hosting.frame = window.contentView!.bounds
+    window.orderBack(nil)
+    window.layoutIfNeeded()
+    hosting.layoutSubtreeIfNeeded()
+
+    let deadline = Date().addingTimeInterval(3.0)
+    while Date() < deadline {
+        pumpRunLoop(0.03)
+        if let s = appState.activeStudioSession, !s.isOpening {
+            return (window, s)
+        }
+    }
+    return (window, appState.activeStudioSession)
+}
+
+@MainActor
+private func runWindowCloseSaveChecks() {
+    let stub = LoopbackStudioStubServer()
+    expect(stub.start(), "Suite 3 loopback stub server starts")
+    defer { stub.stop() }
+
+    let profile = ServerProfile(
+        id: "studio-close-test",
+        name: "Stub",
+        host: "127.0.0.1",
+        port: Int(stub.port),
+        useTLS: false,
+        fingerprint: "",
+        isLocal: true
+    )
+
+    // --- Scenario A: Edit crop to y=6, immediately close window (remove view before 350ms debounce) -> server receives y=6 ---
+    stub.resetProject3()
+    do {
+        let appState = AppState()
+        appState.activeProfile = profile
+        appState.api = APIClient(profile: profile)
+        let (win, session) = mountEditorWindow(appState: appState, videoID: 3)
+        expect(session != nil && session?.model.cropRect.y == 0, "Scenario A opens project 3 with y=0")
+        if let session {
+            let base = session.model.cropRect
+            session.beginCropGesture(handle: .top)
+            session.updateCropResize(from: base, handle: .top, deltaX: 0, deltaY: 6)
+            _ = session.endCropGesture()
+            expect(session.model.cropRect.y == 6, "Scenario A local crop updated to y=6")
+        }
+        // Immediately close window / destroy view while 350ms debounce is pending
+        win.contentView = nil
+        win.close()
+
+        let waitDeadline = Date().addingTimeInterval(2.0)
+        while Date() < waitDeadline && stub.project3Rect.y != 6 {
+            pumpRunLoop(0.03)
+        }
+        expect(stub.project3Rect.y == 6,
+               "Scenario A: closing window immediately after edit flushes y=6 to server (server y=\(stub.project3Rect.y))")
+    }
+
+    // --- Scenario B: Conflict on window close -> saves local edits into duplicated new draft (project 103) ---
+    stub.resetProject3()
+    stub.project3FailConflict = true
+    do {
+        let appState = AppState()
+        appState.activeProfile = profile
+        appState.api = APIClient(profile: profile)
+        let (win, session) = mountEditorWindow(appState: appState, videoID: 3)
+        expect(session != nil, "Scenario B opens project 3")
+        if let session {
+            let base = session.model.cropRect
+            session.beginCropGesture(handle: .top)
+            session.updateCropResize(from: base, handle: .top, deltaX: 0, deltaY: 14)
+            _ = session.endCropGesture()
+        }
+        win.contentView = nil
+        win.close()
+
+        let waitDeadline = Date().addingTimeInterval(2.0)
+        while Date() < waitDeadline && !(stub.project103Created && stub.project103Rect.y == 14) {
+            pumpRunLoop(0.03)
+        }
+        expect(stub.project103Created && stub.project103Rect.y == 14,
+               "Scenario B: conflict on window close duplicates draft and saves y=14 (created=\(stub.project103Created), dupY=\(stub.project103Rect.y))")
+        expect(stub.project3Rect.y == 0,
+               "Scenario B: original conflicted project 3 was NOT overwritten (y=\(stub.project3Rect.y))")
+    }
+
+    // --- Scenario C: Normal '返回' and '导出' do NOT trigger duplicate save on disappear ---
+    stub.resetProject3()
+    do {
+        let appState = AppState()
+        appState.activeProfile = profile
+        appState.api = APIClient(profile: profile)
+        var winRef: NSWindow?
+        var backDone = false
+        let (win, session) = mountEditorWindow(appState: appState, videoID: 3) {
+            backDone = true
+            winRef?.contentView = nil
+            winRef?.close()
+        }
+        winRef = win
+        if let session {
+            let base = session.model.cropRect
+            session.beginCropGesture(handle: .top)
+            session.updateCropResize(from: base, handle: .top, deltaX: 0, deltaY: 8)
+            _ = session.endCropGesture()
+            session.closeCleanly {
+                backDone = true
+                win.contentView = nil
+                win.close()
+            }
+        }
+        let backDeadline = Date().addingTimeInterval(2.0)
+        while Date() < backDeadline && !backDone {
+            pumpRunLoop(0.03)
+        }
+        let putsAfterBack = stub.project3PutCount
+        pumpRunLoop(0.55)
+        expect(backDone && stub.project3Rect.y == 8, "Scenario C1: '返回' saved y=8")
+        expect(stub.project3PutCount == putsAfterBack && putsAfterBack == 1,
+               "Scenario C1: '返回' + onDisappear sends exactly 1 PUT without duplicate save (puts=\(stub.project3PutCount))")
+    }
+
+    stub.resetProject3()
+    do {
+        let appState = AppState()
+        appState.activeProfile = profile
+        appState.api = APIClient(profile: profile)
+        let (win, session) = mountEditorWindow(appState: appState, videoID: 3)
+        if let session {
+            let base = session.model.cropRect
+            session.beginCropGesture(handle: .top)
+            session.updateCropResize(from: base, handle: .top, deltaX: 0, deltaY: 10)
+            _ = session.endCropGesture()
+            // Simulate export enqueued (already submitted to queue, session shuts down before view disappears)
+            let putsBeforeEnqueue = stub.project3PutCount
+            session.showExportSheet = false
+            session.shutdownImmediately()
+            win.contentView = nil
+            win.close()
+            pumpRunLoop(0.55)
+            expect(stub.project3PutCount == putsBeforeEnqueue,
+                   "Scenario C2: export onEnqueued + onDisappear sends zero extra PUTs (before=\(putsBeforeEnqueue), after=\(stub.project3PutCount))")
+        }
+    }
+
+    // --- Scenario D: Close window with slow PUT (220ms), immediately reopen same draft -> waits for drain and gets y=24 ---
+    stub.resetProject3()
+    stub.project3PutDelayMS = 220
+    do {
+        let appState = AppState()
+        appState.activeProfile = profile
+        appState.api = APIClient(profile: profile)
+        let (win1, session1) = mountEditorWindow(appState: appState, videoID: 3)
+        if let session1 {
+            let base = session1.model.cropRect
+            session1.beginCropGesture(handle: .top)
+            session1.updateCropResize(from: base, handle: .top, deltaX: 0, deltaY: 24)
+            _ = session1.endCropGesture()
+        }
+        // Close window 1 immediately, then immediately mount window 2 for the same video 3 (0ms gap!)
+        win1.contentView = nil
+        win1.close()
+
+        let (win2, session2) = mountEditorWindow(appState: appState, videoID: 3)
+        expect(session2 != nil, "Scenario D: reopened session2 finishes opening")
+        expect(session2?.model.cropRect.y == 24,
+               "Scenario D: reopening immediately after window close waits for pending save and loads y=24 (got y=\(String(describing: session2?.model.cropRect.y)))")
+        expect(session2?.serverRevision == stub.project3Revision && stub.project3Revision == 2,
+               "Scenario D: reopened session2 has latest server revision \(stub.project3Revision) (got \(String(describing: session2?.serverRevision)))")
+
+        session2?.shutdownImmediately()
+        win2.contentView = nil
+        win2.close()
+    }
+
+    // --- Scenario E: Non-conflict failure on window close shows app-level toast ('刚才的修改没有保存'), never silent ---
+    stub.resetProject3()
+    stub.project3FailServerError = true
+    do {
+        let appState = AppState()
+        appState.activeProfile = profile
+        appState.api = APIClient(profile: profile)
+        let (win, session) = mountEditorWindow(appState: appState, videoID: 3)
+        if let session {
+            let base = session.model.cropRect
+            session.beginCropGesture(handle: .top)
+            session.updateCropResize(from: base, handle: .top, deltaX: 0, deltaY: 18)
+            _ = session.endCropGesture()
+        }
+        win.contentView = nil
+        win.close()
+
+        let toastDeadline = Date().addingTimeInterval(2.0)
+        while Date() < toastDeadline && appState.lastToast == nil {
+            pumpRunLoop(0.03)
+        }
+        expect(appState.lastToast == "刚才的修改没有保存",
+               "Scenario E: non-conflict failure on window close shows '刚才的修改没有保存' toast (got: \(String(describing: appState.lastToast)))")
+    }
+
+    // --- Scenario F: Quit waiting for in-flight window-close background drain ---
+    stub.resetProject3()
+    stub.project3PutDelayMS = 220
+    do {
+        let appState = AppState()
+        appState.activeProfile = profile
+        appState.api = APIClient(profile: profile)
+        let (win, session) = mountEditorWindow(appState: appState, videoID: 3)
+        if let session {
+            let base = session.model.cropRect
+            session.beginCropGesture(handle: .top)
+            session.updateCropResize(from: base, handle: .top, deltaX: 0, deltaY: 32)
+            _ = session.endCropGesture()
+        }
+        win.contentView = nil
+        win.close()
+
+        expect(StudioPendingSaveRegistry.shared.hasPendingDrains,
+               "Scenario F: pending save registry reports active drain while slow PUT is in flight")
+        var drainCompleted = false
+        Task { @MainActor in
+            await StudioPendingSaveRegistry.shared.waitForAllPendingDrains()
+            drainCompleted = true
+        }
+        let quitDeadline = Date().addingTimeInterval(2.0)
+        while Date() < quitDeadline && !drainCompleted {
+            pumpRunLoop(0.03)
+        }
+        expect(drainCompleted && !StudioPendingSaveRegistry.shared.hasPendingDrains,
+               "Scenario F: waitForAllPendingDrains waits until drain finishes and clears registry")
+        expect(stub.project3Rect.y == 32,
+               "Scenario F: server received y=32 before quit proceeds (server y=\(stub.project3Rect.y))")
+    }
+}
+
 MainActor.assumeIsolated {
     let app = NSApplication.shared
     app.setActivationPolicy(.prohibited)
 
     runTimelineHitTestChecks()
     runFullEditorWindowChecks()
+    runWindowCloseSaveChecks()
 
     if failures > 0 {
         fputs("StudioHitTestCheck: \(failures) failed out of \(checks) assertions\n", stderr)
