@@ -1,50 +1,7 @@
 import AppKit
 import SwiftUI
 
-/// Reliably focuses the picker's search `NSTextField` once the modal overlay enters the key window,
-/// preventing SwiftUI overlay transition animations from dropping `@FocusState` focus.
-private struct PickerSearchFocusAnchor: NSViewRepresentable {
-    func makeNSView(context: Context) -> AnchorNSView { AnchorNSView() }
-    func updateNSView(_ nsView: AnchorNSView, context: Context) {}
-
-    final class AnchorNSView: NSView {
-        private var didRequestFocus = false
-
-        override func viewDidMoveToWindow() {
-            super.viewDidMoveToWindow()
-            guard window != nil, !didRequestFocus else { return }
-            didRequestFocus = true
-            DispatchQueue.main.async { [weak self] in
-                guard let self, let win = self.window, let root = win.contentView else { return }
-                let anchorRect = self.convert(self.bounds, to: nil)
-                if let tf = Self.findClosestEditableTextField(in: root, toWindowRect: anchorRect) {
-                    win.makeFirstResponder(tf)
-                }
-            }
-        }
-
-        private static func findClosestEditableTextField(in root: NSView, toWindowRect anchor: NSRect) -> NSTextField? {
-            var best: (tf: NSTextField, dist: CGFloat)?
-            func walk(_ view: NSView) {
-                if let tf = view as? NSTextField, tf.isEditable, !tf.isHiddenOrHasHiddenAncestor {
-                    let r = tf.convert(tf.bounds, to: nil)
-                    let d = hypot(r.midX - anchor.midX, r.midY - anchor.midY)
-                    if best == nil || d < best!.dist {
-                        best = (tf, d)
-                    }
-                }
-                for sub in view.subviews { walk(sub) }
-            }
-            walk(root)
-            if let best, best.dist < 120 {
-                return best.tf
-            }
-            return nil
-        }
-    }
-}
-
-/// Multi-select video picker sheet opened from the merge editor's trailing「添加片段…」card.
+/// Multi-select video picker sheet presented via native `.sheet(isPresented:)` from the merge editor.
 /// Reuses `api.queryVideos` with cursor pagination, disables already-present videos (no duplicates),
 /// enforces the 500-clip cap, surfaces search/load-more errors visibly, and discards stale responses.
 struct StudioMergeClipPickerSheet: View {
@@ -107,6 +64,7 @@ struct StudioMergeClipPickerSheet: View {
                     .foregroundStyle(CinemaTheme.inkPrimary)
                     .focused($isSearchFocused)
                     .onSubmit {
+                        guard !isComposingMarkedText else { return }
                         triggerSearch(keyword: query, immediate: true)
                     }
                 if !query.isEmpty {
@@ -124,12 +82,7 @@ struct StudioMergeClipPickerSheet: View {
             }
             .padding(.horizontal, 12)
             .frame(height: 34)
-            .background(
-                ZStack {
-                    CinemaTheme.surfaceElevated
-                    PickerSearchFocusAnchor().allowsHitTesting(false)
-                }
-            )
+            .background(CinemaTheme.surfaceElevated)
             .clipShape(RoundedRectangle(cornerRadius: CinemaTheme.radiusSM, style: .continuous))
             .overlay(
                 RoundedRectangle(cornerRadius: CinemaTheme.radiusSM, style: .continuous)
@@ -226,12 +179,11 @@ struct StudioMergeClipPickerSheet: View {
         .padding(24)
         .frame(width: 560)
         .background(CinemaTheme.surface)
-        .clipShape(RoundedRectangle(cornerRadius: CinemaTheme.radiusLG, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: CinemaTheme.radiusLG, style: .continuous)
-                .stroke(CinemaTheme.hairlineBright, lineWidth: 1)
-        )
-        .shadow(color: Color.black.opacity(0.45), radius: 28, y: 12)
+        .onExitCommand {
+            guard !isComposingMarkedText else { return }
+            cancelTasks()
+            onCancel()
+        }
         .onAppear {
             isSearchFocused = true
             triggerSearch(keyword: query, immediate: true)
@@ -386,6 +338,14 @@ struct StudioMergeClipPickerSheet: View {
         .disabled(disabled)
         .opacity(disabled ? 0.55 : 1.0)
         .accessibilityAddTraits(isSelected ? .isSelected : [])
+    }
+
+    private var isComposingMarkedText: Bool {
+        let responder: NSResponder? =
+            NSApp.keyWindow?.firstResponder ??
+            NSApp.windows.compactMap(\.attachedSheet).first?.firstResponder
+        return (responder as? NSTextView)?.hasMarkedText() == true ||
+            (responder as? NSTextInputClient)?.hasMarkedText() == true
     }
 
     private func toggleSelection(_ video: VideoCard) {

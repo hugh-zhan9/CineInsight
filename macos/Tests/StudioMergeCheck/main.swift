@@ -2321,47 +2321,69 @@ private func runSecondReviewRegressionTests(stub: MergeStudioStubServer, profile
                 break
             }
         }
-        let fieldsBeforeSheet = Set(findAllEditableTextFields(in: hosting).map(ObjectIdentifier.init))
         // Click trailing "添加片段…" card (right of card 2: x ≈ 680, y ≈ 95)
         sendClick(in: win, atWindowPoint: NSPoint(x: 680, y: 95))
-        let waitInitQuery = Date().addingTimeInterval(2.0)
-        while Date() < waitInitQuery && stub.queryReceived.isEmpty {
+        let waitInitQuery = Date().addingTimeInterval(2.5)
+        while Date() < waitInitQuery && (win.attachedSheet == nil || stub.queryReceived.isEmpty) {
             pumpRunLoop(0.04)
         }
         pumpRunLoop(0.08)
-        win.layoutIfNeeded()
-        hosting.layoutSubtreeIfNeeded()
 
-        let sheetSearchTF = findAllEditableTextFields(in: hosting).first { !fieldsBeforeSheet.contains(ObjectIdentifier($0)) }
-        expect(sheetSearchTF != nil, "S2 (Item 2): add-clip sheet opened with search TextField")
-        if let tf = sheetSearchTF {
-            win.makeFirstResponder(tf)
-            pumpRunLoop(0.02)
-            if let ed = win.firstResponder as? NSTextView {
-                ed.string = "新词"
-                NotificationCenter.default.post(name: NSText.didChangeNotification, object: ed)
-            } else {
-                tf.stringValue = "新词"
+        let sheet = win.attachedSheet
+        expect(sheet != nil, "S2 (Item 2): add-clip sheet presented as native attachedSheet")
+        if let sheet, let sheetRoot = sheet.contentView {
+            sheet.layoutIfNeeded()
+            sheetRoot.layoutSubtreeIfNeeded()
+            let sheetSearchTF = findAllEditableTextFields(in: sheetRoot).first
+            expect(sheetSearchTF != nil, "S2 (Item 2): native add-clip sheet opened with search TextField")
+            if let tf = sheetSearchTF {
+                sheet.makeFirstResponder(tf)
+                pumpRunLoop(0.02)
+                if let ed = sheet.firstResponder as? NSTextView {
+                    ed.string = "新词"
+                    NotificationCenter.default.post(name: NSText.didChangeNotification, object: ed)
+                } else {
+                    tf.stringValue = "新词"
+                }
+                NotificationCenter.default.post(name: NSControl.textDidChangeNotification, object: tf)
+                pumpRunLoop(0.02)
+
+                // Press Return immediately (WELL before 240ms debounce!) -> must trigger onSubmit immediate search!
+                sendKeyDown(in: sheet, keyCode: 36, characters: "\r")
+                pumpRunLoop(0.08) // Total elapsed ~120ms < 240ms debounce!
+                expect(stub.queryReceived.contains(where: { $0.keyword == "新词" }),
+                       "S2 (Item 2): Return in add-clip search box triggered immediate onSubmit search before 240ms debounce (received=\(stub.queryReceived))")
+
+                // IME marked-text check inside native sheet: Esc/Return during composition must NOT close sheet or lose text
+                sheet.makeFirstResponder(tf)
+                pumpRunLoop(0.02)
+                if let ed = sheet.firstResponder as? NSTextView {
+                    ed.setMarkedText(
+                        "pinyin",
+                        selectedRange: NSRange(location: 6, length: 0),
+                        replacementRange: NSRange(location: NSNotFound, length: 0)
+                    )
+                    expect(ed.hasMarkedText(), "S2 (IME): sheet search editor entered marked-text composition")
+                    sendKeyDown(in: sheet, keyCode: 53, characters: "\u{1B}")
+                    expect(win.attachedSheet === sheet, "S2 (IME): Esc during marked text did NOT close native sheet")
+                    expect(ed.hasMarkedText() && ed.string.contains("pinyin"),
+                           "S2 (IME): Esc during marked text preserved composition in sheet search box")
+                    sendKeyDown(in: sheet, keyCode: 36, characters: "\r")
+                    expect(win.attachedSheet === sheet, "S2 (IME): Return during marked text did NOT close native sheet")
+                    if ed.hasMarkedText() {
+                        ed.unmarkText()
+                    }
+                }
+
+                // Press Esc ONCE while focused in search box (not composing) -> must close sheet immediately!
+                sendKeyDown(in: sheet, keyCode: 53, characters: "\u{1B}")
+                let waitDismiss = Date().addingTimeInterval(1.5)
+                while Date() < waitDismiss && win.attachedSheet != nil {
+                    pumpRunLoop(0.04)
+                }
+                expect(win.attachedSheet == nil,
+                       "S2 (Item 2): single Esc while focused in search box closed native add-clip sheet immediately")
             }
-            NotificationCenter.default.post(name: NSControl.textDidChangeNotification, object: tf)
-            pumpRunLoop(0.02)
-
-            // Press Return immediately (WELL before 240ms debounce!) -> must trigger onSubmit immediate search!
-            sendKeyDown(in: win, keyCode: 36, characters: "\r")
-            pumpRunLoop(0.08) // Total elapsed ~120ms < 240ms debounce!
-            expect(stub.queryReceived.contains(where: { $0.keyword == "新词" }),
-                   "S2 (Item 2): Return in add-clip search box triggered immediate onSubmit search before 240ms debounce (received=\(stub.queryReceived))")
-
-            // Press Esc ONCE while focused in search box (not composing) -> must close sheet immediately!
-            win.makeFirstResponder(tf)
-            pumpRunLoop(0.02)
-            sendKeyDown(in: win, keyCode: 53, characters: "\u{1B}")
-            pumpRunLoop(0.08)
-            win.layoutIfNeeded()
-            hosting.layoutSubtreeIfNeeded()
-            let remainingSheetFields = findAllEditableTextFields(in: hosting).filter { !fieldsBeforeSheet.contains(ObjectIdentifier($0)) }
-            expect(remainingSheetFields.isEmpty,
-                   "S2 (Item 2): single Esc while focused in search box closed add-clip sheet immediately (remainingSheetFields=\(remainingSheetFields.count))")
         }
 
         win.contentView = nil
@@ -2580,65 +2602,70 @@ private func runModalFocusContainmentTests(stub: MergeStudioStubServer, profile:
     // 1. Click trailing "添加片段…" card via real mouse event (2 cards: card0 [18..182], seam0 [182..226], card1 [226..390], add card [406..538])
     sendClick(in: win, atWindowPoint: NSPoint(x: 472, y: 95))
     let waitPicker = Date().addingTimeInterval(2.5)
-    while Date() < waitPicker && stub.queryReceived.isEmpty {
+    while Date() < waitPicker && (win.attachedSheet == nil || stub.queryReceived.isEmpty) {
         pumpRunLoop(0.04)
     }
     pumpRunLoop(0.12)
     win.layoutIfNeeded()
     hosting.layoutSubtreeIfNeeded()
 
-    let currentFields = findAllEditableTextFields(in: hosting)
-    let searchTF = currentFields.first { !bgFieldIDs.contains(ObjectIdentifier($0)) }
-    expect(searchTF != nil, "S8 (Req 1): Add-Clip sheet opened with search TextField")
+    let attachedSheet = win.attachedSheet
+    expect(attachedSheet != nil, "S8 (Req 1): Add-Clip presented as native attachedSheet window")
+    if let sheet = attachedSheet, let sheetRoot = sheet.contentView {
+        sheet.layoutIfNeeded()
+        sheetRoot.layoutSubtreeIfNeeded()
+        let searchTF = findAllEditableTextFields(in: sheetRoot).first
+        expect(searchTF != nil, "S8 (Req 1): Add-Clip native sheet opened with search TextField")
 
-    // 2. Immediately type "Q" without clicking anywhere! Must go into search box, NOT background chapterTitle!
-    sendKeyDown(in: win, keyCode: 12, characters: "Q")
-    pumpRunLoop(0.08)
-    win.layoutIfNeeded()
-    hosting.layoutSubtreeIfNeeded()
+        // 2. Immediately type "Q" without clicking anywhere! Must go into search box, NOT background chapterTitle!
+        sendKeyDown(in: sheet, keyCode: 12, characters: "Q")
+        pumpRunLoop(0.08)
+        sheet.layoutIfNeeded()
+        sheetRoot.layoutSubtreeIfNeeded()
 
-    let searchText = (win.firstResponder as? NSTextView)?.string ?? searchTF?.stringValue ?? ""
-    let chapterAfterQ = draft.recipe.merge?.sources.first(where: { $0.videoID == 1 })?.chapterTitle ?? ""
-    let outputNameAfterQ = draft.recipe.merge?.outputBaseName ?? ""
-    expect(searchText == "Q" || searchTF?.stringValue == "Q",
-           "S8 (Req 1): typing 'Q' right after clicking '添加片段…' entered search box (searchText='\(searchText)', tf='\(searchTF?.stringValue ?? "nil")')")
-    expect(chapterAfterQ == "旅行 1",
-           "S8 (Req 1): background chapterTitle remained '旅行 1' instead of becoming 'Q' (got '\(chapterAfterQ)')")
-    expect(outputNameAfterQ == "两段合集",
-           "S8 (Req 1): background outputBaseName remained untouched (got '\(outputNameAfterQ)')")
+        let searchText = (sheet.firstResponder as? NSTextView)?.string ?? searchTF?.stringValue ?? ""
+        let chapterAfterQ = draft.recipe.merge?.sources.first(where: { $0.videoID == 1 })?.chapterTitle ?? ""
+        let outputNameAfterQ = draft.recipe.merge?.outputBaseName ?? ""
+        expect(searchText == "Q" || searchTF?.stringValue == "Q",
+               "S8 (Req 1): typing 'Q' right after clicking '添加片段…' entered search box (searchText='\(searchText)', tf='\(searchTF?.stringValue ?? "nil")', sheetFR=\(String(describing: sheet.firstResponder)))")
+        expect(chapterAfterQ == "旅行 1",
+               "S8 (Req 1): background chapterTitle remained '旅行 1' instead of becoming 'Q' (got '\(chapterAfterQ)')")
+        expect(outputNameAfterQ == "两段合集",
+               "S8 (Req 1): background outputBaseName remained untouched (got '\(outputNameAfterQ)')")
 
-    // 3. Press Tab 5 times -> focus must NEVER leak to background inputs/controls!
-    let bgEditableDuringSheet = findAllEditableTextFields(in: hosting).filter { bgFieldIDs.contains(ObjectIdentifier($0)) }
-    expect(bgEditableDuringSheet.isEmpty,
-           "S8 (Req 2): background text fields are not focusable NSTextFields while modal sheet is open (found \(bgEditableDuringSheet.count))")
-    var leakedOutsideModal = false
-    for _ in 0..<5 {
-        sendKeyDown(in: win, keyCode: 48, characters: "\t")
-        if let frView = win.firstResponder as? NSView {
-            let frWindowRect = frView.convert(frView.bounds, to: nil)
-            // Modal sheet is centered (width 560 -> x in [250..810]); background sidebar is x > 784 with full height, cards y < 158
-            let isInSheetBounds = frWindowRect.midX >= 240 && frWindowRect.midX <= 820 && frWindowRect.midY >= 90 && frWindowRect.midY <= 610
-            if !isInSheetBounds && frView !== win.contentView {
-                leakedOutsideModal = true
+        // 3. Press Tab 5 times on native sheet -> focus stays in sheet window and NEVER reaches parent window!
+        var leakedOutsideSheet = false
+        for _ in 0..<5 {
+            sendKeyDown(in: sheet, keyCode: 48, characters: "\t")
+            if let frView = sheet.firstResponder as? NSView, frView.window !== sheet {
+                leakedOutsideSheet = true
+            }
+            if win.firstResponder is NSTextView || win.firstResponder is NSTextField {
+                leakedOutsideSheet = true
             }
         }
+        expect(!leakedOutsideSheet, "S8 (Req 2): pressing Tab 5 times kept focus strictly inside native Add-Clip sheet")
+
+        // 4. Press Esc once on native sheet to close -> focus must NOT jump to chapterTitle, and Right arrow immediately moves card!
+        sendKeyDown(in: sheet, keyCode: 53, characters: "\u{1B}")
+        let waitClose = Date().addingTimeInterval(1.5)
+        while Date() < waitClose && win.attachedSheet != nil {
+            pumpRunLoop(0.04)
+        }
+        pumpRunLoop(0.12)
+        win.layoutIfNeeded()
+        hosting.layoutSubtreeIfNeeded()
+        expect(win.attachedSheet == nil, "S8 (Req 4): native Add-Clip sheet dismissed on Esc")
+        expect(!(win.firstResponder is NSTextView) && !(win.firstResponder is NSTextField),
+               "S8 (Req 4): closing Add-Clip sheet did NOT drop focus onto background chapterTitle (fr=\(String(describing: win.firstResponder)))")
+
+        sendKeyDown(in: win, keyCode: 124, characters: "")
+        let orderAfterClose = draft.recipe.merge?.sources.map(\.videoID) ?? []
+        expect(orderAfterClose == [2, 1],
+               "S8 (Req 4): Right arrow immediately moved card after closing Add-Clip sheet (got \(orderAfterClose))")
     }
-    expect(!leakedOutsideModal, "S8 (Req 2): pressing Tab 5 times kept focus strictly inside Add-Clip sheet")
 
-    // 4. Press Esc once to close Add-Clip sheet -> focus must NOT jump to chapterTitle, and Right arrow immediately moves card!
-    sendKeyDown(in: win, keyCode: 53, characters: "\u{1B}")
-    pumpRunLoop(0.15)
-    win.layoutIfNeeded()
-    hosting.layoutSubtreeIfNeeded()
-    expect(!(win.firstResponder is NSTextView) && !(win.firstResponder is NSTextField),
-           "S8 (Req 4): closing Add-Clip sheet did NOT drop focus onto background chapterTitle (fr=\(String(describing: win.firstResponder)))")
-
-    sendKeyDown(in: win, keyCode: 124, characters: "")
-    let orderAfterClose = draft.recipe.merge?.sources.map(\.videoID) ?? []
-    expect(orderAfterClose == [2, 1],
-           "S8 (Req 4): Right arrow immediately moved card after closing Add-Clip sheet (got \(orderAfterClose))")
-
-    // 5. Open Export sheet via real top-bar click -> background inputs must NOT receive focus on open, typing, or Tab!
+    // 5. Open Export sheet via real top-bar click -> background inputs are disabled and must NOT receive focus on open, typing, or Tab!
     let topBtns = findButtonFrames(in: hosting)
         .filter { $0.midY > win.frame.height - 54 }
         .sorted { $0.midX < $1.midX }
@@ -2653,6 +2680,9 @@ private func runModalFocusContainmentTests(stub: MergeStudioStubServer, profile:
     win.layoutIfNeeded()
     hosting.layoutSubtreeIfNeeded()
 
+    let bgEnabledDuringExport = findAllEditableTextFields(in: hosting).filter { bgFieldIDs.contains(ObjectIdentifier($0)) && $0.isEnabled }
+    expect(bgEnabledDuringExport.isEmpty,
+           "S8 (Req 3): background text fields are disabled while Export overlay is open (enabled=\(bgEnabledDuringExport.count))")
     expect(!(win.firstResponder is NSTextView) && !(win.firstResponder is NSTextField),
            "S8 (Req 3): opening Export sheet did NOT give focus to any background TextField (fr=\(String(describing: win.firstResponder)))")
     sendKeyDown(in: win, keyCode: 48, characters: "\t")

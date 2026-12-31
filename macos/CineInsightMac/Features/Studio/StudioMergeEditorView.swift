@@ -8,41 +8,7 @@ private enum MergeInspectorField: Hashable {
 
 private final class MergeHostWindowBox {
     weak var window: NSWindow?
-    weak var modalContainerView: NSView?
     var suppressSubmitForIMEKey: Bool = false
-}
-
-private struct MergeModalContainerReader: NSViewRepresentable {
-    let box: MergeHostWindowBox
-
-    func makeNSView(context: Context) -> ProbeNSView {
-        let view = ProbeNSView()
-        view.onAttach = { [weak box] v in
-            box?.modalContainerView = v
-        }
-        return view
-    }
-
-    func updateNSView(_ nsView: ProbeNSView, context: Context) {
-        nsView.onAttach = { [weak box] v in
-            box?.modalContainerView = v
-        }
-        if nsView.window != nil {
-            box.modalContainerView = nsView
-        }
-    }
-
-    static func dismantleNSView(_ nsView: ProbeNSView, coordinator: ()) {
-        nsView.onAttach?(nil)
-    }
-
-    final class ProbeNSView: NSView {
-        var onAttach: ((NSView?) -> Void)?
-        override func viewDidMoveToWindow() {
-            super.viewDidMoveToWindow()
-            onAttach?(window != nil ? self : nil)
-        }
-    }
 }
 
 private struct MergeHostWindowReader: NSViewRepresentable {
@@ -91,10 +57,6 @@ struct StudioMergeEditorView: View {
     @State private var hostWindowBox = MergeHostWindowBox()
     @FocusState private var focusedField: MergeInspectorField?
 
-    private var hasModalSheet: Bool {
-        session.showAddClipSheet || session.showExportSheet
-    }
-
     var body: some View {
         ZStack {
             CinemaTheme.canvas.ignoresSafeArea()
@@ -117,42 +79,8 @@ struct StudioMergeEditorView: View {
                     editorContent
                 }
             }
-            .allowsHitTesting(!hasModalSheet)
-            .accessibilityHidden(hasModalSheet)
-
-            if session.showAddClipSheet {
-                ZStack {
-                    Color.black.opacity(0.62)
-                        .ignoresSafeArea()
-                        .onTapGesture {
-                            session.showAddClipSheet = false
-                        }
-
-                    StudioMergeClipPickerSheet(
-                        existingVideoIDs: Set(session.state.sources.map(\.videoID)),
-                        remainingCapacity: session.state.remainingCapacity,
-                        onAddVideos: { chosen in
-                            session.showAddClipSheet = false
-                            let res = session.addVideos(chosen)
-                            if let lastAdded = res.addedVideoIDs.last {
-                                requestScrollToSegment(videoID: lastAdded)
-                                if res.limitSkippedCount > 0 {
-                                    appState.showToast("已添加 \(String(res.addedVideoIDs.count)) 段，已达 \(String(StudioMergeLimits.maxSources)) 段上限")
-                                }
-                            }
-                        },
-                        onCancel: {
-                            session.showAddClipSheet = false
-                        }
-                    )
-                    .background(
-                        MergeModalContainerReader(box: hostWindowBox)
-                            .allowsHitTesting(false)
-                    )
-                }
-                .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.98)))
-                .zIndex(20)
-            }
+            .allowsHitTesting(!session.showExportSheet)
+            .accessibilityHidden(session.showExportSheet)
 
             if session.showExportSheet {
                 ZStack {
@@ -176,14 +104,30 @@ struct StudioMergeEditorView: View {
                             session.showExportSheet = false
                         }
                     )
-                    .background(
-                        MergeModalContainerReader(box: hostWindowBox)
-                            .allowsHitTesting(false)
-                    )
                 }
                 .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.98)))
                 .zIndex(20)
             }
+        }
+        .sheet(isPresented: $session.showAddClipSheet) {
+            StudioMergeClipPickerSheet(
+                existingVideoIDs: Set(session.state.sources.map(\.videoID)),
+                remainingCapacity: session.state.remainingCapacity,
+                onAddVideos: { chosen in
+                    session.showAddClipSheet = false
+                    let res = session.addVideos(chosen)
+                    if let lastAdded = res.addedVideoIDs.last {
+                        requestScrollToSegment(videoID: lastAdded)
+                        if res.limitSkippedCount > 0 {
+                            appState.showToast("已添加 \(String(res.addedVideoIDs.count)) 段，已达 \(String(StudioMergeLimits.maxSources)) 段上限")
+                        }
+                    }
+                },
+                onCancel: {
+                    session.showAddClipSheet = false
+                }
+            )
+            .environment(appState)
         }
         .background(
             MergeHostWindowReader(box: hostWindowBox)
@@ -201,22 +145,14 @@ struct StudioMergeEditorView: View {
         .onChange(of: session.showExportSheet) { _, isOpen in
             if isOpen {
                 dragResetToken += 1
-                resignTextInputFocus()
-            } else {
-                hostWindowBox.modalContainerView = nil
-                resignTextInputFocusAfterModalClose()
             }
+            resignTextInputFocus()
         }
         .onChange(of: session.showAddClipSheet) { _, isOpen in
             if isOpen {
-                // Do NOT call resignTextInputFocus() here: StudioMergeClipPickerSheet.onAppear
-                // already claims focus for its search box and resigning here would wipe it out!
                 dragResetToken += 1
-                focusedField = nil
-            } else {
-                hostWindowBox.modalContainerView = nil
-                resignTextInputFocusAfterModalClose()
             }
+            resignTextInputFocus()
         }
         .onChange(of: session.draft.sources) { _, _ in
             session.handleSourcesStateChanged()
@@ -428,79 +364,6 @@ struct StudioMergeEditorView: View {
         }
     }
 
-    /// Clears focus immediately and once on the next main turn after a modal sheet closes so
-    /// AppKit's key-view-loop fallback cannot automatically jump focus onto the background chapter field.
-    private func resignTextInputFocusAfterModalClose() {
-        resignTextInputFocus()
-        let box = hostWindowBox
-        DispatchQueue.main.async { [weak box] in
-            guard let win = box?.window, box?.modalContainerView == nil else { return }
-            if win.firstResponder is NSTextView || win.firstResponder is NSTextField {
-                win.makeFirstResponder(nil)
-            }
-        }
-    }
-
-    /// Traps Tab / Shift-Tab strictly inside the active modal sheet's geometric bounds in `hostWindow`.
-    private func handleModalTabKey(shift: Bool) {
-        guard let hostWin = hostWindowBox.window,
-              let rootView = hostWin.contentView,
-              let modalProbe = hostWindowBox.modalContainerView
-        else { return }
-
-        let modalRect = modalProbe.convert(modalProbe.bounds, to: nil).insetBy(dx: -4, dy: -4)
-        guard modalRect.width > 10 && modalRect.height > 10 else { return }
-
-        var focusableViews: [NSView] = []
-        func collect(_ view: NSView) {
-            if view.isHiddenOrHasHiddenAncestor { return }
-            if let tf = view as? NSTextField, tf.isEditable && tf.isEnabled {
-                let r = tf.convert(tf.bounds, to: nil)
-                if modalRect.contains(NSPoint(x: r.midX, y: r.midY)) {
-                    focusableViews.append(tf)
-                }
-                return
-            }
-            if let ctrl = view as? NSControl, ctrl.isEnabled && ctrl.canBecomeKeyView {
-                let r = ctrl.convert(ctrl.bounds, to: nil)
-                if modalRect.contains(NSPoint(x: r.midX, y: r.midY)) {
-                    focusableViews.append(ctrl)
-                }
-                return
-            }
-            for sub in view.subviews {
-                collect(sub)
-            }
-        }
-        collect(rootView)
-
-        guard !focusableViews.isEmpty else {
-            // Keep focus from leaking into background controls when modal has no focusable key views.
-            if hostWin.firstResponder is NSTextView || hostWin.firstResponder is NSTextField {
-                hostWin.makeFirstResponder(nil)
-            }
-            return
-        }
-
-        let currentTarget: NSView? = {
-            if let tv = hostWin.firstResponder as? NSTextView, let delegate = tv.delegate as? NSView {
-                return delegate
-            }
-            return hostWin.firstResponder as? NSView
-        }()
-
-        let nextView: NSView
-        if let currentTarget, let idx = focusableViews.firstIndex(where: { $0 === currentTarget }) {
-            let nextIdx = shift
-                ? (idx - 1 + focusableViews.count) % focusableViews.count
-                : (idx + 1) % focusableViews.count
-            nextView = focusableViews[nextIdx]
-        } else {
-            nextView = shift ? focusableViews.last! : focusableViews.first!
-        }
-        hostWin.makeFirstResponder(nextView)
-    }
-
     // MARK: - Right Inspector Sidebar
 
     private var rightInspector: some View {
@@ -558,40 +421,26 @@ struct StudioMergeEditorView: View {
                     .font(CinemaTheme.caption(11.5))
                     .foregroundStyle(CinemaTheme.inkSecondary)
 
-                Group {
-                    if hasModalSheet {
-                        // Render visually identical non-focusable text while modal is open so AppKit
-                        // never falls back or Tabs into this background field (without dimming).
-                        let currentTitle = titleBinding.wrappedValue
-                        HStack {
-                            Text(verbatim: currentTitle.isEmpty ? "输入章节名" : currentTitle)
-                                .font(.system(size: 13))
-                                .foregroundStyle(currentTitle.isEmpty ? CinemaTheme.inkMuted : CinemaTheme.inkPrimary)
-                                .lineLimit(1)
-                            Spacer(minLength: 0)
+                TextField("输入章节名", text: titleBinding)
+                    .textFieldStyle(.plain)
+                    .focusEffectDisabled()
+                    .focused($focusedField, equals: .chapterTitle)
+                    .disabled(session.showExportSheet)
+                    .onSubmit {
+                        if !isHostWindowComposingText && !hostWindowBox.suppressSubmitForIMEKey {
+                            resignTextInputFocus()
                         }
-                    } else {
-                        TextField("输入章节名", text: titleBinding)
-                            .textFieldStyle(.plain)
-                            .focusEffectDisabled()
-                            .focused($focusedField, equals: .chapterTitle)
-                            .onSubmit {
-                                if !isHostWindowComposingText && !hostWindowBox.suppressSubmitForIMEKey {
-                                    resignTextInputFocus()
-                                }
-                            }
-                            .font(.system(size: 13))
-                            .foregroundStyle(CinemaTheme.inkPrimary)
                     }
-                }
-                .padding(.horizontal, 10)
-                .frame(height: 32)
-                .background(CinemaTheme.surfaceElevated)
-                .clipShape(RoundedRectangle(cornerRadius: CinemaTheme.radiusSM, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: CinemaTheme.radiusSM, style: .continuous)
-                        .stroke(!hasModalSheet && focusedField == .chapterTitle ? CinemaTheme.hairlineBright : CinemaTheme.hairline, lineWidth: 1)
-                )
+                    .font(.system(size: 13))
+                    .foregroundStyle(CinemaTheme.inkPrimary)
+                    .padding(.horizontal, 10)
+                    .frame(height: 32)
+                    .background(CinemaTheme.surfaceElevated)
+                    .clipShape(RoundedRectangle(cornerRadius: CinemaTheme.radiusSM, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: CinemaTheme.radiusSM, style: .continuous)
+                            .stroke(!session.showExportSheet && focusedField == .chapterTitle ? CinemaTheme.hairlineBright : CinemaTheme.hairline, lineWidth: 1)
+                    )
             }
 
             if case .ready(let info) = avail {
@@ -770,38 +619,26 @@ struct StudioMergeEditorView: View {
                 .font(CinemaTheme.cardTitle(13.5))
                 .foregroundStyle(CinemaTheme.inkPrimary)
 
-            Group {
-                if hasModalSheet {
-                    let currentName = nameBinding.wrappedValue
-                    HStack {
-                        Text(verbatim: currentName.isEmpty ? "留空自动命名" : currentName)
-                            .font(.system(size: 13))
-                            .foregroundStyle(currentName.isEmpty ? CinemaTheme.inkMuted : CinemaTheme.inkPrimary)
-                            .lineLimit(1)
-                        Spacer(minLength: 0)
+            TextField("留空自动命名", text: nameBinding)
+                .textFieldStyle(.plain)
+                .focusEffectDisabled()
+                .focused($focusedField, equals: .outputBaseName)
+                .disabled(session.showExportSheet)
+                .onSubmit {
+                    if !isHostWindowComposingText && !hostWindowBox.suppressSubmitForIMEKey {
+                        resignTextInputFocus()
                     }
-                } else {
-                    TextField("留空自动命名", text: nameBinding)
-                        .textFieldStyle(.plain)
-                        .focusEffectDisabled()
-                        .focused($focusedField, equals: .outputBaseName)
-                        .onSubmit {
-                            if !isHostWindowComposingText && !hostWindowBox.suppressSubmitForIMEKey {
-                                resignTextInputFocus()
-                            }
-                        }
-                        .font(.system(size: 13))
-                        .foregroundStyle(CinemaTheme.inkPrimary)
                 }
-            }
-            .padding(.horizontal, 10)
-            .frame(height: 32)
-            .background(CinemaTheme.surfaceElevated)
-            .clipShape(RoundedRectangle(cornerRadius: CinemaTheme.radiusSM, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: CinemaTheme.radiusSM, style: .continuous)
-                    .stroke(!hasModalSheet && focusedField == .outputBaseName ? CinemaTheme.hairlineBright : CinemaTheme.hairline, lineWidth: 1)
-            )
+                .font(.system(size: 13))
+                .foregroundStyle(CinemaTheme.inkPrimary)
+                .padding(.horizontal, 10)
+                .frame(height: 32)
+                .background(CinemaTheme.surfaceElevated)
+                .clipShape(RoundedRectangle(cornerRadius: CinemaTheme.radiusSM, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: CinemaTheme.radiusSM, style: .continuous)
+                        .stroke(!session.showExportSheet && focusedField == .outputBaseName ? CinemaTheme.hairlineBright : CinemaTheme.hairline, lineWidth: 1)
+                )
         }
     }
 
@@ -888,9 +725,14 @@ struct StudioMergeEditorView: View {
     private func installKeyMonitor() {
         removeKeyMonitor()
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
-            // Only intercept events targeting this editor's own window (never Settings or other windows).
-            if let hostWin = hostWindowBox.window, let evWin = event.window, evWin !== hostWin {
-                return event
+            // Only intercept events targeting this editor's own window (never Settings or an attached native .sheet).
+            if let hostWin = hostWindowBox.window {
+                if hostWin.attachedSheet != nil {
+                    return event
+                }
+                if let evWin = event.window, evWin !== hostWin {
+                    return event
+                }
             }
 
             let responder = event.window?.firstResponder ?? hostWindowBox.window?.firstResponder
@@ -908,26 +750,13 @@ struct StudioMergeEditorView: View {
                 return event
             }
 
-            // When modal sheets are open, Esc closes immediately in one press, Tab stays trapped
-            // inside the modal sheet, and Return/typing go directly to the sheet itself.
-            if session.showAddClipSheet {
-                if event.keyCode == 53 {
-                    session.showAddClipSheet = false
-                    return nil
-                }
-                if event.keyCode == 48 {
-                    handleModalTabKey(shift: event.modifierFlags.contains(.shift))
-                    return nil
-                }
-                return event
-            }
+            // When the export overlay is open, Esc closes it immediately and Tab does not escape to background controls.
             if session.showExportSheet {
                 if event.keyCode == 53 {
                     session.showExportSheet = false
                     return nil
                 }
                 if event.keyCode == 48 {
-                    handleModalTabKey(shift: event.modifierFlags.contains(.shift))
                     return nil
                 }
                 return event
