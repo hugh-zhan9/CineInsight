@@ -122,6 +122,9 @@ final class HDStubServer: @unchecked Sendable {
             : ""
 
         let (status, contentType, payload) = route(method: method, path: path, body: body, url: pathWithQuery)
+        if path.hasSuffix("/queue"), let gate = lock.withLock({ queueGate }) {
+            _ = gate.wait(timeout: .now() + 8)
+        }
         var header = "HTTP/1.1 \(status)\r\n"
         header += "Content-Type: \(contentType)\r\n"
         header += "Content-Length: \(payload.count)\r\n"
@@ -172,6 +175,17 @@ final class HDStubServer: @unchecked Sendable {
     func holdNextHDStill(fail: Bool = false) -> DispatchSemaphore {
         let gate = DispatchSemaphore(value: 0)
         lock.withLock { nextHDStill = (gate, fail) }
+        return gate
+    }
+
+    private var failNextSave = false
+    private var queueGate: DispatchSemaphore?
+
+    func failOneSave() { lock.withLock { failNextSave = true } }
+
+    func holdQueue() -> DispatchSemaphore {
+        let gate = DispatchSemaphore(value: 0)
+        lock.withLock { queueGate = gate }
         return gate
     }
 
@@ -272,6 +286,10 @@ final class HDStubServer: @unchecked Sendable {
             return ok(["source_version": "L", "tile_width": 1, "tile_height": 1, "exact": true,
                        "frames": [["at_ms": 0]], "image_base64": pixel])
         case ("PUT", "projects/72/recipe"):
+            if failNextSave {
+                failNextSave = false
+                return ("500 Internal Server Error", "application/json", Data(#"{"code":"save_failed","message":"无法保存"}"#.utf8))
+            }
             let recipe = json["recipe"] as! [String: Any]
             let hd = recipe["hd_replace"] as! [String: Any]
             state.segments = hd["segments"] as! [[String: Any]]
@@ -279,6 +297,13 @@ final class HDStubServer: @unchecked Sendable {
             state.puts += 1
             if state.segments.first?["confirmed"] as? Bool == true { state.exportCalls.append("confirmed") }
             return ok(project())
+        case ("POST", "projects/81/preflight"), ("POST", "projects/82/preflight"), ("POST", "projects/83/preflight"):
+            let grouped = endpoint == "projects/83/preflight"
+            let count = grouped ? 4 : (endpoint == "projects/82/preflight" ? 20 : 1)
+            let warnings = (1...count).map { i in
+                ["key": "fps:\(i)", "code": grouped ? "fps" : "warning_\(i)", "message": "第 \(i) 段的帧率将转换为 25 帧/秒"]
+            }
+            return ok(["kind": "merge", "ready": true, "warnings": warnings])
         case ("POST", "projects/72/preflight"):
             state.exportCalls.append("preflight")
             let ready = state.segments.count == 2 && state.segments.allSatisfy { $0["confirmed"] as? Bool == true }

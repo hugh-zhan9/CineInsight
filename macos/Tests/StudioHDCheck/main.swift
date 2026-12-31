@@ -100,7 +100,8 @@ private func stillFlow() {
     app.api = APIClient(profile: profile)
     let request = StudioEditorRequest(kind: .hdReplace, videoIDs: [10, 20], title: "长夜")
     server.complete()
-    let hosting = FirstMouseHostingView(rootView: StudioHDEditorView(request: request) {}
+    var closed = false
+    let hosting = FirstMouseHostingView(rootView: StudioHDEditorView(request: request) { closed = true }
         .environment(app).frame(width: 1060, height: 700))
     let win = makeStrictStudioWindow()
     win.appearance = NSAppearance(named: .aqua)
@@ -177,6 +178,18 @@ private func stillFlow() {
     expect(hasVisibleStillSpinner(in: hosting), "A blank canvas shows a visible spinner immediately")
     switching.signal()
     waitUntil("Both new segment frames become visible together") { stillColors(in: hosting) == ["RG", "RG"] }
+    let audioButtons = buttons.filter { $0.height == 26 && $0.midX > 800 }
+    let audioY = audioButtons.map(\.midY).min()
+    click(audioButtons.filter { $0.midY == audioY }.max { $0.midX < $1.midX }, "用高清版")
+    let draft = app.activeStudioSession as? StudioDraftSession
+    defer { if !closed { draft?.shutdownImmediately() } }
+    server.failOneSave()
+    sendKey(in: win, code: 53, characters: "\u{1b}")
+    waitUntil("Escape waits for a failed save just like Back") { draft?.pendingCloseFailure != nil && !closed }
+    sendKey(in: win, code: 53, characters: "\u{1b}")
+    waitUntil("Escape retries the pending close and returns") { closed }
+    expect(server.snapshot.segments.allSatisfy { $0["audio_source"] as? String == "hd" },
+           "Escape preserves the last audio change before leaving")
     expect(server.snapshot.errors.isEmpty, "No unexpected frame requests")
 }
 
@@ -333,6 +346,13 @@ private func windowFlow(_ appearance: NSAppearance.Name) {
         expect(server.snapshot.puts == saves && server.snapshot.exportCalls.isEmpty,
                "Backdrop dismisses without confirming, checking or queueing")
     }
+    click(export, "导出…")
+    expect(sheet.count == 2, "Export is open before Escape")
+    sendKey(in: win, code: 53, characters: "\u{1b}")
+    expect(sheet.isEmpty && !closed && draft?.isTerminated == false, "One Escape closes only the export sheet")
+    expect(server.snapshot.exportCalls.isEmpty && draft?.recipe.hdReplace?.segments.first?.confirmed == false,
+           "Escape does not accept automatic matches")
+
     let beforeExport = focusedHandleX(in: hosting)
     click(export, "导出…")
     expect(sheet.count == 2, "Top bar opens the common sheet")
@@ -351,7 +371,12 @@ private func windowFlow(_ appearance: NSAppearance.Name) {
     sendKey(in: win, code: 124, characters: "\u{f703}", modifiers: [.numericPad, .function])
     expect(focusedHandleX(in: hosting).map { abs($0 - restored) < 1 } == true, "Right arrow moves the grip back")
     click(export, "导出…")
+    let gate = server.holdQueue()
     click(sheet.max { $0.midX < $1.midX }, "导出")
+    waitUntil("Queue request in flight") { server.snapshot.exportCalls.last == "queue" }
+    sendKey(in: win, code: 53, characters: "\u{1b}")
+    expect(!sheet.isEmpty && !closed, "Escape cannot dismiss a submitting export")
+    gate.signal()
     waitUntil("Queue success closes editor") { closed }
     expect(server.snapshot.exportCalls == ["confirmed", "preflight", "queue"], "Confirm, preflight, then queue: \(server.snapshot.exportCalls)")
     expect(server.snapshot.errors.isEmpty, "No unexpected requests: \(server.snapshot.errors)")
@@ -364,6 +389,7 @@ MainActor.assumeIsolated {
     windowFlow(.darkAqua)
     windowFlow(.aqua)
     stillFlow()
+    warningHeights()
 
     if failures > 0 {
         fputs("StudioHDCheck: \(failures) failed out of \(checks) assertions\n", stderr)
