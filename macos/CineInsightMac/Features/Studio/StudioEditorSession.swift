@@ -2,77 +2,6 @@ import AppKit
 import Foundation
 import Observation
 
-enum StudioSaveFailureDecision: Equatable, Sendable {
-    case retry
-    case discard
-}
-
-/// Modal failure prompt shown when a window-close background save fails (non-conflict or conflict-duplicate failure).
-/// Uses the same NSAlert pattern as `AppDelegate.applicationShouldTerminate`, and is injectable for tests.
-@MainActor
-enum StudioWindowCloseAlertPresenter {
-    static var presentFailure: @MainActor (_ reason: String) -> StudioSaveFailureDecision = { reason in
-        NSApp.activate(ignoringOtherApps: true)
-        let alert = NSAlert()
-        alert.alertStyle = .warning
-        alert.messageText = "刚才的修改没有保存"
-        alert.informativeText = reason.isEmpty
-            ? "保存剪辑草稿时出现问题。你可以重试保存，或放弃刚才未保存的修改。"
-            : "\(reason)\n\n你可以重试保存，或放弃刚才未保存的修改。"
-        alert.addButton(withTitle: "重试")
-        alert.addButton(withTitle: "放弃修改")
-        return alert.runModal() == .alertFirstButtonReturn ? .retry : .discard
-    }
-}
-
-/// Tracks in-flight window-close save drains so reopening the same draft, switching server,
-/// or quitting the app waits for the previous session's save (and any failure prompt) to settle before proceeding.
-@MainActor
-final class StudioPendingSaveRegistry {
-    static let shared = StudioPendingSaveRegistry()
-
-    private struct Entry {
-        let id: UUID
-        let videoID: Int
-        let projectID: Int?
-        let task: Task<Void, Never>
-    }
-
-    private var entries: [Entry] = []
-
-    var hasPendingDrains: Bool { !entries.isEmpty }
-
-    func register(id: UUID, videoID: Int, projectID: Int?, task: Task<Void, Never>) {
-        entries.append(Entry(id: id, videoID: videoID, projectID: projectID, task: task))
-    }
-
-    func unregister(id: UUID) {
-        entries.removeAll { $0.id == id }
-    }
-
-    func waitForPendingDrains(videoID: Int, projectID: Int?) async {
-        while true {
-            let matching = entries.filter { entry in
-                entry.videoID == videoID ||
-                (projectID != nil && entry.projectID == projectID)
-            }
-            guard !matching.isEmpty else { return }
-            for entry in matching {
-                await entry.task.value
-            }
-        }
-    }
-
-    func waitForAllPendingDrains() async {
-        while !entries.isEmpty {
-            let snapshot = entries
-            for entry in snapshot {
-                await entry.task.value
-            }
-        }
-    }
-}
-
 struct StudioSelectedCutEdge: Equatable {
     var cutIndex: Int
     var isEnd: Bool
@@ -98,37 +27,18 @@ struct StudioFilmstripState: Equatable {
     }
 }
 
-enum StudioSaveState: Equatable {
-    case idle
-    case saving
-    case saved
-    case failed(message: String, isConflict: Bool)
-}
-
 struct StudioSourceChangedNotice: Equatable {
     let oldSourceVersion: String
     let newSource: EditPreflightSource
 }
 
-struct StudioPendingCloseFailure: Equatable {
-    let message: String
-    let isConflict: Bool
-}
-
 @MainActor
 @Observable
-final class StudioEditorSession {
+final class StudioEditorSession: StudioActiveEditorSession {
     let player = StudioPlayerController()
+    let draft = StudioDraftSession()
 
-    private(set) var isOpening: Bool = true
-    private(set) var openError: String?
-    private(set) var isClosing: Bool = false
-
-    private(set) var project: EditProjectView?
     private(set) var source: EditPreflightSource?
-    private(set) var created: Bool = false
-    private(set) var serverRevision: UInt64 = 0
-    private(set) var hasUserEdited: Bool = false
 
     var model = StudioTimelineModel(durationMS: 1000, displayWidth: 1920, displayHeight: 1080)
     var currentMS: Int64 = 0
@@ -163,20 +73,27 @@ final class StudioEditorSession {
     private(set) var isDetectingCrop: Bool = false
     private(set) var isCancellingDetectCrop: Bool = false
 
-    // Save pipeline, conflict/close guard & source-changed guard
-    private(set) var saveCoordinator = StudioSaveCoordinatorState()
-    private(set) var saveState: StudioSaveState = .idle
+    // Source-changed guard & export sheet
     private(set) var sourceChangedNotice: StudioSourceChangedNotice?
-    private(set) var pendingCloseFailure: StudioPendingCloseFailure?
     var showExportSheet: Bool = false
+
+    // Delegated draft state (single source of truth in StudioDraftSession)
+    var isOpening: Bool { draft.isOpening }
+    var openError: String? { draft.openError }
+    var isClosing: Bool { draft.isClosing }
+    var project: EditProjectView? { draft.project }
+    var created: Bool { draft.created }
+    var serverRevision: UInt64 { draft.serverRevision }
+    var hasUserEdited: Bool { draft.hasUserEdited }
+    var saveCoordinator: StudioSaveCoordinatorState { draft.saveCoordinator }
+    var saveState: StudioSaveState { draft.saveState }
+    var pendingCloseFailure: StudioPendingCloseFailure? { draft.pendingCloseFailure }
+    var isTerminated: Bool { draft.isTerminated }
 
     @ObservationIgnored private weak var api: APIClient?
     @ObservationIgnored private var activeProfile: ServerProfile = .localDefault
     @ObservationIgnored private var activeRequest: StudioEditorRequest?
     @ObservationIgnored private var sessionGeneration: Int = 0
-    @ObservationIgnored private var workingRecipe: EditRecipe = EditRecipe()
-    @ObservationIgnored private var workingMode: String = VideoEditMode.precise
-    @ObservationIgnored private var workingTitle: String = ""
     @ObservationIgnored private var timelineTrackWidthPt: Double = 800
 
     // Registered task handles paired with per-task generation tokens (Rule 5)
@@ -184,10 +101,6 @@ final class StudioEditorSession {
     @ObservationIgnored private var openTaskToken: Int = 0
     @ObservationIgnored private var playerLoadTask: Task<Void, Never>?
     @ObservationIgnored private var playerLoadTaskToken: Int = 0
-    @ObservationIgnored private var saveDebounceTask: Task<Void, Never>?
-    @ObservationIgnored private var saveDebounceTaskToken: Int = 0
-    @ObservationIgnored private var saveInFlightTask: Task<Void, Never>?
-    @ObservationIgnored private var saveInFlightTaskToken: Int = 0
     @ObservationIgnored private var filmstripTask: Task<Void, Never>?
     @ObservationIgnored private var filmstripTaskToken: Int = 0
     @ObservationIgnored private var suggestionsTask: Task<Void, Never>?
@@ -221,11 +134,44 @@ final class StudioEditorSession {
     @ObservationIgnored private var userEditedCropDuringDetection: Bool = false
     @ObservationIgnored private var detectCropSSEWakeup: Bool = false
 
-    // Pending close continuation when save fails/conflicts on exit
-    @ObservationIgnored private var pendingCloseCallback: (() -> Void)?
-    // Guards against duplicate drain/delete after clean exit (back / export / quit / switch profile)
-    @ObservationIgnored private(set) var isTerminated: Bool = false
-    @ObservationIgnored private var hasStartedDisappearDrain: Bool = false
+    init() {
+        draft.recipeBuilder = { [weak self] in
+            self?.buildCurrentRecipe() ?? EditRecipe()
+        }
+        draft.onSourceChangedError = { [weak self] error in
+            self?.handlePossibleSourceChanged(error) ?? false
+        }
+        draft.isUntouchedEmptyDraftCheck = { [weak self] in
+            guard let self else { return false }
+            return self.draft.created && !self.draft.hasUserEdited && !self.model.hasExportableEdits && self.sourceChangedNotice == nil
+        }
+        draft.isBusyWithExternalOperation = { [weak self] in
+            self?.isDetectingCrop ?? false
+        }
+        draft.allowsImmediateCleanClose = { [weak self] in
+            guard let self else { return false }
+            return self.sourceChangedNotice != nil && !self.draft.hasUserEdited
+        }
+        draft.onBeforeFlush = { [weak self] in
+            await self?.cancelDetectCropIfRunningBeforeFlush()
+        }
+        draft.onBeforeDiscardClose = { [weak self] in
+            await self?.cancelDetectCropIfRunningForDiscard()
+        }
+        draft.onBeforeDisappearDrain = { [weak self] in
+            self?.player.shutdown()
+            self?.cancelNonSaveUITasks()
+        }
+        draft.onBeforeShutdown = { [weak self] in
+            guard let self else { return }
+            self.sessionGeneration += 1
+            self.cancelLocalTasks()
+            self.player.shutdown()
+        }
+        draft.reloadHandler = { [weak self] in
+            self?.reloadFromServer()
+        }
+    }
 
     /// Rule 1: Only expose paused still image when it matches the current playhead position.
     var currentStillImage: NSImage? {
@@ -248,12 +194,12 @@ final class StudioEditorSession {
 
     /// Source version currently stored in the recipe (remains old until user confirms source change).
     var recipeSourceVersion: String {
-        let recipeSV = workingRecipe.crop?.items.first?.sourceVersion ?? ""
+        let recipeSV = draft.recipe.crop?.items.first?.sourceVersion ?? ""
         if !recipeSV.isEmpty { return recipeSV }
         return source?.sourceVersion ?? ""
     }
 
-    var currentMode: String { workingMode }
+    var currentMode: String { draft.mode }
 
     var canExportNow: Bool {
         !isOpening &&
@@ -275,7 +221,7 @@ final class StudioEditorSession {
 
     var estimatedOutputBytes: Int64 {
         guard let src = source, model.durationMS > 0 else { return 0 }
-        let effectiveMode = (model.isFullFrame && model.hasTimeCuts && workingMode == VideoEditMode.fast)
+        let effectiveMode = (model.isFullFrame && model.hasTimeCuts && draft.mode == VideoEditMode.fast)
             ? VideoEditMode.fast
             : VideoEditMode.precise
         return StudioTimelineModel.estimatedOutputBytes(
@@ -289,11 +235,11 @@ final class StudioEditorSession {
     }
 
     var hasPendingUnsavedWork: Bool {
-        !saveCoordinator.canCloseWithoutPrompt || saveDebounceTask != nil || saveInFlightTask != nil || isDetectingCrop
+        draft.hasPendingUnsavedWork
     }
 
     var isUntouchedEmptyDraft: Bool {
-        created && !hasUserEdited && !model.hasExportableEdits && sourceChangedNotice == nil
+        draft.isUntouchedEmptyDraft
     }
 
     // MARK: - Open & Switch Video
@@ -309,7 +255,7 @@ final class StudioEditorSession {
     }
 
     func open(request: StudioEditorRequest, api: APIClient, profile: ServerProfile) {
-        cancelAllTasks()
+        cancelLocalTasks()
         sessionGeneration += 1
         let gen = sessionGeneration
 
@@ -317,21 +263,9 @@ final class StudioEditorSession {
         self.activeProfile = profile
         self.activeRequest = request
 
-        isOpening = true
-        openError = nil
-        isClosing = false
-        isTerminated = false
-        hasStartedDisappearDrain = false
-        project = nil
+        draft.beginExternalOpen(api: api, request: request)
         source = nil
-        created = false
-        serverRevision = 0
-        hasUserEdited = false
-        saveCoordinator.resetClean()
-        saveState = .idle
         sourceChangedNotice = nil
-        pendingCloseFailure = nil
-        pendingCloseCallback = nil
         rawSuggestions = []
         dismissedSuggestionKinds = []
         selectedCropHandle = nil
@@ -382,7 +316,8 @@ final class StudioEditorSession {
     ) async {
         // Wait for any window-close background save of the same draft to finish before loading from server
         await StudioPendingSaveRegistry.shared.waitForPendingDrains(
-            videoID: request.videoID,
+            kind: VideoEditKind.crop,
+            videoIDs: [request.videoID],
             projectID: request.projectID
         )
         guard generation == sessionGeneration, !Task.isCancelled else { return }
@@ -427,17 +362,8 @@ final class StudioEditorSession {
                 mismatchNotice = nil
             }
 
-            self.project = resolvedProject
             self.source = resolvedSource
-            self.created = resolvedCreated
-            self.serverRevision = resolvedProject.revision
-            self.workingRecipe = resolvedProject.recipe
-            self.workingMode = resolvedProject.mode.isEmpty ? VideoEditMode.precise : resolvedProject.mode
-            self.workingTitle = resolvedProject.title
             self.sourceChangedNotice = mismatchNotice
-            if mismatchNotice != nil {
-                self.saveCoordinator.suspendAutoSave()
-            }
             self.model = StudioTimelineModel(
                 durationMS: durMS,
                 displayWidth: dispW,
@@ -448,10 +374,14 @@ final class StudioEditorSession {
                 legacyKeepRange: legacyKeep,
                 preferredCropPublishPolicy: savedPolicy
             )
+            self.draft.finishExternalOpen(
+                project: resolvedProject,
+                created: resolvedCreated,
+                suspendAutoSave: mismatchNotice != nil
+            )
 
             let initialSeek = min(durMS, max(0, durMS / 12))
             self.currentMS = initialSeek
-            self.isOpening = false
 
             self.player.removeRangesProvider = { [weak self] in
                 self?.model.removeRanges ?? []
@@ -468,14 +398,12 @@ final class StudioEditorSession {
         } catch is CancellationError {
             // Never leave an active visible session stuck forever in loading state if openTask was cancelled unexpectedly.
             if generation == sessionGeneration && !isTerminated {
-                self.openError = "载入已中断，请点击重试"
-                self.isOpening = false
+                self.draft.failExternalOpen("载入已中断，请点击重试")
             }
             return
         } catch {
             guard generation == sessionGeneration else { return }
-            self.openError = error.localizedDescription
-            self.isOpening = false
+            self.draft.failExternalOpen(error.localizedDescription)
         }
     }
 
@@ -543,13 +471,13 @@ final class StudioEditorSession {
         dismissedSuggestionKinds = []
 
         source = newSrc
-        if var crop = workingRecipe.crop, !crop.items.isEmpty {
+        if var crop = draft.recipe.crop, !crop.items.isEmpty {
             crop.items[0].sourceVersion = newSrc.sourceVersion
-            workingRecipe.crop = crop
+            draft.recipe.crop = crop
         }
         model = model.adaptedToNewSource(displayWidth: dispW, displayHeight: dispH, durationMS: durMS, frameRate: fps)
         sourceChangedNotice = nil
-        _ = saveCoordinator.resumeAutoSave()
+        _ = draft.resumeAutoSave(scheduleIfDirty: false)
         selectedCropHandle = nil
         selectedCutEdge = nil
         selectedCutIndex = nil
@@ -592,11 +520,11 @@ final class StudioEditorSession {
             if let opened = try? await api.openVideoEdit(videoID: videoID) {
                 guard gen == self.sessionGeneration, !Task.isCancelled else { return }
                 self.sourceChangedNotice = StudioSourceChangedNotice(oldSourceVersion: oldSV, newSource: opened.source)
-                self.saveCoordinator.suspendAutoSave()
+                self.draft.suspendAutoSave()
                 self.showExportSheet = false
             } else if let currentSrc = self.source, gen == self.sessionGeneration {
                 self.sourceChangedNotice = StudioSourceChangedNotice(oldSourceVersion: oldSV, newSource: currentSrc)
-                self.saveCoordinator.suspendAutoSave()
+                self.draft.suspendAutoSave()
                 self.showExportSheet = false
             }
         }
@@ -1217,9 +1145,7 @@ final class StudioEditorSession {
         isCancellingDetectCrop = false
         userEditedCropDuringDetection = false
         detectCropSSEWakeup = false
-        saveDebounceTask?.cancel()
-        saveDebounceTask = nil
-        saveCoordinator.suspendAutoSave()
+        draft.suspendAutoSave()
 
         detectCropTask?.cancel()
         detectCropTaskToken += 1
@@ -1233,9 +1159,8 @@ final class StudioEditorSession {
             guard let self else { return }
 
             // Step 1: Wait for any in-flight PUT, then save with confirmed=false on the single serial channel
-            let preSaved = await self.performSerializedSpecialSave(
-                generation: gen,
-                confirmedOverride: false
+            let preSaved = await self.draft.performSpecialSave(
+                recipeOverride: self.buildCurrentRecipe(confirmedOverride: false)
             )
             guard gen == self.sessionGeneration, self.detectCropTaskToken == token, !Task.isCancelled else {
                 if gen == self.sessionGeneration {
@@ -1255,8 +1180,7 @@ final class StudioEditorSession {
                     expectedRevision: self.serverRevision
                 )
                 guard gen == self.sessionGeneration, self.detectCropTaskToken == token, !Task.isCancelled else { return }
-                self.project = current
-                self.serverRevision = current.revision
+                self.draft.syncServerProject(current)
 
                 let deadline = Date().addingTimeInterval(90)
                 while current.status == VideoEditProjectStatus.analyzing && Date() < deadline {
@@ -1268,8 +1192,7 @@ final class StudioEditorSession {
                     guard gen == self.sessionGeneration, self.detectCropTaskToken == token, !Task.isCancelled else { return }
                     current = try await api.fetchVideoEditProject(id: project.id)
                     guard gen == self.sessionGeneration, self.detectCropTaskToken == token, !Task.isCancelled else { return }
-                    self.project = current
-                    self.serverRevision = current.revision
+                    self.draft.syncServerProject(current)
                 }
 
                 // Rule 4b: On timeout while server is still analyzing, cancel server & confirm exit from analyzing
@@ -1281,10 +1204,7 @@ final class StudioEditorSession {
                     return
                 }
 
-                self.project = current
-                self.serverRevision = current.revision
-                self.workingRecipe.unknownFields = current.recipe.unknownFields
-                self.workingRecipe.tracks = current.recipe.tracks
+                self.draft.syncServerProject(current)
 
                 let analysisStatus = current.analysis?.status ?? ""
                 if analysisStatus == "cancelled" {
@@ -1319,8 +1239,7 @@ final class StudioEditorSession {
                         self.model.pushUndoSnapshot()
                         self.model.aspectRatio = .free
                         self.model.cropRect = next
-                        self.hasUserEdited = true
-                        self.saveCoordinator.markEdited()
+                        self.draft.markEdited(scheduleAutoSave: false)
                         self.finishDetectionAndResumeSaves()
                         toast("找到黑边，已框好", false)
                     }
@@ -1340,7 +1259,7 @@ final class StudioEditorSession {
                     return
                 }
                 if let apiErr = error as? APIError, apiErr.isConflict {
-                    self.saveState = .failed(message: "草稿已在别处更新，请重新载入或另存为新草稿", isConflict: true)
+                    self.draft.recordExternalFailure(message: "草稿已在别处更新，请重新载入或另存为新草稿", isConflict: true)
                 } else {
                     toast("识别黑边失败：\(error.localizedDescription)", true)
                 }
@@ -1377,8 +1296,7 @@ final class StudioEditorSession {
             guard generation == sessionGeneration else { return false }
             if let latest = try? await api.fetchVideoEditProject(id: projectID) {
                 guard generation == sessionGeneration else { return false }
-                self.project = latest
-                self.serverRevision = latest.revision
+                self.draft.syncServerProject(latest)
                 if latest.status != VideoEditProjectStatus.analyzing {
                     return true
                 }
@@ -1396,10 +1314,32 @@ final class StudioEditorSession {
         isDetectingCrop = false
         isCancellingDetectCrop = false
         // Restore confirmed = true in server draft (and flush any local edits made during detection)
-        saveCoordinator.markEdited()
+        draft.markDirtyWithoutUserFlag(scheduleAutoSave: false)
         if sourceChangedNotice == nil {
-            _ = saveCoordinator.resumeAutoSave()
-            scheduleDebouncedSave()
+            _ = draft.resumeAutoSave(scheduleIfDirty: true)
+        }
+    }
+
+    private func cancelDetectCropIfRunningBeforeFlush() async {
+        let gen = sessionGeneration
+        if isDetectingCrop || project?.status == VideoEditProjectStatus.analyzing {
+            detectCropTask?.cancel()
+            detectCropTaskToken += 1
+            if let projectID = project?.id {
+                _ = await cancelServerAnalysisAndWait(projectID: projectID, generation: gen)
+            }
+            isDetectingCrop = false
+            isCancellingDetectCrop = false
+            if sourceChangedNotice == nil {
+                _ = draft.resumeAutoSave(scheduleIfDirty: false)
+            }
+        }
+    }
+
+    private func cancelDetectCropIfRunningForDiscard() async {
+        let gen = sessionGeneration
+        if let analyzingID = (isDetectingCrop || project?.status == VideoEditProjectStatus.analyzing) ? project?.id : nil {
+            _ = await cancelServerAnalysisAndWait(projectID: analyzingID, generation: gen)
         }
     }
 
@@ -1571,148 +1511,22 @@ final class StudioEditorSession {
         }
     }
 
-    // MARK: - Single Serial Save Channel Driven by Edit Version (Rule 3)
+    // MARK: - Save & Lifecycle Delegation to Shared StudioDraftSession
 
     private func markEditedAndScheduleSave() {
-        hasUserEdited = true
-        saveCoordinator.markEdited()
-        pendingCloseFailure = nil
-        guard !saveCoordinator.isSuspended, sourceChangedNotice == nil else {
-            return
-        }
-        scheduleDebouncedSave()
+        draft.markEdited(scheduleAutoSave: sourceChangedNotice == nil)
     }
 
-    private func scheduleDebouncedSave() {
-        saveDebounceTask?.cancel()
-        saveDebounceTaskToken += 1
-        let token = saveDebounceTaskToken
-        let gen = sessionGeneration
-        saveDebounceTask = Task { [weak self] in
-            defer {
-                if let self, self.saveDebounceTaskToken == token {
-                    self.saveDebounceTask = nil
-                }
-            }
-            try? await Task.sleep(for: .milliseconds(350))
-            guard let self, gen == self.sessionGeneration, !Task.isCancelled else { return }
-            guard !self.saveCoordinator.isSuspended else { return }
-            self.triggerSerialSaveDrain()
-        }
-    }
-
-    private func waitForInFlightSaveToFinish() async {
-        while let inFlight = saveInFlightTask {
-            await inFlight.value
-        }
-    }
-
-    /// Flushes all pending edits (including any edit made mid-PUT before debounce fired) on the single serial channel.
     @discardableResult
     func flushSavesNow() async -> Bool {
-        let gen = sessionGeneration
-        // Rule 4b: If detecting black bars, cancel server analysis and wait until server leaves analyzing first
-        if isDetectingCrop || project?.status == VideoEditProjectStatus.analyzing {
-            detectCropTask?.cancel()
-            detectCropTaskToken += 1
-            if let projectID = project?.id {
-                _ = await cancelServerAnalysisAndWait(projectID: projectID, generation: gen)
-            }
-            isDetectingCrop = false
-            isCancellingDetectCrop = false
-            if sourceChangedNotice == nil {
-                _ = saveCoordinator.resumeAutoSave()
-            }
-        }
-
-        saveDebounceTask?.cancel()
-        saveDebounceTask = nil
-
-        await waitForInFlightSaveToFinish()
-
-        if saveCoordinator.hasUnsavedEdits && !saveCoordinator.isSuspended {
-            triggerSerialSaveDrain()
-            await waitForInFlightSaveToFinish()
-        }
-
-        return saveCoordinator.canCloseWithoutPrompt
-    }
-
-    private func triggerSerialSaveDrain() {
-        guard saveInFlightTask == nil else { return }
-        guard saveCoordinator.needsSave else { return }
-        let gen = sessionGeneration
-        saveInFlightTaskToken += 1
-        let token = saveInFlightTaskToken
-        saveInFlightTask = Task { [weak self] in
-            defer {
-                if let self, self.saveInFlightTaskToken == token {
-                    self.saveInFlightTask = nil
-                }
-            }
-            await self?.runSerialSaveDrain(generation: gen, taskToken: token)
-        }
-    }
-
-    private func runSerialSaveDrain(generation: Int, taskToken: Int) async {
-        while generation == sessionGeneration && saveInFlightTaskToken == taskToken && !Task.isCancelled {
-            guard !saveCoordinator.isSuspended else { break }
-            guard let sentVersion = saveCoordinator.beginSave() else { break }
-            let ok = await performSingleSave(generation: generation, sentVersion: sentVersion)
-            if !ok { break }
-            if !saveCoordinator.hasUnsavedEdits { break }
-        }
-    }
-
-    /// Runs a special PUT (export options, detect-crop confirmed=false, duplicate-save) on the SAME single serial channel.
-    @discardableResult
-    private func performSerializedSpecialSave(
-        generation: Int,
-        publishPolicyOverride: String? = nil,
-        modeOverride: String? = nil,
-        tracksOverride: EditTrackChoices? = nil,
-        confirmedOverride: Bool? = nil
-    ) async -> Bool {
-        saveDebounceTask?.cancel()
-        saveDebounceTask = nil
-        await waitForInFlightSaveToFinish()
-        guard generation == sessionGeneration, !Task.isCancelled else { return false }
-
-        saveInFlightTaskToken += 1
-        let token = saveInFlightTaskToken
-        var resultOK = false
-
-        let task = Task { [weak self] in
-            defer {
-                if let self, self.saveInFlightTaskToken == token {
-                    self.saveInFlightTask = nil
-                }
-            }
-            guard let self, generation == self.sessionGeneration, !Task.isCancelled else { return }
-            guard let sentVersion = self.saveCoordinator.beginSave(forceEvenIfClean: true) else { return }
-            resultOK = await self.performSingleSave(
-                generation: generation,
-                sentVersion: sentVersion,
-                publishPolicyOverride: publishPolicyOverride,
-                modeOverride: modeOverride,
-                tracksOverride: tracksOverride,
-                confirmedOverride: confirmedOverride
-            )
-            // If edits arrived during this special save and auto-save isn't suspended, keep draining serially
-            if resultOK && !self.saveCoordinator.isSuspended && self.saveCoordinator.hasUnsavedEdits {
-                await self.runSerialSaveDrain(generation: generation, taskToken: token)
-            }
-        }
-        saveInFlightTask = task
-        await task.value
-        return resultOK
+        await draft.flushSavesNow()
     }
 
     private func buildCurrentRecipe(
         publishPolicyOverride: String? = nil,
         confirmedOverride: Bool? = nil
     ) -> EditRecipe {
-        var recipe = workingRecipe
+        var recipe = draft.recipe
         let vid = source?.videoID ?? activeRequest?.videoID ?? 0
         var crop = recipe.crop ?? EditCropRecipe(publishPolicy: nil, items: [])
 
@@ -1753,128 +1567,6 @@ final class StudioEditorSession {
         return recipe
     }
 
-    @discardableResult
-    private func performSingleSave(
-        generation: Int,
-        sentVersion: UInt64,
-        publishPolicyOverride: String? = nil,
-        modeOverride: String? = nil,
-        tracksOverride: EditTrackChoices? = nil,
-        confirmedOverride: Bool? = nil,
-        didRetryTimeout: Bool = false
-    ) async -> Bool {
-        guard let api, let project else {
-            saveCoordinator.completeSaveCancelled(sentVersion: sentVersion)
-            return false
-        }
-        saveState = .saving
-
-        var recipeToSend = buildCurrentRecipe(
-            publishPolicyOverride: publishPolicyOverride,
-            confirmedOverride: confirmedOverride
-        )
-        if let tracksOverride {
-            recipeToSend.tracks = tracksOverride
-        }
-        let modeToSend = modeOverride ?? workingMode
-        let expectedRev = serverRevision
-
-        do {
-            let updated = try await api.updateVideoEditRecipe(
-                projectID: project.id,
-                expectedRevision: expectedRev,
-                recipe: recipeToSend,
-                mode: modeToSend,
-                title: workingTitle
-            )
-            guard generation == sessionGeneration, !Task.isCancelled else {
-                saveCoordinator.completeSaveCancelled(sentVersion: sentVersion)
-                return false
-            }
-            self.project = updated
-            self.serverRevision = updated.revision
-            self.workingRecipe = updated.recipe
-            self.workingMode = updated.mode.isEmpty ? modeToSend : updated.mode
-            self.workingTitle = updated.title
-            let stillDirty = saveCoordinator.completeSaveSuccess(sentVersion: sentVersion)
-            self.saveState = stillDirty ? .saving : .saved
-            return true
-        } catch is CancellationError {
-            saveCoordinator.completeSaveCancelled(sentVersion: sentVersion)
-            return false
-        } catch {
-            guard generation == sessionGeneration else {
-                saveCoordinator.completeSaveCancelled(sentVersion: sentVersion)
-                return false
-            }
-            if handlePossibleSourceChanged(error) {
-                let msg = "原视频已变化，请先确认按新文件继续"
-                saveCoordinator.completeSaveFailure(sentVersion: sentVersion, message: msg, isConflict: false)
-                self.saveState = .failed(message: msg, isConflict: false)
-                return false
-            }
-            if let apiErr = error as? APIError {
-                if apiErr.isTimeout {
-                    if let latest = await api.reconcileVideoEditAfterTimeout(projectID: project.id),
-                       generation == sessionGeneration {
-                        switch reconcileRecipeTimeout(
-                            sentRecipe: recipeToSend,
-                            sentMode: modeToSend,
-                            sentTitle: workingTitle,
-                            expectedRevision: expectedRev,
-                            serverProject: latest
-                        ) {
-                        case .alreadyApplied:
-                            self.project = latest
-                            self.serverRevision = latest.revision
-                            self.workingRecipe = latest.recipe
-                            self.workingMode = latest.mode.isEmpty ? modeToSend : latest.mode
-                            self.workingTitle = latest.title
-                            let stillDirty = saveCoordinator.completeSaveSuccess(sentVersion: sentVersion)
-                            self.saveState = stillDirty ? .saving : .saved
-                            return true
-                        case .canRetryOnce:
-                            if !didRetryTimeout {
-                                return await performSingleSave(
-                                    generation: generation,
-                                    sentVersion: sentVersion,
-                                    publishPolicyOverride: publishPolicyOverride,
-                                    modeOverride: modeOverride,
-                                    tracksOverride: tracksOverride,
-                                    confirmedOverride: confirmedOverride,
-                                    didRetryTimeout: true
-                                )
-                            }
-                            let msg = "保存超时，本地修改已保留"
-                            saveCoordinator.completeSaveFailure(sentVersion: sentVersion, message: msg, isConflict: false)
-                            self.saveState = .failed(message: msg, isConflict: false)
-                            return false
-                        case .conflict:
-                            let msg = "保存超时且草稿已在别处更新，本地修改已保留"
-                            saveCoordinator.completeSaveFailure(sentVersion: sentVersion, message: msg, isConflict: true)
-                            self.saveState = .failed(message: msg, isConflict: true)
-                            return false
-                        }
-                    }
-                    let msg = "保存超时，本地修改已保留"
-                    saveCoordinator.completeSaveFailure(sentVersion: sentVersion, message: msg, isConflict: false)
-                    self.saveState = .failed(message: msg, isConflict: false)
-                    return false
-                }
-                if apiErr.isConflict {
-                    let msg = "草稿已在别处更新，本地修改已保留"
-                    saveCoordinator.completeSaveFailure(sentVersion: sentVersion, message: msg, isConflict: true)
-                    self.saveState = .failed(message: msg, isConflict: true)
-                    return false
-                }
-            }
-            let msg = "保存失败：\(error.localizedDescription)"
-            saveCoordinator.completeSaveFailure(sentVersion: sentVersion, message: msg, isConflict: false)
-            self.saveState = .failed(message: msg, isConflict: false)
-            return false
-        }
-    }
-
     func commitExportOptions(
         publishPolicy: String? = nil,
         mode: String? = nil,
@@ -1884,26 +1576,22 @@ final class StudioEditorSession {
             model.preferredCropPublishPolicy = publishPolicy
         }
         if let tracks {
-            workingRecipe.tracks = tracks
+            draft.recipe.tracks = tracks
         }
         if let mode {
-            workingMode = mode
+            draft.mode = mode
         }
-        hasUserEdited = true
-        saveCoordinator.markEdited()
-        return await performSerializedSpecialSave(
-            generation: sessionGeneration,
-            publishPolicyOverride: model.recipePublishPolicyToPersist,
+        draft.markEdited(scheduleAutoSave: false)
+        return await draft.performSpecialSave(
+            recipeOverride: buildCurrentRecipe(publishPolicyOverride: model.recipePublishPolicyToPersist),
             modeOverride: mode,
             tracksOverride: tracks
         )
     }
 
     var currentTracks: EditTrackChoices {
-        workingRecipe.tracks
+        draft.currentTracks
     }
-
-    // MARK: - Conflict Recovery: Reload or Duplicate as New Draft
 
     func reloadFromServer() {
         guard let req = activeRequest, let api else { return }
@@ -1914,304 +1602,38 @@ final class StudioEditorSession {
         )
     }
 
-    private func currentSaveFailureMessage() -> String {
-        if case .failed(let msg, _) = saveState, !msg.isEmpty {
-            return msg
-        }
-        if let msg = saveCoordinator.lastFailure?.message, !msg.isEmpty {
-            return msg
-        }
-        if sourceChangedNotice != nil {
-            return "原视频已变化，请重新打开核对后再保存"
-        }
-        return "保存草稿未完成"
-    }
-
-    /// Shared duplicate-and-save flow used by both UI conflict recovery and window-close conflict drain.
-    /// When `alreadyDuplicated` is true (retrying after `POST /duplicate` succeeded but `PUT` failed),
-    /// retries saving directly to the already-created duplicate draft instead of creating another empty copy.
-    private func performDuplicateAndSave(
-        generation: Int,
-        alreadyDuplicated: Bool = false
-    ) async -> (result: Result<Void, Error>, didCreateDuplicate: Bool) {
-        guard let api, let project else {
-            return (.failure(APIError.networkError("草稿未就绪")), alreadyDuplicated)
-        }
-        saveDebounceTask?.cancel()
-        saveDebounceTask = nil
-        saveState = .saving
-
-        await waitForInFlightSaveToFinish()
-        guard generation == sessionGeneration else {
-            return (.failure(CancellationError()), alreadyDuplicated)
-        }
-
-        var createdDup = alreadyDuplicated
-        do {
-            if !createdDup {
-                let dup = try await api.duplicateVideoEditProject(id: project.id)
-                guard generation == sessionGeneration else {
-                    return (.failure(CancellationError()), false)
-                }
-                self.project = dup
-                self.serverRevision = dup.revision
-                self.created = false
-                createdDup = true
-            }
-            self.saveCoordinator.markEdited()
-            let ok = await self.performSerializedSpecialSave(generation: generation)
-            if ok {
-                self.pendingCloseFailure = nil
-                return (.success(()), createdDup)
-            }
-            if case .failed(let msg, _) = self.saveState {
-                return (.failure(APIError.networkError(msg)), createdDup)
-            }
-            return (.failure(APIError.networkError("保存新草稿未完成")), createdDup)
-        } catch {
-            return (.failure(error), createdDup)
-        }
-    }
-
     func saveAsNewDraft(closeAfterSave: Bool = false, toast: @escaping (String, Bool) -> Void) {
-        guard api != nil, project != nil else { return }
-        let gen = sessionGeneration
-        Task { [weak self] in
-            guard let self else { return }
-            let outcome = await self.performDuplicateAndSave(generation: gen)
-            guard gen == self.sessionGeneration else { return }
-            switch outcome.result {
-            case .success:
-                toast("已另存为新草稿", false)
-                if closeAfterSave, let finish = self.pendingCloseCallback {
-                    self.pendingCloseCallback = nil
-                    self.shutdownImmediately()
-                    finish()
-                }
-            case .failure(let error):
-                if error is CancellationError { return }
-                let msg: String
-                if case .failed(let failMsg, _) = self.saveState {
-                    msg = failMsg
-                } else {
-                    msg = "另存新草稿失败：\(error.localizedDescription)"
-                    self.saveState = .failed(message: msg, isConflict: false)
-                }
-                if closeAfterSave {
-                    let isConf: Bool = {
-                        if case .failed(_, let c) = self.saveState { return c }
-                        return false
-                    }()
-                    self.pendingCloseFailure = StudioPendingCloseFailure(message: msg, isConflict: isConf)
-                }
-                toast(msg, true)
-            }
-        }
+        draft.saveAsNewDraft(closeAfterSave: closeAfterSave, toast: toast)
     }
 
-    /// Invoked from `StudioEditorView.onDisappear`.
-    /// - If already cleanly terminated (via Back / Export / Quit / Profile Switch), does nothing.
-    /// - If unsaved edits / analyzing / conflict remain (e.g. red close button or ⌘W), stops playback immediately,
-    ///   keeps `self` alive in a registered background task to drain via `flushSavesNow()` (and duplicate on 409 conflict).
-    /// - Non-conflict failures and conflict-duplicate failures prompt the user with Retry / Discard via
-    ///   `StudioWindowCloseAlertPresenter.presentFailure` so edits are never silently lost.
     func handleViewDisappear(onDeferredNotice: @escaping (String) -> Void) {
-        guard !isTerminated, !hasStartedDisappearDrain else { return }
-
-        // Stop playback and UI-only background fetches immediately
-        player.shutdown()
-        cancelNonSaveUITasks()
-
-        guard !isOpening, openError == nil, project != nil, hasPendingUnsavedWork else {
-            shutdownImmediately()
-            return
-        }
-
-        hasStartedDisappearDrain = true
-        let gen = sessionGeneration
-        let vid = source?.videoID ?? activeRequest?.videoID ?? 0
-        let pid = project?.id
-        let drainID = UUID()
-
-        let drainTask = Task { @MainActor in
-            defer {
-                self.shutdownImmediately()
-                StudioPendingSaveRegistry.shared.unregister(id: drainID)
-            }
-
-            enum DrainPhase {
-                case normalFlush
-                case duplicateAsNewDraft
-            }
-
-            let alreadyConflicted = (
-                self.saveInFlightTask == nil &&
-                !self.isDetectingCrop &&
-                self.saveCoordinator.lastFailure?.isConflict == true
-            )
-            var phase: DrainPhase = alreadyConflicted ? .duplicateAsNewDraft : .normalFlush
-            var didCreateDuplicate = false
-
-            while true {
-                switch phase {
-                case .normalFlush:
-                    let saved = await self.flushSavesNow()
-                    if saved {
-                        return
-                    }
-                    let isConflict: Bool = {
-                        if case .failed(_, let conflict) = self.saveState, conflict { return true }
-                        return self.saveCoordinator.lastFailure?.isConflict == true
-                    }()
-                    if isConflict {
-                        phase = .duplicateAsNewDraft
-                        continue
-                    }
-
-                    let reason = self.currentSaveFailureMessage()
-                    let decision = StudioWindowCloseAlertPresenter.presentFailure(reason)
-                    switch decision {
-                    case .retry:
-                        self.saveCoordinator.markEdited()
-                        continue
-                    case .discard:
-                        return
-                    }
-
-                case .duplicateAsNewDraft:
-                    let outcome = await self.performDuplicateAndSave(
-                        generation: gen,
-                        alreadyDuplicated: didCreateDuplicate
-                    )
-                    didCreateDuplicate = outcome.didCreateDuplicate
-                    switch outcome.result {
-                    case .success:
-                        onDeferredNotice("草稿已在别处更新，已将刚才的修改另存为新草稿")
-                        return
-                    case .failure(let error):
-                        let reason: String
-                        if case .failed(let msg, _) = self.saveState, !msg.isEmpty {
-                            reason = msg
-                        } else {
-                            reason = "另存新草稿失败：\(error.localizedDescription)"
-                        }
-                        let decision = StudioWindowCloseAlertPresenter.presentFailure(reason)
-                        switch decision {
-                        case .retry:
-                            continue
-                        case .discard:
-                            return
-                        }
-                    }
-                }
-            }
-        }
-        StudioPendingSaveRegistry.shared.register(id: drainID, videoID: vid, projectID: pid, task: drainTask)
+        draft.handleViewDisappear(onDeferredNotice: onDeferredNotice)
     }
-
-    // MARK: - Safe Exit & Confirmed-Only Empty Draft Cleanup (Rules 1, 4b, 8)
 
     func closeCleanly(onFinished: @escaping () -> Void) {
-        guard !isClosing else { return }
         player.pause()
-
-        if isUntouchedEmptyDraft && !isDetectingCrop {
-            isClosing = true
-            Task { [weak self] in
-                guard let self else { return }
-                await self.cleanupEmptyDraftBeforeConfirmedExit()
-                self.shutdownImmediately()
-                onFinished()
-            }
-            return
-        }
-
-        if sourceChangedNotice != nil && !hasUserEdited && !isDetectingCrop {
-            shutdownImmediately()
-            onFinished()
-            return
-        }
-
-        if !hasPendingUnsavedWork {
-            shutdownImmediately()
-            onFinished()
-            return
-        }
-
-        isClosing = true
-        pendingCloseCallback = onFinished
-        Task { [weak self] in
-            guard let self else { return }
-            let saved = await self.flushSavesNow()
-            if saved {
-                self.pendingCloseFailure = nil
-                // Item 10: If user exited while detectBlackBars was running on an untouched empty draft, delete it
-                if self.isUntouchedEmptyDraft {
-                    await self.cleanupEmptyDraftBeforeConfirmedExit()
-                }
-                let finish = self.pendingCloseCallback
-                self.pendingCloseCallback = nil
-                self.shutdownImmediately()
-                finish?()
-            } else {
-                self.isClosing = false
-                if case .failed(let msg, let isConf) = self.saveState {
-                    self.pendingCloseFailure = StudioPendingCloseFailure(message: msg, isConflict: isConf)
-                } else {
-                    self.pendingCloseFailure = StudioPendingCloseFailure(message: "还有未保存的修改", isConflict: false)
-                }
-            }
-        }
+        draft.closeCleanly(onFinished: onFinished)
     }
 
     func retryCloseSave() {
-        guard let callback = pendingCloseCallback else { return }
-        pendingCloseFailure = nil
-        saveCoordinator.markEdited()
-        closeCleanly(onFinished: callback)
+        draft.retryCloseSave()
     }
 
     func discardAndClose() {
-        let callback = pendingCloseCallback
-        pendingCloseFailure = nil
-        pendingCloseCallback = nil
-        let gen = sessionGeneration
-        let analyzingID = (isDetectingCrop || project?.status == VideoEditProjectStatus.analyzing) ? project?.id : nil
-        Task { [weak self] in
-            if let self, let analyzingID {
-                _ = await self.cancelServerAnalysisAndWait(projectID: analyzingID, generation: gen)
-            }
-            self?.shutdownImmediately()
-            callback?()
-        }
+        draft.discardAndClose()
     }
 
     func cancelPendingClose() {
-        pendingCloseFailure = nil
-        pendingCloseCallback = nil
-        isClosing = false
+        draft.cancelPendingClose()
     }
 
-    /// Rule 8: Saves dirty edits (and cancels server analyzing if active) WITHOUT deleting an untouched empty draft.
-    /// Empty draft deletion is deferred to `cleanupEmptyDraftBeforeConfirmedExit()` after exit is 100% confirmed.
     func flushUnsavedEditsForExternalExit() async -> Bool {
         player.pause()
-        if isUntouchedEmptyDraft && !isDetectingCrop {
-            return true
-        }
-        if !hasPendingUnsavedWork {
-            return true
-        }
-        return await flushSavesNow()
+        return await draft.flushUnsavedEditsForExternalExit()
     }
 
-    /// Rule 8: Deletes untouched empty draft ONLY after the user/app has confirmed exit or profile switch.
     func cleanupEmptyDraftBeforeConfirmedExit() async {
-        guard isUntouchedEmptyDraft, let deleteID = project?.id, let api else { return }
-        saveDebounceTask?.cancel()
-        saveDebounceTask = nil
-        try? await api.deleteVideoEditProject(id: deleteID)
-        created = false
+        await draft.cleanupEmptyDraftBeforeConfirmedExit()
     }
 
     func handleVideoEditSSE(_ event: VideoEditStateEvent) {
@@ -2222,11 +1644,7 @@ final class StudioEditorSession {
     }
 
     func shutdownImmediately() {
-        isTerminated = true
-        sessionGeneration += 1
-        isClosing = false
-        cancelAllTasks()
-        player.shutdown()
+        draft.shutdownImmediately()
     }
 
     private func cancelNonSaveUITasks() {
@@ -2241,10 +1659,8 @@ final class StudioEditorSession {
         sourceRefreshTask?.cancel(); sourceRefreshTask = nil; sourceRefreshTaskToken += 1
     }
 
-    private func cancelAllTasks() {
+    private func cancelLocalTasks() {
         cancelNonSaveUITasks()
-        saveDebounceTask?.cancel(); saveDebounceTask = nil; saveDebounceTaskToken += 1
-        saveInFlightTask?.cancel(); saveInFlightTask = nil; saveInFlightTaskToken += 1
         detectCropTask?.cancel(); detectCropTask = nil; detectCropTaskToken += 1
     }
 

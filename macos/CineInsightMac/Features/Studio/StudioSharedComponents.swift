@@ -1,14 +1,45 @@
 import SwiftUI
 
-/// Launch target for opening the single-video Studio editor overlay.
-struct StudioEditorRequest: Identifiable, Equatable {
+/// Editor kinds supported by the native macOS Video Studio.
+enum StudioEditorKind: String, Equatable, Hashable, Sendable {
+    case crop = "crop"
+    case trimIntro = "trim_intro"
+    case merge = "merge"
+    case hdReplace = "hd_replace"
+
+    init?(apiKind: String) {
+        self.init(rawValue: apiKind)
+    }
+
+    var apiKind: String { rawValue }
+}
+
+/// Launch target for opening any of the four Studio editor overlays.
+struct StudioEditorRequest: Identifiable, Equatable, Sendable {
     let id = UUID()
-    let videoID: Int
+    let kind: StudioEditorKind
+    let videoIDs: [Int]
     let projectID: Int?
     let title: String
 
+    var videoID: Int { videoIDs.first ?? 0 }
+
+    init(
+        kind: StudioEditorKind,
+        videoIDs: [Int],
+        projectID: Int? = nil,
+        title: String = ""
+    ) {
+        self.kind = kind
+        self.videoIDs = videoIDs
+        self.projectID = projectID
+        self.title = title
+    }
+
+    /// Convenience initializer for Phase 1 single-video crop editor.
     init(videoID: Int, projectID: Int? = nil, title: String = "") {
-        self.videoID = videoID
+        self.kind = .crop
+        self.videoIDs = videoID > 0 ? [videoID] : []
         self.projectID = projectID
         self.title = title
     }
@@ -189,9 +220,22 @@ enum StudioCopy {
         switch kind {
         case VideoEditKind.crop: return "剪辑"
         case VideoEditKind.merge: return "合并"
-        case VideoEditKind.trimIntro: return "去片头"
+        case VideoEditKind.trimIntro: return "去片头片尾"
         case VideoEditKind.hdReplace: return "换成高清"
         default: return "剪辑"
+        }
+    }
+
+    static func sourceSummary(kind: String, videoCount: Int) -> String {
+        switch kind {
+        case VideoEditKind.trimIntro:
+            return videoCount > 0 ? "\(videoCount) 集" : ""
+        case VideoEditKind.merge:
+            return videoCount > 0 ? "\(videoCount) 段" : ""
+        case VideoEditKind.hdReplace:
+            return "长版与高清版"
+        default:
+            return ""
         }
     }
 

@@ -63,10 +63,27 @@ struct ContentView: View {
             topNavigationBar
                 .zIndex(20)
 
-            // Studio Single-Video Editor Full-Window Overlay (preserves underlying library scroll state)
+            // Studio Editor Full-Window Overlay (routed by editor kind; preserves underlying library scroll state)
             if let studioRequest = appState.activeStudioEditor {
-                StudioEditorView(request: studioRequest) {
-                    appState.activeStudioEditor = nil
+                Group {
+                    switch studioRequest.kind {
+                    case .crop:
+                        StudioEditorView(request: studioRequest) {
+                            appState.activeStudioEditor = nil
+                        }
+                    case .trimIntro:
+                        StudioSeriesEditorView(request: studioRequest) {
+                            appState.activeStudioEditor = nil
+                        }
+                    case .merge:
+                        StudioMergeEditorView(request: studioRequest) {
+                            appState.activeStudioEditor = nil
+                        }
+                    case .hdReplace:
+                        StudioHDEditorView(request: studioRequest) {
+                            appState.activeStudioEditor = nil
+                        }
+                    }
                 }
                 .transition(.opacity)
                 .zIndex(45)

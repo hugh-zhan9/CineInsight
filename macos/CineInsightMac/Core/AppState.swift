@@ -137,7 +137,7 @@ final class AppState {
     // Player & global overlays
     var activePlayer: PlayerLaunchRequest?
     var activeStudioEditor: StudioEditorRequest?
-    @ObservationIgnored weak var activeStudioSession: StudioEditorSession?
+    @ObservationIgnored weak var activeStudioSession: (any StudioActiveEditorSession)?
     var toast: ToastMessage?
     @ObservationIgnored private var isMainWindowVisible: Bool = false
     @ObservationIgnored private var deferredToast: ToastMessage?
@@ -486,6 +486,18 @@ final class AppState {
     func openStudioEditor(videoID: Int, projectID: Int? = nil, title: String = "") {
         guard api.capabilities.videoEdit else { return }
         activeStudioEditor = StudioEditorRequest(videoID: videoID, projectID: projectID, title: title)
+    }
+
+    /// Opens or creates a Studio editor by source video IDs (`POST /open` for crop, `POST /open-project` for others).
+    func openStudioEditor(kind: StudioEditorKind, videoIDs: [Int], title: String = "") {
+        guard api.capabilities.videoEdit, !videoIDs.isEmpty else { return }
+        activeStudioEditor = StudioEditorRequest(kind: kind, videoIDs: videoIDs, projectID: nil, title: title)
+    }
+
+    /// Resumes an existing Studio draft by project ID (`GET /projects/{id}`).
+    func openStudioProject(id: Int, kind: StudioEditorKind, videoIDs: [Int] = [], title: String = "") {
+        guard api.capabilities.videoEdit, id > 0 else { return }
+        activeStudioEditor = StudioEditorRequest(kind: kind, videoIDs: videoIDs, projectID: id, title: title)
     }
 
     func openBTSearch(query: String) {
