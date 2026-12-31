@@ -1824,6 +1824,42 @@ private func runPosterCardMultiSelectClickChecks(profile: ServerProfile) {
         "Suite G (Item 1): ⌘-click when multi-select is disabled keeps .play behavior"
     )
 
+    // CinemaMetaBadge (highlighted=false): text & border MUST remain identical and light in both Light (.aqua) and Dark (.darkAqua)
+    do {
+        func resolveRGBA(_ color: Color, appearanceName: NSAppearance.Name) -> (r: CGFloat, g: CGFloat, b: CGFloat, a: CGFloat)? {
+            guard let app = NSAppearance(named: appearanceName) else { return nil }
+            var result: (CGFloat, CGFloat, CGFloat, CGFloat)?
+            app.performAsCurrentDrawingAppearance {
+                if let resolved = NSColor(color).usingColorSpace(.sRGB) {
+                    result = (resolved.redComponent, resolved.greenComponent, resolved.blueComponent, resolved.alphaComponent)
+                }
+            }
+            return result
+        }
+
+        let textLight = resolveRGBA(CinemaMetaBadge.textColor(highlighted: false), appearanceName: .aqua)
+        let textDark = resolveRGBA(CinemaMetaBadge.textColor(highlighted: false), appearanceName: .darkAqua)
+        if let tl = textLight, let td = textDark {
+            let same = abs(tl.r - td.r) < 0.01 && abs(tl.g - td.g) < 0.01 && abs(tl.b - td.b) < 0.01 && abs(tl.a - td.a) < 0.01
+            let isLight = tl.r > 0.85 && tl.g > 0.85 && tl.b > 0.85 && tl.a > 0.85
+            expect(same && isLight,
+                   "Suite G (CinemaMetaBadge): non-highlighted text color is identical & light in Light/Dark (light=\(tl), dark=\(td))")
+        } else {
+            expect(false, "Suite G (CinemaMetaBadge): resolved text color in Light and Dark appearances")
+        }
+
+        let borderLight = resolveRGBA(CinemaMetaBadge.borderColor(highlighted: false), appearanceName: .aqua)
+        let borderDark = resolveRGBA(CinemaMetaBadge.borderColor(highlighted: false), appearanceName: .darkAqua)
+        if let bl = borderLight, let bd = borderDark {
+            let same = abs(bl.r - bd.r) < 0.01 && abs(bl.g - bd.g) < 0.01 && abs(bl.b - bd.b) < 0.01 && abs(bl.a - bd.a) < 0.01
+            let isLight = bl.r > 0.85 && bl.g > 0.85 && bl.b > 0.85 && bl.a > 0.05
+            expect(same && isLight,
+                   "Suite G (CinemaMetaBadge): non-highlighted border color is identical & light in Light/Dark (light=\(bl), dark=\(bd))")
+        } else {
+            expect(false, "Suite G (CinemaMetaBadge): resolved border color in Light and Dark appearances")
+        }
+    }
+
     // Real NSWindow + NSApp.postEvent/nextEvent mouse clicks on VideoPosterCard (unmodified @State private isHovered)
     do {
         let appState = AppState()
@@ -2071,6 +2107,14 @@ private func runMergePreviewGroupDetailChecks(stub: Phase2StudioStubServer, prof
             let files = StudioMergePreviewFormatting.clipFileNames(for: decoded.groups[0], clips: decoded.clips)
             expect(files == ["clip_25fps_02.mov", "clip_25fps_01.mov"],
                    "Suite I (Item 3): clipFileNames resolves filenames in group.videoIDs order (got \(files))")
+
+            // Subtitle deduplicates resolution when already present in title, and retains it when absent
+            let subWithResInTitle = StudioMergePreviewFormatting.groupSubtitle(group: decoded.groups[0], displayTitle: t25)
+            expect(!subWithResInTitle.contains("1920×1080") && subWithResInTitle.contains("2 段"),
+                   "Suite I (Subtitle dedup): omits duplicate resolution when title already includes 1920×1080 (got '\(subWithResInTitle)')")
+            let subWithoutResInTitle = StudioMergePreviewFormatting.groupSubtitle(group: decoded.groups[2], displayTitle: "北海道短片 全部一组")
+            expect(subWithoutResInTitle.contains("1280×720") && subWithoutResInTitle.contains("1 段"),
+                   "Suite I (Subtitle dedup): retains resolution when group title has no resolution (got '\(subWithoutResInTitle)')")
         } else {
             expect(false, "Suite I (Item 3): decode MergeDirectoryPreview fixture")
         }

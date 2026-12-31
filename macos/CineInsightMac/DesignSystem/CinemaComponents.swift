@@ -187,18 +187,28 @@ struct CinemaMetaBadge: View {
     let text: String
     var highlighted: Bool = false
 
+    /// Fixed appearance-invariant light text on the badge's dark translucent background
+    /// (matches bottom-right duration badge and `docs/context/native-ui.md` media-overlay rule).
+    static func textColor(highlighted: Bool) -> Color {
+        highlighted ? CinemaTheme.coralBright : Color.white.opacity(0.92)
+    }
+
+    static func borderColor(highlighted: Bool) -> Color {
+        highlighted ? CinemaTheme.coral.opacity(0.45) : Color.white.opacity(0.14)
+    }
+
     var body: some View {
         Text(text)
             .font(CinemaTheme.metadata(10.5))
             .fontWeight(.semibold)
-            .foregroundStyle(highlighted ? CinemaTheme.amberBright : CinemaTheme.inkPrimary)
+            .foregroundStyle(Self.textColor(highlighted: highlighted))
             .padding(.horizontal, 7)
             .padding(.vertical, 2.5)
             .background(Color.black.opacity(0.62))
             .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
             .overlay(
                 RoundedRectangle(cornerRadius: 5, style: .continuous)
-                    .stroke(highlighted ? CinemaTheme.amber.opacity(0.45) : CinemaTheme.hairline, lineWidth: 0.8)
+                    .stroke(Self.borderColor(highlighted: highlighted), lineWidth: 0.8)
             )
     }
 }
