@@ -145,6 +145,9 @@ private func windowFlow(_ appearance: NSAppearance.Name) {
 
     expect(server.snapshot.positions[10] == 6000 && server.snapshot.positions[20] == 4000,
            "First unresolved interval selected before any click")
+    var hasTallFocusRing: Bool { buttons.contains { $0.height > win.frame.height / 2 } }
+    expect(!hasTallFocusRing, "No system focus ring spanning the picture")
+    expect(focusedHandleX(in: hosting) != nil, "Opening highlights the circular grip")
     let export = buttons.first { $0.midY == win.frame.height - 27 && $0.maxX > 1000 }
     var sheet: [NSRect] { buttons.filter { $0.midX > 500 && $0.midX < 780 && $0.midY > 170 && $0.midY < 420 && $0.height <= 32 } }
     click(export, "disabled export")
@@ -170,6 +173,12 @@ private func windowFlow(_ appearance: NSAppearance.Name) {
     guard inspector.count == 5 else { expect(false, "Expected adjustment, decision and alignment buttons"); return }
     click(inspector[1], "晚一帧")
     expect(draft?.recipe.hdReplace?.segments.last?.hdStartMS == 2040, "Later moves HD to real next frame")
+    for character in ["Z", "z"] {
+        sendKey(in: win, code: 6, characters: "z", modifiers: .command)
+        expect(draft?.recipe.hdReplace?.segments.last?.hdStartMS == 2000, "Command-Z undoes one frame adjustment")
+        sendKey(in: win, code: 6, characters: character, modifiers: [.command, .shift])
+        expect(draft?.recipe.hdReplace?.segments.last?.hdStartMS == 2040, "Shift-Command-Z redoes one frame adjustment (\(character))")
+    }
     click(buttons.first { $0.midY == win.frame.height - 27 && $0.midX > 850 && $0.midX < 910 }, "撤销")
     expect(draft?.recipe.hdReplace?.segments.last?.hdStartMS == 2000, "Top-bar undo restores original alignment")
     click(inspector[2], "对上了")
@@ -191,11 +200,23 @@ private func windowFlow(_ appearance: NSAppearance.Name) {
         draft?.recipe.hdReplace?.segments.map(\.audioSource) == ["hd", "hd"] && draft?.sources.count == 2
     }
     pumpRunLoop(0.15)
+    let beforeExport = focusedHandleX(in: hosting)
     click(export, "导出…")
     expect(sheet.count == 2, "Top bar opens the common sheet")
+    expect(!hasTallFocusRing && focusedHandleX(in: hosting) == nil, "No divider focus effect over export")
+    sendKey(in: win, code: 124, characters: "\u{f703}", modifiers: [.numericPad, .function])
     let puts = server.snapshot.puts
     click(sheet.min { $0.midX < $1.midX }, "取消")
     expect(sheet.isEmpty && server.snapshot.puts == puts && server.snapshot.exportCalls.isEmpty && draft?.recipe.hdReplace?.segments.first?.confirmed == false, "Cancel never writes or checks")
+    guard let beforeExport, let restored = focusedHandleX(in: hosting) else {
+        expect(false, "Dismissing export restores the grip focus")
+        return
+    }
+    expect(abs(restored - beforeExport) < 1, "The divider did not receive the arrow while export was open")
+    sendKey(in: win, code: 123, characters: "\u{f702}", modifiers: [.numericPad, .function])
+    expect(focusedHandleX(in: hosting).map { $0 < restored - 1 } == true, "Left arrow moves the focused grip")
+    sendKey(in: win, code: 124, characters: "\u{f703}", modifiers: [.numericPad, .function])
+    expect(focusedHandleX(in: hosting).map { abs($0 - restored) < 1 } == true, "Right arrow moves the grip back")
     click(export, "导出…")
     click(sheet.max { $0.midX < $1.midX }, "导出")
     waitUntil("Queue success closes editor") { closed }

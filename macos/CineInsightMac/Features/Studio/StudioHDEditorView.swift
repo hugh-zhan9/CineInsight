@@ -84,7 +84,7 @@ private struct StudioHDWorkspace: View {
                 }.keyboardShortcut("z", modifiers: .command)
                 StudioIconButton(systemImage: "arrow.uturn.forward", label: "重做", isDisabled: !session.canRedo || !sourcesReady) {
                     session.redo()
-                }.keyboardShortcut("z", modifiers: [.command, .shift])
+                }.keyboardShortcut("Z", modifiers: [.command, .shift])
                 StudioPrimaryButton(title: "导出…", isDisabled: !session.canExport || !sourcesReady) {
                     session.openExport()
                 }
