@@ -1,7 +1,8 @@
 import SwiftUI
 
 /// Multi-select video picker sheet opened from the merge editor's trailing「添加片段…」card.
-/// Reuses `api.queryVideos`, disables already-present videos (no duplicates), and enforces the 500-clip cap.
+/// Reuses `api.queryVideos` with cursor pagination, disables already-present videos (no duplicates),
+/// enforces the 500-clip cap, surfaces search/load-more errors visibly, and discards stale responses.
 struct StudioMergeClipPickerSheet: View {
     let existingVideoIDs: Set<Int>
     let remainingCapacity: Int
@@ -12,16 +13,30 @@ struct StudioMergeClipPickerSheet: View {
 
     @State private var query: String = ""
     @State private var results: [VideoCard] = []
+    @State private var loadedKeyword: String? = nil
+    @State private var totalCount: Int = 0
+    @State private var nextCursor: String? = nil
+    @State private var hasMore: Bool = false
+
     @State private var selectedVideosByID: [Int: VideoCard] = [:]
     @State private var selectedOrder: [Int] = []
+
     @State private var isLoading: Bool = true
-    @State private var loadError: String?
+    @State private var loadError: String? = nil
+    @State private var isLoadingMore: Bool = false
+    @State private var loadMoreError: String? = nil
+
     @State private var searchGeneration: Int = 0
+    @State private var inFlightKeyword: String? = nil
     @State private var searchTask: Task<Void, Never>?
+    @State private var loadMoreTask: Task<Void, Never>?
     @FocusState private var isSearchFocused: Bool
+
+    private static let pageSize = 50
 
     private var selectedCount: Int { selectedOrder.count }
     private var slotsLeftAfterSelection: Int { max(0, remainingCapacity - selectedCount) }
+    private var trimmedQuery: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -30,7 +45,9 @@ struct StudioMergeClipPickerSheet: View {
                     .font(CinemaTheme.sectionTitle(18))
                     .foregroundStyle(CinemaTheme.inkPrimary)
                 Spacer()
-                Text(remainingCapacity > 0 ? "还可添加 \(slotsLeftAfterSelection) 段（上限 \(StudioMergeLimits.maxSources)）" : "已达 \(StudioMergeLimits.maxSources) 段上限")
+                Text(verbatim: remainingCapacity > 0
+                    ? "还可添加 \(String(slotsLeftAfterSelection)) 段（上限 \(String(StudioMergeLimits.maxSources))）"
+                    : "已达 \(String(StudioMergeLimits.maxSources)) 段上限")
                     .font(CinemaTheme.metadata(12))
                     .foregroundStyle(remainingCapacity > 0 ? CinemaTheme.inkSecondary : CinemaTheme.crimson)
             }
@@ -70,27 +87,47 @@ struct StudioMergeClipPickerSheet: View {
                     .stroke(isSearchFocused ? CinemaTheme.hairlineBright : CinemaTheme.hairline, lineWidth: 1)
             )
 
-            Group {
-                if isLoading && results.isEmpty {
-                    VStack(spacing: 10) {
-                        ProgressView()
-                        Text("正在加载影片…")
-                            .font(.system(size: 12.5))
-                            .foregroundStyle(CinemaTheme.inkSecondary)
+            // Item 7: Always surface search failure visibly even when results from the same keyword exist.
+            if let loadError, !results.isEmpty {
+                HStack(spacing: 8) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(CinemaTheme.crimson)
+                    Text(verbatim: loadError)
+                        .font(.system(size: 12))
+                        .foregroundStyle(CinemaTheme.inkPrimary)
+                        .lineLimit(2)
+                    Spacer()
+                    StudioPillButton(title: "重试") {
+                        triggerSearch(keyword: query, immediate: true)
                     }
-                    .frame(maxWidth: .infinity, minHeight: 300)
-                } else if let loadError, results.isEmpty {
+                }
+                .padding(10)
+                .background(CinemaTheme.crimson.opacity(0.10))
+                .clipShape(RoundedRectangle(cornerRadius: CinemaTheme.radiusSM, style: .continuous))
+            }
+
+            Group {
+                if let loadError, results.isEmpty {
                     VStack(spacing: 10) {
                         Image(systemName: "exclamationmark.triangle")
                             .font(.system(size: 22))
                             .foregroundStyle(CinemaTheme.crimson)
-                        Text(loadError)
+                        Text(verbatim: loadError)
                             .font(.system(size: 12.5))
                             .foregroundStyle(CinemaTheme.inkSecondary)
                             .multilineTextAlignment(.center)
                         StudioPillButton(title: "重试") {
                             triggerSearch(keyword: query, immediate: true)
                         }
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 300)
+                } else if isLoading && results.isEmpty {
+                    VStack(spacing: 10) {
+                        ProgressView()
+                        Text("正在加载影片…")
+                            .font(.system(size: 12.5))
+                            .foregroundStyle(CinemaTheme.inkSecondary)
                     }
                     .frame(maxWidth: .infinity, minHeight: 300)
                 } else if results.isEmpty {
@@ -109,6 +146,7 @@ struct StudioMergeClipPickerSheet: View {
                             ForEach(results) { video in
                                 candidateRow(video)
                             }
+                            paginationFooter
                         }
                     }
                     .frame(height: 320)
@@ -117,21 +155,21 @@ struct StudioMergeClipPickerSheet: View {
 
             HStack(spacing: 10) {
                 if selectedCount > 0 {
-                    Text("已选 \(selectedCount) 段")
+                    Text(verbatim: "已选 \(String(selectedCount)) 段")
                         .font(CinemaTheme.metadata(12))
                         .foregroundStyle(CinemaTheme.inkSecondary)
                 }
                 Spacer()
                 StudioPillButton(title: "取消") {
-                    cancelSearch()
+                    cancelTasks()
                     onCancel()
                 }
                 StudioPrimaryButton(
-                    title: selectedCount > 0 ? "添加 \(selectedCount) 段" : "添加",
+                    title: selectedCount > 0 ? "添加 \(String(selectedCount)) 段" : "添加",
                     isDisabled: selectedCount == 0
                 ) {
                     let chosen = selectedOrder.compactMap { selectedVideosByID[$0] }
-                    cancelSearch()
+                    cancelTasks()
                     onAddVideos(chosen)
                 }
             }
@@ -153,7 +191,58 @@ struct StudioMergeClipPickerSheet: View {
             triggerSearch(keyword: newValue, immediate: false)
         }
         .onDisappear {
-            cancelSearch()
+            cancelTasks()
+        }
+    }
+
+    @ViewBuilder
+    private var paginationFooter: some View {
+        if let loadMoreError {
+            HStack(spacing: 8) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .font(.system(size: 12))
+                    .foregroundStyle(CinemaTheme.crimson)
+                Text(verbatim: loadMoreError)
+                    .font(CinemaTheme.caption(12))
+                    .foregroundStyle(CinemaTheme.inkSecondary)
+                    .lineLimit(1)
+                Spacer()
+                StudioPillButton(title: "重试") {
+                    loadNextPage()
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
+        } else if isLoadingMore {
+            HStack(spacing: 8) {
+                ProgressView().controlSize(.small)
+                Text("正在加载更多…")
+                    .font(CinemaTheme.caption(12))
+                    .foregroundStyle(CinemaTheme.inkSecondary)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 10)
+        } else if hasMore && nextCursor != nil {
+            HStack {
+                Spacer()
+                StudioPillButton(title: "加载更多") {
+                    loadNextPage()
+                }
+                Spacer()
+            }
+            .padding(.vertical, 6)
+            .onAppear {
+                loadNextPage()
+            }
+        } else if !results.isEmpty {
+            let countLabel = totalCount > results.count
+                ? "已加载 \(String(results.count)) / 共 \(String(totalCount)) 个视频"
+                : "共 \(String(results.count)) 个视频"
+            Text(verbatim: countLabel)
+                .font(CinemaTheme.caption(11.5))
+                .foregroundStyle(CinemaTheme.inkSecondary)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 8)
         }
     }
 
@@ -165,7 +254,7 @@ struct StudioMergeClipPickerSheet: View {
 
         let resText: String = {
             if video.width > 0 && video.height > 0 {
-                return "\(video.width) × \(video.height)"
+                return StudioSpecFormatting.resolution(width: video.width, height: video.height)
             }
             return video.resolutionBadge
         }()
@@ -192,7 +281,7 @@ struct StudioMergeClipPickerSheet: View {
 
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(spacing: 6) {
-                        Text(video.effectiveTitle)
+                        Text(verbatim: video.effectiveTitle)
                             .font(CinemaTheme.cardTitle(13.5))
                             .foregroundStyle(alreadyAdded ? CinemaTheme.inkSecondary : CinemaTheme.inkPrimary)
                             .lineLimit(1)
@@ -210,13 +299,13 @@ struct StudioMergeClipPickerSheet: View {
 
                     HStack(spacing: 10) {
                         if video.duration > 0 {
-                            Text(video.formattedDuration)
+                            Text(verbatim: video.formattedDuration)
                         }
                         if !resText.isEmpty {
-                            Text(resText)
+                            Text(verbatim: resText)
                         }
                         if video.size > 0 {
-                            Text(video.formattedSize)
+                            Text(verbatim: video.formattedSize)
                         }
                     }
                     .font(CinemaTheme.metadata(12))
@@ -260,21 +349,43 @@ struct StudioMergeClipPickerSheet: View {
         }
     }
 
-    private func cancelSearch() {
+    private func cancelTasks() {
         searchTask?.cancel()
         searchTask = nil
+        inFlightKeyword = nil
+        loadMoreTask?.cancel()
+        loadMoreTask = nil
+        isLoadingMore = false
         searchGeneration += 1
     }
 
     private func triggerSearch(keyword rawKeyword: String, immediate: Bool) {
+        let keyword = rawKeyword.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !immediate && inFlightKeyword == keyword && searchTask != nil {
+            return
+        }
         searchTask?.cancel()
+        searchTask = nil
+        loadMoreTask?.cancel()
+        loadMoreTask = nil
         searchGeneration += 1
         let gen = searchGeneration
-        let keyword = rawKeyword.trimmingCharacters(in: .whitespacesAndNewlines)
+        inFlightKeyword = keyword
+
         isLoading = true
         loadError = nil
+        isLoadingMore = false
+        loadMoreError = nil
+        nextCursor = nil
+        hasMore = false
 
         searchTask = Task {
+            defer {
+                if gen == searchGeneration {
+                    searchTask = nil
+                    inFlightKeyword = nil
+                }
+            }
             if !immediate {
                 try? await Task.sleep(for: .milliseconds(240))
             }
@@ -283,17 +394,71 @@ struct StudioMergeClipPickerSheet: View {
                 let resp = try await appState.api.queryVideos(
                     keyword: keyword,
                     collapseVersions: false,
-                    limit: 50
+                    cursor: nil,
+                    limit: Self.pageSize
                 )
                 guard gen == searchGeneration, !Task.isCancelled else { return }
                 results = resp.videos
+                loadedKeyword = keyword
+                totalCount = resp.total
+                nextCursor = resp.nextCursor
+                hasMore = resp.hasMore && resp.nextCursor != nil
+                loadError = nil
                 isLoading = false
             } catch is CancellationError {
                 return
             } catch {
                 guard gen == searchGeneration, !Task.isCancelled else { return }
+                // Never leave stale results from a DIFFERENT keyword masquerading as results for the failed search.
+                if loadedKeyword != keyword {
+                    results = []
+                    loadedKeyword = nil
+                    totalCount = 0
+                }
+                nextCursor = nil
+                hasMore = false
                 loadError = error.localizedDescription
                 isLoading = false
+            }
+        }
+    }
+
+    private func loadNextPage() {
+        guard !isLoading, !isLoadingMore, hasMore, let cursor = nextCursor, !cursor.isEmpty else {
+            return
+        }
+        let gen = searchGeneration
+        let keyword = loadedKeyword ?? trimmedQuery
+        isLoadingMore = true
+        loadMoreError = nil
+
+        loadMoreTask = Task {
+            defer {
+                if gen == searchGeneration {
+                    loadMoreTask = nil
+                    isLoadingMore = false
+                }
+            }
+            do {
+                let resp = try await appState.api.queryVideos(
+                    keyword: keyword,
+                    collapseVersions: false,
+                    cursor: cursor,
+                    limit: Self.pageSize
+                )
+                guard gen == searchGeneration, !Task.isCancelled else { return }
+                let existing = Set(results.map(\.id))
+                let fresh = resp.videos.filter { !existing.contains($0.id) }
+                results.append(contentsOf: fresh)
+                totalCount = max(totalCount, resp.total)
+                nextCursor = resp.nextCursor
+                hasMore = resp.hasMore && resp.nextCursor != nil && !fresh.isEmpty
+                loadMoreError = nil
+            } catch is CancellationError {
+                return
+            } catch {
+                guard gen == searchGeneration, !Task.isCancelled else { return }
+                loadMoreError = error.localizedDescription
             }
         }
     }

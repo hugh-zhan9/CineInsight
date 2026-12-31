@@ -66,7 +66,7 @@ struct StudioSeriesEditorView: View {
                         api: appState.api,
                         title: "导出 \(session.displayTitle)",
                         primaryButtonTitle: "导出 \(session.exportableEpisodeCount) 集",
-                        isMultiOutput: true,
+                        groupWarningsByCode: true,
                         onEnqueued: {
                             session.showExportSheet = false
                             session.shutdownImmediately()

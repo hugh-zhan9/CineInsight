@@ -77,7 +77,7 @@ struct StudioMergeSpecGroup: Identifiable, Equatable, Hashable, Sendable {
 
     var id: String { "\(width)x\(height)" }
     var count: Int { videoIDs.count }
-    var label: String { "\(width) × \(height)" }
+    var label: String { StudioSpecFormatting.resolution(width: width, height: height) }
     var orientation: StudioMergeOrientation { StudioMergeOrientation(width: width, height: height) }
 }
 
@@ -337,6 +337,14 @@ struct StudioMergeState: Equatable, Sendable {
 
     // MARK: - Reordering & Mutations
 
+    /// Moves the card with `videoID` (resolved by current position, never stale start index)
+    /// to the gap `insertionIndex` (in `0...sources.count`, measured before removal).
+    @discardableResult
+    mutating func moveSource(videoID: Int, toInsertionIndex insertionIndex: Int) -> Bool {
+        guard let sourceIndex = sources.firstIndex(where: { $0.videoID == videoID }) else { return false }
+        return moveSource(from: sourceIndex, toInsertionIndex: insertionIndex)
+    }
+
     /// Moves the card at `sourceIndex` to the gap `insertionIndex` (in `0...sources.count`, measured before removal).
     @discardableResult
     mutating func moveSource(from sourceIndex: Int, toInsertionIndex insertionIndex: Int) -> Bool {
@@ -467,7 +475,7 @@ struct StudioMergeState: Equatable, Sendable {
         let removedInfo = sourceInfoByID[videoID]
         let previousSizeLabel: String? = {
             if let info = removedInfo, info.isAvailable, info.displayWidth > 0, info.displayHeight > 0 {
-                return "\(info.displayWidth) × \(info.displayHeight)"
+                return StudioSpecFormatting.resolution(width: info.displayWidth, height: info.displayHeight)
             }
             return nil
         }()

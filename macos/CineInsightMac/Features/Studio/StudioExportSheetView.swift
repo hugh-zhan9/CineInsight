@@ -23,7 +23,7 @@ struct StudioExportSheetView: View {
             primaryButtonTitle: publishPolicy == VideoEditPublishPolicy.replaceFull ? "导出并替换" : "导出",
             api: api,
             projectID: session.project?.id,
-            isMultiOutput: false,
+            groupWarningsByCode: false,
             serverRevision: { session.serverRevision },
             currentTracks: { session.currentTracks },
             commitBeforePreflight: { tracksOverride in

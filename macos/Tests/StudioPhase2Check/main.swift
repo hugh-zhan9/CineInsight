@@ -1436,7 +1436,7 @@ private func runMergedWarningsExportChecks(stub: Phase2StudioStubServer, profile
         primaryButtonTitle: "导出",
         api: api,
         projectID: 60,
-        isMultiOutput: true,
+        groupWarningsByCode: true,
         serverRevision: { 5 },
         currentTracks: { EditTrackChoices() },
         commitBeforePreflight: { _ in .success(()) },

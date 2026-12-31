@@ -17,18 +17,35 @@ final class MPVPlayerHandle {
     static var recordedLoads: [(target: String, start: Double, startPaused: Bool)] = []
     static var pauseCount: Int = 0
     static var shutdownCount: Int = 0
+    static var simulatedPositionStepSec: Double = 0
+    private var simPositionSec: Double = 0
+    private var simPaused: Bool = true
 
     weak var view: MPVNativePlayerView?
     var onLoadError: ((String) -> Void)?
 
     func load(target: String, start: Double, startPaused: Bool = false) {
         Self.recordedLoads.append((target, start, startPaused))
+        simPositionSec = start
+        simPaused = startPaused
     }
 
-    func play() {}
-    func pause() { Self.pauseCount += 1 }
-    func seekAbsoluteExact(_ seconds: Double) {}
-    func snapshot() -> MPVPlaybackSnapshot? { nil }
+    func play() { simPaused = false }
+    func pause() { simPaused = true; Self.pauseCount += 1 }
+    func seekAbsoluteExact(_ seconds: Double) { simPositionSec = seconds }
+    func snapshot() -> MPVPlaybackSnapshot? {
+        guard Self.simulatedPositionStepSec > 0 else { return nil }
+        if !simPaused {
+            simPositionSec += Self.simulatedPositionStepSec
+        }
+        let snap = MPVPlaybackSnapshot()
+        snap.position = simPositionSec
+        snap.duration = 84.0
+        snap.paused = simPaused
+        snap.eofReached = false
+        snap.errorMessage = ""
+        return snap
+    }
     func shutdown() { Self.shutdownCount += 1 }
 }
 
@@ -188,6 +205,16 @@ final class MergeStudioStubServer: @unchecked Sendable {
     var lastQueuedRevision: UInt64 = 0
     var lastAcknowledgedWarnings: [String] = []
     var includePreflightWarning: Bool = false
+    var includeMultiSegmentWarnings: Bool = false
+    var zeroEstimatedBytesInPreflight: Bool = false
+    var failPutWith500: Bool = false
+
+    // Clip picker query controls (Item 7)
+    var queryReceived: [(keyword: String, cursor: String?)] = []
+    var queryFailKeywords: Set<String> = []
+    var querySlowKeyword: String = ""
+    var querySlowDelayMS: Int = 0
+    var queryPagedMode: Bool = false
 
     func resetStandardProject() {
         lock.lock()
@@ -229,6 +256,14 @@ final class MergeStudioStubServer: @unchecked Sendable {
         lastQueuedRevision = 0
         lastAcknowledgedWarnings = []
         includePreflightWarning = false
+        includeMultiSegmentWarnings = false
+        zeroEstimatedBytesInPreflight = false
+        failPutWith500 = false
+        queryReceived = []
+        queryFailKeywords = []
+        querySlowKeyword = ""
+        querySlowDelayMS = 0
+        queryPagedMode = false
         lock.unlock()
     }
 
@@ -390,6 +425,12 @@ final class MergeStudioStubServer: @unchecked Sendable {
         }
 
         if method == "PUT" && path == "/api/ios/v1/video-edit/projects/70/recipe" {
+            lock.lock()
+            let shouldFail500 = failPutWith500
+            lock.unlock()
+            if shouldFail500 {
+                return ("500 Internal Server Error", "application/json", Data("{\"code\":\"internal_error\",\"message\":\"disk busy\"}".utf8))
+            }
             struct PutBody: Decodable {
                 let expected_revision: UInt64
                 let recipe: EditRecipe
@@ -498,13 +539,38 @@ final class MergeStudioStubServer: @unchecked Sendable {
             let fastOK = fastAvailable
             let reasons = fastReasons
             let withWarn = includePreflightWarning
+            let multiWarn = includeMultiSegmentWarnings
+            let zeroBytes = zeroEstimatedBytesInPreflight
             lock.unlock()
 
             let totalDur = merge.sources.reduce(Int64(0)) { $0 + (cat[$1.videoID]?.durMS ?? 0) }
             let reasonsJSON = reasons.map { "\"\($0)\"" }.joined(separator: ",")
-            let warnsJSON = withWarn
-                ? "[{\"code\":\"scale\",\"key\":\"scale:3:1920x1080\",\"message\":\"《旅行 03.mov》将按比例缩放到 1920×1080 并居中加黑边\",\"video_id\":3,\"seq\":1}]"
-                : "[]"
+            let sourcesJSON: String
+            let warnsJSON: String
+            if multiWarn {
+                sourcesJSON = merge.sources.map { src in
+                    let name = cat[src.videoID]?.name ?? "旅行 0\(src.videoID).mov"
+                    let dur = cat[src.videoID]?.durMS ?? 60_000
+                    let w = cat[src.videoID]?.w ?? 1920
+                    let h = cat[src.videoID]?.h ?? 1080
+                    return "{\"video_id\":\(src.videoID),\"name\":\"\(name)\",\"duration_ms\":\(dur),\"display_width\":\(w),\"display_height\":\(h),\"source_version\":\"sv\(src.videoID)\"}"
+                }.joined(separator: ",")
+                var ws: [String] = []
+                for src in merge.sources.dropFirst() {
+                    let name = cat[src.videoID]?.name ?? "旅行 0\(src.videoID).mov"
+                    ws.append("{\"code\":\"scale\",\"key\":\"scale:\(src.videoID):1920x1080\",\"message\":\"《\(name)》将按比例缩放到 1920×1080 并居中加黑边\",\"video_id\":\(src.videoID),\"seq\":1}")
+                    ws.append("{\"code\":\"fps\",\"key\":\"fps:\(src.videoID):30/1\",\"message\":\"《\(name)》的帧率 25/1 将转换为 30/1\",\"video_id\":\(src.videoID),\"seq\":1}")
+                }
+                warnsJSON = "[\(ws.joined(separator: ","))]"
+            } else if withWarn {
+                sourcesJSON = ""
+                warnsJSON = "[{\"code\":\"scale\",\"key\":\"scale:3:1920x1080\",\"message\":\"《旅行 03.mov》将按比例缩放到 1920×1080 并居中加黑边\",\"video_id\":3,\"seq\":1}]"
+            } else {
+                sourcesJSON = ""
+                warnsJSON = "[]"
+            }
+            let estBytes: Int64 = zeroBytes ? 0 : 120_000_000
+            let freeBytes: Int64 = zeroBytes ? 0 : 90_000_000_000
             let plannedName = merge.outputBaseName.isEmpty ? "旅行合集.mp4" : "\(merge.outputBaseName).mp4"
             let json = """
             {
@@ -512,7 +578,7 @@ final class MergeStudioStubServer: @unchecked Sendable {
               "revision": \(rev),
               "kind": "merge",
               "mode": "\(mode)",
-              "sources": [],
+              "sources": [\(sourcesJSON)],
               "spec_options": [],
               "outputs": [
                 {
@@ -524,8 +590,8 @@ final class MergeStudioStubServer: @unchecked Sendable {
                   "height": 1080,
                   "frame_rate": "30/1",
                   "duration_ms": \(totalDur),
-                  "estimated_bytes": 120000000,
-                  "free_bytes": 90000000000
+                  "estimated_bytes": \(estBytes),
+                  "free_bytes": \(freeBytes)
                 }
               ],
               "conflicts": [],
@@ -555,6 +621,57 @@ final class MergeStudioStubServer: @unchecked Sendable {
         }
 
         if method == "POST" && path == "/api/ios/v1/videos/query" {
+            var keyword = ""
+            var cursorStr: String? = nil
+            if let data = body.data(using: .utf8),
+               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                keyword = (obj["keyword"] as? String) ?? ""
+                if let cObj = obj["cursor"],
+                   !(cObj is NSNull),
+                   let cData = try? JSONSerialization.data(withJSONObject: cObj, options: [.sortedKeys]) {
+                    cursorStr = String(decoding: cData, as: UTF8.self)
+                } else if let c = obj["cursor"] as? String {
+                    cursorStr = c
+                }
+            }
+            lock.lock()
+            queryReceived.append((keyword, cursorStr))
+            let shouldFail = queryFailKeywords.contains(keyword)
+            let isSlow = !querySlowKeyword.isEmpty && keyword == querySlowKeyword
+            let delay = isSlow ? querySlowDelayMS : 0
+            let paged = queryPagedMode
+            lock.unlock()
+
+            if delay > 0 {
+                Thread.sleep(forTimeInterval: Double(delay) / 1000.0)
+            }
+            if shouldFail {
+                return ("500 Internal Server Error", "application/json", Data("{\"code\":\"internal_error\",\"message\":\"检索服务暂时不可用\"}".utf8))
+            }
+            if keyword == "新词" {
+                let json = """
+                {"videos":[{"id":901,"title":"新词视频","name":"新词视频.mp4","duration":40,"width":1920,"height":1080,"size":10000000}],"total":1,"has_more":false}
+                """
+                return ("200 OK", "application/json", Data(json.utf8))
+            }
+            if keyword == "旧词" {
+                let json = """
+                {"videos":[{"id":801,"title":"旧词视频A","name":"旧词A.mp4","duration":40,"width":1920,"height":1080,"size":10000000},{"id":802,"title":"旧词视频B","name":"旧词B.mp4","duration":40,"width":1920,"height":1080,"size":10000000}],"total":2,"has_more":false}
+                """
+                return ("200 OK", "application/json", Data(json.utf8))
+            }
+            if paged {
+                if cursorStr == "{\"id\":4}" {
+                    let json = """
+                    {"videos":[{"id":5,"title":"旅行 05","name":"旅行 05.mov","duration":70,"width":1920,"height":1080,"size":20000000}],"total":3,"has_more":false}
+                    """
+                    return ("200 OK", "application/json", Data(json.utf8))
+                }
+                let json = """
+                {"videos":[{"id":1,"title":"旅行 01","name":"旅行 01.mov","duration":84,"width":1920,"height":1080,"size":25000000},{"id":4,"title":"旅行 04","name":"旅行 04.mov","duration":95,"width":1920,"height":1080,"size":25000000}],"total":3,"next_cursor":{"id":4},"has_more":true}
+                """
+                return ("200 OK", "application/json", Data(json.utf8))
+            }
             let json = """
             {"videos":[{"id":1,"title":"旅行 01","name":"旅行 01.mov","duration":84,"width":1920,"height":1080,"size":25000000},{"id":4,"title":"旅行 04","name":"旅行 04.mov","duration":95,"width":1920,"height":1080,"size":25000000}],"total":2,"has_more":false}
             """
@@ -1358,6 +1475,732 @@ private func runScaleAndFastModeTests(stub: MergeStudioStubServer, profile: Serv
     win.close()
 }
 
+// MARK: - Suite 6: Regression Reproductions for Review Items 1, 2, 3, 4, 5, 7
+
+@MainActor
+private func findAllEditableTextFields(in root: NSView) -> [NSTextField] {
+    var out: [NSTextField] = []
+    func walk(_ view: NSView) {
+        if let tf = view as? NSTextField, tf.isEditable {
+            out.append(tf)
+        }
+        for sub in view.subviews { walk(sub) }
+    }
+    walk(root)
+    return out
+}
+
+@MainActor
+private func findScrollViewOffsetX(in root: NSView) -> CGFloat? {
+    var found: CGFloat?
+    func walk(_ view: NSView) {
+        if let sv = view as? NSScrollView, sv.frame.height < 200 && sv.frame.width > 400 {
+            found = sv.contentView.bounds.origin.x
+            return
+        }
+        for sub in view.subviews {
+            walk(sub)
+            if found != nil { return }
+        }
+    }
+    walk(root)
+    return found
+}
+
+@MainActor
+private func runReviewRegressionTests(stub: MergeStudioStubServer, profile: ServerProfile) {
+    // R1 (Item 1): 45 clips, hold card 0 and drag to right edge until auto-scroll recycles card 0 offscreen -> mouseUp commits order & stops scrolling
+    do {
+        stub.resetStandardProject()
+        stub.project.recipe.merge = EditMergeRecipe(
+            sources: (1...45).map { EditMergeSource(videoID: $0, chapterTitle: "段 \($0)") },
+            specSourceVideoID: 1,
+            outputBaseName: "四十五段",
+            writeChapters: true,
+            inheritTags: true,
+            inheritCollections: true
+        )
+        let appState = AppState()
+        appState.activeProfile = profile
+        appState.api = APIClient(profile: profile)
+        let req = StudioEditorRequest(kind: .merge, videoIDs: Array(1...45), projectID: 70, title: "四十五段")
+        let view = StudioMergeEditorView(request: req) {}
+            .environment(appState)
+            .frame(width: 1060, height: 700)
+
+        let hosting = FirstMouseHostingView(rootView: view)
+        let win = makeStrictStudioWindow(width: 1060, height: 700)
+        win.contentView = hosting
+        hosting.frame = win.contentView!.bounds
+        win.orderBack(nil)
+        win.makeKey()
+        win.layoutIfNeeded()
+        hosting.layoutSubtreeIfNeeded()
+
+        let waitOpen = Date().addingTimeInterval(3.0)
+        while Date() < waitOpen {
+            pumpRunLoop(0.04)
+            if let d = appState.activeStudioSession as? StudioDraftSession, !d.isOpening && !d.isLoadingSources && d.sources.count == 45 {
+                break
+            }
+        }
+        guard let draft = appState.activeStudioSession as? StudioDraftSession else {
+            expect(false, "R1: opened 45-clip editor")
+            win.close()
+            return
+        }
+
+        // Start mouse drag on card 0 (x=100, y=95), drag to right auto-scroll edge (x=760, y=95), keep holding until scrolled past 4500pt (card 0 recycled by LazyHStack!)
+        let now = ProcessInfo.processInfo.systemUptime
+        let startPt = NSPoint(x: 100, y: 95)
+        let edgePt = NSPoint(x: 760, y: 95)
+        if let down = NSEvent.mouseEvent(with: .leftMouseDown, location: startPt, modifierFlags: [], timestamp: now, windowNumber: win.windowNumber, context: nil, eventNumber: 100, clickCount: 1, pressure: 1.0) {
+            win.sendEvent(down)
+            pumpRunLoop(0.02)
+        }
+        for s in 1...10 {
+            let frac = CGFloat(s) / 10.0
+            let pt = NSPoint(x: startPt.x + (edgePt.x - startPt.x) * frac, y: 95)
+            if let drag = NSEvent.mouseEvent(with: .leftMouseDragged, location: pt, modifierFlags: [], timestamp: now + 0.015 * Double(s), windowNumber: win.windowNumber, context: nil, eventNumber: 100 + s, clickCount: 1, pressure: 1.0) {
+                win.sendEvent(drag)
+                pumpRunLoop(0.02)
+            }
+        }
+        // Hold at right edge while auto-scrolling until card 0 is scrolled far offscreen (> 3200pt, ~16 cards away)
+        let scrollDeadline = Date().addingTimeInterval(3.5)
+        var tick = 0
+        while Date() < scrollDeadline {
+            tick += 1
+            if let holdDrag = NSEvent.mouseEvent(with: .leftMouseDragged, location: NSPoint(x: 760 + CGFloat(tick % 2), y: 95), modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: win.windowNumber, context: nil, eventNumber: 200 + tick, clickCount: 1, pressure: 1.0) {
+                win.sendEvent(holdDrag)
+            }
+            pumpRunLoop(0.04)
+            let offX = findScrollViewOffsetX(in: hosting) ?? 0
+            if offX >= 3600 {
+                break
+            }
+        }
+        let scrolledBeforeDrop = findScrollViewOffsetX(in: hosting) ?? 0
+        expect(scrolledBeforeDrop >= 3000, "R1 (Item 1): auto-scroll moved strip far past card 0 offscreen (offsetX=\(Int(scrolledBeforeDrop)))")
+
+        // Release mouse button!
+        if let up = NSEvent.mouseEvent(with: .leftMouseUp, location: edgePt, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: win.windowNumber, context: nil, eventNumber: 500, clickCount: 1, pressure: 0.0) {
+            win.sendEvent(up)
+        }
+        pumpRunLoop(0.12)
+        win.layoutIfNeeded()
+        hosting.layoutSubtreeIfNeeded()
+
+        let finalOrder = draft.recipe.merge?.sources.map(\.videoID) ?? []
+        let video1FinalIdx = finalOrder.firstIndex(of: 1) ?? -1
+        expect(video1FinalIdx >= 15, "R1 (Item 1): dropping after LazyHStack recycled card 0 committed move of video 1 far right (finalIdx=\(video1FinalIdx))")
+
+        let offsetRightAfterDrop = findScrollViewOffsetX(in: hosting) ?? 0
+        pumpRunLoop(0.25)
+        let offsetLater = findScrollViewOffsetX(in: hosting) ?? 0
+        expect(abs(offsetLater - offsetRightAfterDrop) < 2,
+               "R1 (Item 1): auto-scroll stopped completely after mouseUp (afterDrop=\(Int(offsetRightAfterDrop)), later=\(Int(offsetLater)))")
+
+        win.contentView = nil
+        win.close()
+        let drainWait1 = Date().addingTimeInterval(2.0)
+        while Date() < drainWait1 && StudioPendingSaveRegistry.shared.hasPendingDrains {
+            pumpRunLoop(0.03)
+        }
+    }
+
+    // R2 (Item 2): Edit chapter title -> click another card -> press Right arrow -> order changes AND title stays intact
+    do {
+        stub.resetStandardProject()
+        let appState = AppState()
+        appState.activeProfile = profile
+        appState.api = APIClient(profile: profile)
+        let req = StudioEditorRequest(kind: .merge, videoIDs: [1, 2, 3], projectID: 70, title: "旅行合集")
+        let view = StudioMergeEditorView(request: req) {}
+            .environment(appState)
+            .frame(width: 1060, height: 700)
+
+        let hosting = FirstMouseHostingView(rootView: view)
+        let win = makeStrictStudioWindow(width: 1060, height: 700)
+        win.contentView = hosting
+        hosting.frame = win.contentView!.bounds
+        win.orderBack(nil)
+        win.makeKey()
+        win.layoutIfNeeded()
+        hosting.layoutSubtreeIfNeeded()
+
+        let waitOpen = Date().addingTimeInterval(3.0)
+        while Date() < waitOpen {
+            pumpRunLoop(0.04)
+            if let d = appState.activeStudioSession as? StudioDraftSession, !d.isOpening && !d.isLoadingSources && d.sources.count == 3 {
+                break
+            }
+        }
+        guard let draft = appState.activeStudioSession as? StudioDraftSession else {
+            expect(false, "R2: opened editor")
+            win.close()
+            return
+        }
+
+        let textFields = findAllEditableTextFields(in: hosting)
+        expect(textFields.count >= 2, "R2 (Item 2): found chapter-title and output-name editable TextFields (\(textFields.count))")
+        if let chapterTF = textFields.first {
+            win.makeFirstResponder(chapterTF)
+            pumpRunLoop(0.05)
+            // Edit text while keeping focus inside the field (do NOT sendAction, which triggers Return/onSubmit!)
+            if let fieldEditor = win.firstResponder as? NSTextView {
+                fieldEditor.string = "新海边"
+                NotificationCenter.default.post(name: NSText.didChangeNotification, object: fieldEditor)
+            } else {
+                chapterTF.stringValue = "新海边"
+            }
+            NotificationCenter.default.post(name: NSControl.textDidChangeNotification, object: chapterTF)
+            pumpRunLoop(0.05)
+        }
+        let responderBeforeCardClick = win.firstResponder
+        expect(responderBeforeCardClick is NSTextView || responderBeforeCardClick is NSTextField,
+               "R2 (Item 2): text field initially has focus")
+
+        // Click card 1 (index 1: x ≈ 308, y ≈ 95)
+        sendClick(in: win, atWindowPoint: NSPoint(x: 308, y: 95))
+        pumpRunLoop(0.06)
+
+        let responderAfterCardClick = win.firstResponder
+        expect(!(responderAfterCardClick is NSTextView) && !(responderAfterCardClick is NSTextField),
+               "R2 (Item 2): clicking another card resigned text input focus (firstResponder=\(String(describing: responderAfterCardClick)))")
+
+        // Press Right arrow -> should move card 1 (videoID 2) right to [1, 3, 2], NOT move text cursor!
+        sendKeyDown(in: win, keyCode: 124, characters: "")
+        let orderAfterKey = draft.recipe.merge?.sources.map(\.videoID) ?? []
+        let titleOfVideo1 = draft.recipe.merge?.sources.first(where: { $0.videoID == 1 })?.chapterTitle ?? ""
+        expect(orderAfterKey == [1, 3, 2], "R2 (Item 2): Right arrow moved card 1 after clicking card (got \(orderAfterKey))")
+        expect(titleOfVideo1 == "新海边", "R2 (Item 2): video 1 chapter title remained intact ('\(titleOfVideo1)')")
+
+        // Focus output-name field and press Return -> must resign focus too!
+        if let nameTF = textFields.last {
+            win.makeFirstResponder(nameTF)
+            pumpRunLoop(0.04)
+            expect(win.firstResponder is NSTextView || win.firstResponder is NSTextField,
+                   "R2 (Item 2): output name field gained focus")
+            sendKeyDown(in: win, keyCode: 36, characters: "\r")
+            expect(!(win.firstResponder is NSTextView) && !(win.firstResponder is NSTextField),
+                   "R2 (Item 2): pressing Return resigned text input focus")
+        }
+
+        win.contentView = nil
+        win.close()
+        let drainWait2 = Date().addingTimeInterval(2.0)
+        while Date() < drainWait2 && StudioPendingSaveRegistry.shared.hasPendingDrains {
+            pumpRunLoop(0.03)
+        }
+    }
+
+    // R3 (Item 3): Mid-drag reorder (e.g. server sort / reverse arrives mid-drag) moves by dragged videoID, NOT stale start index
+    do {
+        stub.resetStandardProject()
+        stub.project.recipe.merge = EditMergeRecipe(
+            sources: [
+                EditMergeSource(videoID: 1, chapterTitle: "段1"),
+                EditMergeSource(videoID: 2, chapterTitle: "段2"),
+                EditMergeSource(videoID: 3, chapterTitle: "段3"),
+                EditMergeSource(videoID: 4, chapterTitle: "段4"),
+            ],
+            specSourceVideoID: 1,
+            outputBaseName: "四段",
+            writeChapters: true,
+            inheritTags: true,
+            inheritCollections: true
+        )
+        let appState = AppState()
+        appState.activeProfile = profile
+        appState.api = APIClient(profile: profile)
+        let req = StudioEditorRequest(kind: .merge, videoIDs: [1, 2, 3, 4], projectID: 70, title: "四段")
+        let view = StudioMergeEditorView(request: req) {}
+            .environment(appState)
+            .frame(width: 1060, height: 700)
+
+        let hosting = FirstMouseHostingView(rootView: view)
+        let win = makeStrictStudioWindow(width: 1060, height: 700)
+        win.contentView = hosting
+        hosting.frame = win.contentView!.bounds
+        win.orderBack(nil)
+        win.makeKey()
+        win.layoutIfNeeded()
+        hosting.layoutSubtreeIfNeeded()
+
+        let waitOpen = Date().addingTimeInterval(3.0)
+        while Date() < waitOpen {
+            pumpRunLoop(0.04)
+            if let d = appState.activeStudioSession as? StudioDraftSession, !d.isOpening && !d.isLoadingSources && d.sources.count == 4 {
+                break
+            }
+        }
+        guard let draft = appState.activeStudioSession as? StudioDraftSession else {
+            expect(false, "R3: opened 4-clip editor")
+            win.close()
+            return
+        }
+
+        // Start dragging card 0 (videoID == 1)
+        let now = ProcessInfo.processInfo.systemUptime
+        if let down = NSEvent.mouseEvent(with: .leftMouseDown, location: NSPoint(x: 100, y: 95), modifierFlags: [], timestamp: now, windowNumber: win.windowNumber, context: nil, eventNumber: 600, clickCount: 1, pressure: 1.0) {
+            win.sendEvent(down)
+            pumpRunLoop(0.02)
+        }
+        if let drag = NSEvent.mouseEvent(with: .leftMouseDragged, location: NSPoint(x: 160, y: 95), modifierFlags: [], timestamp: now + 0.02, windowNumber: win.windowNumber, context: nil, eventNumber: 601, clickCount: 1, pressure: 1.0) {
+            win.sendEvent(drag)
+            pumpRunLoop(0.04)
+        }
+        // While dragging video 1, move card 0 right via keyboard (or reverse) so video 1 is NO LONGER at index 0 -> [2, 1, 3, 4]!
+        sendKeyDown(in: win, keyCode: 124, characters: "")
+        let midOrder = draft.recipe.merge?.sources.map(\.videoID) ?? []
+        expect(midOrder == [2, 1, 3, 4], "R3 (Item 3): order shifted mid-drag to [2, 1, 3, 4] (got \(midOrder))")
+
+        // Now drop at the far right (insertion index 4) -> MUST move videoID 1 (currently at index 1) to the end: [2, 3, 4, 1], NOT videoID 2 (stale index 0)!
+        if let dragEnd = NSEvent.mouseEvent(with: .leftMouseDragged, location: NSPoint(x: 740, y: 95), modifierFlags: [], timestamp: now + 0.06, windowNumber: win.windowNumber, context: nil, eventNumber: 602, clickCount: 1, pressure: 1.0) {
+            win.sendEvent(dragEnd)
+            pumpRunLoop(0.04)
+        }
+        if let up = NSEvent.mouseEvent(with: .leftMouseUp, location: NSPoint(x: 740, y: 95), modifierFlags: [], timestamp: now + 0.08, windowNumber: win.windowNumber, context: nil, eventNumber: 603, clickCount: 1, pressure: 0.0) {
+            win.sendEvent(up)
+            pumpRunLoop(0.08)
+        }
+        let finalOrder = draft.recipe.merge?.sources.map(\.videoID) ?? []
+        expect(finalOrder == [2, 3, 4, 1],
+               "R3 (Item 3): drop resolved dragged videoID=1 by current index, producing [2, 3, 4, 1] (got \(finalOrder))")
+
+        win.contentView = nil
+        win.close()
+        let drainWait3 = Date().addingTimeInterval(2.0)
+        while Date() < drainWait3 && StudioPendingSaveRegistry.shared.hasPendingDrains {
+            pumpRunLoop(0.03)
+        }
+    }
+
+    // R4 (Item 4): Add clip -> initial PUT fails 500 -> retry save succeeds -> reloadSources runs automatically
+    do {
+        stub.resetStandardProject()
+        let api = APIClient(profile: profile)
+        let session = StudioMergeSession()
+        let req = StudioEditorRequest(kind: .merge, videoIDs: [1, 2, 3], projectID: 70, title: "旅行合集")
+        session.open(request: req, api: api, profile: profile)
+
+        let waitOpen = Date().addingTimeInterval(3.0)
+        while Date() < waitOpen && (session.draft.isOpening || session.draft.isLoadingSources) {
+            pumpRunLoop(0.03)
+        }
+        session.handleSourcesStateChanged()
+
+        stub.failPutWith500 = true
+        let sourcesBeforeAdd = stub.sourcesCallCount
+        _ = session.addVideos([VideoCard(id: 4, title: "旅行 04", duration: 95, width: 1920, height: 1080)])
+
+        // Wait for failed save to settle
+        let waitFail = Date().addingTimeInterval(2.0)
+        while Date() < waitFail {
+            pumpRunLoop(0.04)
+            if case .failed = session.draft.saveState { break }
+        }
+        expect(session.availability(for: 4) == .loading, "R4 (Item 4): clip 4 stays .loading after save failure")
+        expect(stub.sourcesCallCount == sourcesBeforeAdd, "R4 (Item 4): reloadSources did not run before save succeeded")
+
+        // Server recovers and user retries save (e.g. via flushSavesNow / save retry)
+        stub.failPutWith500 = false
+        var retrySaved = false
+        Task { @MainActor in
+            session.draft.markEdited(scheduleAutoSave: false)
+            retrySaved = await session.draft.flushSavesNow()
+        }
+        let waitRetry = Date().addingTimeInterval(3.0)
+        while Date() < waitRetry {
+            pumpRunLoop(0.04)
+            session.handleSourcesStateChanged()
+            if retrySaved && stub.sourcesCallCount > sourcesBeforeAdd && !session.draft.isLoadingSources && session.sourcesByID[4] != nil {
+                break
+            }
+        }
+        expect(retrySaved, "R4 (Item 4): retried save succeeded")
+        expect(stub.sourcesCallCount > sourcesBeforeAdd, "R4 (Item 4): reloadSources triggered automatically after retried save succeeded")
+        expect(session.availability(for: 4).isReady && session.canExportNow,
+               "R4 (Item 4): clip 4 transitioned to .ready and export unblocked after retry save")
+        session.shutdownImmediately()
+    }
+
+    // R5 (Item 5): Merge export sheet collapses 8 per-segment warnings (4 scale + 4 fps) into 2 checkboxes & submits all 8 keys
+    do {
+        stub.resetStandardProject()
+        stub.project.recipe.merge = EditMergeRecipe(
+            sources: (1...5).map { EditMergeSource(videoID: $0, chapterTitle: "段 \($0)") },
+            specSourceVideoID: 1,
+            outputBaseName: "五段合并",
+            writeChapters: true,
+            inheritTags: true,
+            inheritCollections: true
+        )
+        stub.sourceCatalog[5] = ("旅行 05.mov", "旅行 05", 50_000, 1280, 720, "25/1", false, "", "")
+        stub.includeMultiSegmentWarnings = true
+
+        let api = APIClient(profile: profile)
+        let session = StudioMergeSession()
+        let req = StudioEditorRequest(kind: .merge, videoIDs: [1, 2, 3, 4, 5], projectID: 70, title: "五段合并")
+        session.open(request: req, api: api, profile: profile)
+        let waitOpen = Date().addingTimeInterval(3.0)
+        while Date() < waitOpen && (session.draft.isOpening || session.draft.isLoadingSources) {
+            pumpRunLoop(0.03)
+        }
+
+        var enqueued = 0
+        let sheet = StudioMergeExportSheet(
+            session: session,
+            api: api,
+            onEnqueued: { enqueued += 1 },
+            onDismiss: {}
+        )
+        .frame(width: 540, height: 560)
+
+        let hosting = FirstMouseHostingView(rootView: sheet)
+        let win = makeStrictStudioWindow(width: 540, height: 560)
+        win.contentView = hosting
+        hosting.frame = win.contentView!.bounds
+        win.orderBack(nil)
+        win.layoutIfNeeded()
+        hosting.layoutSubtreeIfNeeded()
+
+        let waitPre = Date().addingTimeInterval(3.0)
+        while Date() < waitPre && stub.preflightCallCount == 0 {
+            pumpRunLoop(0.04)
+        }
+        pumpRunLoop(0.15)
+        win.layoutIfNeeded()
+        hosting.layoutSubtreeIfNeeded()
+
+        // Find buttons inside the warning ScrollView
+        func findWarningScrollButtons(in root: NSView) -> [NSRect] {
+            var res: [NSRect] = []
+            func isInScroll(_ v: NSView) -> Bool {
+                var cur = v.superview
+                while let p = cur {
+                    if p is NSScrollView || String(describing: type(of: p)).contains("ScrollView") { return true }
+                    cur = p.superview
+                }
+                return false
+            }
+            func walk(_ v: NSView) {
+                if String(describing: type(of: v)).contains("FocusRingView"), isInScroll(v) {
+                    let r = v.convert(v.bounds, to: nil)
+                    if r.width > 1 && r.height > 1 { res.append(r) }
+                }
+                for sub in v.subviews { walk(sub) }
+            }
+            walk(root)
+            return res
+        }
+
+        let scrollBtns = findWarningScrollButtons(in: hosting)
+        // 8 raw warnings (4 scale + 4 fps) MUST collapse into 2 groups -> 2 checkboxes + 2 expand toggles = 4 buttons (NOT 8!)
+        expect(scrollBtns.count == 4, "R5 (Item 5): 8 merge warnings collapsed into 2 grouped checkboxes + 2 expand buttons = 4 (got \(scrollBtns.count))")
+        // Verify pure model grouping headline states affected segment count ("影响 4 段") and omits "第 1 集"
+        let sampleSources: [EditPreflightSource] = (1...5).map { vid in
+            let raw = "{\"video_id\":\(vid),\"name\":\"旅行 0\(vid).mov\",\"duration_ms\":60000,\"display_width\":1920,\"display_height\":1080}"
+            return try! JSONDecoder().decode(EditPreflightSource.self, from: Data(raw.utf8))
+        }
+        let sampleWarnings: [EditIssue] = (2...5).flatMap { vid -> [EditIssue] in
+            let sRaw = "{\"code\":\"scale\",\"key\":\"scale:\(vid):1920x1080\",\"message\":\"《旅行 0\(vid).mov》将按比例缩放到 1920×1080 并居中加黑边\",\"video_id\":\(vid),\"seq\":1}"
+            let fRaw = "{\"code\":\"fps\",\"key\":\"fps:\(vid):30/1\",\"message\":\"《旅行 0\(vid).mov》的帧率 25/1 将转换为 30/1\",\"video_id\":\(vid),\"seq\":1}"
+            return [
+                try! JSONDecoder().decode(EditIssue.self, from: Data(sRaw.utf8)),
+                try! JSONDecoder().decode(EditIssue.self, from: Data(fRaw.utf8)),
+            ]
+        }
+        let grouped = StudioExportIssueOrganizer.groupWarnings(
+            sampleWarnings,
+            sources: sampleSources,
+            groupByCode: true,
+            unitLabel: "段",
+            includeSeqPrefix: false
+        )
+        expect(grouped.count == 2, "R5 (Item 5): groupWarnings collapses 8 warnings into 2 code groups")
+        expect(grouped[0].headlineText.contains("影响 4 段") && grouped[1].headlineText.contains("影响 4 段"),
+               "R5 (Item 5): merged warning headlines state affected segment count ('\(grouped[0].headlineText)', '\(grouped[1].headlineText)')")
+        expect(!(grouped[0].affectedItemsSummary ?? "").contains("第 1 集") && (grouped[0].affectedItemsSummary ?? "").contains("等 4 段"),
+               "R5 (Item 5): affected summary uses clean segment names + '等 4 段' ('\(grouped[0].affectedItemsSummary ?? "")')")
+        if scrollBtns.count == 4 {
+            // Checkbox buttons are the wider full-row buttons (width > 300)
+            let checkboxes = scrollBtns.filter { $0.width > 200 }
+            expect(checkboxes.count == 2, "R5 (Item 5): exactly 2 warning group checkboxes rendered (got \(checkboxes.count))")
+            for cb in checkboxes {
+                sendClick(in: win, atWindowPoint: NSPoint(x: cb.midX, y: cb.midY))
+            }
+            pumpRunLoop(0.1)
+            win.layoutIfNeeded()
+            hosting.layoutSubtreeIfNeeded()
+            let allBtns = findButtonFrames(in: hosting)
+            let footerMinY = allBtns.map(\.midY).min() ?? 0
+            if let expBtn = allBtns.filter({ abs($0.midY - footerMinY) < 12 }).max(by: { $0.maxX < $1.maxX }) {
+                sendClick(in: win, atWindowPoint: NSPoint(x: expBtn.midX, y: expBtn.midY))
+            }
+            let waitQ = Date().addingTimeInterval(2.5)
+            while Date() < waitQ && stub.queueCallCount == 0 {
+                pumpRunLoop(0.04)
+            }
+            expect(stub.queueCallCount == 1 && stub.lastAcknowledgedWarnings.count == 8 && enqueued == 1,
+                   "R5 (Item 5): checking 2 merged warnings submitted all 8 keys & queued (keys=\(stub.lastAcknowledgedWarnings.count))")
+        }
+
+        win.contentView = nil
+        win.close()
+        session.shutdownImmediately()
+    }
+
+    // R7 (Item 7): Clip picker shows search error over prior results + supports cursor pagination + discards stale slow search
+    do {
+        stub.resetStandardProject()
+        stub.queryPagedMode = true
+        stub.queryFailKeywords = ["失败词"]
+
+        let appState = AppState()
+        appState.activeProfile = profile
+        appState.api = APIClient(profile: profile)
+
+        let sheet = StudioMergeClipPickerSheet(
+            existingVideoIDs: [1],
+            remainingCapacity: 10,
+            onAddVideos: { _ in },
+            onCancel: {}
+        )
+        .environment(appState)
+        .frame(width: 580, height: 540)
+
+        let hosting = FirstMouseHostingView(rootView: sheet)
+        let win = makeStrictStudioWindow(width: 580, height: 540)
+        win.contentView = hosting
+        hosting.frame = win.contentView!.bounds
+        win.orderBack(nil)
+        win.layoutIfNeeded()
+        hosting.layoutSubtreeIfNeeded()
+
+        // Wait for page 1 + automatic page 2 cursor load (since 2 rows fit inside 320pt scroll view, footer appears immediately!)
+        let waitPages = Date().addingTimeInterval(2.5)
+        while Date() < waitPages && !stub.queryReceived.contains(where: { $0.cursor == "{\"id\":4}" }) {
+            pumpRunLoop(0.05)
+            win.layoutIfNeeded()
+            hosting.layoutSubtreeIfNeeded()
+        }
+        expect(stub.queryReceived.contains(where: { $0.cursor == "{\"id\":4}" }),
+               "R7 (Item 7): clip picker loaded next page using cursor={\"id\":4} (received=\(stub.queryReceived))")
+
+        // Now type a failing keyword "失败词" while results already exist -> error + Retry button MUST be shown (NOT hidden behind old rows!)
+        let searchTF = findAllEditableTextFields(in: hosting).first
+        expect(searchTF != nil, "R7 (Item 7): found search text field")
+        func setSearchField(_ text: String) {
+            guard let tf = searchTF else { return }
+            win.makeFirstResponder(tf)
+            pumpRunLoop(0.02)
+            if let ed = win.firstResponder as? NSTextView {
+                ed.string = text
+                NotificationCenter.default.post(name: NSText.didChangeNotification, object: ed)
+            } else {
+                tf.stringValue = text
+            }
+            NotificationCenter.default.post(name: NSControl.textDidChangeNotification, object: tf)
+            tf.sendAction(tf.action, to: tf.target)
+        }
+        setSearchField("失败词")
+        let waitFailQuery = Date().addingTimeInterval(2.0)
+        while Date() < waitFailQuery && !stub.queryReceived.contains(where: { $0.keyword == "失败词" }) {
+            pumpRunLoop(0.04)
+        }
+        pumpRunLoop(0.15)
+        win.layoutIfNeeded()
+        hosting.layoutSubtreeIfNeeded()
+
+        func countScrollButtons(_ root: NSView) -> Int {
+            var count = 0
+            func isInScroll(_ v: NSView) -> Bool {
+                var cur = v.superview
+                while let p = cur {
+                    if p is NSScrollView || String(describing: type(of: p)).contains("ScrollView") { return true }
+                    cur = p.superview
+                }
+                return false
+            }
+            func walk(_ v: NSView) {
+                if String(describing: type(of: v)).contains("FocusRingView"),
+                   !v.isHiddenOrHasHiddenAncestor,
+                   isInScroll(v) {
+                    let winRect = v.convert(v.bounds, to: nil)
+                    if winRect.width > 1 && winRect.height > 1 {
+                        count += 1
+                    }
+                }
+                for sub in v.subviews { walk(sub) }
+            }
+            walk(root)
+            return count
+        }
+        expect(stub.queryReceived.contains(where: { $0.keyword == "失败词" }),
+               "R7 (Item 7): failing keyword '失败词' was queried")
+        expect(countScrollButtons(hosting) == 0,
+               "R7 (Item 7): failed new search clears stale rows and surfaces visible error + retry (scrollBtns=\(countScrollButtons(hosting)))")
+
+        // Recover server and click Retry button in error view -> re-queries "失败词" and loads results!
+        stub.queryFailKeywords.remove("失败词")
+        let failCountBeforeRetry = stub.queryReceived.filter { $0.keyword == "失败词" }.count
+        // Error view Retry button sits in the center band (y between 120 and 420)
+        let centerButtons = findButtonFrames(in: hosting).filter { $0.midY > 100 && $0.midY < 420 }
+        if let retryBtn = centerButtons.first {
+            sendClick(in: win, atWindowPoint: NSPoint(x: retryBtn.midX, y: retryBtn.midY))
+        }
+        let waitRetryQuery = Date().addingTimeInterval(2.0)
+        while Date() < waitRetryQuery && stub.queryReceived.filter({ $0.keyword == "失败词" }).count <= failCountBeforeRetry {
+            pumpRunLoop(0.04)
+        }
+        pumpRunLoop(0.12)
+        win.layoutIfNeeded()
+        hosting.layoutSubtreeIfNeeded()
+        expect(stub.queryReceived.filter({ $0.keyword == "失败词" }).count > failCountBeforeRetry,
+               "R7 (Item 7): clicking Retry button re-ran search for '失败词'")
+        expect(countScrollButtons(hosting) >= 2,
+               "R7 (Item 7): retried search restored video list (scrollBtns=\(countScrollButtons(hosting)))")
+
+        // Stale slow search "旧词" (300ms) followed immediately by fast "新词" -> must show 1 row ("新词"), NOT 2 rows ("旧词")
+        stub.querySlowKeyword = "旧词"
+        stub.querySlowDelayMS = 300
+        setSearchField("旧词")
+        let waitSlowStart = Date().addingTimeInterval(1.5)
+        while Date() < waitSlowStart && !stub.queryReceived.contains(where: { $0.keyword == "旧词" }) {
+            pumpRunLoop(0.03)
+        }
+        setSearchField("新词")
+        pumpRunLoop(0.75)
+        win.layoutIfNeeded()
+        hosting.layoutSubtreeIfNeeded()
+        expect(countScrollButtons(hosting) == 1,
+               "R7 (Item 7): slow '旧词' (2 rows) did NOT overwrite newer '新词' (1 row) (got \(countScrollButtons(hosting)), queries=\(stub.queryReceived))")
+
+        win.contentView = nil
+        win.close()
+    }
+
+    // R6 (Item 6): Resolution has no thousands comma & frame rate formats human-readably
+    do {
+        expect(StudioSpecFormatting.resolution(width: 1280, height: 720) == "1280 × 720",
+               "R6 (Item 6): 1280x720 has no thousands comma")
+        expect(!StudioSpecFormatting.resolution(width: 3840, height: 2160).contains(","),
+               "R6 (Item 6): 3840x2160 has no thousands comma")
+        expect(StudioSpecFormatting.frameRate("25/1") == "25 帧/秒",
+               "R6 (Item 6): 25/1 -> 25 帧/秒 (got \(StudioSpecFormatting.frameRate("25/1") ?? "nil"))")
+        expect(StudioSpecFormatting.frameRate("30/1") == "30 帧/秒",
+               "R6 (Item 6): 30/1 -> 30 帧/秒")
+        expect(StudioSpecFormatting.frameRate("30000/1001") == "29.97 帧/秒",
+               "R6 (Item 6): 30000/1001 -> 29.97 帧/秒 (got \(StudioSpecFormatting.frameRate("30000/1001") ?? "nil"))")
+        expect(StudioSpecFormatting.frameRate("24000/1001") == "23.98 帧/秒",
+               "R6 (Item 6): 24000/1001 -> 23.98 帧/秒 (got \(StudioSpecFormatting.frameRate("24000/1001") ?? "nil"))")
+        expect(StudioSpecFormatting.frameRate("60000/1001") == "59.94 帧/秒",
+               "R6 (Item 6): 60000/1001 -> 59.94 帧/秒")
+        expect(StudioSpecFormatting.frameRate("25/2") == "12.5 帧/秒",
+               "R6 (Item 6): 25/2 -> 12.5 帧/秒")
+        expect(StudioSpecFormatting.frameRate("0/0") == nil && StudioSpecFormatting.frameRate("") == nil,
+               "R6 (Item 6): invalid/empty frame rates return nil")
+        expect(StudioSpecFormatting.resolutionAndFrameRate(width: 1280, height: 720, frameRate: "25/1") == "1280 × 720 · 25 帧/秒",
+               "R6 (Item 6): combined resolution + frame rate formatted cleanly")
+    }
+
+    // R8 (Item 8): Playing 16 Hz `currentMS` ticks updates transport bar without re-evaluating card strip
+    do {
+        stub.resetStandardProject()
+        let prevResolver = StudioMergePlayerController.libraryPathResolver
+        StudioMergePlayerController.libraryPathResolver = { "/mock/libmpv.2.dylib" }
+        MPVPlayerHandle.simulatedPositionStepSec = 0.06
+        defer {
+            MPVPlayerHandle.simulatedPositionStepSec = 0
+            StudioMergePlayerController.libraryPathResolver = prevResolver
+        }
+
+        let appState = AppState()
+        appState.activeProfile = profile
+        appState.api = APIClient(profile: profile)
+        let req = StudioEditorRequest(kind: .merge, videoIDs: [1, 2, 3], projectID: 70, title: "旅行合集")
+        let view = StudioMergeEditorView(request: req) {}
+            .environment(appState)
+            .frame(width: 1060, height: 700)
+
+        let hosting = FirstMouseHostingView(rootView: view)
+        let win = makeStrictStudioWindow(width: 1060, height: 700)
+        win.contentView = hosting
+        hosting.frame = win.contentView!.bounds
+        win.orderBack(nil)
+        win.makeKey()
+        win.layoutIfNeeded()
+        hosting.layoutSubtreeIfNeeded()
+
+        let waitOpen = Date().addingTimeInterval(3.0)
+        while Date() < waitOpen {
+            pumpRunLoop(0.04)
+            if let d = appState.activeStudioSession as? StudioDraftSession, !d.isOpening && !d.isLoadingSources && d.sources.count == 3 {
+                break
+            }
+        }
+        pumpRunLoop(0.25)
+        win.layoutIfNeeded()
+        hosting.layoutSubtreeIfNeeded()
+
+        // Start playback via Spacebar -> `player.pollTick()` advances `currentMS` ~16 times/sec
+        sendKeyDown(in: win, keyCode: 49, characters: " ")
+        pumpRunLoop(0.12)
+        win.layoutIfNeeded()
+        hosting.layoutSubtreeIfNeeded()
+
+        let cardEvalsBefore = StudioMergeCardStripView.debugBodyEvaluationCount
+        let transportEvalsBefore = StudioMergeTransportBarView.debugBodyEvaluationCount
+
+        // Pump ~0.65s (~10 playback position ticks)
+        for _ in 0..<13 {
+            pumpRunLoop(0.05)
+            win.layoutIfNeeded()
+            hosting.layoutSubtreeIfNeeded()
+        }
+
+        let cardEvalsAfter = StudioMergeCardStripView.debugBodyEvaluationCount
+        let transportEvalsAfter = StudioMergeTransportBarView.debugBodyEvaluationCount
+        expect(transportEvalsAfter - transportEvalsBefore >= 5,
+               "R8 (Item 8): transport bar re-evaluated during playback ticks (delta=\(transportEvalsAfter - transportEvalsBefore))")
+        expect(cardEvalsAfter == cardEvalsBefore,
+               "R8 (Item 8): card strip did NOT re-evaluate during playback ticks (delta=\(cardEvalsAfter - cardEvalsBefore))")
+
+        win.contentView = nil
+        win.close()
+    }
+
+    // R9 (Item 9): Export sheet omits "大小约" when preflight finishes with zero estimated/free bytes
+    do {
+        let checking = StudioMergeExportSummaryDisplay.build(
+            preflight: nil,
+            outputBaseName: "旅行",
+            sourceCount: 3,
+            fallbackDurationMS: 277_000,
+            fallbackSpecLabel: "1920 × 1080"
+        )
+        expect(checking.sizeText == "计算中…", "R9 (Item 9): preflight==nil shows '计算中…'")
+
+        let zeroBytesJSON = """
+        {"project_id":70,"revision":1,"kind":"merge","mode":"precise","sources":[],"spec_options":[],"outputs":[{"publish_mode":"save_copy","seq":1,"video_ids":[1,2],"planned_name":"旅行.mp4","width":1280,"height":720,"frame_rate":"25/1","duration_ms":120000,"estimated_bytes":0,"free_bytes":0}],"conflicts":[],"fast":{"available":false,"reasons":[],"cut_points":[]},"warnings":[],"errors":[],"ready":true}
+        """
+        let zeroPreflight = try! JSONDecoder().decode(EditPreflight.self, from: Data(zeroBytesJSON.utf8))
+        let finishedNoSize = StudioMergeExportSummaryDisplay.build(
+            preflight: zeroPreflight,
+            outputBaseName: "旅行",
+            sourceCount: 2,
+            fallbackDurationMS: 120_000,
+            fallbackSpecLabel: "1280 × 720"
+        )
+        expect(finishedNoSize.sizeText == nil,
+               "R9 (Item 9): completed preflight with 0 estimated/free bytes omits size row (got \(String(describing: finishedNoSize.sizeText)))")
+        expect(finishedNoSize.specText == "1280 × 720 · 25 帧/秒",
+               "R9+R6: export summary formats spec without commas or raw fraction (got '\(finishedNoSize.specText)')")
+    }
+}
+
 MainActor.assumeIsolated {
     let app = NSApplication.shared
     app.setActivationPolicy(.prohibited)
@@ -1382,6 +2225,7 @@ MainActor.assumeIsolated {
     runFullWindowClickFlowTests(stub: stub, profile: profile)
     runMissingGateAndCloseReopenTests(stub: stub, profile: profile)
     runScaleAndFastModeTests(stub: stub, profile: profile)
+    runReviewRegressionTests(stub: stub, profile: profile)
 
     if failures > 0 {
         fputs("StudioMergeCheck: \(failures) failed out of \(checks) assertions\n", stderr)
