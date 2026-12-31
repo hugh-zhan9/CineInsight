@@ -584,6 +584,46 @@ struct StudioTimelineViewport: Equatable, Sendable {
     }
 }
 
+// MARK: - Drag Gesture Commit Transaction (Pure, Consistent Across Model / Undo / Save)
+
+enum StudioDragCommitOutcome: Equatable, Sendable {
+    /// Final model state differs from pre-drag snapshot: initial snapshot pushed to undo stack; caller marks edited & saves.
+    case committedChange
+    /// Final model state equals pre-drag snapshot (no move OR dragged out and returned to original): undo & save untouched.
+    case unchanged
+}
+
+struct StudioDragTransaction: Equatable, Sendable {
+    let initialSnapshot: StudioEditSnapshot
+    private(set) var didMutateDuringDrag: Bool = false
+
+    init(initialSnapshot: StudioEditSnapshot) {
+        self.initialSnapshot = initialSnapshot
+    }
+
+    mutating func observeCurrent(_ current: StudioEditSnapshot) {
+        if current.cropRect != initialSnapshot.cropRect ||
+            current.aspectRatio != initialSnapshot.aspectRatio ||
+            current.removeRanges != initialSnapshot.removeRanges {
+            didMutateDuringDrag = true
+        }
+    }
+
+    /// Commits or cancels the drag transaction based strictly on whether final model state changed.
+    func finish(model: inout StudioTimelineModel) -> StudioDragCommitOutcome {
+        let current = model.currentSnapshot
+        if current.cropRect == initialSnapshot.cropRect &&
+            current.aspectRatio == initialSnapshot.aspectRatio &&
+            current.removeRanges == initialSnapshot.removeRanges {
+            // Restore exact metadata (hasModifiedTime / legacyKeepRange) if dragged out and back to original
+            model.restoreSnapshotWithoutUndo(initialSnapshot)
+            return .unchanged
+        }
+        model.pushUndoSnapshot(initialSnapshot)
+        return .committedChange
+    }
+}
+
 // MARK: - Undo Snapshot & Timeline Model
 
 struct StudioEditSnapshot: Equatable, Sendable {
@@ -780,6 +820,10 @@ struct StudioTimelineModel: Equatable, Sendable {
         undoStack.append(currentSnapshot)
         applySnapshot(next)
         return true
+    }
+
+    mutating func restoreSnapshotWithoutUndo(_ snap: StudioEditSnapshot) {
+        applySnapshot(snap)
     }
 
     private mutating func applySnapshot(_ snap: StudioEditSnapshot) {

@@ -7,6 +7,7 @@ struct StudioTimelineView: View {
     @State private var dragStartMS: Int64?
     @State private var isRangeDragging: Bool = false
     @State private var activeDraggingEdge: StudioSelectedCutEdge?
+    @State private var cutEdgeDragStartedMoving: Bool = false
     @State private var lastMagnification: CGFloat = 1.0
     @State private var trackWidth: CGFloat = 800
 
@@ -551,10 +552,13 @@ struct StudioTimelineView: View {
                 .onChanged { value in
                     if activeDraggingEdge != edge {
                         activeDraggingEdge = edge
+                        cutEdgeDragStartedMoving = false
                         session.beginCutEdgeDrag(cutIndex: cutIndex, isEnd: isEnd)
                     }
-                    let moved = abs(value.translation.width) > 2
-                    if moved {
+                    if !cutEdgeDragStartedMoving && abs(value.translation.width) > 2 {
+                        cutEdgeDragStartedMoving = true
+                    }
+                    if cutEdgeDragStartedMoving {
                         let trackX = value.location.x
                         dragPointerX = trackX
                         startEdgeAutoPanIfNeeded(isCutEdge: true)
@@ -564,13 +568,11 @@ struct StudioTimelineView: View {
                         session.updateCutEdgeDrag(toMS: targetMS)
                     }
                 }
-                .onEnded { value in
+                .onEnded { _ in
                     stopEdgeAutoPan()
-                    let moved = abs(value.translation.width) > 2
                     activeDraggingEdge = nil
-                    if moved {
-                        session.endCutEdgeDrag()
-                    } else {
+                    cutEdgeDragStartedMoving = false
+                    if session.endCutEdgeDrag() == .unchanged {
                         session.cancelCutEdgeDragWithoutChange()
                         session.selectCutEdge(cutIndex: cutIndex, isEnd: isEnd)
                     }

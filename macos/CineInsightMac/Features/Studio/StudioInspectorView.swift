@@ -10,20 +10,20 @@ struct StudioInspectorView: View {
                 cropSection
 
                 if !session.activeSuggestions.isEmpty {
-                    Divider().overlay(CinemaTheme.hairline)
+                    Divider().overlay(CinemaTheme.hairline, ignoresSafeAreaEdges: [])
                     suggestionsSection
                 }
 
-                Divider().overlay(CinemaTheme.hairline)
+                Divider().overlay(CinemaTheme.hairline, ignoresSafeAreaEdges: [])
                 removedSegmentsSection
 
-                Divider().overlay(CinemaTheme.hairline)
+                Divider().overlay(CinemaTheme.hairline, ignoresSafeAreaEdges: [])
                 summarySection
             }
             .padding(18)
         }
         .frame(width: 268)
-        .background(CinemaTheme.canvas)
+        .background(CinemaTheme.canvas, ignoresSafeAreaEdges: [])
         .overlay(alignment: .leading) {
             Rectangle().fill(CinemaTheme.hairline).frame(width: 1)
         }
@@ -142,7 +142,7 @@ struct StudioInspectorView: View {
                 .padding(.vertical, 4)
 
                 if suggestion.id != session.activeSuggestions.last?.id {
-                    Divider().overlay(CinemaTheme.hairline)
+                    Divider().overlay(CinemaTheme.hairline, ignoresSafeAreaEdges: [])
                 }
             }
 

@@ -16,23 +16,24 @@ struct StudioEditorView: View {
             CinemaTheme.canvas.ignoresSafeArea()
 
             VStack(spacing: 0) {
-                // Item 2: Keep top bar and status banners above StudioInspectorView's ScrollView
-                // so buttons in the right 268pt column remain visible and receive clicks.
+                // Item 1 & 2: Keep top bar and status banners above StudioInspectorView's ScrollView,
+                // and opt ShapeStyle overlays/backgrounds out of safe-area expansion so Divider overlays
+                // never extend upward into the titlebar and swallow top-bar clicks.
                 VStack(spacing: 0) {
                     editorTopBar
-                    Divider().overlay(CinemaTheme.hairline)
+                    Divider().overlay(CinemaTheme.hairline, ignoresSafeAreaEdges: [])
 
                     if session.sourceChangedNotice != nil {
                         sourceChangedBanner
-                        Divider().overlay(CinemaTheme.hairline)
+                        Divider().overlay(CinemaTheme.hairline, ignoresSafeAreaEdges: [])
                     }
 
                     if let closeFail = session.pendingCloseFailure {
                         closeBlockedBanner(closeFail)
-                        Divider().overlay(CinemaTheme.hairline)
+                        Divider().overlay(CinemaTheme.hairline, ignoresSafeAreaEdges: [])
                     } else if case .failed(let message, let isConflict) = session.saveState {
                         saveConflictBanner(message: message, isConflict: isConflict)
-                        Divider().overlay(CinemaTheme.hairline)
+                        Divider().overlay(CinemaTheme.hairline, ignoresSafeAreaEdges: [])
                     }
                 }
                 .zIndex(1)
@@ -163,7 +164,7 @@ struct StudioEditorView: View {
             .padding(.trailing, 20)
         }
         .frame(height: 54)
-        .background(CinemaTheme.canvas)
+        .background(CinemaTheme.canvas, ignoresSafeAreaEdges: [])
     }
 
     private var saveStatusText: String? {
@@ -197,8 +198,8 @@ struct StudioEditorView: View {
         }
         .padding(.horizontal, 18)
         .padding(.vertical, 9)
-        .background(CinemaTheme.coral.opacity(0.12))
-        .background(CinemaTheme.canvas)
+        .background(CinemaTheme.coral.opacity(0.12), ignoresSafeAreaEdges: [])
+        .background(CinemaTheme.canvas, ignoresSafeAreaEdges: [])
     }
 
     private func closeBlockedBanner(_ failure: StudioPendingCloseFailure) -> some View {
@@ -224,8 +225,8 @@ struct StudioEditorView: View {
         }
         .padding(.horizontal, 18)
         .padding(.vertical, 9)
-        .background(CinemaTheme.crimson.opacity(failure.isConflict ? 0.14 : 0.10))
-        .background(CinemaTheme.canvas)
+        .background(CinemaTheme.crimson.opacity(failure.isConflict ? 0.14 : 0.10), ignoresSafeAreaEdges: [])
+        .background(CinemaTheme.canvas, ignoresSafeAreaEdges: [])
     }
 
     private func saveConflictBanner(message: String, isConflict: Bool) -> some View {
@@ -248,8 +249,8 @@ struct StudioEditorView: View {
         }
         .padding(.horizontal, 18)
         .padding(.vertical, 9)
-        .background(CinemaTheme.crimson.opacity(isConflict ? 0.12 : 0.08))
-        .background(CinemaTheme.canvas)
+        .background(CinemaTheme.crimson.opacity(isConflict ? 0.12 : 0.08), ignoresSafeAreaEdges: [])
+        .background(CinemaTheme.canvas, ignoresSafeAreaEdges: [])
     }
 
     // MARK: - Loading & Error States
