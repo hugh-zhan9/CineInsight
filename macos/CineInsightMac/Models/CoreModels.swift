@@ -1379,6 +1379,123 @@ struct VideoAITagMutationResponse: Decodable, Sendable {
     }
 }
 
+struct VideoVersionGroupMember: Identifiable, Hashable, Sendable, Decodable {
+    var id: Int { videoID }
+    var videoID: Int
+    var label: String
+    var position: Int
+    var displayTitle: String
+    var name: String
+    var resolution: String
+    var width: Int
+    var height: Int
+    var size: Int64
+    var duration: Double
+    var isWatched: Bool
+    var watchPositionSeconds: Double
+    var personalRating: Double?
+    var isStale: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case videoID = "video_id"
+        case label, position, name, resolution, width, height, size, duration
+        case displayTitle = "display_title"
+        case isWatched = "is_watched"
+        case watchPositionSeconds = "watch_position_seconds"
+        case personalRating = "personal_rating"
+        case isStale = "is_stale"
+    }
+
+    init(
+        videoID: Int,
+        label: String = "",
+        position: Int = 0,
+        displayTitle: String = "",
+        name: String = "",
+        resolution: String = "",
+        width: Int = 0,
+        height: Int = 0,
+        size: Int64 = 0,
+        duration: Double = 0,
+        isWatched: Bool = false,
+        watchPositionSeconds: Double = 0,
+        personalRating: Double? = nil,
+        isStale: Bool = false
+    ) {
+        self.videoID = videoID
+        self.label = label
+        self.position = position
+        self.displayTitle = displayTitle
+        self.name = name
+        self.resolution = resolution
+        self.width = width
+        self.height = height
+        self.size = size
+        self.duration = duration
+        self.isWatched = isWatched
+        self.watchPositionSeconds = watchPositionSeconds
+        self.personalRating = personalRating
+        self.isStale = isStale
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        videoID = c.decodeInt(.videoID)
+        label = c.decodeString(.label)
+        position = c.decodeInt(.position)
+        displayTitle = c.decodeString(.displayTitle)
+        name = c.decodeString(.name)
+        resolution = c.decodeString(.resolution)
+        width = c.decodeInt(.width)
+        height = c.decodeInt(.height)
+        size = c.decodeInt64(.size)
+        duration = c.decodeDouble(.duration)
+        isWatched = c.decodeBool(.isWatched)
+        watchPositionSeconds = c.decodeDouble(.watchPositionSeconds)
+        personalRating = try? c.decodeIfPresent(Double.self, forKey: .personalRating)
+        isStale = c.decodeBool(.isStale)
+    }
+
+    func toVideoCard() -> VideoCard {
+        VideoCard(
+            id: videoID,
+            title: !displayTitle.isEmpty ? displayTitle : name,
+            name: name,
+            duration: duration,
+            watchPosition: watchPositionSeconds,
+            size: size,
+            width: width,
+            height: height,
+            rating: personalRating ?? 0,
+            isWatched: isWatched
+        )
+    }
+}
+
+struct VideoVersionGroupDetail: Hashable, Sendable, Decodable {
+    var groupID: Int
+    var title: String
+    var revision: Int64
+    var memberCount: Int
+    var members: [VideoVersionGroupMember]
+
+    enum CodingKeys: String, CodingKey {
+        case groupID = "group_id"
+        case title, revision
+        case memberCount = "member_count"
+        case members
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        groupID = c.decodeInt(.groupID)
+        title = c.decodeString(.title)
+        revision = c.decodeInt64(.revision)
+        memberCount = c.decodeInt(.memberCount)
+        members = c.decodeArray(VideoVersionGroupMember.self, forKey: .members)
+    }
+}
+
 struct VideoDetailResponse: Decodable, Sendable {
     var video: VideoCard
     var description: String
@@ -1386,6 +1503,7 @@ struct VideoDetailResponse: Decodable, Sendable {
     var sourceVersion: String
     var people: [NamedRef]
     var collections: [NamedRef]
+    var versionGroup: VideoVersionGroupDetail?
     var contentAnalysis: VideoContentAnalysisView?
     var aiTagCandidates: [AITagCandidateItem]
     var bookmarks: [VideoBookmark]
@@ -1394,6 +1512,7 @@ struct VideoDetailResponse: Decodable, Sendable {
     enum CodingKeys: String, CodingKey {
         case video, description, directory, people, collections, bookmarks, similar
         case sourceVersion = "source_version"
+        case versionGroup = "version_group"
         case contentAnalysis = "content_analysis"
         case aiTagCandidates = "ai_tag_candidates"
     }
@@ -1406,6 +1525,7 @@ struct VideoDetailResponse: Decodable, Sendable {
         sourceVersion = c.decodeString(.sourceVersion)
         people = c.decodeArray(NamedRef.self, forKey: .people)
         collections = c.decodeArray(NamedRef.self, forKey: .collections)
+        versionGroup = try? c.decodeIfPresent(VideoVersionGroupDetail.self, forKey: .versionGroup)
         contentAnalysis = try? c.decodeIfPresent(VideoContentAnalysisView.self, forKey: .contentAnalysis)
         aiTagCandidates = c.decodeArray(AITagCandidateItem.self, forKey: .aiTagCandidates)
         bookmarks = c.decodeArray(VideoBookmark.self, forKey: .bookmarks)

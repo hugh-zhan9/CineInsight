@@ -524,6 +524,7 @@ final class APIClient {
         personID: Int? = nil,
         collectionID: Int? = nil,
         sortMode: String = "added_desc",
+        collapseVersions: Bool? = nil,
         cursor: String? = nil,
         limit: Int = 60
     ) async throws -> VideoQueryResponse {
@@ -534,6 +535,7 @@ final class APIClient {
             let personID: Int?
             let collectionID: Int?
             let sortMode: String
+            let collapseVersions: Bool?
             let cursor: JSONValue?
             let limit: Int
 
@@ -544,6 +546,7 @@ final class APIClient {
                 case personID = "person_id"
                 case collectionID = "collection_id"
                 case sortMode = "sort_mode"
+                case collapseVersions = "collapse_versions"
                 case cursor, limit
             }
         }
@@ -554,6 +557,7 @@ final class APIClient {
             personID: personID,
             collectionID: collectionID,
             sortMode: sortMode,
+            collapseVersions: collapseVersions,
             cursor: JSONValue.parse(jsonString: cursor),
             limit: limit
         )

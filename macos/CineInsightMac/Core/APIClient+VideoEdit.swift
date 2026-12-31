@@ -10,7 +10,7 @@ struct VideoEditStillImage: @unchecked Sendable {
 extension APIClient {
     private static let videoEditBasePath = "/api/ios/v1/video-edit"
     private static let standardEditTimeout: TimeInterval = 35
-    private static let statusEditTimeout: TimeInterval = 3
+    private static let statusEditTimeout: TimeInterval = 8
     private static let cutSuggestionsTimeout: TimeInterval = 130
     private static let longEditTimeout: TimeInterval = 630
 
@@ -27,6 +27,152 @@ extension APIClient {
             body: Body(videoID: videoID),
             timeout: Self.standardEditTimeout
         )
+    }
+
+    func openVideoEditProject(kind: String, videoIDs: [Int]) async throws -> VideoEditOpenProjectResponse {
+        struct Body: Encodable {
+            let kind: String
+            let videoIDs: [Int]
+            enum CodingKeys: String, CodingKey {
+                case kind
+                case videoIDs = "video_ids"
+            }
+        }
+        return try await performCustomJSON(
+            method: "POST",
+            path: "\(Self.videoEditBasePath)/open-project",
+            body: Body(kind: kind, videoIDs: videoIDs),
+            timeout: Self.standardEditTimeout
+        )
+    }
+
+    func fetchVideoEditSources(projectID: Int) async throws -> [EditSourceInfo] {
+        let resp: VideoEditSourcesResponse = try await performCustomJSON(
+            method: "GET",
+            path: "\(Self.videoEditBasePath)/projects/\(projectID)/sources",
+            timeout: Self.longEditTimeout,
+            useLongSession: true,
+            disconnectOnTimeout: false
+        )
+        return resp.sources
+    }
+
+    func analyzeVideoEditProject(projectID: Int, expectedRevision: UInt64) async throws -> EditProjectView {
+        struct Body: Encodable {
+            let expectedRevision: UInt64
+            enum CodingKeys: String, CodingKey {
+                case expectedRevision = "expected_revision"
+            }
+        }
+        return try await performCustomJSON(
+            method: "POST",
+            path: "\(Self.videoEditBasePath)/projects/\(projectID)/analyze",
+            body: Body(expectedRevision: expectedRevision),
+            timeout: Self.standardEditTimeout
+        )
+    }
+
+    func linkVideoEditVersionGroup(projectID: Int) async throws -> VideoEditVersionGroupResponse {
+        try await performCustomJSON(
+            method: "POST",
+            path: "\(Self.videoEditBasePath)/projects/\(projectID)/version-group",
+            timeout: Self.standardEditTimeout
+        )
+    }
+
+    // MARK: - Merge Sort, Short Video Discovery & Batch Creation
+
+    func sortVideoEditMergeSources(
+        videoIDs: [Int],
+        sortBy: String,
+        descending: Bool = false
+    ) async throws -> [EditMergeSource] {
+        struct Body: Encodable {
+            let videoIDs: [Int]
+            let sortBy: String
+            let descending: Bool
+            enum CodingKeys: String, CodingKey {
+                case videoIDs = "video_ids"
+                case sortBy = "sort_by"
+                case descending
+            }
+        }
+        let resp: VideoEditMergeSortResponse = try await performCustomJSON(
+            method: "POST",
+            path: "\(Self.videoEditBasePath)/merge/sort",
+            body: Body(videoIDs: videoIDs, sortBy: sortBy, descending: descending),
+            timeout: Self.longEditTimeout,
+            useLongSession: true,
+            disconnectOnTimeout: false
+        )
+        return resp.sources
+    }
+
+    func discoverMergeableShortVideos(
+        maxDurationSeconds: Double,
+        minCount: Int = 2
+    ) async throws -> [MergeDirectory] {
+        struct Body: Encodable {
+            let maxDurationSeconds: Double
+            let minCount: Int
+            enum CodingKeys: String, CodingKey {
+                case maxDurationSeconds = "max_duration_seconds"
+                case minCount = "min_count"
+            }
+        }
+        let resp: VideoEditMergeDiscoverResponse = try await performCustomJSON(
+            method: "POST",
+            path: "\(Self.videoEditBasePath)/merge/discover",
+            body: Body(maxDurationSeconds: maxDurationSeconds, minCount: minCount),
+            timeout: Self.standardEditTimeout
+        )
+        return resp.directories
+    }
+
+    func previewMergeDirectory(
+        dirID: String,
+        maxDurationSeconds: Double,
+        sortBy: String = VideoEditMergeSortBy.natural,
+        groupMode: String = VideoEditMergeGroupMode.autoSpec
+    ) async throws -> MergeDirectoryPreview {
+        struct Body: Encodable {
+            let dirID: String
+            let maxDurationSeconds: Double
+            let sortBy: String
+            let groupMode: String
+            enum CodingKeys: String, CodingKey {
+                case dirID = "dir_id"
+                case maxDurationSeconds = "max_duration_seconds"
+                case sortBy = "sort_by"
+                case groupMode = "group_mode"
+            }
+        }
+        return try await performCustomJSON(
+            method: "POST",
+            path: "\(Self.videoEditBasePath)/merge/preview",
+            body: Body(
+                dirID: dirID,
+                maxDurationSeconds: maxDurationSeconds,
+                sortBy: sortBy,
+                groupMode: groupMode
+            ),
+            timeout: Self.longEditTimeout,
+            useLongSession: true,
+            disconnectOnTimeout: false
+        )
+    }
+
+    func createBatchMergeProjects(groups: [BatchMergeGroupSpec]) async throws -> [EditProjectView] {
+        struct Body: Encodable {
+            let groups: [BatchMergeGroupSpec]
+        }
+        let resp: VideoEditMergeCreateResponse = try await performCustomJSON(
+            method: "POST",
+            path: "\(Self.videoEditBasePath)/merge/create",
+            body: Body(groups: groups),
+            timeout: Self.standardEditTimeout
+        )
+        return resp.projects
     }
 
     func fetchVideoEditProjects(beforeID: Int? = nil, limit: Int? = nil) async throws -> VideoEditProjectsResponse {
@@ -232,11 +378,11 @@ extension APIClient {
         )
     }
 
-    func fetchVideoEditStatus(timeout: TimeInterval = 3) async throws -> VideoEditStatus {
+    func fetchVideoEditStatus(timeout: TimeInterval? = nil) async throws -> VideoEditStatus {
         try await performCustomJSON(
             method: "GET",
             path: "\(Self.videoEditBasePath)/status",
-            timeout: timeout
+            timeout: timeout ?? Self.statusEditTimeout
         )
     }
 
