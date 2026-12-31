@@ -3,6 +3,7 @@ package editalign
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 )
 
@@ -219,4 +220,58 @@ func TestAlignBoundaryStopsBeforeSharedBlack(t *testing.T) {
 	long := video(40, cut(m, 0, 0, 30000), cut(other, 40000, 0, 20000)) // [30s,40s) 黑场
 	hd := video(40, cut(m, 0, 0, 30000), cut(x, 40000, 0, 20000))       // [30s,40s) 黑场
 	alignAndCheck(t, long, hd, true, 0, []wantSegment{{0, 30000, 0, ""}})
+}
+
+// 在同一慢变镜头中插入广告。切口两侧都是连续的原片帧，远离切口的
+// 片首、片尾画面静止，两个段都要靠有运动的一端定偏移。
+func TestAlignMidShotInsertion(t *testing.T) {
+	const duration = 40000
+	film, ad := newSynthContent(640, 40), newSynthContent(641, 12)
+	for _, tc := range []struct{ at, length int64 }{
+		{20000, 12000}, {20040, 12000}, {20120, 12000}, {20200, 12000}, {20240, 11920},
+	} {
+		t.Run(fmt.Sprintf("at%d_ad%d", tc.at, tc.length), func(t *testing.T) {
+			// 复用合成指纹驱动粗对齐。逐帧小图在插入点附近每帧只变一个灰阶。
+			source := func(v synthVideo, id uint) Source {
+				s := v.source(id, 250, false)
+				s.Frames = func(ctx context.Context, start, span int64) ([]GrayFrame, error) {
+					var frames []GrayFrame
+					first := (start + v.frameMS - 1) / v.frameMS * v.frameMS
+					for pts := first; pts < min(start+span, v.durationMS); pts += v.frameMS {
+						c, f, _ := v.frameAt(pts)
+						gray := byte(80 + min(max(f-int(tc.at/contentFrameMS), -50), 50))
+						if c == ad {
+							gray = 220
+						}
+						frames = append(frames, GrayFrame{PTSMS: pts, Pixels: []byte{gray, gray + 20, gray + 20, gray}})
+					}
+					return frames, ctx.Err()
+				}
+				return s
+			}
+			hd := video(40, cut(film, 0, 0, duration))
+			long := video(40, cut(film, 0, 0, tc.at), cut(ad, tc.at, 0, tc.length), cut(film, tc.at+tc.length, tc.at, duration-tc.at))
+			got, err := AlignSegments(context.Background(), source(long, 1), source(hd, 2), AlignOptions{}, nil)
+			if err != nil || len(got) != 2 {
+				t.Fatalf("segments %+v, err %v", got, err)
+			}
+			want := []wantSegment{
+				{0, tc.at, 0, SegmentMatched},
+				{tc.at, duration, tc.at + tc.length, SegmentMatched},
+			}
+			for i, w := range want {
+				g := got[i]
+				if g.Status != w.status {
+					t.Errorf("segment %d: status %s, want %s", i+1, g.Status, w.status)
+				}
+				offset := w.longStart - w.hdStart
+				label := fmt.Sprintf("segment %d ", i+1)
+				within(t, label+"HDStart", g.HDStartMS, w.hdStart, 0)
+				within(t, label+"HDEnd", g.HDEndMS, w.hdEnd, 0)
+				within(t, label+"LongStart", g.LongStartMS, w.longStart, 0)
+				within(t, label+"LongEnd", g.LongEndMS, w.hdEnd+offset, 0)
+				within(t, label+"offset", g.LongStartMS-g.HDStartMS, offset, 0)
+			}
+		})
+	}
 }
