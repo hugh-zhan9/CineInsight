@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 enum LibraryMediaTab: String, CaseIterable, Identifiable {
@@ -76,8 +77,13 @@ struct LibraryView: View {
     @State private var trashImageCandidate: ImageCard?
     @State private var activePhotoIndex: Int?
     @State private var searchDebounceTask: Task<Void, Never>?
+    @State private var selection = LibrarySelectionState()
+    @State private var keyMonitor: Any?
 
     private var mediaTab: LibraryMediaTab { lockedMediaTab }
+    private var canUseVideoMultiSelect: Bool {
+        mediaTab == .videos && appState.api.capabilities.videoEdit
+    }
 
     private let videoColumns = [GridItem(.adaptive(minimum: 224, maximum: 290), spacing: 20)]
     private let photoColumns = [GridItem(.adaptive(minimum: 184, maximum: 240), spacing: 14)]
@@ -88,7 +94,7 @@ struct LibraryView: View {
 
             VStack(spacing: 0) {
                 filterBar
-                Divider().overlay(CinemaTheme.hairline)
+                Divider().overlay(CinemaTheme.hairline, ignoresSafeAreaEdges: [])
 
                 if mediaTab == .videos {
                     videosContent
@@ -98,15 +104,32 @@ struct LibraryView: View {
             }
         }
         .task(id: lockedMediaTab) {
+            selection.exitSelectionMode()
             consumePendingNavigation()
             await loadTags()
             await reloadCurrentTab()
         }
-        .onChange(of: videoFilter) { _, _ in Task { await reloadCurrentTab() } }
+        .onAppear {
+            installSelectionKeyMonitor()
+        }
+        .onDisappear {
+            removeSelectionKeyMonitor()
+        }
+        .onChange(of: videoFilter) { _, _ in
+            selection.exitSelectionMode()
+            Task { await reloadCurrentTab() }
+        }
         .onChange(of: photoFavoritesOnly) { _, _ in Task { await reloadCurrentTab() } }
-        .onChange(of: selectedTagID) { _, _ in Task { await reloadCurrentTab() } }
-        .onChange(of: sortOption) { _, _ in Task { await reloadCurrentTab() } }
+        .onChange(of: selectedTagID) { _, _ in
+            selection.exitSelectionMode()
+            Task { await reloadCurrentTab() }
+        }
+        .onChange(of: sortOption) { _, _ in
+            selection.exitSelectionMode()
+            Task { await reloadCurrentTab() }
+        }
         .onChange(of: searchText) { _, _ in
+            selection.exitSelectionMode()
             searchDebounceTask?.cancel()
             searchDebounceTask = Task {
                 try? await Task.sleep(for: .milliseconds(260))
@@ -116,6 +139,11 @@ struct LibraryView: View {
         }
         .onChange(of: appState.libraryRefreshToken) { _, _ in
             Task { await reloadCurrentTab(silent: true) }
+        }
+        .onChange(of: appState.api.capabilities.videoEdit) { _, enabled in
+            if !enabled {
+                selection.exitSelectionMode()
+            }
         }
         .onChange(of: appState.pendingVideoDetailID) { _, newID in
             if let newID {
@@ -136,6 +164,7 @@ struct LibraryView: View {
             }
         }
         .onChange(of: appState.activeProfile.id) { _, _ in
+            selection.exitSelectionMode()
             Task {
                 await loadTags()
                 await reloadCurrentTab()
@@ -338,6 +367,15 @@ struct LibraryView: View {
             .menuStyle(.borderlessButton)
             .fixedSize()
 
+            if canUseVideoMultiSelect {
+                StudioPillButton(
+                    title: selection.isSelecting ? "完成" : "选择",
+                    active: selection.isSelecting
+                ) {
+                    selection.toggleSelectionMode()
+                }
+            }
+
             if appState.activeProfile.isLocal {
                 Button {
                     appState.promptAndAddLocalDirectory(kind: mediaTab == .videos ? "video" : "image")
@@ -381,31 +419,154 @@ struct LibraryView: View {
             }
             Spacer()
         } else {
-            ScrollView {
-                LazyVGrid(columns: videoColumns, spacing: 22) {
-                    ForEach(videos) { video in
-                        VideoPosterCard(
-                            video: video,
-                            landscape: true,
-                            onOpenDetail: { appState.openVideoDetail(videoID: video.id) },
-                            onEditTags: { tagEditVideo = video },
-                            onRequestTrash: { trashVideoCandidate = video }
-                        )
-                        .onAppear {
-                            if video.id == videos.last?.id && videoHasMore && !isLoadingMore {
-                                Task { await loadMoreVideos() }
+            VStack(spacing: 0) {
+                ScrollView {
+                    LazyVGrid(columns: videoColumns, spacing: 22) {
+                        ForEach(videos) { video in
+                            VideoPosterCard(
+                                video: video,
+                                landscape: true,
+                                isSelectionMode: canUseVideoMultiSelect && selection.isSelecting,
+                                isSelected: canUseVideoMultiSelect && selection.selectedIDs.contains(video.id),
+                                onSelectClick: canUseVideoMultiSelect ? { modifier in
+                                    let orderedIDs = videos.map(\.id)
+                                    let handled = selection.handleCardClick(
+                                        videoID: video.id,
+                                        orderedIDs: orderedIDs,
+                                        modifier: modifier
+                                    )
+                                    if !handled {
+                                        appState.openVideoDetail(videoID: video.id)
+                                    }
+                                } : nil,
+                                onOpenDetail: { appState.openVideoDetail(videoID: video.id) },
+                                onEditTags: { tagEditVideo = video },
+                                onRequestTrash: { trashVideoCandidate = video }
+                            )
+                            .onAppear {
+                                if video.id == videos.last?.id && videoHasMore && !isLoadingMore {
+                                    Task { await loadMoreVideos() }
+                                }
                             }
                         }
                     }
-                }
-                .padding(24)
+                    .padding(24)
 
-                if isLoadingMore {
-                    ProgressView()
-                        .tint(CinemaTheme.amber)
-                        .padding(.bottom, 24)
+                    if isLoadingMore {
+                        ProgressView()
+                            .tint(CinemaTheme.coral)
+                            .padding(.bottom, 24)
+                    }
+                }
+
+                if canUseVideoMultiSelect && selection.isSelecting {
+                    multiSelectActionBar
                 }
             }
+        }
+    }
+
+    private var multiSelectActionBar: some View {
+        VStack(spacing: 0) {
+            Divider().overlay(CinemaTheme.hairline, ignoresSafeAreaEdges: [])
+
+            HStack(spacing: 12) {
+                Text("已选 \(selection.count) 部")
+                    .font(CinemaTheme.cardTitle(13.5))
+                    .foregroundStyle(CinemaTheme.inkPrimary)
+
+                if let limitNotice = selection.limitNoticeText {
+                    HStack(spacing: 5) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(CinemaTheme.crimson)
+                        Text(limitNotice)
+                            .font(CinemaTheme.metadata(12))
+                            .foregroundStyle(CinemaTheme.inkSecondary)
+                    }
+                } else if selection.count < LibrarySelectionState.minBatchCount {
+                    Text("至少选择 2 部")
+                        .font(CinemaTheme.metadata(12))
+                        .foregroundStyle(CinemaTheme.inkSecondary)
+                }
+
+                Spacer(minLength: 12)
+
+                StudioPillButton(
+                    title: "合并…",
+                    isDisabled: !selection.canMerge
+                ) {
+                    launchBatchStudio(kind: .merge)
+                }
+                .help(selection.mergeDisabledReason ?? "合并所选视频")
+
+                StudioPillButton(
+                    title: "去片头片尾…",
+                    isDisabled: !selection.canTrimIntro
+                ) {
+                    launchBatchStudio(kind: .trimIntro)
+                }
+                .help(selection.trimIntroDisabledReason ?? "整季批量去片头片尾")
+
+                StudioPillButton(title: "取消") {
+                    selection.exitSelectionMode()
+                }
+            }
+            .padding(.horizontal, 28)
+            .padding(.vertical, 12)
+            .background(CinemaTheme.surface, ignoresSafeAreaEdges: [])
+        }
+    }
+
+    private func launchBatchStudio(kind: StudioEditorKind) {
+        let orderedIDs = selection.orderedSelectedIDs(matching: videos.map(\.id))
+        guard orderedIDs.count >= LibrarySelectionState.minBatchCount else { return }
+        let title: String
+        if let firstVideo = videos.first(where: { $0.id == orderedIDs.first }) {
+            let suffix = kind == .merge ? " 等 \(orderedIDs.count) 段" : " 等 \(orderedIDs.count) 集"
+            title = "\(firstVideo.effectiveTitle)\(suffix)"
+        } else {
+            title = StudioCopy.kindLabel(kind.apiKind)
+        }
+        selection.exitSelectionMode()
+        appState.openStudioEditor(kind: kind, videoIDs: orderedIDs, title: title)
+    }
+
+    private func installSelectionKeyMonitor() {
+        removeSelectionKeyMonitor()
+        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+            guard canUseVideoMultiSelect else { return event }
+            guard appState.activeDetailVideoID == nil,
+                  appState.activeStudioEditor == nil,
+                  appState.activePlayer == nil,
+                  appState.hdPickerLongVideo == nil,
+                  !appState.showQuickSearchSheet,
+                  tagEditVideo == nil,
+                  trashVideoCandidate == nil
+            else { return event }
+
+            if let responder = NSApp.keyWindow?.firstResponder,
+               (responder is NSTextView || responder is NSTextField) {
+                return event
+            }
+
+            let flags = event.modifierFlags.intersection([.command, .option, .control, .shift])
+            if event.keyCode == 53 && flags.isEmpty && selection.isSelecting {
+                selection.exitSelectionMode()
+                return nil
+            }
+            if flags == .command && event.charactersIgnoringModifiers?.lowercased() == "a" && !videos.isEmpty {
+                selection.selectAll(orderedIDs: videos.map(\.id))
+                return nil
+            }
+            return event
+        }
+    }
+
+    private func removeSelectionKeyMonitor() {
+        if let monitor = keyMonitor {
+            NSEvent.removeMonitor(monitor)
+            keyMonitor = nil
         }
     }
 
@@ -517,6 +678,9 @@ struct LibraryView: View {
                 videoTotal = res.total
                 videoCursor = res.nextCursor
                 videoHasMore = res.hasMore
+                if silent {
+                    selection.preserveAcrossRefresh(loadedIDs: videos.map(\.id))
+                }
             } catch {
                 errorMessage = error.localizedDescription
             }
@@ -561,6 +725,7 @@ struct LibraryView: View {
             videos.append(contentsOf: res.videos.filter { !existing.contains($0.id) })
             videoCursor = res.nextCursor
             videoHasMore = res.hasMore
+            selection.preserveAcrossRefresh(loadedIDs: videos.map(\.id))
         }
     }
 
@@ -589,6 +754,7 @@ struct LibraryView: View {
             do {
                 try await appState.api.trashVideo(id: video.id, deleteFile: deleteFile)
                 videos.removeAll { $0.id == video.id }
+                selection.removeVideo(id: video.id)
                 videoTotal = max(0, videoTotal - 1)
                 appState.showToast(deleteFile ? "已移入废纸篓" : "已从片库移除记录")
             } catch {

@@ -284,6 +284,10 @@ struct VideoDetailView: View {
                     actionPill(icon: "scissors", title: "剪辑") {
                         appState.openStudioEditor(videoID: video.id, title: video.effectiveTitle)
                     }
+
+                    actionPill(icon: "rectangle.2.swap", title: "换成高清画面…") {
+                        appState.openHDPicker(for: video)
+                    }
                 }
 
                 actionPill(icon: "square.and.pencil", title: "编辑资料") {

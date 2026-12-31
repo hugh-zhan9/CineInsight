@@ -137,6 +137,7 @@ final class AppState {
     // Player & global overlays
     var activePlayer: PlayerLaunchRequest?
     var activeStudioEditor: StudioEditorRequest?
+    var hdPickerLongVideo: VideoCard?
     @ObservationIgnored weak var activeStudioSession: (any StudioActiveEditorSession)?
     var toast: ToastMessage?
     @ObservationIgnored private var isMainWindowVisible: Bool = false
@@ -498,6 +499,12 @@ final class AppState {
     func openStudioProject(id: Int, kind: StudioEditorKind, videoIDs: [Int] = [], title: String = "") {
         guard api.capabilities.videoEdit, id > 0 else { return }
         activeStudioEditor = StudioEditorRequest(kind: kind, videoIDs: videoIDs, projectID: id, title: title)
+    }
+
+    /// Opens the HD replacement source picker with `video` as the long version.
+    func openHDPicker(for video: VideoCard) {
+        guard api.capabilities.videoEdit else { return }
+        hdPickerLongVideo = video
     }
 
     func openBTSearch(query: String) {

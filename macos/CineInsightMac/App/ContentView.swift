@@ -145,6 +145,23 @@ struct ContentView: View {
             QuickSpotlightSearchSheet()
                 .environment(appState)
         }
+        .sheet(item: $state.hdPickerLongVideo) { longVideo in
+            StudioHDPickerSheet(
+                longVideo: longVideo,
+                onSelectHD: { hdVideo in
+                    appState.hdPickerLongVideo = nil
+                    appState.openStudioEditor(
+                        kind: .hdReplace,
+                        videoIDs: [longVideo.id, hdVideo.id],
+                        title: longVideo.effectiveTitle
+                    )
+                },
+                onCancel: {
+                    appState.hdPickerLongVideo = nil
+                }
+            )
+            .environment(appState)
+        }
     }
 
     // MARK: - STARVEIL Seamless Top Navigation Bar

@@ -301,13 +301,39 @@ struct VideoPosterCard: View {
     let video: VideoCard
     var subtitleLine: String? = nil
     var landscape: Bool = true
+    var isSelectionMode: Bool = false
+    var isSelected: Bool = false
+    var onSelectClick: ((LibrarySelectionModifier) -> Void)? = nil
     var onOpenDetail: (() -> Void)? = nil
     var onEditTags: (() -> Void)? = nil
     var onRequestTrash: (() -> Void)? = nil
     var onFavoriteToggled: ((Bool) -> Void)? = nil
 
     @Environment(AppState.self) private var appState
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isHovered = false
+
+    private var resolvedTapAction: (() -> Void)? {
+        guard onSelectClick != nil || onOpenDetail != nil else { return nil }
+        return {
+            if let onSelectClick {
+                let flags = NSApp.currentEvent?.modifierFlags ?? NSEvent.modifierFlags
+                let modifier: LibrarySelectionModifier
+                if flags.contains(.shift) {
+                    modifier = .shift
+                } else if flags.contains(.command) {
+                    modifier = .command
+                } else {
+                    modifier = .none
+                }
+                if isSelectionMode || modifier != .none {
+                    onSelectClick(modifier)
+                    return
+                }
+            }
+            onOpenDetail?()
+        }
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -339,6 +365,16 @@ struct VideoPosterCard: View {
                 // Top badges (only highlight 1080p/2K/4K/8K, never spam 720p/SD stamps)
                 VStack {
                     HStack(spacing: 5) {
+                        if isSelectionMode || isSelected {
+                            Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                                .font(.system(size: 17, weight: .semibold))
+                                .foregroundStyle(isSelected ? CinemaTheme.coral : Color.white.opacity(0.88))
+                                .background(
+                                    Circle()
+                                        .fill(isSelected ? Color.white : Color.black.opacity(0.45))
+                                        .padding(2)
+                                )
+                        }
                         if video.isHighDefBadgeWorthShowing {
                             CinemaMetaBadge(text: video.resolutionBadge, highlighted: video.resolutionBadge == "4K" || video.resolutionBadge == "8K")
                         }
@@ -359,8 +395,8 @@ struct VideoPosterCard: View {
                     Spacer()
                 }
 
-                // Hover Play overlay (clean pure-white cinema button)
-                if isHovered {
+                // Hover Play overlay (hidden during library multi-select so clicks select cleanly)
+                if isHovered && !isSelectionMode {
                     ZStack {
                         Color.black.opacity(0.24)
                         Button {
@@ -412,6 +448,10 @@ struct VideoPosterCard: View {
                 }
             }
             .clipShape(RoundedRectangle(cornerRadius: CinemaTheme.radiusMD, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: CinemaTheme.radiusMD, style: .continuous)
+                    .stroke(isSelected ? CinemaTheme.coral : Color.clear, lineWidth: 2.5)
+            )
             .shadow(color: Color.black.opacity(isHovered ? 0.26 : 0.12), radius: isHovered ? 14 : 6, y: isHovered ? 6 : 3)
 
             VStack(alignment: .leading, spacing: 3) {
@@ -444,10 +484,14 @@ struct VideoPosterCard: View {
             .padding(.horizontal, 2)
         }
         .contentShape(Rectangle())
-        .scaleEffect(isHovered ? 1.015 : 1.0)
-        .animation(.easeOut(duration: 0.16), value: isHovered)
+        .scaleEffect((isHovered && !reduceMotion) ? 1.015 : 1.0)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: isHovered)
         .onHover { isHovered = $0 }
-        .modifier(OptionalTapGestureModifier(action: onOpenDetail))
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(video.effectiveTitle)
+        .accessibilityValue(isSelectionMode || isSelected ? (isSelected ? "已选中" : "未选中") : "")
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+        .modifier(OptionalTapGestureModifier(action: resolvedTapAction))
         .contextMenu {
             Button {
                 appState.playVideo(
@@ -482,6 +526,12 @@ struct VideoPosterCard: View {
                     appState.openStudioEditor(videoID: video.id, title: video.effectiveTitle)
                 } label: {
                     Label("剪辑…", systemImage: "scissors")
+                }
+
+                Button {
+                    appState.openHDPicker(for: video)
+                } label: {
+                    Label("换成高清画面…", systemImage: "rectangle.2.swap")
                 }
             }
 
