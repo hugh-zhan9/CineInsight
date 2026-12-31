@@ -6,9 +6,12 @@ struct StudioHDComparison: View {
     let hd: EditSourceInfo
     private let fps: Double
     @Environment(AppState.self) private var appState
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var split = 0.5
     @FocusState private var focused: Bool
-    @State private var stills: (NSImage, NSImage)?
+    @State private var stills: (range: StudioTimeRange, long: NSImage, hd: NSImage)?
+    @State private var refreshing = false
+    @State private var showRefreshIndicator = false
     @State private var frameError: String?
     @State private var retry = 0
     @State private var viewport: StudioTimelineViewport
@@ -22,6 +25,11 @@ struct StudioHDComparison: View {
         // Frame rate only sizes the viewport. Navigation uses source timestamps.
         let span = StudioTimelineModel.minZoomSpanMS(fps: fps, durationMS: long.durationMS)
         _viewport = State(initialValue: StudioTimelineViewport(durationMS: long.durationMS, minSpanMS: span))
+    }
+
+    // HD timing moves during adjustment. The long interval identifies the segment.
+    private var longRange: StudioTimeRange? {
+        session.segment.map { StudioTimeRange(startMS: $0.longStartMS, endMS: $0.longEndMS) }
     }
 
     private var position: Int64 {
@@ -70,18 +78,30 @@ struct StudioHDComparison: View {
         }
         .task(id: [session.segment?.longStartMS, session.segment?.hdStartMS, session.segment?.lengthMS,
                    session.offsetMS, Int64(retry)]) {
-            guard let segment = session.segment, let id = session.draft.project?.id else { return }
+            guard !Task.isCancelled, let segment = session.segment, let range = longRange,
+                  let id = session.draft.project?.id else { return }
             let offset = session.offsetMS
-            stills = nil
+            if stills?.range != range { stills = nil }
+            refreshing = stills != nil
             frameError = nil
             do {
                 async let a = still(source: long, start: segment.longStartMS, end: segment.longEndMS, offset: offset, projectID: id)
                 async let b = still(source: hd, start: segment.hdStartMS, end: segment.hdEndMS, offset: offset, projectID: id)
                 let pair = try await (a, b)
-                if !Task.isCancelled { stills = (pair.0.image, pair.1.image) }
+                guard !Task.isCancelled else { return }
+                stills = (range, pair.0.image, pair.1.image)
             } catch {
-                if !Task.isCancelled { frameError = error.localizedDescription }
+                guard !Task.isCancelled else { return }
+                stills = nil
+                frameError = error.localizedDescription
             }
+            refreshing = false
+        }
+        .task(id: refreshing) {
+            showRefreshIndicator = false
+            guard refreshing else { return }
+            try? await Task.sleep(for: .milliseconds(300))
+            if !Task.isCancelled { showRefreshIndicator = true }
         }
     }
 
@@ -120,19 +140,27 @@ struct StudioHDComparison: View {
             }
             if session.playback?.playing != true {
                 CinemaTheme.canvas
-                if let stills {
-                    Image(nsImage: stills.0).resizable().scaledToFit()
-                    Image(nsImage: stills.1).resizable().scaledToFit()
+                if let stills, stills.range == longRange {
+                    Image(nsImage: stills.long).resizable().scaledToFit()
+                    Image(nsImage: stills.hd).resizable().scaledToFit()
                         .frame(width: width, height: height)
                         .background(CinemaTheme.canvas, ignoresSafeAreaEdges: [])
                         .mask(alignment: .trailing) { Rectangle().frame(width: width * (1 - split)) }
-                } else if frameError == nil {
-                    ProgressView()
                 }
             }
             HStack {
                 tag("现在的长版")
                 Spacer()
+                if session.playback?.playing != true, frameError == nil,
+                   stills == nil || (refreshing && showRefreshIndicator) {
+                    Image(systemName: "progress.indicator")
+                        .font(CinemaTheme.cardTitle())
+                        .foregroundStyle(CinemaTheme.inkPrimary)
+                        .symbolEffect(.rotate, options: .repeating, isActive: !reduceMotion)
+                        .padding(5)
+                        .background(CinemaTheme.canvas.opacity(0.8), in: Circle())
+                        .accessibilityLabel("正在更新画面")
+                }
                 tag("高清版")
             }
             .padding(10)
