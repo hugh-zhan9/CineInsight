@@ -1297,12 +1297,6 @@ do {
         nil,
         "zero duration returns nil"
     )
-
-    // MediaFormatting.shortDateTime distinguishes same-day timestamps
-    let t1 = MediaFormatting.shortDateTime("2026-12-31T14:05:10+08:00")
-    let t2 = MediaFormatting.shortDateTime("2026-12-31T15:20:30+08:00")
-    expect(!t1.isEmpty && !t2.isEmpty && t1 != t2,
-           "shortDateTime preserves time-of-day so same-day updates are distinct (\(t1) vs \(t2))")
 }
 
 if failures > 0 {

@@ -44,7 +44,7 @@ struct StudioMergeDiscoverySection: View {
                         .foregroundStyle(CinemaTheme.inkPrimary)
 
                     if hasLoadedOnce && !directories.isEmpty {
-                        Text("\(directories.count) 个目录")
+                        Text(verbatim: "\(directories.count) 个目录")
                             .font(CinemaTheme.metadata(12))
                             .foregroundStyle(CinemaTheme.inkSecondary)
                     }
@@ -130,7 +130,7 @@ struct StudioMergeDiscoverySection: View {
                                             .foregroundStyle(CinemaTheme.inkPrimary)
                                             .lineLimit(1)
 
-                                        Text("\(dir.videoCount) 段 · 总时长 \(MediaFormatting.durationString(seconds: dir.totalDurationSeconds))")
+                                        Text(verbatim: "\(dir.videoCount) 段 · 总时长 \(MediaFormatting.durationString(seconds: dir.totalDurationSeconds))")
                                             .font(CinemaTheme.metadata(12))
                                             .foregroundStyle(CinemaTheme.inkSecondary)
                                     }
@@ -379,7 +379,7 @@ struct StudioMergePreviewSheet: View {
                         .frame(maxHeight: 280)
 
                         if !preview.ungroupedVideoIDs.isEmpty {
-                            Text("另有 \(preview.ungroupedVideoIDs.count) 段单独视频未成组")
+                            Text(verbatim: "另有 \(preview.ungroupedVideoIDs.count) 段单独视频未成组")
                                 .font(CinemaTheme.caption(11.5))
                                 .foregroundStyle(CinemaTheme.inkSecondary)
                         }
@@ -505,11 +505,11 @@ struct StudioMergePreviewSheet: View {
                 VStack(alignment: .leading, spacing: 4) {
                     ForEach(Array(fileNames.enumerated()), id: \.offset) { idx, fileName in
                         HStack(spacing: 8) {
-                            Text("\(idx + 1).")
+                            Text(verbatim: "\(idx + 1).")
                                 .font(CinemaTheme.metadata(11))
                                 .foregroundStyle(CinemaTheme.inkMuted)
                                 .frame(width: 24, alignment: .trailing)
-                            Text(fileName)
+                            Text(verbatim: fileName)
                                 .font(CinemaTheme.metadata(11.5))
                                 .foregroundStyle(CinemaTheme.inkPrimary)
                                 .lineLimit(1)

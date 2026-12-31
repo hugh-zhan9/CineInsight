@@ -311,10 +311,15 @@ struct VideoPosterCard: View {
 
     @Environment(AppState.self) private var appState
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State var isHovered: Bool = false
+    @State private var isHovered = false
 
-    private func activeSelectionModifier() -> LibrarySelectionModifier {
-        let flags = NSApp.currentEvent?.modifierFlags ?? NSEvent.modifierFlags
+    enum ClickOutcome: Equatable, Sendable {
+        case select(LibrarySelectionModifier)
+        case play
+        case openDetail
+    }
+
+    static func selectionModifier(from flags: NSEvent.ModifierFlags) -> LibrarySelectionModifier {
         if flags.contains(.shift) {
             return .shift
         } else if flags.contains(.command) {
@@ -324,17 +329,54 @@ struct VideoPosterCard: View {
         }
     }
 
+    static func resolvePlayOverlayClick(
+        isSelectionMode: Bool,
+        isSelected: Bool,
+        hasSelectHandler: Bool,
+        modifierFlags: NSEvent.ModifierFlags
+    ) -> ClickOutcome {
+        if hasSelectHandler {
+            let modifier = selectionModifier(from: modifierFlags)
+            if isSelectionMode || isSelected || modifier != .none {
+                return .select(modifier)
+            }
+        }
+        return .play
+    }
+
+    static func resolveCardClick(
+        isSelectionMode: Bool,
+        isSelected: Bool,
+        hasSelectHandler: Bool,
+        modifierFlags: NSEvent.ModifierFlags
+    ) -> ClickOutcome {
+        if hasSelectHandler {
+            let modifier = selectionModifier(from: modifierFlags)
+            if isSelectionMode || isSelected || modifier != .none {
+                return .select(modifier)
+            }
+        }
+        return .openDetail
+    }
+
+    private var currentModifierFlags: NSEvent.ModifierFlags {
+        NSApp.currentEvent?.modifierFlags ?? NSEvent.modifierFlags
+    }
+
     private var resolvedTapAction: (() -> Void)? {
         guard onSelectClick != nil || onOpenDetail != nil else { return nil }
         return {
-            if let onSelectClick {
-                let modifier = activeSelectionModifier()
-                if isSelectionMode || isSelected || modifier != .none {
-                    onSelectClick(modifier)
-                    return
-                }
+            switch Self.resolveCardClick(
+                isSelectionMode: isSelectionMode,
+                isSelected: isSelected,
+                hasSelectHandler: onSelectClick != nil,
+                modifierFlags: currentModifierFlags
+            ) {
+            case .select(let modifier):
+                onSelectClick?(modifier)
+            case .openDetail, .play:
+                onOpenDetail?()
             }
-            onOpenDetail?()
         }
     }
 
@@ -404,19 +446,22 @@ struct VideoPosterCard: View {
                     ZStack {
                         Color.black.opacity(0.24)
                         Button {
-                            if let onSelectClick {
-                                let modifier = activeSelectionModifier()
-                                if isSelectionMode || isSelected || modifier != .none {
-                                    onSelectClick(modifier)
-                                    return
-                                }
+                            switch Self.resolvePlayOverlayClick(
+                                isSelectionMode: isSelectionMode,
+                                isSelected: isSelected,
+                                hasSelectHandler: onSelectClick != nil,
+                                modifierFlags: currentModifierFlags
+                            ) {
+                            case .select(let modifier):
+                                onSelectClick?(modifier)
+                            case .play, .openDetail:
+                                appState.playVideo(
+                                    id: video.id,
+                                    title: video.effectiveTitle,
+                                    startSeconds: video.isResumable ? video.watchPosition : 0,
+                                    duration: video.duration
+                                )
                             }
-                            appState.playVideo(
-                                id: video.id,
-                                title: video.effectiveTitle,
-                                startSeconds: video.isResumable ? video.watchPosition : 0,
-                                duration: video.duration
-                            )
                         } label: {
                             Image(systemName: "play.fill")
                                 .font(.system(size: 15, weight: .bold))

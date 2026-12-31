@@ -10,53 +10,47 @@ enum StudioHubFormatting {
 
     static func rowSubtitle(_ item: EditProjectSummary) -> String {
         let kind = StudioCopy.kindLabel(item.kind)
-        let isHD = item.kind == VideoEditKind.hdReplace
-        let hdTitle = isHD ? item.hdSourceTitle : nil
+        let trimmedHDTitle = item.kind == VideoEditKind.hdReplace
+            ? item.hdTitle?.trimmingCharacters(in: .whitespacesAndNewlines)
+            : nil
         let sourcePart: String = {
-            if let hdTitle {
-                return "高清版：\(hdTitle)"
+            if let trimmedHDTitle, !trimmedHDTitle.isEmpty {
+                return "高清版：\(trimmedHDTitle)"
             }
             return StudioCopy.sourceSummary(kind: item.kind, videoCount: item.videoIDs.count)
         }()
         let prefix = sourcePart.isEmpty ? kind : "\(kind) · \(sourcePart)"
-        let hdTimeFallbackSuffix: String = {
-            guard isHD, hdTitle == nil, !item.updatedAt.isEmpty else { return "" }
-            return " · 更新于 \(MediaFormatting.shortDateTime(item.updatedAt))"
-        }()
 
         if item.isReplaceRecoveryPending {
             let reason = item.errorMessage.isEmpty ? "原文件替换尚未完成，请点「恢复」完成收尾" : item.errorMessage
-            return "\(prefix) · \(reason)\(hdTimeFallbackSuffix)"
+            return "\(prefix) · \(reason)"
         }
         switch item.status {
         case VideoEditProjectStatus.queued:
-            return "\(prefix) · 排队等待导出\(hdTimeFallbackSuffix)"
+            return "\(prefix) · 排队等待导出"
         case VideoEditProjectStatus.running:
             return item.itemCount > 1
-                ? "\(prefix) · 正在导出（已完成 \(item.completedCount)/\(item.itemCount)）\(hdTimeFallbackSuffix)"
-                : "\(prefix) · 正在导出\(hdTimeFallbackSuffix)"
+                ? "\(prefix) · 正在导出（已完成 \(item.completedCount)/\(item.itemCount)）"
+                : "\(prefix) · 正在导出"
         case VideoEditProjectStatus.analyzing:
-            return "\(prefix) · 正在分析\(hdTimeFallbackSuffix)"
+            return "\(prefix) · 正在分析"
         case VideoEditProjectStatus.draft:
-            if isHD && hdTitle == nil {
-                return "\(prefix) · 草稿\(hdTimeFallbackSuffix)"
-            }
             let updated = item.updatedAt.isEmpty ? "" : " · \(MediaFormatting.shortDate(item.updatedAt))"
             return "\(prefix) · 草稿\(updated)"
         case VideoEditProjectStatus.cancelled:
-            return "\(prefix) · 已取消\(hdTimeFallbackSuffix)"
+            return "\(prefix) · 已取消"
         case VideoEditProjectStatus.completed:
             let doneCount = item.itemCount > 1 ? " · 共 \(item.itemCount) 项全部完成" : " · 已完成"
-            return "\(prefix)\(doneCount)\(hdTimeFallbackSuffix)"
+            return "\(prefix)\(doneCount)"
         case VideoEditProjectStatus.partial:
-            return "\(prefix) · 部分完成（\(item.completedCount)/\(item.itemCount)），可继续未完成项\(hdTimeFallbackSuffix)"
+            return "\(prefix) · 部分完成（\(item.completedCount)/\(item.itemCount)），可继续未完成项"
         case VideoEditProjectStatus.interrupted:
-            return "\(prefix) · 已中断，可继续未完成项\(hdTimeFallbackSuffix)"
+            return "\(prefix) · 已中断，可继续未完成项"
         case VideoEditProjectStatus.failed:
             let msg = item.errorMessage.isEmpty ? "导出失败" : item.errorMessage
-            return "\(prefix) · \(msg)\(hdTimeFallbackSuffix)"
+            return "\(prefix) · \(msg)"
         default:
-            return "\(prefix)\(hdTimeFallbackSuffix)"
+            return prefix
         }
     }
 }
@@ -353,7 +347,7 @@ struct StudioHubView: View {
                     HStack(spacing: 10) {
                         StudioLinearProgressBar(progress: item.progress)
                             .frame(maxWidth: 380)
-                        Text("\(Int((max(0, min(1, item.progress)) * 100).rounded()))%")
+                        Text(verbatim: "\(Int((max(0, min(1, item.progress)) * 100).rounded()))%")
                             .font(CinemaTheme.caption(11.5))
                             .foregroundStyle(CinemaTheme.inkSecondary)
                     }

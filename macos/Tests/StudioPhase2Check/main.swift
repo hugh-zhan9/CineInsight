@@ -1780,14 +1780,51 @@ private func runMergeDiscoveryReopenChecks(stub: Phase2StudioStubServer, profile
     win2.close()
 }
 
-// MARK: - Suite G (Review Item 1): VideoPosterCard Hover Play Button with ⌘/⇧ Click & Selection Mode
+// MARK: - Suite G (Review Item 1): VideoPosterCard Click Resolution & Real NSWindow Mouse Events
 
 @MainActor
 private func runPosterCardMultiSelectClickChecks(profile: ServerProfile) {
     let video = VideoCard(id: 101, title: "雾港", duration: 3600, width: 1920, height: 1080)
 
-    // Case 1: Not in selection mode, hovered -> play button appears in poster center.
-    // ⌘-click and ⇧-click on center play button MUST select (NOT play); plain click MUST play.
+    // Pure play-overlay & card click decision checks (without relaxing @State private var isHovered)
+    expect(
+        VideoPosterCard.resolvePlayOverlayClick(
+            isSelectionMode: false, isSelected: false, hasSelectHandler: true, modifierFlags: .command
+        ) == .select(.command),
+        "Suite G (Item 1): ⌘-click on hover play button resolves to .select(.command), NOT .play"
+    )
+    expect(
+        VideoPosterCard.resolvePlayOverlayClick(
+            isSelectionMode: false, isSelected: false, hasSelectHandler: true, modifierFlags: .shift
+        ) == .select(.shift),
+        "Suite G (Item 1): ⇧-click on hover play button resolves to .select(.shift), NOT .play"
+    )
+    expect(
+        VideoPosterCard.resolvePlayOverlayClick(
+            isSelectionMode: false, isSelected: false, hasSelectHandler: true, modifierFlags: []
+        ) == .play,
+        "Suite G (Item 1): plain click on hover play button with nothing selected resolves to .play"
+    )
+    expect(
+        VideoPosterCard.resolvePlayOverlayClick(
+            isSelectionMode: true, isSelected: false, hasSelectHandler: true, modifierFlags: []
+        ) == .select(.none),
+        "Suite G (Item 1): plain click in selection mode resolves to .select(.none)"
+    )
+    expect(
+        VideoPosterCard.resolvePlayOverlayClick(
+            isSelectionMode: false, isSelected: true, hasSelectHandler: true, modifierFlags: []
+        ) == .select(.none),
+        "Suite G (Item 1): plain click on already-selected card resolves to .select(.none)"
+    )
+    expect(
+        VideoPosterCard.resolvePlayOverlayClick(
+            isSelectionMode: false, isSelected: false, hasSelectHandler: false, modifierFlags: .command
+        ) == .play,
+        "Suite G (Item 1): ⌘-click when multi-select is disabled keeps .play behavior"
+    )
+
+    // Real NSWindow + NSApp.postEvent/nextEvent mouse clicks on VideoPosterCard (unmodified @State private isHovered)
     do {
         let appState = AppState()
         appState.activeProfile = profile
@@ -1801,8 +1838,7 @@ private func runPosterCardMultiSelectClickChecks(profile: ServerProfile) {
             isSelectionMode: false,
             isSelected: false,
             onSelectClick: { mod in selectedModifiers.append(mod) },
-            onOpenDetail: { openedDetailCount += 1 },
-            isHovered: true
+            onOpenDetail: { openedDetailCount += 1 }
         )
         .environment(appState)
         .frame(width: 280)
@@ -1818,31 +1854,28 @@ private func runPosterCardMultiSelectClickChecks(profile: ServerProfile) {
         hosting.layoutSubtreeIfNeeded()
         pumpRunLoop(0.08)
 
-        let buttons = findButtonFrames(in: hosting).outsideScroll
-        expect(buttons.count == 1, "Suite G (Item 1): hovered card shows center play Button (buttons=\(buttons.count))")
         let posterCenter = NSPoint(x: 170, y: 165)
-        let targetPt = buttons.first.map { NSPoint(x: $0.midX, y: $0.midY) } ?? posterCenter
 
-        // ⌘-click on center play button -> MUST select with .command, MUST NOT play!
-        sendClick(in: win, atWindowPoint: targetPt, modifiers: .command, viaApp: true)
-        expect(appState.playedVideoIDs.isEmpty && selectedModifiers == [.command],
-               "Suite G (Item 1): ⌘-click on hovered play button selects instead of playing (played=\(appState.playedVideoIDs), selected=\(selectedModifiers))")
+        // ⌘-click on poster center -> MUST select with .command, MUST NOT play or open detail
+        sendClick(in: win, atWindowPoint: posterCenter, modifiers: .command, viaApp: true)
+        expect(appState.playedVideoIDs.isEmpty && openedDetailCount == 0 && selectedModifiers == [.command],
+               "Suite G (Item 1): real NSWindow ⌘-click selects (played=\(appState.playedVideoIDs), detail=\(openedDetailCount), selected=\(selectedModifiers))")
 
-        // ⇧-click on center play button -> MUST select with .shift, MUST NOT play!
-        sendClick(in: win, atWindowPoint: targetPt, modifiers: .shift, viaApp: true)
-        expect(appState.playedVideoIDs.isEmpty && selectedModifiers == [.command, .shift],
-               "Suite G (Item 1): ⇧-click on hovered play button selects instead of playing (played=\(appState.playedVideoIDs), selected=\(selectedModifiers))")
+        // ⇧-click on poster center -> MUST select with .shift, MUST NOT play or open detail
+        sendClick(in: win, atWindowPoint: posterCenter, modifiers: .shift, viaApp: true)
+        expect(appState.playedVideoIDs.isEmpty && openedDetailCount == 0 && selectedModifiers == [.command, .shift],
+               "Suite G (Item 1): real NSWindow ⇧-click selects (played=\(appState.playedVideoIDs), detail=\(openedDetailCount), selected=\(selectedModifiers))")
 
-        // Plain click (no modifiers) on center play button while nothing selected -> MUST play as before!
-        sendClick(in: win, atWindowPoint: targetPt, modifiers: [], viaApp: true)
-        expect(appState.playedVideoIDs == [101] && openedDetailCount == 0,
-               "Suite G (Item 1): plain click on hovered play button still plays video (played=\(appState.playedVideoIDs))")
+        // Plain click (no modifiers, not selecting) -> opens detail as before
+        sendClick(in: win, atWindowPoint: posterCenter, modifiers: [], viaApp: true)
+        expect(appState.playedVideoIDs.isEmpty && openedDetailCount == 1,
+               "Suite G (Item 1): real NSWindow plain click outside play button opens detail (detail=\(openedDetailCount))")
 
         win.contentView = nil
         win.close()
     }
 
-    // Case 2: Already in selection mode -> clicking poster center without modifiers MUST select, NOT play.
+    // Case 2: Already in selection mode -> plain click anywhere selects without playing.
     do {
         let appState = AppState()
         appState.activeProfile = profile
@@ -1872,7 +1905,6 @@ private func runPosterCardMultiSelectClickChecks(profile: ServerProfile) {
         pumpRunLoop(0.06)
 
         let posterCenter = NSPoint(x: 170, y: 165)
-        sendMouseMove(in: win, atWindowPoint: posterCenter)
         sendClick(in: win, atWindowPoint: posterCenter, modifiers: [], viaApp: true)
         expect(appState.playedVideoIDs.isEmpty && selectedModifiers == [.none],
                "Suite G (Item 1): plain click anywhere in selection mode selects without playing (played=\(appState.playedVideoIDs), selected=\(selectedModifiers))")
@@ -2125,19 +2157,18 @@ private func runStudioHubLayoutAndSubtitleChecks(stub: Phase2StudioStubServer, p
         win.close()
     }
 
-    // Suite K (Item 6): Two same-title HD drafts -> distinguishable subtitles & 0 extra per-row requests
+    // Suite K (Item 6): StudioHubView reads only backend `hd_title` for hd_replace, falls back to exact original subtitle when absent
     stub.resetTrashAndQueue()
     stub.hubProjectDetailCalls = 0
     stub.hubProjectsJSON = """
     {"projects":[
       {"id":901,"kind":"hd_replace","title":"长夜","hd_title":"长夜 4K 蓝光","status":"draft","revision":1,"mode":"precise","item_count":0,"completed_count":0,"progress":0,"error_code":"","error_message":"","created_at":"2026-12-31T14:00:00+08:00","updated_at":"2026-12-31T14:05:10+08:00","video_ids":[10,20]},
-      {"id":902,"kind":"hd_replace","title":"长夜","source_titles":["长夜 加长版","长夜 1080p 修复"],"status":"draft","revision":1,"mode":"precise","item_count":0,"completed_count":0,"progress":0,"error_code":"","error_message":"","created_at":"2026-12-31T14:00:00+08:00","updated_at":"2026-12-31T14:05:10+08:00","video_ids":[10,21]},
-      {"id":903,"kind":"hd_replace","title":"雾港","status":"draft","revision":1,"mode":"precise","item_count":0,"completed_count":0,"progress":0,"error_code":"","error_message":"","created_at":"2026-12-31T14:00:00+08:00","updated_at":"2026-12-31T14:05:10+08:00","video_ids":[30,31]},
-      {"id":904,"kind":"hd_replace","title":"雾港","status":"draft","revision":1,"mode":"precise","item_count":0,"completed_count":0,"progress":0,"error_code":"","error_message":"","created_at":"2026-12-31T14:00:00+08:00","updated_at":"2026-12-31T15:20:30+08:00","video_ids":[30,32]}
+      {"id":902,"kind":"hd_replace","title":"长夜","hd_title":"长夜 1080p 修复","status":"draft","revision":1,"mode":"precise","item_count":0,"completed_count":0,"progress":0,"error_code":"","error_message":"","created_at":"2026-12-31T14:00:00+08:00","updated_at":"2026-12-31T14:05:10+08:00","video_ids":[10,21]},
+      {"id":903,"kind":"hd_replace","title":"雾港","hd_title":"","status":"draft","revision":1,"mode":"precise","item_count":0,"completed_count":0,"progress":0,"error_code":"","error_message":"","created_at":"2026-12-31T14:00:00+08:00","updated_at":"2026-12-31T14:05:10+08:00","video_ids":[30,31]},
+      {"id":904,"kind":"hd_replace","title":"雾港","status":"completed","revision":1,"mode":"precise","item_count":1,"completed_count":1,"progress":1,"error_code":"","error_message":"","created_at":"2026-12-31T14:00:00+08:00","updated_at":"2026-12-31T15:20:30+08:00","video_ids":[30,32]}
     ]}
     """
     do {
-        // Pure subtitle checks on decoded EditProjectSummary items
         if let decoded = try? JSONDecoder().decode(VideoEditProjectsResponse.self, from: Data(stub.hubProjectsJSON.utf8)),
            decoded.projects.count == 4 {
             let sub901 = StudioHubFormatting.rowSubtitle(decoded.projects[0])
@@ -2145,10 +2176,14 @@ private func runStudioHubLayoutAndSubtitleChecks(stub: Phase2StudioStubServer, p
             let sub903 = StudioHubFormatting.rowSubtitle(decoded.projects[2])
             let sub904 = StudioHubFormatting.rowSubtitle(decoded.projects[3])
 
-            expect(sub901.contains("长夜 4K 蓝光") && sub902.contains("长夜 1080p 修复") && sub901 != sub902,
-                   "Suite K (Item 6): HD drafts with hd_title/source_titles show HD title in subtitle ('\(sub901)' vs '\(sub902)')")
-            expect(sub903 != sub904 && sub903.contains("更新于") && sub904.contains("更新于"),
-                   "Suite K (Item 6): same-day HD drafts without HD title degrade to distinct update timestamps ('\(sub903)' vs '\(sub904)')")
+            expect(sub901 == "换成高清 · 高清版：长夜 4K 蓝光 · 草稿 · 2026-12-31",
+                   "Suite K (Item 6): hd_replace draft with hd_title renders exact subtitle (got '\(sub901)')")
+            expect(sub902 == "换成高清 · 高清版：长夜 1080p 修复 · 草稿 · 2026-12-31" && sub901 != sub902,
+                   "Suite K (Item 6): two same-title HD drafts distinguished by hd_title (got '\(sub902)')")
+            expect(sub903 == "换成高清 · 长版与高清版 · 草稿 · 2026-12-31",
+                   "Suite K (Item 6): empty hd_title matches original subtitle verbatim (got '\(sub903)')")
+            expect(sub904 == "换成高清 · 长版与高清版 · 已完成" && !sub904.contains("更新于"),
+                   "Suite K (Item 6): missing hd_title on completed row matches original without '更新于' (got '\(sub904)')")
         } else {
             expect(false, "Suite K (Item 6): decode hub projects fixture")
         }
