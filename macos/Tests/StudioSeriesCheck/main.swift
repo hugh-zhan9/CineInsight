@@ -3037,6 +3037,240 @@ private func runRound3RegressionTests(stub: SeriesStubServer, profile: ServerPro
     }
 }
 
+// MARK: - Part 5: Source-Unavailable vs Normal Guidance & Disabled Controls
+
+@MainActor
+private func runSourceUnavailableGuidanceTests(stub: SeriesStubServer, profile: ServerProfile) {
+    // 1. Source missing / unavailable guidance copy (uses existing EditSourceInfo.isAvailable / row.sourceErrorText)
+    do {
+        let missingWithBackendMsg = EditSourceInfo(
+            videoID: 1601, name: "Missing01.mkv", title: "缺失第 1 集", durationMS: 0,
+            errorCode: VideoEditErrorCode.sourceMissing, errorMessage: "来源不存在或不可访问"
+        )
+        let missingFallback = EditSourceInfo(
+            videoID: 1602, name: "Missing02.mkv", title: "缺失第 2 集", durationMS: 0,
+            errorCode: VideoEditErrorCode.sourceMissing, errorMessage: ""
+        )
+        let itemUnrecognized = EditTrimItem(videoID: 1601, cuts: [
+            EditTrimCut(kind: "intro", status: VideoEditCutStatus.unrecognized),
+            EditTrimCut(kind: "outro", status: VideoEditCutStatus.unrecognized),
+        ])
+        let itemAllSkipped = EditTrimItem(videoID: 1602, cuts: [
+            EditTrimCut(kind: "intro", status: VideoEditCutStatus.skipped),
+            EditTrimCut(kind: "outro", status: VideoEditCutStatus.skipped),
+        ])
+        let trim = EditTrimRecipe(targets: ["intro", "outro"], items: [itemUnrecognized, itemAllSkipped])
+        let rows = StudioSeriesEditorModel.buildEpisodeRows(
+            trim: trim,
+            analysis: nil,
+            sourcesByID: [1601: missingWithBackendMsg, 1602: missingFallback]
+        )
+        let rowMissing = rows.needsAttention.first(where: { $0.videoID == 1601 })!
+        let rowSkippedMissing = rows.resolved.first(where: { $0.videoID == 1602 })!
+
+        expect(rowMissing.sourceErrorText == "来源不存在或不可访问",
+               "SourceMissing: row.sourceErrorText preserves backend error_message")
+        expect(rowSkippedMissing.sourceErrorText == "原文件缺失或已离线",
+               "SourceMissing: empty error_message falls back to existing sourceErrorLabel")
+
+        let targets = StudioSeriesEditorModel.enabledTargets(in: trim)
+        let guidanceActive = StudioSeriesEditorModel.inspectorGuidanceText(
+            cut: rowMissing.introCut,
+            kind: .intro,
+            sourceErrorText: rowMissing.sourceErrorText,
+            allTargetsSkipped: StudioSeriesEditorModel.isAllTargetsSkipped(rowMissing.item, targets: targets)
+        )
+        expect(guidanceActive.contains("来源不存在或不可访问") &&
+               guidanceActive.contains("恢复原文件") &&
+               guidanceActive.contains("不会导出"),
+               "SourceMissing: non-skipped missing source shows source error and accurate preflight export guidance (got: \(guidanceActive))")
+        expect(!guidanceActive.contains("拖") && !guidanceActive.contains("逐帧") && !guidanceActive.contains("还没有识别"),
+               "SourceMissing: guidance does NOT suggest dragging, frame-stepping, or unrecognized intro (got: \(guidanceActive))")
+
+        // Even when a cut had a previously detected range before file went missing, guidance must NOT tell user to drag/step
+        let detectedCut = EditTrimCut(kind: "intro", status: VideoEditCutStatus.detected, startMS: 10_000, endMS: 90_000)
+        let guidanceDetectedMissing = StudioSeriesEditorModel.inspectorGuidanceText(
+            cut: detectedCut,
+            kind: .intro,
+            sourceErrorText: rowMissing.sourceErrorText,
+            allTargetsSkipped: false
+        )
+        expect(guidanceDetectedMissing.contains("来源不存在或不可访问") &&
+               !guidanceDetectedMissing.contains("拖") &&
+               !guidanceDetectedMissing.contains("逐帧"),
+               "SourceMissing: previously detected cut with missing source shows source error without drag/step hints")
+
+        // When all enabled targets are skipped, preflight excludes this episode -> won't be exported
+        let guidanceAllSkipped = StudioSeriesEditorModel.inspectorGuidanceText(
+            cut: rowSkippedMissing.introCut,
+            kind: .intro,
+            sourceErrorText: rowSkippedMissing.sourceErrorText,
+            allTargetsSkipped: StudioSeriesEditorModel.isAllTargetsSkipped(rowSkippedMissing.item, targets: targets)
+        )
+        expect(guidanceAllSkipped == "原文件缺失或已离线。这一集不会导出。" &&
+               !guidanceAllSkipped.contains("拖") &&
+               !guidanceAllSkipped.contains("逐帧"),
+               "SourceMissing: all-skipped missing source states episode will not be exported without drag hints (got: \(guidanceAllSkipped))")
+    }
+
+    // 2. Normal available source: guidance copy remains completely unchanged across all cut statuses
+    do {
+        let normalSource = EditSourceInfo(
+            videoID: 1603, name: "Normal01.mkv", title: "正常第 1 集", durationMS: 2_700_000
+        )
+        let item = EditTrimItem(videoID: 1603, cuts: [
+            EditTrimCut(kind: "intro", status: VideoEditCutStatus.unrecognized),
+            EditTrimCut(kind: "outro", status: VideoEditCutStatus.detected, startMS: 2_500_000, endMS: 2_650_000),
+        ])
+        let trim = EditTrimRecipe(targets: ["intro", "outro"], items: [item])
+        let rows = StudioSeriesEditorModel.buildEpisodeRows(
+            trim: trim, analysis: nil, sourcesByID: [1603: normalSource]
+        )
+        let normalRow = rows.needsAttention.first(where: { $0.videoID == 1603 })!
+        expect(normalRow.sourceErrorText == nil, "NormalSource: sourceErrorText is nil")
+
+        expect(
+            StudioSeriesEditorModel.inspectorGuidanceText(
+                cut: EditTrimCut(kind: "intro", status: VideoEditCutStatus.unrecognized),
+                kind: .intro,
+                sourceErrorText: normalRow.sourceErrorText
+            ) == "还没有识别片头。可以拖出要去掉的部分，或者不剪。",
+            "NormalSource: unrecognized intro guidance unchanged"
+        )
+        expect(
+            StudioSeriesEditorModel.inspectorGuidanceText(
+                cut: EditTrimCut(kind: "intro", status: VideoEditCutStatus.detected, startMS: 10_000, endMS: 90_000),
+                kind: .intro,
+                sourceErrorText: normalRow.sourceErrorText
+            ) == "红框是要去掉的片头，拖选可重选，拖两端或用方向键逐帧微调。",
+            "NormalSource: detected intro guidance unchanged"
+        )
+        expect(
+            StudioSeriesEditorModel.inspectorGuidanceText(
+                cut: EditTrimCut(kind: "outro", status: VideoEditCutStatus.skipped),
+                kind: .outro,
+                sourceErrorText: normalRow.sourceErrorText
+            ) == "这一集保留片尾。在胶片上拖一段可以改成去掉。",
+            "NormalSource: skipped outro guidance unchanged"
+        )
+        expect(
+            StudioSeriesEditorModel.inspectorGuidanceText(
+                cut: EditTrimCut(kind: "intro", status: VideoEditCutStatus.undetected),
+                kind: .intro,
+                sourceErrorText: normalRow.sourceErrorText
+            ) == "这一集没有和其他集相同的片头。在胶片上拖出要去掉的部分，或者不剪。",
+            "NormalSource: undetected intro guidance unchanged"
+        )
+        expect(
+            StudioSeriesEditorModel.inspectorGuidanceText(
+                cut: EditTrimCut(kind: "intro", status: VideoEditCutStatus.ambiguous),
+                kind: .intro,
+                sourceErrorText: normalRow.sourceErrorText
+            ) == "这一集有多个可能的片头。在胶片上拖出要去掉的部分，或者不剪。",
+            "NormalSource: ambiguous intro guidance unchanged"
+        )
+    }
+
+    // 3. Offscreen NSWindow check: when selected episode source is missing (even with existing range),
+    //    zoom / endpoint select / frame-step / preview buttons and filmstrip drag are disabled, while skip works.
+    stub.reset()
+    do {
+        let items = [
+            EditTrimItem(videoID: 1611, cuts: [
+                EditTrimCut(kind: "intro", status: VideoEditCutStatus.detected, startMS: 30_000, endMS: 120_000),
+                EditTrimCut(kind: "outro", status: VideoEditCutStatus.unrecognized),
+            ]),
+            EditTrimItem(videoID: 1612, cuts: [
+                EditTrimCut(kind: "intro", status: VideoEditCutStatus.detected, startMS: 30_000, endMS: 120_000),
+                EditTrimCut(kind: "outro", status: VideoEditCutStatus.detected, startMS: 2_500_000, endMS: 2_620_000),
+            ]),
+        ]
+        let sources = [
+            EditSourceInfo(
+                videoID: 1611, name: "Missing01.mkv", title: "缺失第 1 集", durationMS: 2_700_000,
+                errorCode: VideoEditErrorCode.sourceMissing, errorMessage: "来源不存在或不可访问"
+            ),
+            EditSourceInfo(
+                videoID: 1612, name: "OK02.mkv", title: "正常第 2 集", durationMS: 2_700_000
+            ),
+        ]
+        stub.setProject(.init(
+            id: 706, title: "缺失来源交互测试", status: "draft", revision: 1, progress: 0,
+            recipe: EditRecipe(v: 1, trimIntro: EditTrimRecipe(targets: ["intro", "outro"], items: items)),
+            analysisJSON: nil, sources: sources
+        ))
+
+        let appState = AppState()
+        appState.activeProfile = profile
+        appState.api = APIClient(profile: profile)
+
+        let req = StudioEditorRequest(kind: .trimIntro, videoIDs: [1611, 1612], projectID: 706, title: "缺失来源")
+        let win = makeStrictStudioWindow(width: 1120, height: 740)
+        let host = FirstMouseHostingView(
+            rootView: StudioSeriesEditorView(request: req) {}
+                .environment(appState)
+                .frame(width: 1120, height: 740)
+        )
+        win.contentView = host
+        host.frame = win.contentView!.bounds
+        win.orderBack(nil)
+
+        let loaded = waitUntil(timeout: 2.5) { (appState.activeStudioSession as? StudioDraftSession)?.sources.count == 2 }
+        expect(loaded, "SourceMissing (window): loaded 2 episodes with missing source on ep 1611")
+        pumpRunLoop(0.15)
+
+        // Initially selected on ep 1611 outro (unrecognized) -> switch to intro (which has detected range [30_000, 120_000])
+        let btnsInitial = inspectorButtons(in: win)
+        expect(btnsInitial.count >= 2, "SourceMissing (window): inspector header kind chips mounted")
+        clickRect(in: win, btnsInitial[0]) // "片头"
+        pumpRunLoop(0.15)
+
+        // Buttons for ep 1611 intro (hasRange, sourceAvailable == false):
+        // [0] 片头, [1] 片尾, [2] zoomOut, [3] zoomIn, [4] 全部, [5] 起点, [6] 终点, [7] stepPrev, [8] stepNext, [9] 试播切口, [10] 不剪片头, [11] 从这批移出
+        let btnsIntro = inspectorButtons(in: win)
+        expect(btnsIntro.count >= 12, "SourceMissing (window): all inspector buttons mounted for ranged missing source (got \(btnsIntro.count))")
+        let filmCallsBefore = stub.filmstripRequests.count
+        let frameCallsBefore = stub.framePositionCalls.count
+        if btnsIntro.count >= 10 {
+            clickRect(in: win, btnsIntro[3]) // zoomIn (disabled)
+            clickRect(in: win, btnsIntro[5]) // 起点 (disabled)
+            clickRect(in: win, btnsIntro[6]) // 终点 (disabled)
+            clickRect(in: win, btnsIntro[7]) // stepPrev (disabled)
+            clickRect(in: win, btnsIntro[8]) // stepNext (disabled)
+            clickRect(in: win, btnsIntro[9]) // 试播切口 (disabled)
+        }
+        // Drag across filmstrip (disabled)
+        let rulerMinY = btnsIntro[4].minY
+        let stripLeft = win.frame.width - 382.0
+        let stripMidY = rulerMinY - (6.0 + 10.0 + 6.0 + 28.0)
+        sendDrag(in: win, from: NSPoint(x: stripLeft + 40, y: stripMidY), to: NSPoint(x: stripLeft + 200, y: stripMidY))
+        pumpRunLoop(0.2)
+
+        let introCutAfter = (appState.activeStudioSession as? StudioDraftSession)?.recipe.trimIntro?.items.first.map {
+            StudioSeriesEditorModel.cut(for: .intro, in: $0)
+        }
+        expect(introCutAfter?.startMS == 30_000 && introCutAfter?.endMS == 120_000 &&
+               stub.filmstripRequests.count == filmCallsBefore &&
+               stub.framePositionCalls.count == frameCallsBefore,
+               "SourceMissing (window): disabled zoom/endpoint/step/preview/drag produced zero mutations or media requests")
+
+        // Clicking "不剪片头" (enabled) DOES work!
+        if btnsIntro.count >= 11 {
+            clickRect(in: win, btnsIntro[10])
+        }
+        let skippedWorked = waitUntil(timeout: 2.0) {
+            (appState.activeStudioSession as? StudioDraftSession)?.recipe.trimIntro?.items.first.map {
+                StudioSeriesEditorModel.cut(for: .intro, in: $0).status == VideoEditCutStatus.skipped
+            } ?? false
+        }
+        expect(skippedWorked, "SourceMissing (window): '不剪片头' remains clickable and marks cut skipped")
+
+        (appState.activeStudioSession as? StudioDraftSession)?.shutdownImmediately()
+        win.contentView = nil
+        win.close()
+    }
+}
+
 // MARK: - Main Entrypoint
 
 MainActor.assumeIsolated {
@@ -3065,6 +3299,7 @@ MainActor.assumeIsolated {
     runOffscreenWindowE2ETests(stub: stub, profile: profile)
     runReviewFixRegressionTests(stub: stub, profile: profile)
     runRound3RegressionTests(stub: stub, profile: profile)
+    runSourceUnavailableGuidanceTests(stub: stub, profile: profile)
 
     if failCount > 0 {
         fputs("StudioSeriesCheck: \(failCount) FAILED, \(passCount) passed.\n", stderr)

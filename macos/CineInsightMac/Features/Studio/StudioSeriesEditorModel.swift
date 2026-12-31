@@ -394,6 +394,12 @@ enum StudioSeriesEditorModel {
         }
     }
 
+    static func isAllTargetsSkipped(_ item: EditTrimItem, targets: [StudioSeriesCutKind]) -> Bool {
+        !targets.isEmpty && targets.allSatisfy { kind in
+            cut(for: kind, in: item).status == VideoEditCutStatus.skipped
+        }
+    }
+
     static func itemProducesOutput(_ item: EditTrimItem, targets: [StudioSeriesCutKind]) -> Bool {
         targets.contains { kind in
             let c = cut(for: kind, in: item)
@@ -811,7 +817,18 @@ enum StudioSeriesEditorModel {
         }
     }
 
-    static func inspectorGuidanceText(cut: EditTrimCut, kind: StudioSeriesCutKind) -> String {
+    static func inspectorGuidanceText(
+        cut: EditTrimCut,
+        kind: StudioSeriesCutKind,
+        sourceErrorText: String? = nil,
+        allTargetsSkipped: Bool = false
+    ) -> String {
+        if let sourceError = sourceErrorText, !sourceError.isEmpty {
+            if allTargetsSkipped {
+                return "\(sourceError)。这一集不会导出。"
+            }
+            return "\(sourceError)。需先恢复原文件才能导出；也可设为不剪或从这批移出，这一集将不会导出。"
+        }
         let name = kind.displayName
         switch cut.status {
         case VideoEditCutStatus.detected, VideoEditCutStatus.manual:
