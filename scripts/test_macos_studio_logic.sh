@@ -90,6 +90,42 @@ build_and_run_phase2_check() {
   "$TMP_DIR/StudioPhase2Check"
 }
 
+build_and_run_merge_check() {
+  xcrun clang -c -arch arm64 -mmacosx-version-min=15.0 -fobjc-arc -DGL_SILENCE_DEPRECATION=1 \
+    -I "$ROOT_DIR/native/playback/include" \
+    "$ROOT_DIR/macos/CineInsightMac/Player/MPVNativeBridge.m" \
+    -o "$TMP_DIR/MPVNativeBridgeMerge.o"
+
+  xcrun swiftc -Onone -target arm64-apple-macos15.0 \
+    -import-objc-header "$ROOT_DIR/macos/CineInsightMac/Player/CineInsightMac-Bridging-Header.h" \
+    -I "$ROOT_DIR/native/playback/include" \
+    -framework AppKit -framework SwiftUI -framework OpenGL -framework QuartzCore -framework AVFoundation -framework AVKit -framework Security \
+    "$TMP_DIR/MPVNativeBridgeMerge.o" \
+    "$ROOT_DIR/macos/CineInsightMac/DesignSystem/CinemaTheme.swift" \
+    "$ROOT_DIR/macos/CineInsightMac/Models/CoreModels.swift" \
+    "$ROOT_DIR/macos/CineInsightMac/Models/FeatureModels.swift" \
+    "$ROOT_DIR/macos/CineInsightMac/Models/VideoEditModels.swift" \
+    "$ROOT_DIR/macos/CineInsightMac/Core/KeychainStore.swift" \
+    "$ROOT_DIR/macos/CineInsightMac/Core/TLSPinningDelegate.swift" \
+    "$ROOT_DIR/macos/CineInsightMac/Core/ImageCache.swift" \
+    "$ROOT_DIR/macos/CineInsightMac/Core/APIClient.swift" \
+    "$ROOT_DIR/macos/CineInsightMac/Core/APIClient+VideoEdit.swift" \
+    "$ROOT_DIR/macos/CineInsightMac/Player/LocalMediaRelay.swift" \
+    "$ROOT_DIR/macos/CineInsightMac/Features/Studio/StudioSharedComponents.swift" \
+    "$ROOT_DIR/macos/CineInsightMac/Features/Studio/StudioTimelineModel.swift" \
+    "$ROOT_DIR/macos/CineInsightMac/Features/Studio/StudioExportModel.swift" \
+    "$ROOT_DIR/macos/CineInsightMac/Features/Studio/StudioDraftSession.swift" \
+    "$ROOT_DIR/macos/CineInsightMac/Features/Studio/StudioCommonExportSheet.swift" \
+    "$ROOT_DIR/macos/CineInsightMac/Features/Studio/StudioMergeModel.swift" \
+    "$ROOT_DIR/macos/CineInsightMac/Features/Studio/StudioMergeSession.swift" \
+    "$ROOT_DIR/macos/CineInsightMac/Features/Studio/StudioMergeClipPickerSheet.swift" \
+    "$ROOT_DIR/macos/CineInsightMac/Features/Studio/StudioMergeExportSheet.swift" \
+    "$ROOT_DIR/macos/CineInsightMac/Features/Studio/StudioMergeEditorView.swift" \
+    "$ROOT_DIR/macos/Tests/StudioMergeCheck/main.swift" \
+    -o "$TMP_DIR/StudioMergeCheck"
+  "$TMP_DIR/StudioMergeCheck"
+}
+
 build_and_run_logic >"$TMP_DIR/logic.log" 2>&1 &
 PID_LOGIC=$!
 
@@ -99,13 +135,18 @@ PID_P1=$!
 build_and_run_phase2_check >"$TMP_DIR/phase2.log" 2>&1 &
 PID_P2=$!
 
+build_and_run_merge_check >"$TMP_DIR/merge.log" 2>&1 &
+PID_MERGE=$!
+
 STATUS=0
 wait "$PID_LOGIC" || STATUS=1
 wait "$PID_P1" || STATUS=1
 wait "$PID_P2" || STATUS=1
+wait "$PID_MERGE" || STATUS=1
 
 cat "$TMP_DIR/logic.log"
 cat "$TMP_DIR/phase1.log"
 cat "$TMP_DIR/phase2.log"
+cat "$TMP_DIR/merge.log"
 
 exit "$STATUS"
