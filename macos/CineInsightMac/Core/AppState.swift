@@ -139,6 +139,8 @@ final class AppState {
     var activeStudioEditor: StudioEditorRequest?
     @ObservationIgnored weak var activeStudioSession: StudioEditorSession?
     var toast: ToastMessage?
+    @ObservationIgnored private var isMainWindowVisible: Bool = false
+    @ObservationIgnored private var deferredToast: ToastMessage?
     var showAuthSheet: Bool = false
     var isWindowFullScreen: Bool = false
 
@@ -499,6 +501,24 @@ final class AppState {
             try? await Task.sleep(for: .seconds(isError ? 4.2 : 2.6))
             guard !Task.isCancelled else { return }
             self?.toast = nil
+        }
+    }
+
+    /// Shows the toast immediately if the main window is visible; otherwise retains it
+    /// without starting the dismiss timer until the main window appears again.
+    func showToastOrDefer(_ text: String, isError: Bool = false) {
+        if isMainWindowVisible {
+            showToast(text, isError: isError)
+        } else {
+            deferredToast = ToastMessage(text: text, isError: isError)
+        }
+    }
+
+    func setMainWindowVisible(_ visible: Bool) {
+        isMainWindowVisible = visible
+        if visible, let pending = deferredToast {
+            deferredToast = nil
+            showToast(pending.text, isError: pending.isError)
         }
     }
 
