@@ -37,9 +37,11 @@ final class StudioSeriesEditorSession {
     private(set) var isCancellingAnalysis: Bool = false
     private(set) var analysisProgress: Double = 0
     private(set) var analysisError: String?
+    private(set) var analysisPollError: String?
     private(set) var analysisNotice: String?
 
     // Active episode lazy media state (only fetched for the currently selected episode)
+    private(set) var windowViewport = StudioSeriesWindowViewport(window: StudioTimeRange(startMS: 0, endMS: 600_000))
     private(set) var filmstrip: StudioSeriesFilmstripState?
     private(set) var isLoadingFilmstrip: Bool = false
     private(set) var filmstripError: String?
@@ -48,6 +50,9 @@ final class StudioSeriesEditorSession {
     private(set) var stillMS: Int64?
     private(set) var isLoadingStill: Bool = false
     private(set) var stillError: String?
+
+    // Exact frame stepping / snapping error (never swallowed silently)
+    private(set) var frameActionError: String?
 
     // Interactive drag preview (not yet committed)
     var dragPreviewRange: StudioTimeRange?
@@ -74,6 +79,9 @@ final class StudioSeriesEditorSession {
     @ObservationIgnored private var analysisTask: Task<Void, Never>?
     @ObservationIgnored private var analysisTaskToken: Int = 0
     @ObservationIgnored private var analysisSSEWakeup: Bool = false
+    @ObservationIgnored private var analysisSSECompletionHint: Bool = false
+    @ObservationIgnored private var cancelTask: Task<Void, Never>?
+    @ObservationIgnored private var cancelTaskToken: Int = 0
 
     @ObservationIgnored private var filmstripTask: Task<Void, Never>?
     @ObservationIgnored private var filmstripTaskToken: Int = 0
@@ -84,14 +92,18 @@ final class StudioSeriesEditorSession {
     @ObservationIgnored private var framePositionCache = StudioFramePositionCache.empty
     @ObservationIgnored private var frameStepTask: Task<Void, Never>?
     @ObservationIgnored private var frameStepTaskToken: Int = 0
+    @ObservationIgnored private var frameSnapTask: Task<Void, Never>?
+    @ObservationIgnored private var frameSnapTaskToken: Int = 0
     @ObservationIgnored private var framePrefetchTask: Task<Void, Never>?
 
     @ObservationIgnored private var previewTask: Task<Void, Never>?
     @ObservationIgnored private var previewPollTask: Task<Void, Never>?
     @ObservationIgnored private var previewMediaRelay: LocalMediaRelay?
     @ObservationIgnored private var previewGeneration: Int = 0
+    @ObservationIgnored private var mpvDisabledDueToFailure: Bool = false
+    @ObservationIgnored private var pendingAVKitFallback: (url: URL, startSeconds: Double, durationSeconds: Double)?
 
-    @ObservationIgnored var analysisFallbackPollIntervalMS: Int = 1_500
+    @ObservationIgnored var analysisFallbackPollIntervalMS: Int = 1_000
 
     init() {
         draft.onProjectUpdated = { [weak self] project in
@@ -150,6 +162,25 @@ final class StudioSeriesEditorSession {
         )
     }
 
+    var flatListItems: [StudioSeriesListItem] {
+        guard let trim = effectiveTrimRecipe else { return [] }
+        return StudioSeriesEditorModel.buildFlatListItems(
+            trim: trim,
+            analysis: draft.project?.analysis,
+            sourcesByID: sourcesByID,
+            pinnedGroupByVideoID: pinnedGroupByVideoID
+        )
+    }
+
+    func scrollAnchorID(for videoID: Int) -> String? {
+        for item in flatListItems {
+            if case .episode(let row) = item, row.videoID == videoID {
+                return item.id
+            }
+        }
+        return nil
+    }
+
     var allVisualRows: [StudioSeriesEpisodeRow] {
         let g = groupedRows
         return g.needsAttention + g.resolved
@@ -174,6 +205,44 @@ final class StudioSeriesEditorSession {
             durationMS: row.durationMS,
             existingCut: row.cut(for: selectedCutKind)
         )
+    }
+
+    var visibleFilmstripRange: StudioTimeRange {
+        let win = selectedWindow
+        if windowViewport.window == win {
+            return windowViewport.visibleRange
+        }
+        return win
+    }
+
+    var isFilmstripZoomedIn: Bool {
+        windowViewport.window == selectedWindow && windowViewport.isZoomedIn
+    }
+
+    var canZoomInFilmstrip: Bool {
+        guard let row = selectedRow, row.durationMS > 0, row.source?.isAvailable != false else { return false }
+        let win = selectedWindow
+        if windowViewport.window == win {
+            return windowViewport.canZoomIn
+        }
+        let fresh = StudioSeriesWindowViewport(window: win, fps: selectedFrameRate)
+        return fresh.canZoomIn
+    }
+
+    var canZoomOutFilmstrip: Bool {
+        isFilmstripZoomedIn
+    }
+
+    private var selectedFrameRate: Double {
+        guard let raw = selectedRow?.source?.frameRate, !raw.isEmpty else { return 24.0 }
+        let parts = raw.split(separator: "/")
+        if parts.count == 2, let num = Double(parts[0]), let den = Double(parts[1]), den > 0 {
+            return StudioTimelineModel.clampFrameRate(num / den)
+        }
+        if let val = Double(raw), val > 0 {
+            return StudioTimelineModel.clampFrameRate(val)
+        }
+        return 24.0
     }
 
     var unresolvedEpisodeCount: Int {
@@ -265,7 +334,10 @@ final class StudioSeriesEditorSession {
         isCancellingAnalysis = false
         analysisProgress = 0
         analysisError = nil
+        analysisPollError = nil
         analysisNotice = nil
+        analysisSSECompletionHint = false
+        windowViewport = StudioSeriesWindowViewport(window: StudioTimeRange(startMS: 0, endMS: 600_000))
         filmstrip = nil
         isLoadingFilmstrip = false
         filmstripError = nil
@@ -273,9 +345,12 @@ final class StudioSeriesEditorSession {
         stillMS = nil
         isLoadingStill = false
         stillError = nil
+        frameActionError = nil
         dragPreviewRange = nil
         showExportSheet = false
         framePositionCache.clear()
+        mpvDisabledDueToFailure = false
+        pendingAVKitFallback = nil
     }
 
     /// Cancels all local tasks and stops preview playback WITHOUT cancelling server-side analysis.
@@ -284,6 +359,9 @@ final class StudioSeriesEditorSession {
         analysisTask?.cancel()
         analysisTask = nil
         analysisTaskToken += 1
+        cancelTask?.cancel()
+        cancelTask = nil
+        cancelTaskToken += 1
         filmstripTask?.cancel()
         filmstripTask = nil
         filmstripTaskToken += 1
@@ -293,6 +371,9 @@ final class StudioSeriesEditorSession {
         frameStepTask?.cancel()
         frameStepTask = nil
         frameStepTaskToken += 1
+        frameSnapTask?.cancel()
+        frameSnapTask = nil
+        frameSnapTaskToken += 1
         framePrefetchTask?.cancel()
         framePrefetchTask = nil
     }
@@ -318,6 +399,7 @@ final class StudioSeriesEditorSession {
         }
 
         ensureValidSelection(preferUnresolved: true)
+        resetWindowViewportToFull()
 
         if project.status == VideoEditProjectStatus.analyzing {
             attachToRunningAnalysis(project: project)
@@ -331,6 +413,9 @@ final class StudioSeriesEditorSession {
     /// Called by View when `draft.sources` updates after opening so lazy filmstrip/still load once duration is known.
     func handleSourcesUpdated() {
         guard !draft.isOpening, selectedVideoID != nil else { return }
+        if windowViewport.window != selectedWindow {
+            resetWindowViewportToFull()
+        }
         if filmstrip == nil && !isLoadingFilmstrip {
             loadSelectedMediaIfReady()
         }
@@ -342,7 +427,9 @@ final class StudioSeriesEditorSession {
         guard items.contains(where: { $0.videoID == videoID }) else { return }
         let changedEpisode = (selectedVideoID != videoID)
         stopPreview()
+        cancelPendingFrameSnap()
         dragPreviewRange = nil
+        frameActionError = nil
 
         // When user explicitly picks a row, release stale pins for other rows so settled episodes sort cleanly.
         if userInitiated {
@@ -368,6 +455,7 @@ final class StudioSeriesEditorSession {
         if changedEpisode {
             framePositionCache.clear()
         }
+        resetWindowViewportToFull()
         clearAndReloadSelectedMedia()
     }
 
@@ -375,9 +463,12 @@ final class StudioSeriesEditorSession {
         guard isTargetEnabled(kind) else { return }
         guard selectedCutKind != kind else { return }
         stopPreview()
+        cancelPendingFrameSnap()
         dragPreviewRange = nil
+        frameActionError = nil
         selectedCutKind = kind
         selectedEndpoint = kind.defaultEndpoint
+        resetWindowViewportToFull()
         clearAndReloadSelectedMedia()
     }
 
@@ -445,7 +536,9 @@ final class StudioSeriesEditorSession {
         guard let updated = StudioSeriesEditorModel.togglingTarget(kind, in: current) else { return }
 
         stopPreview()
+        cancelPendingFrameSnap()
         dragPreviewRange = nil
+        frameActionError = nil
         pinnedGroupByVideoID.removeAll()
 
         commitTrimMutation(previous: current, next: updated)
@@ -454,6 +547,7 @@ final class StudioSeriesEditorSession {
         if !active.contains(selectedCutKind), let fallback = active.first {
             selectedCutKind = fallback
             selectedEndpoint = fallback.defaultEndpoint
+            resetWindowViewportToFull()
             clearAndReloadSelectedMedia()
         }
     }
@@ -528,7 +622,9 @@ final class StudioSeriesEditorSession {
         guard let updated = StudioSeriesEditorModel.removingEpisode(videoID: videoID, in: current) else { return }
 
         stopPreview()
+        cancelPendingFrameSnap()
         dragPreviewRange = nil
+        frameActionError = nil
         pinnedGroupByVideoID.removeValue(forKey: videoID)
         commitTrimMutation(previous: current, next: updated)
 
@@ -546,6 +642,7 @@ final class StudioSeriesEditorSession {
             }
             framePositionCache.clear()
             ensureValidSelection(preferUnresolved: false)
+            resetWindowViewportToFull()
             clearAndReloadSelectedMedia()
         }
     }
@@ -554,7 +651,9 @@ final class StudioSeriesEditorSession {
         guard !isAnalyzing, let current = effectiveTrimRecipe else { return }
         guard let previous = undoStack.undo(current: current) else { return }
         stopPreview()
+        cancelPendingFrameSnap()
         dragPreviewRange = nil
+        frameActionError = nil
         applyRestoredTrim(previous)
     }
 
@@ -562,7 +661,9 @@ final class StudioSeriesEditorSession {
         guard !isAnalyzing, let current = effectiveTrimRecipe else { return }
         guard let next = undoStack.redo(current: current) else { return }
         stopPreview()
+        cancelPendingFrameSnap()
         dragPreviewRange = nil
+        frameActionError = nil
         applyRestoredTrim(next)
     }
 
@@ -577,10 +678,12 @@ final class StudioSeriesEditorSession {
 
     private func applyRestoredTrim(_ restored: EditTrimRecipe) {
         legacyConvertedTrim = nil
+        pinnedGroupByVideoID.removeAll()
         draft.updateRecipe { recipe in
             recipe.trimIntro = restored
         }
         ensureValidSelection(preferUnresolved: false)
+        resetWindowViewportToFull()
         clearAndReloadSelectedMedia()
     }
 
@@ -616,6 +719,7 @@ final class StudioSeriesEditorSession {
                     framePositionCache.clear()
                 }
                 if movedEpisode || movedKind {
+                    resetWindowViewportToFull()
                     clearAndReloadSelectedMedia()
                     return
                 }
@@ -629,6 +733,7 @@ final class StudioSeriesEditorSession {
             ), next.videoID == videoID, next.kind != selectedCutKind {
                 selectedCutKind = next.kind
                 selectedEndpoint = next.kind.defaultEndpoint
+                resetWindowViewportToFull()
                 clearAndReloadSelectedMedia()
                 return
             }
@@ -643,9 +748,76 @@ final class StudioSeriesEditorSession {
         }
     }
 
-    // MARK: - Filmstrip Drag & Exact Frame Stepping
+    // MARK: - Window Filmstrip Zoom & Pan (Reusing Phase 1 StudioTimelineViewport)
+
+    private func resetWindowViewportToFull() {
+        windowViewport = StudioSeriesWindowViewport(window: selectedWindow, fps: selectedFrameRate)
+    }
+
+    private func syncViewportWindowIfNeeded() {
+        let win = selectedWindow
+        if windowViewport.window != win {
+            windowViewport = StudioSeriesWindowViewport(window: win, fps: selectedFrameRate)
+        }
+    }
+
+    private func currentZoomAnchorMS() -> Int64 {
+        if let cut = selectedCut, VideoEditCutStatus.hasRange(cut.status), cut.endMS > cut.startMS {
+            return (selectedEndpoint == .start) ? cut.startMS : cut.endMS
+        }
+        if let stillMS {
+            return stillMS
+        }
+        let vis = visibleFilmstripRange
+        return (vis.startMS + vis.endMS) / 2
+    }
+
+    func zoomInFilmstrip() {
+        guard canZoomInFilmstrip else { return }
+        syncViewportWindowIfNeeded()
+        windowViewport.zoomIn(anchorMS: currentZoomAnchorMS())
+        requestSelectedFilmstrip(immediate: true)
+    }
+
+    func zoomOutFilmstrip() {
+        guard canZoomOutFilmstrip else { return }
+        syncViewportWindowIfNeeded()
+        windowViewport.zoomOut(anchorMS: currentZoomAnchorMS())
+        requestSelectedFilmstrip(immediate: true)
+    }
+
+    func resetFilmstripZoom() {
+        guard isFilmstripZoomedIn else { return }
+        syncViewportWindowIfNeeded()
+        windowViewport.zoomToFitAll()
+        requestSelectedFilmstrip(immediate: true)
+    }
+
+    func panFilmstrip(toCenterMS centerMS: Int64) {
+        guard isFilmstripZoomedIn else { return }
+        syncViewportWindowIfNeeded()
+        windowViewport.pan(toCenterMS: centerMS)
+        requestSelectedFilmstrip(immediate: false)
+    }
+
+    func panFilmstrip(byDeltaMS deltaMS: Int64) {
+        guard isFilmstripZoomedIn else { return }
+        syncViewportWindowIfNeeded()
+        windowViewport.pan(byDeltaMS: deltaMS)
+        requestSelectedFilmstrip(immediate: false)
+    }
+
+    // MARK: - Filmstrip Drag (Snaps to Real Frames via frame-position) & Exact Frame Stepping
+
+    private func cancelPendingFrameSnap() {
+        frameSnapTask?.cancel()
+        frameSnapTask = nil
+        frameSnapTaskToken += 1
+    }
 
     func updateDragPreview(_ range: StudioTimeRange?, throttleStillMS: Int64? = nil) {
+        cancelPendingFrameSnap()
+        frameActionError = nil
         dragPreviewRange = range
         if let throttleStillMS {
             requestStill(atMS: throttleStillMS)
@@ -653,31 +825,159 @@ final class StudioSeriesEditorSession {
     }
 
     func commitFilmstripDrag(startNormalizedX: Double, endNormalizedX: Double) {
-        guard !isAnalyzing, let row = selectedRow else {
+        guard !isAnalyzing, let row = selectedRow, let api, let projectID = draft.project?.id else {
             dragPreviewRange = nil
             return
         }
-        let window = selectedWindow
-        guard let range = StudioSeriesEditorModel.dragSelectionToTimeRange(
+        guard row.source?.isAvailable != false, row.durationMS > 0 else {
+            dragPreviewRange = nil
+            return
+        }
+        let visible = visibleFilmstripRange
+        let minSpan = min(Int64(500), max(Int64(1), visible.durationMS / 20))
+        guard let rawRange = StudioSeriesEditorModel.dragSelectionToTimeRange(
             startNormalizedX: startNormalizedX,
             endNormalizedX: endNormalizedX,
-            in: window,
-            durationMS: row.durationMS
+            in: visible,
+            durationMS: row.durationMS,
+            minSpanMS: minSpan
         ) else {
             dragPreviewRange = nil
             return
         }
-        setManualCut(
-            videoID: row.videoID,
-            kind: selectedCutKind,
-            startMS: range.startMS,
-            endMS: range.endMS,
-            autoAdvanceIfNewlyResolved: true
-        )
+
+        stopPreview()
+        cancelPendingFrameSnap()
+        frameActionError = nil
+        frameSnapTaskToken += 1
+        let token = frameSnapTaskToken
+        let gen = sessionGeneration
+        let vid = row.videoID
+        let kind = selectedCutKind
+        let durationMS = row.durationMS
+        let sourceVersion = row.source?.sourceVersion ?? ""
+
+        frameSnapTask = Task { [weak self] in
+            defer {
+                if let self, self.frameSnapTaskToken == token {
+                    self.frameSnapTask = nil
+                }
+            }
+            guard let self else { return }
+            do {
+                let snappedStart = try await self.resolveRealFrameMS(
+                    api: api,
+                    projectID: projectID,
+                    videoID: vid,
+                    sourceVersion: sourceVersion,
+                    atMS: rawRange.startMS,
+                    durationMS: durationMS,
+                    direction: 0,
+                    generation: gen,
+                    expectedKind: kind
+                )
+                guard gen == self.sessionGeneration,
+                      self.frameSnapTaskToken == token,
+                      !Task.isCancelled,
+                      self.selectedVideoID == vid,
+                      self.selectedCutKind == kind
+                else { return }
+
+                var snappedEnd = try await self.resolveRealFrameMS(
+                    api: api,
+                    projectID: projectID,
+                    videoID: vid,
+                    sourceVersion: sourceVersion,
+                    atMS: rawRange.endMS,
+                    durationMS: durationMS,
+                    direction: 0,
+                    generation: gen,
+                    expectedKind: kind
+                )
+                guard gen == self.sessionGeneration,
+                      self.frameSnapTaskToken == token,
+                      !Task.isCancelled,
+                      self.selectedVideoID == vid,
+                      self.selectedCutKind == kind
+                else { return }
+
+                // Clamp snapped end into visible range if `direction: 0` stepped past the right edge
+                if snappedEnd > visible.endMS {
+                    let prev = try await self.resolveRealFrameMS(
+                        api: api,
+                        projectID: projectID,
+                        videoID: vid,
+                        sourceVersion: sourceVersion,
+                        atMS: snappedEnd,
+                        durationMS: durationMS,
+                        direction: -1,
+                        generation: gen,
+                        expectedKind: kind
+                    )
+                    guard gen == self.sessionGeneration,
+                          self.frameSnapTaskToken == token,
+                          !Task.isCancelled,
+                          self.selectedVideoID == vid,
+                          self.selectedCutKind == kind
+                    else { return }
+                    if prev > snappedStart {
+                        snappedEnd = prev
+                    }
+                }
+
+                if snappedEnd <= snappedStart {
+                    let next = try await self.resolveRealFrameMS(
+                        api: api,
+                        projectID: projectID,
+                        videoID: vid,
+                        sourceVersion: sourceVersion,
+                        atMS: snappedStart,
+                        durationMS: durationMS,
+                        direction: 1,
+                        generation: gen,
+                        expectedKind: kind
+                    )
+                    guard gen == self.sessionGeneration,
+                          self.frameSnapTaskToken == token,
+                          !Task.isCancelled,
+                          self.selectedVideoID == vid,
+                          self.selectedCutKind == kind
+                    else { return }
+                    snappedEnd = next
+                }
+
+                guard snappedEnd > snappedStart else {
+                    self.dragPreviewRange = nil
+                    return
+                }
+                self.frameActionError = nil
+                self.setManualCut(
+                    videoID: vid,
+                    kind: kind,
+                    startMS: snappedStart,
+                    endMS: snappedEnd,
+                    autoAdvanceIfNewlyResolved: true
+                )
+            } catch is CancellationError {
+                return
+            } catch {
+                guard gen == self.sessionGeneration,
+                      self.frameSnapTaskToken == token,
+                      self.selectedVideoID == vid,
+                      self.selectedCutKind == kind
+                else { return }
+                self.dragPreviewRange = nil
+                self.frameActionError = "定位真实帧失败：\(error.localizedDescription)"
+            }
+        }
     }
 
     func commitEndpointDrag(endpoint: StudioSeriesCutEndpoint, normalizedX: Double) {
-        guard !isAnalyzing, let row = selectedRow else {
+        guard !isAnalyzing, let row = selectedRow, let api, let projectID = draft.project?.id else {
+            dragPreviewRange = nil
+            return
+        }
+        guard row.source?.isAvailable != false, row.durationMS > 0 else {
             dragPreviewRange = nil
             return
         }
@@ -686,26 +986,182 @@ final class StudioSeriesEditorSession {
             dragPreviewRange = nil
             return
         }
-        let window = selectedWindow
-        let rawMS = StudioSeriesEditorModel.timeMS(forNormalizedX: normalizedX, in: window)
-        var newStart = cut.startMS
-        var newEnd = cut.endMS
-        let minGapMS: Int64 = 100
-        switch endpoint {
-        case .start:
-            newStart = max(0, min(cut.endMS - minGapMS, rawMS))
-        case .end:
-            let maxEnd = row.durationMS > 0 ? row.durationMS : window.endMS
-            newEnd = min(maxEnd, max(cut.startMS + minGapMS, rawMS))
-        }
-        selectedEndpoint = endpoint
-        setManualCut(
-            videoID: row.videoID,
-            kind: selectedCutKind,
-            startMS: newStart,
-            endMS: newEnd,
-            autoAdvanceIfNewlyResolved: false
+        let visible = visibleFilmstripRange
+        let rawMS = StudioSeriesEditorModel.clampedEndpointTimeMS(
+            forNormalizedX: normalizedX,
+            in: visible,
+            durationMS: row.durationMS
         )
+
+        stopPreview()
+        cancelPendingFrameSnap()
+        frameActionError = nil
+        frameSnapTaskToken += 1
+        let token = frameSnapTaskToken
+        let gen = sessionGeneration
+        let vid = row.videoID
+        let kind = selectedCutKind
+        let durationMS = row.durationMS
+        let sourceVersion = row.source?.sourceVersion ?? ""
+
+        frameSnapTask = Task { [weak self] in
+            defer {
+                if let self, self.frameSnapTaskToken == token {
+                    self.frameSnapTask = nil
+                }
+            }
+            guard let self else { return }
+            do {
+                var snappedMS = try await self.resolveRealFrameMS(
+                    api: api,
+                    projectID: projectID,
+                    videoID: vid,
+                    sourceVersion: sourceVersion,
+                    atMS: rawMS,
+                    durationMS: durationMS,
+                    direction: 0,
+                    generation: gen,
+                    expectedKind: kind
+                )
+                guard gen == self.sessionGeneration,
+                      self.frameSnapTaskToken == token,
+                      !Task.isCancelled,
+                      self.selectedVideoID == vid,
+                      self.selectedCutKind == kind
+                else { return }
+
+                // Never allow snapping to spill outside the visible range edge
+                if snappedMS > visible.endMS {
+                    let prev = try await self.resolveRealFrameMS(
+                        api: api,
+                        projectID: projectID,
+                        videoID: vid,
+                        sourceVersion: sourceVersion,
+                        atMS: snappedMS,
+                        durationMS: durationMS,
+                        direction: -1,
+                        generation: gen,
+                        expectedKind: kind
+                    )
+                    guard gen == self.sessionGeneration,
+                          self.frameSnapTaskToken == token,
+                          !Task.isCancelled,
+                          self.selectedVideoID == vid,
+                          self.selectedCutKind == kind
+                    else { return }
+                    if prev >= visible.startMS {
+                        snappedMS = prev
+                    }
+                }
+
+                var newStart = cut.startMS
+                var newEnd = cut.endMS
+                switch endpoint {
+                case .start:
+                    if snappedMS >= cut.endMS {
+                        snappedMS = try await self.resolveRealFrameMS(
+                            api: api,
+                            projectID: projectID,
+                            videoID: vid,
+                            sourceVersion: sourceVersion,
+                            atMS: cut.endMS,
+                            durationMS: durationMS,
+                            direction: -1,
+                            generation: gen,
+                            expectedKind: kind
+                        )
+                    }
+                    guard snappedMS >= 0 && snappedMS < cut.endMS else {
+                        self.dragPreviewRange = nil
+                        return
+                    }
+                    newStart = snappedMS
+                case .end:
+                    if snappedMS <= cut.startMS {
+                        snappedMS = try await self.resolveRealFrameMS(
+                            api: api,
+                            projectID: projectID,
+                            videoID: vid,
+                            sourceVersion: sourceVersion,
+                            atMS: cut.startMS,
+                            durationMS: durationMS,
+                            direction: 1,
+                            generation: gen,
+                            expectedKind: kind
+                        )
+                    }
+                    guard snappedMS > cut.startMS && snappedMS <= durationMS else {
+                        self.dragPreviewRange = nil
+                        return
+                    }
+                    newEnd = snappedMS
+                }
+
+                guard gen == self.sessionGeneration,
+                      self.frameSnapTaskToken == token,
+                      !Task.isCancelled,
+                      self.selectedVideoID == vid,
+                      self.selectedCutKind == kind
+                else { return }
+
+                self.selectedEndpoint = endpoint
+                self.frameActionError = nil
+                self.setManualCut(
+                    videoID: vid,
+                    kind: kind,
+                    startMS: newStart,
+                    endMS: newEnd,
+                    autoAdvanceIfNewlyResolved: false
+                )
+            } catch is CancellationError {
+                return
+            } catch {
+                guard gen == self.sessionGeneration,
+                      self.frameSnapTaskToken == token,
+                      self.selectedVideoID == vid,
+                      self.selectedCutKind == kind
+                else { return }
+                self.dragPreviewRange = nil
+                self.frameActionError = "定位真实帧失败：\(error.localizedDescription)"
+            }
+        }
+    }
+
+    private func resolveRealFrameMS(
+        api: APIClient,
+        projectID: Int,
+        videoID: Int,
+        sourceVersion: String,
+        atMS: Int64,
+        durationMS: Int64,
+        direction: Int,
+        generation: Int,
+        expectedKind: StudioSeriesCutKind
+    ) async throws -> Int64 {
+        if direction == 0,
+           !framePositionCache.isEmpty,
+           atMS >= framePositionCache.windowStartMS && atMS <= framePositionCache.windowEndMS,
+           let cached = framePositionCache.stepFrame(from: atMS, steps: 0) {
+            return cached
+        }
+        let reqAtMS = StudioTimelineModel.clampedFramePositionRequestMS(atMS, durationMS: durationMS)
+        let pos = try await api.navigateVideoEditFrame(
+            projectID: projectID,
+            videoID: videoID,
+            sourceVersion: sourceVersion,
+            atMS: reqAtMS,
+            direction: direction
+        )
+        if generation == sessionGeneration,
+           selectedVideoID == videoID,
+           selectedCutKind == expectedKind,
+           let ws = pos.windowStartMS,
+           let we = pos.windowEndMS,
+           let frames = pos.frameTimesMS,
+           !frames.isEmpty {
+            framePositionCache.update(windowStartMS: ws, windowEndMS: we, frameTimesMS: frames)
+        }
+        return pos.atMS
     }
 
     /// Steps the currently selected cut endpoint by one real video frame using `/frame-position` (never FPS math).
@@ -718,6 +1174,8 @@ final class StudioSeriesEditorSession {
         guard row.source?.isAvailable != false else { return }
 
         stopPreview()
+        cancelPendingFrameSnap()
+        frameActionError = nil
         let vid = row.videoID
         let kind = selectedCutKind
         let endpoint = selectedEndpoint
@@ -764,11 +1222,18 @@ final class StudioSeriesEditorSession {
                 if let ws = pos.windowStartMS, let we = pos.windowEndMS, let frames = pos.frameTimesMS, !frames.isEmpty {
                     self.framePositionCache.update(windowStartMS: ws, windowEndMS: we, frameTimesMS: frames)
                 }
+                self.frameActionError = nil
                 self.applySteppedEndpointMS(pos.atMS, videoID: vid, kind: kind, endpoint: endpoint, durationMS: durationMS)
             } catch is CancellationError {
                 return
             } catch {
-                // Keep current endpoint intact on transient frame-position failure
+                guard let self,
+                      gen == self.sessionGeneration,
+                      self.frameStepTaskToken == token,
+                      self.selectedVideoID == vid,
+                      self.selectedCutKind == kind
+                else { return }
+                self.frameActionError = "逐帧定位失败：\(error.localizedDescription)"
             }
         }
     }
@@ -839,19 +1304,22 @@ final class StudioSeriesEditorSession {
         requestStill(atMS: nextMS)
     }
 
-    // MARK: - Server Analysis (Start, Resume, SSE + Low-Freq Polling, Explicit Cancel)
+    // MARK: - Server Analysis (Start, Resume, Monotonic Status + SSE, Real Cancel, Retryable Poll Errors)
 
     func startAnalysis(toast: ((String, Bool) -> Void)?) {
         guard canAnalyze, let api, let project = draft.project else { return }
         stopPreview()
+        cancelPendingFrameSnap()
 
         isAnalyzing = true
         isCancellingAnalysis = false
         analysisError = nil
+        analysisPollError = nil
         analysisNotice = nil
         analysisProgress = 0
         hasStartedAnalysisInSession = true
         analysisSSEWakeup = false
+        analysisSSECompletionHint = false
 
         analysisTask?.cancel()
         analysisTaskToken += 1
@@ -902,10 +1370,9 @@ final class StudioSeriesEditorSession {
                 )
                 guard gen == self.sessionGeneration, self.analysisTaskToken == token, !Task.isCancelled else { return }
                 self.draft.syncServerProject(started, replaceRecipe: false)
-                self.analysisProgress = max(0, min(1, started.progress))
 
                 if started.status == VideoEditProjectStatus.analyzing {
-                    await self.monitorAnalysisLoop(projectID: projectID, generation: gen, token: token, toast: toast)
+                    await self.followAnalysis(projectID: projectID, generation: gen, token: token, toast: toast)
                 } else {
                     self.finishAnalysis(with: started, toast: toast)
                 }
@@ -927,44 +1394,94 @@ final class StudioSeriesEditorSession {
     }
 
     private func attachToRunningAnalysis(project: EditProjectView) {
-        guard let api else { return }
+        guard api != nil else { return }
         stopPreview()
+        cancelPendingFrameSnap()
         isAnalyzing = true
         isCancellingAnalysis = false
         analysisError = nil
+        analysisPollError = nil
         analysisNotice = nil
-        analysisProgress = max(0, min(1, project.progress))
+        analysisProgress = 0
         analysisSSEWakeup = false
+        analysisSSECompletionHint = false
         draft.suspendAutoSave()
+        restartFollowAnalysis(projectID: project.id, toast: nil)
+    }
 
+    func retryFollowAnalysis() {
+        guard isAnalyzing, let projectID = draft.project?.id else { return }
+        analysisPollError = nil
+        restartFollowAnalysis(projectID: projectID, toast: nil)
+    }
+
+    private func restartFollowAnalysis(projectID: Int, toast: ((String, Bool) -> Void)?) {
+        guard api != nil else { return }
         analysisTask?.cancel()
         analysisTaskToken += 1
         let token = analysisTaskToken
         let gen = sessionGeneration
-        let projectID = project.id
-
         analysisTask = Task { [weak self] in
             defer {
                 if let self, self.analysisTaskToken == token {
                     self.analysisTask = nil
                 }
             }
-            guard let self, api === self.api else { return }
-            await self.monitorAnalysisLoop(projectID: projectID, generation: gen, token: token, toast: nil)
+            await self?.followAnalysis(projectID: projectID, generation: gen, token: token, toast: toast)
         }
     }
 
-    private func monitorAnalysisLoop(
+    /// Follows server-side analysis using `GET /video-edit/status` for monotonic progress and `GET /projects/{id}`
+    /// once status indicates analysis finished (or SSE hints completion). Never regresses progress to 0 and never
+    /// exits `isAnalyzing` on transient network errors — surfaces `analysisPollError` with manual/SSE retry instead.
+    private func followAnalysis(
         projectID: Int,
         generation: Int,
         token: Int,
         toast: ((String, Bool) -> Void)?
     ) async {
         guard let api else { return }
-        var consecutiveErrors = 0
         let pollSteps = max(1, analysisFallbackPollIntervalMS / 100)
 
         while generation == sessionGeneration && analysisTaskToken == token && !Task.isCancelled {
+            do {
+                if analysisSSECompletionHint {
+                    analysisSSECompletionHint = false
+                    let latest = try await api.fetchVideoEditProject(id: projectID)
+                    guard generation == sessionGeneration, analysisTaskToken == token, !Task.isCancelled else { return }
+                    analysisPollError = nil
+                    if latest.status != VideoEditProjectStatus.analyzing {
+                        finishAnalysis(with: latest, toast: toast)
+                        return
+                    }
+                    draft.syncServerProject(latest, replaceRecipe: false)
+                }
+
+                let status = try await api.fetchVideoEditStatus()
+                guard generation == sessionGeneration, analysisTaskToken == token, !Task.isCancelled else { return }
+                analysisPollError = nil
+
+                if status.analyzingProjectID == projectID {
+                    let reported = max(0, min(1, status.analysisProgress))
+                    analysisProgress = max(analysisProgress, reported)
+                } else {
+                    let latest = try await api.fetchVideoEditProject(id: projectID)
+                    guard generation == sessionGeneration, analysisTaskToken == token, !Task.isCancelled else { return }
+                    if latest.status != VideoEditProjectStatus.analyzing {
+                        finishAnalysis(with: latest, toast: toast)
+                        return
+                    }
+                    draft.syncServerProject(latest, replaceRecipe: false)
+                }
+            } catch is CancellationError {
+                return
+            } catch {
+                guard generation == sessionGeneration, analysisTaskToken == token else { return }
+                // Stay in analyzing mode & keep auto-save suspended; user can retry or SSE reconnect recovers.
+                analysisPollError = "读取识别进度失败：\(error.localizedDescription)"
+                return
+            }
+
             analysisSSEWakeup = false
             for _ in 0..<pollSteps {
                 if analysisSSEWakeup || Task.isCancelled || generation != sessionGeneration || analysisTaskToken != token {
@@ -972,45 +1489,19 @@ final class StudioSeriesEditorSession {
                 }
                 try? await Task.sleep(for: .milliseconds(100))
             }
-            guard generation == sessionGeneration, analysisTaskToken == token, !Task.isCancelled else { return }
-
-            do {
-                let latest = try await api.fetchVideoEditProject(id: projectID)
-                guard generation == sessionGeneration, analysisTaskToken == token, !Task.isCancelled else { return }
-                consecutiveErrors = 0
-                analysisProgress = max(0, min(1, latest.progress))
-
-                if latest.status == VideoEditProjectStatus.analyzing {
-                    draft.syncServerProject(latest, replaceRecipe: false)
-                    continue
-                }
-                finishAnalysis(with: latest, toast: toast)
-                return
-            } catch is CancellationError {
-                return
-            } catch {
-                guard generation == sessionGeneration, analysisTaskToken == token else { return }
-                consecutiveErrors += 1
-                if consecutiveErrors >= 6 {
-                    isAnalyzing = false
-                    isCancellingAnalysis = false
-                    _ = draft.resumeAutoSave(scheduleIfDirty: true)
-                    analysisError = "读取识别进度失败：\(error.localizedDescription)"
-                    toast?("读取识别进度失败", true)
-                    return
-                }
-            }
         }
     }
 
     private func finishAnalysis(with latest: EditProjectView, toast: ((String, Bool) -> Void)?) {
         isAnalyzing = false
         isCancellingAnalysis = false
-        analysisProgress = 1.0
+        analysisPollError = nil
+        analysisSSECompletionHint = false
 
         let analysisStatus = latest.analysis?.status ?? ""
         if analysisStatus == "cancelled" {
             draft.syncServerProject(latest, replaceRecipe: false)
+            analysisError = nil
             analysisNotice = "识别已取消，你可以重新识别或手动处理"
             _ = draft.resumeAutoSave(scheduleIfDirty: true)
             toast?("已取消识别", false)
@@ -1028,6 +1519,7 @@ final class StudioSeriesEditorSession {
         }
 
         // Completed: merge results while guaranteeing manual & skipped cuts are never overwritten.
+        analysisProgress = 1.0
         let localBefore = effectiveTrimRecipe ?? latest.recipe.trimIntro
         draft.syncServerProject(latest, replaceRecipe: true)
         legacyConvertedTrim = nil
@@ -1043,68 +1535,73 @@ final class StudioSeriesEditorSession {
         _ = draft.resumeAutoSave(scheduleIfDirty: true)
 
         ensureValidSelection(preferUnresolved: true)
+        resetWindowViewportToFull()
         clearAndReloadSelectedMedia()
     }
 
     /// Explicitly cancels server-side analysis (only triggered by clicking the Cancel button).
+    /// Surfaces cancel request errors and never leaves `isAnalyzing` until the server actually exits `analyzing`.
     func cancelAnalysis(toast: ((String, Bool) -> Void)?) {
         guard isAnalyzing, !isCancellingAnalysis, let api, let projectID = draft.project?.id else { return }
         isCancellingAnalysis = true
-        analysisTask?.cancel()
-        analysisTaskToken += 1
-        let token = analysisTaskToken
+        analysisError = nil
         let gen = sessionGeneration
 
-        analysisTask = Task { [weak self] in
+        cancelTask?.cancel()
+        cancelTaskToken += 1
+        let token = cancelTaskToken
+
+        cancelTask = Task { [weak self] in
             defer {
-                if let self, self.analysisTaskToken == token {
-                    self.analysisTask = nil
+                if let self, self.cancelTaskToken == token {
+                    self.cancelTask = nil
                 }
             }
-            try? await api.cancelVideoEdit(projectID: projectID)
-            guard let self else { return }
-            for _ in 0..<25 {
-                guard gen == self.sessionGeneration, self.analysisTaskToken == token, !Task.isCancelled else { return }
-                if let latest = try? await api.fetchVideoEditProject(id: projectID) {
-                    guard gen == self.sessionGeneration, self.analysisTaskToken == token, !Task.isCancelled else { return }
-                    if latest.status != VideoEditProjectStatus.analyzing {
-                        self.draft.syncServerProject(latest, replaceRecipe: false)
-                        self.isAnalyzing = false
-                        self.isCancellingAnalysis = false
-                        self.analysisNotice = "识别已取消，你可以重新识别或手动处理"
-                        _ = self.draft.resumeAutoSave(scheduleIfDirty: true)
-                        toast?("已取消识别", false)
-                        return
-                    }
+            do {
+                try await api.cancelVideoEdit(projectID: projectID)
+                guard let self, gen == self.sessionGeneration, self.cancelTaskToken == token, !Task.isCancelled else { return }
+                self.analysisPollError = nil
+                self.analysisSSEWakeup = true
+                if self.analysisTask == nil {
+                    self.restartFollowAnalysis(projectID: projectID, toast: toast)
                 }
-                self.analysisSSEWakeup = false
-                for _ in 0..<4 {
-                    if self.analysisSSEWakeup || Task.isCancelled { break }
-                    try? await Task.sleep(for: .milliseconds(50))
+            } catch is CancellationError {
+                return
+            } catch {
+                guard let self, gen == self.sessionGeneration, self.cancelTaskToken == token else { return }
+                self.isCancellingAnalysis = false
+                let msg = "取消识别失败：\(error.localizedDescription)"
+                self.analysisError = msg
+                toast?(msg, true)
+                if self.analysisTask == nil {
+                    self.restartFollowAnalysis(projectID: projectID, toast: nil)
                 }
             }
-            guard gen == self.sessionGeneration, self.analysisTaskToken == token else { return }
-            self.isAnalyzing = false
-            self.isCancellingAnalysis = false
-            self.analysisNotice = "已请求取消识别"
-            _ = self.draft.resumeAutoSave(scheduleIfDirty: true)
         }
     }
 
     func handleVideoEditSSE(_ event: VideoEditStateEvent) {
         guard let projectID = draft.project?.id, event.projectID == projectID else { return }
         guard isAnalyzing else { return }
-        if event.progress >= 0 {
-            analysisProgress = max(0, min(1, event.progress))
+        if event.status == VideoEditProjectStatus.analyzing && event.progress >= 0 {
+            analysisProgress = max(analysisProgress, max(0, min(1, event.progress)))
         }
-        if event.status != VideoEditProjectStatus.analyzing || event.progress >= 1.0 {
+        if event.status != VideoEditProjectStatus.analyzing {
+            analysisSSECompletionHint = true
             analysisSSEWakeup = true
+        }
+        if analysisPollError != nil || analysisTask == nil {
+            analysisPollError = nil
+            restartFollowAnalysis(projectID: projectID, toast: nil)
         }
     }
 
     func handleSSEReconnected() {
-        if isAnalyzing {
-            analysisSSEWakeup = true
+        guard isAnalyzing, let projectID = draft.project?.id else { return }
+        analysisSSEWakeup = true
+        if analysisPollError != nil || analysisTask == nil {
+            analysisPollError = nil
+            restartFollowAnalysis(projectID: projectID, toast: nil)
         }
     }
 
@@ -1124,6 +1621,9 @@ final class StudioSeriesEditorSession {
         frameStepTask?.cancel()
         frameStepTask = nil
         frameStepTaskToken += 1
+        frameSnapTask?.cancel()
+        frameSnapTask = nil
+        frameSnapTaskToken += 1
         framePrefetchTask?.cancel()
         framePrefetchTask = nil
 
@@ -1147,25 +1647,53 @@ final class StudioSeriesEditorSession {
         }
         guard row.durationMS > 0 else { return }
 
-        let kind = selectedCutKind
-        let window = StudioSeriesEditorModel.windowRange(
-            for: kind,
-            durationMS: row.durationMS,
-            existingCut: row.cut(for: kind)
-        )
-        requestFilmstrip(videoID: row.videoID, kind: kind, window: window)
+        syncViewportWindowIfNeeded()
+        requestSelectedFilmstrip(immediate: true)
 
+        let kind = selectedCutKind
         let cut = row.cut(for: kind)
+        let vis = visibleFilmstripRange
         let targetStillMS: Int64
         if VideoEditCutStatus.hasRange(cut.status) {
             targetStillMS = (selectedEndpoint == .start) ? cut.startMS : cut.endMS
         } else {
-            targetStillMS = window.startMS + window.durationMS / 4
+            targetStillMS = vis.startMS + vis.durationMS / 4
         }
         requestStill(atMS: targetStillMS)
     }
 
-    private func requestFilmstrip(videoID: Int, kind: StudioSeriesCutKind, window: StudioTimeRange) {
+    private func requestSelectedFilmstrip(immediate: Bool) {
+        guard let row = selectedRow, row.source?.isAvailable != false, row.durationMS > 0 else { return }
+        let range = visibleFilmstripRange
+        guard range.durationMS > 0 else { return }
+        let aspect: Double = {
+            if let src = row.source, src.displayWidth > 0 && src.displayHeight > 0 {
+                return Double(src.displayWidth) / Double(src.displayHeight)
+            }
+            return 16.0 / 9.0
+        }()
+        let tileCount = StudioTimelineModel.filmstripTileCount(
+            visibleSpanMS: range.durationMS,
+            fps: selectedFrameRate,
+            trackWidthPt: 364.0,
+            displayAspectRatio: aspect
+        )
+        requestFilmstrip(
+            videoID: row.videoID,
+            kind: selectedCutKind,
+            window: range,
+            count: tileCount,
+            immediate: immediate
+        )
+    }
+
+    private func requestFilmstrip(
+        videoID: Int,
+        kind: StudioSeriesCutKind,
+        window: StudioTimeRange,
+        count: Int,
+        immediate: Bool
+    ) {
         guard let api, window.durationMS > 0 else { return }
         filmstripTask?.cancel()
         filmstripTaskToken += 1
@@ -1181,16 +1709,23 @@ final class StudioSeriesEditorSession {
                     self.isLoadingFilmstrip = false
                 }
             }
+            if !immediate {
+                try? await Task.sleep(for: .milliseconds(120))
+            }
+            guard let self,
+                  gen == self.sessionGeneration,
+                  self.filmstripTaskToken == token,
+                  !Task.isCancelled
+            else { return }
             do {
                 let resp = try await api.fetchVideoEditFilmstrip(
                     videoID: videoID,
                     startMS: window.startMS,
                     endMS: window.endMS,
-                    count: 14,
+                    count: count,
                     width: 160
                 )
-                guard let self,
-                      gen == self.sessionGeneration,
+                guard gen == self.sessionGeneration,
                       self.filmstripTaskToken == token,
                       !Task.isCancelled,
                       self.selectedVideoID == videoID,
@@ -1211,8 +1746,7 @@ final class StudioSeriesEditorSession {
             } catch is CancellationError {
                 return
             } catch {
-                guard let self,
-                      gen == self.sessionGeneration,
+                guard gen == self.sessionGeneration,
                       self.filmstripTaskToken == token,
                       self.selectedVideoID == videoID,
                       self.selectedCutKind == kind
@@ -1335,44 +1869,32 @@ final class StudioSeriesEditorSession {
 
                 self.previewMediaRelay = resolved.relay
 
+                let fallbackSeg = segments.last ?? segments[0]
+                let fallbackURL: URL? = resolved.localPath.map { URL(fileURLWithPath: $0) } ?? URL(string: resolved.target)
+                self.pendingAVKitFallback = fallbackURL.map { ($0, fallbackSeg.startSeconds, fallbackSeg.durationSeconds) }
+
                 if self.previewLibraryPath != nil,
+                   !self.mpvDisabledDueToFailure,
                    let edlURL = StudioSeriesEditorModel.buildEDLURL(segments: segments) {
                     self.previewUseAVKitFallback = false
                     self.isPreviewPlaying = true
                     self.previewMPVHandle.onLoadError = { [weak self] message in
                         guard let self, gen == self.previewGeneration else { return }
-                        self.previewError = message
-                        self.stopPreview()
+                        self.fallbackPreviewToAVKit(reason: message)
                     }
                     self.previewMPVHandle.load(target: edlURL, start: 0, startPaused: false)
                     let totalDurationSec = segments.reduce(0.0) { $0 + $1.durationSeconds }
                     self.startMPVPreviewMonitor(generation: gen, expectedDurationSec: totalDurationSec)
+                } else if let fb = self.pendingAVKitFallback {
+                    await self.startAVKitPlayback(
+                        url: fb.url,
+                        startSeconds: fb.startSeconds,
+                        durationSeconds: fb.durationSeconds,
+                        generation: gen
+                    )
                 } else {
-                    // AVKit fallback: single segment (post-cut segment if present, else pre-cut)
-                    let fallbackSeg = segments.last ?? segments[0]
-                    let url: URL?
-                    if let local = resolved.localPath {
-                        url = URL(fileURLWithPath: local)
-                    } else {
-                        url = URL(string: resolved.target)
-                    }
-                    guard let url else {
-                        self.previewError = "无法解析试播地址"
-                        self.stopPreview()
-                        return
-                    }
-                    let player = AVPlayer(playerItem: AVPlayerItem(asset: AVURLAsset(url: url)))
-                    let startCM = CMTime(seconds: fallbackSeg.startSeconds, preferredTimescale: 1000)
-                    _ = await player.seek(to: startCM, toleranceBefore: .zero, toleranceAfter: .zero)
-                    guard gen == self.previewGeneration, !Task.isCancelled else {
-                        player.pause()
-                        return
-                    }
-                    self.previewUseAVKitFallback = true
-                    self.previewAVPlayer = player
-                    self.isPreviewPlaying = true
-                    player.play()
-                    self.startAVKitPreviewMonitor(generation: gen, stopAfterSeconds: fallbackSeg.durationSeconds)
+                    self.previewError = "无法解析试播地址"
+                    self.stopPreview()
                 }
             } catch is CancellationError {
                 return
@@ -1385,8 +1907,60 @@ final class StudioSeriesEditorSession {
 
     func fallbackPreviewToAVKit(reason: String) {
         guard isPreviewPlaying, !previewUseAVKitFallback else { return }
-        stopPreview()
-        previewError = reason.isEmpty ? "播放器初始化失败" : reason
+        mpvDisabledDueToFailure = true
+        previewPollTask?.cancel()
+        previewPollTask = nil
+        previewMPVHandle.shutdown()
+
+        guard let fb = pendingAVKitFallback else {
+            stopPreview()
+            previewError = reason.isEmpty ? "播放器初始化失败" : reason
+            return
+        }
+
+        let gen = previewGeneration
+        previewError = nil
+        previewUseAVKitFallback = true
+        let player = AVPlayer(playerItem: AVPlayerItem(asset: AVURLAsset(url: fb.url)))
+        previewAVPlayer = player
+
+        previewTask?.cancel()
+        previewTask = Task { [weak self] in
+            defer {
+                if let self, gen == self.previewGeneration {
+                    self.previewTask = nil
+                }
+            }
+            let startCM = CMTime(seconds: fb.startSeconds, preferredTimescale: 1000)
+            _ = await player.seek(to: startCM, toleranceBefore: .zero, toleranceAfter: .zero)
+            guard let self, gen == self.previewGeneration, !Task.isCancelled else {
+                player.pause()
+                return
+            }
+            player.play()
+            self.startAVKitPreviewMonitor(generation: gen, stopAfterSeconds: fb.durationSeconds)
+        }
+    }
+
+    private func startAVKitPlayback(
+        url: URL,
+        startSeconds: Double,
+        durationSeconds: Double,
+        generation: Int
+    ) async {
+        let player = AVPlayer(playerItem: AVPlayerItem(asset: AVURLAsset(url: url)))
+        let startCM = CMTime(seconds: startSeconds, preferredTimescale: 1000)
+        _ = await player.seek(to: startCM, toleranceBefore: .zero, toleranceAfter: .zero)
+        guard generation == previewGeneration, !Task.isCancelled else {
+            player.pause()
+            return
+        }
+        previewUseAVKitFallback = true
+        previewAVPlayer = player
+        isPreviewPlaying = true
+        previewError = nil
+        player.play()
+        startAVKitPreviewMonitor(generation: generation, stopAfterSeconds: durationSeconds)
     }
 
     func stopPreview() {
@@ -1402,6 +1976,7 @@ final class StudioSeriesEditorSession {
         previewAVPlayer = nil
         previewMediaRelay?.stop()
         previewMediaRelay = nil
+        pendingAVKitFallback = nil
     }
 
     private func startMPVPreviewMonitor(generation: Int, expectedDurationSec: Double) {

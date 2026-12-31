@@ -198,6 +198,7 @@ private func findButtonFrames(in root: NSView) -> (inScroll: [NSRect], outsideSc
     var inScroll: [NSRect] = []
     var outsideScroll: [NSRect] = []
     func walk(_ view: NSView) {
+        if view.isHidden { return }
         let name = String(describing: type(of: view))
         if name.contains("FocusRingView") {
             let winRect = view.convert(view.bounds, to: nil)
@@ -253,17 +254,22 @@ private func sheetButtons(in window: NSWindow) -> [NSRect] {
     guard let root = window.contentView else { return [] }
     let h = window.frame.height
     let w = window.frame.width
-    let sheetMinX = w / 2 - 250
-    let sheetMaxX = w / 2 + 250
+    let sheetMinX = w / 2 - 250 + 20
+    let sheetMaxX = w / 2 + 250 - 20
     let candidates = findButtonFrames(in: root).outsideScroll
-        .filter { $0.midY < h - 120 && $0.midX >= sheetMinX && $0.midX <= sheetMaxX }
+        .filter { $0.midY < h - 120 && $0.minX >= sheetMinX && $0.maxX <= sheetMaxX }
     // The sheet's Cancel button is to the left of the inspector divider (w - 400); find the row containing it.
     guard let cancelRef = candidates.first(where: { $0.midX < w - 400 }) else {
         return []
     }
-    return candidates
+    let row = candidates
         .filter { abs($0.midY - cancelRef.midY) <= 6 }
         .sorted { $0.minX < $1.minX }
+    // Return [Cancel, Confirm] where Confirm is immediately to the right of Cancel (gap <= 24pt)
+    if let confirm = row.first(where: { $0.minX >= cancelRef.maxX && ($0.minX - cancelRef.maxX) <= 24 }) {
+        return [cancelRef, confirm]
+    }
+    return row
 }
 
 @MainActor
@@ -406,8 +412,17 @@ final class SeriesStubServer: @unchecked Sendable {
     var preflightCallProjectIDs: [Int] = []
     var queueCallProjectIDs: [Int] = []
     var filmstripVideoIDs: [Int] = []
+    var filmstripRequests: [(videoID: Int, startMS: Int64, endMS: Int64, count: Int)] = []
     var stillVideoIDs: [Int] = []
     var framePositionCalls: [(videoID: Int, atMS: Int64, direction: Int)] = []
+    var statusCallCount: Int = 0
+
+    // Injectable error/delay controls matching real backend edge cases
+    var failStatusRequest: Bool = false
+    var failCancelProjectIDs: Set<Int> = []
+    var cancelLeavesAnalyzingProjectIDs: Set<Int> = []
+    var failFramePosition: Bool = false
+    var framePositionDelayMS: Int = 0
 
     /// Optional callback fired when `POST /projects/{id}/analyze` is received.
     var onAnalyzeStarted: ((Int) -> Void)?
@@ -424,8 +439,15 @@ final class SeriesStubServer: @unchecked Sendable {
         preflightCallProjectIDs.removeAll()
         queueCallProjectIDs.removeAll()
         filmstripVideoIDs.removeAll()
+        filmstripRequests.removeAll()
         stillVideoIDs.removeAll()
         framePositionCalls.removeAll()
+        statusCallCount = 0
+        failStatusRequest = false
+        failCancelProjectIDs.removeAll()
+        cancelLeavesAnalyzingProjectIDs.removeAll()
+        failFramePosition = false
+        framePositionDelayMS = 0
         onAnalyzeStarted = nil
         frameTimesByVideoID.removeAll()
         lock.unlock()
@@ -594,8 +616,10 @@ final class SeriesStubServer: @unchecked Sendable {
         let recipeStr = String(decoding: recipeData, as: UTF8.self)
         let escapedTitle = rec.title.replacingOccurrences(of: "\"", with: "\\\"")
         let analysisPart = rec.analysisJSON.map { ",\"analysis\":\($0)" } ?? ""
+        // Real backend returns progress = 0 on GET /projects/{id} while status == "analyzing"
+        let reportedProgress = (rec.status == VideoEditProjectStatus.analyzing) ? 0.0 : rec.progress
         return """
-        {"id":\(rec.id),"kind":"trim_intro","title":"\(escapedTitle)","status":"\(rec.status)","revision":\(rec.revision),"mode":"precise","progress":\(rec.progress)\(analysisPart),"recipe":\(recipeStr),"items":[]}
+        {"id":\(rec.id),"kind":"trim_intro","title":"\(escapedTitle)","status":"\(rec.status)","revision":\(rec.revision),"mode":"precise","progress":\(reportedProgress)\(analysisPart),"recipe":\(recipeStr),"items":[]}
         """
     }
 
@@ -613,6 +637,24 @@ final class SeriesStubServer: @unchecked Sendable {
 
     private func route(method: String, path: String, query: String, body: String) -> (String, String, [(String, String)], Data) {
         let prefix = "/api/ios/v1/video-edit"
+
+        // GET /status (real backend source of analyzing_project_id & analysis_progress)
+        if method == "GET", path == "\(prefix)/status" {
+            lock.lock()
+            statusCallCount += 1
+            let shouldFail = failStatusRequest
+            let analyzing = projects.values.first(where: { $0.status == VideoEditProjectStatus.analyzing })
+            lock.unlock()
+            if shouldFail {
+                return ("500 Internal Server Error", "application/json", [], Data("{\"code\":\"internal_error\",\"message\":\"status unavailable\"}".utf8))
+            }
+            let aid = analyzing?.id ?? 0
+            let aprog = analyzing?.progress ?? 0.0
+            let json = """
+            {"worker_running":false,"current_project_id":0,"current_item_id":0,"analyzing_project_id":\(aid),"analysis_progress":\(aprog),"queued_items":0,"running_items":0}
+            """
+            return ("200 OK", "application/json", [], Data(json.utf8))
+        }
 
         // GET /projects/{id}
         if method == "GET", path.hasPrefix("\(prefix)/projects/"), !path.hasSuffix("/sources") {
@@ -696,13 +738,18 @@ final class SeriesStubServer: @unchecked Sendable {
             if let id = Int(mid) {
                 lock.lock()
                 cancelCallProjectIDs.append(id)
-                if var rec = projects[id] {
+                let shouldFail = failCancelProjectIDs.contains(id)
+                let leaveAnalyzing = cancelLeavesAnalyzingProjectIDs.contains(id)
+                if !shouldFail && !leaveAnalyzing, var rec = projects[id] {
                     rec.status = VideoEditProjectStatus.draft
                     rec.analysisJSON = "{\"kind\":\"trim_intro\",\"status\":\"cancelled\",\"error\":\"\",\"window_ms\":600000,\"cuts\":[]}"
                     rec.revision += 1
                     projects[id] = rec
                 }
                 lock.unlock()
+                if shouldFail {
+                    return ("500 Internal Server Error", "application/json", [], Data("{\"code\":\"internal_error\",\"message\":\"cancel rejected\"}".utf8))
+                }
                 return ("200 OK", "application/json", [], Data("{\"ok\":true}".utf8))
             }
         }
@@ -718,15 +765,25 @@ final class SeriesStubServer: @unchecked Sendable {
                 lock.lock()
                 framePositionCalls.append((req.video_id, req.at_ms, req.direction))
                 let customFrames = frameTimesByVideoID[req.video_id]
+                let shouldFail = failFramePosition
+                let delayMS = framePositionDelayMS
                 lock.unlock()
 
-                let frames: [Int64] = customFrames ?? [
-                    req.at_ms - 83,
-                    req.at_ms - 42,
-                    req.at_ms,
-                    req.at_ms + 42,
-                    req.at_ms + 84
-                ].filter { $0 >= 0 }
+                if delayMS > 0 {
+                    Thread.sleep(forTimeInterval: Double(delayMS) / 1000.0)
+                }
+                if shouldFail {
+                    return ("500 Internal Server Error", "application/json", [], Data("{\"code\":\"frame_invalid\",\"message\":\"无法读取帧位置\"}".utf8))
+                }
+
+                // Default 25fps (40ms grid) real-frame generator when no custom frames are set
+                let frames: [Int64]
+                if let customFrames {
+                    frames = customFrames
+                } else {
+                    let base = (max(0, req.at_ms) / 40) * 40
+                    frames = (-5...5).map { base + Int64($0) * 40 }.filter { $0 >= 0 }
+                }
                 let targetMS: Int64
                 if req.direction > 0 {
                     targetMS = frames.first(where: { $0 > req.at_ms }) ?? frames.last ?? req.at_ms
@@ -805,11 +862,20 @@ final class SeriesStubServer: @unchecked Sendable {
         if method == "GET", path.hasPrefix("\(prefix)/videos/"), path.hasSuffix("/filmstrip") {
             let mid = path.dropFirst("\(prefix)/videos/".count).dropLast("/filmstrip".count)
             if let vid = Int(mid) {
+                var qMap: [String: String] = [:]
+                for pair in query.split(separator: "&") {
+                    let kv = pair.split(separator: "=", maxSplits: 1)
+                    if kv.count == 2 { qMap[String(kv[0])] = String(kv[1]) }
+                }
+                let sMS = Int64(qMap["start_ms"] ?? "0") ?? 0
+                let eMS = Int64(qMap["end_ms"] ?? "0") ?? 0
+                let cnt = Int(qMap["count"] ?? "0") ?? 0
                 lock.lock()
                 filmstripVideoIDs.append(vid)
+                filmstripRequests.append((vid, sMS, eMS, cnt))
                 lock.unlock()
                 let b64 = tinyJPEG.base64EncodedString()
-                let json = "{\"source_version\":\"v1\",\"tile_width\":160,\"tile_height\":90,\"exact\":false,\"frames\":[{\"at_ms\":0},{\"at_ms\":60000}],\"image_base64\":\"\(b64)\"}"
+                let json = "{\"source_version\":\"v1\",\"tile_width\":160,\"tile_height\":90,\"exact\":\((eMS - sMS) <= 10_000 ? "true" : "false"),\"frames\":[{\"at_ms\":\(sMS)},{\"at_ms\":\(eMS)}],\"image_base64\":\"\(b64)\"}"
                 return ("200 OK", "application/json", [], Data(json.utf8))
             }
         }
@@ -1247,7 +1313,7 @@ private func runOffscreenWindowE2ETests(stub: SeriesStubServer, profile: ServerP
             id: 501, title: "雾港 第 01–03 集", status: "draft", revision: 1, progress: 0,
             recipe: initialRecipe, analysisJSON: nil, sources: sources
         ))
-        stub.frameTimesByVideoID[103] = [2_459_917, 2_459_958, 2_460_000, 2_460_042, 2_460_083]
+        stub.frameTimesByVideoID[103] = [2_459_917, 2_459_958, 2_460_000, 2_460_042, 2_460_083, 2_640_000]
 
         let appState = AppState()
         appState.activeProfile = profile
@@ -1362,19 +1428,18 @@ private func runOffscreenWindowE2ETests(stub: SeriesStubServer, profile: ServerP
         expect(outroDragged, "E2E 1: dragging ep 103 outro filmstrip wrote manual full-movie range")
 
         // Now ep 103 outro has a range -> endpoint fine-tune bar is visible:
-        // Buttons top-to-bottom: [0] 片头, [1] 片尾, [2] 起点, [3] 终点, [4] stepPrev, [5] stepNext, [6] 试播切口, [7] 不剪片尾, [8] 从这批移出
-        pumpRunLoop(0.1)
+        // Buttons top-to-bottom: [0] 片头, [1] 片尾, [2] zoomOut, [3] zoomIn, [4] 起点, [5] 终点, [6] stepPrev, [7] stepNext, [8] 试播切口, [9] 不剪片尾, [10] 从这批移出
+        pumpRunLoop(0.15)
         let insp2 = inspectorButtons(in: win)
         let beforeStepStart = draft?.recipe.trimIntro.map { StudioSeriesEditorModel.cut(for: .outro, in: $0.items[2]).startMS } ?? 0
-        expect(insp2.count >= 6, "E2E 1: endpoint fine-tune buttons mounted for manual cut (got \(insp2.count))")
-        if insp2.count >= 6 {
-            clickRect(in: win, insp2[5]) // stepNext
+        expect(insp2.count >= 8, "E2E 1: endpoint fine-tune buttons mounted for manual cut (got \(insp2.count))")
+        if insp2.count >= 8 {
+            clickRect(in: win, insp2[7]) // stepNext
         }
         let stepped = waitUntil(timeout: 2.0) {
-            !stub.framePositionCalls.isEmpty &&
-            (draft?.recipe.trimIntro.map { StudioSeriesEditorModel.cut(for: .outro, in: $0.items[2]).startMS } ?? 0) != beforeStepStart
+            (draft?.recipe.trimIntro.map { StudioSeriesEditorModel.cut(for: .outro, in: $0.items[2]).startMS } ?? 0) == 2_460_042
         }
-        expect(stepped, "E2E 1: frame-position API stepped ep 103 outro endpoint to exact frame")
+        expect(stepped, "E2E 1: frame-position stepped ep 103 outro start endpoint to exact frame 2460042 (got \(String(describing: draft?.recipe.trimIntro.map { StudioSeriesEditorModel.cut(for: .outro, in: $0.items[2]).startMS })))")
 
         // Top bar buttons left-to-right (idle): [0] Back, [1] 片头, [2] 片尾, [3] Undo, [4] Redo, [5] 重新识别, [6] 导出 3 集…
         let tb1 = topBarButtons(in: win)
@@ -1404,7 +1469,8 @@ private func runOffscreenWindowE2ETests(stub: SeriesStubServer, profile: ServerP
         let preflighted = waitUntil(timeout: 3.0) { stub.preflightCallProjectIDs.contains(501) }
         expect(preflighted, "E2E 1: export sheet called POST /preflight")
 
-        pumpRunLoop(0.2)
+        // Wait until sheet preflight completes AND confirmation button is enabled
+        pumpRunLoop(0.25)
         let sBtns = sheetButtons(in: win)
         expect(sBtns.count >= 2, "E2E 1: export sheet rendered Cancel & Confirm buttons (got \(sBtns.count))")
         if let confirmBtn = sBtns.last {
@@ -1735,6 +1801,748 @@ private func runOffscreenWindowE2ETests(stub: SeriesStubServer, profile: ServerP
     }
 }
 
+// MARK: - Part 3: Review Regression Tests Covering Issues #1 through #10
+
+@MainActor
+private func renderViewBitmap(_ view: NSView) -> NSBitmapImageRep {
+    let b = view.bounds
+    let rep = NSBitmapImageRep(
+        bitmapDataPlanes: nil,
+        pixelsWide: max(1, Int(b.width)),
+        pixelsHigh: max(1, Int(b.height)),
+        bitsPerSample: 8,
+        samplesPerPixel: 4,
+        hasAlpha: true,
+        isPlanar: false,
+        colorSpaceName: .deviceRGB,
+        bytesPerRow: 0,
+        bitsPerPixel: 0
+    )!
+    let ctx = NSGraphicsContext(bitmapImageRep: rep)!
+    NSGraphicsContext.saveGraphicsState()
+    NSGraphicsContext.current = ctx
+    view.wantsLayer = true
+    view.displayIfNeeded()
+    if let layer = view.layer {
+        if layer.isGeometryFlipped {
+            ctx.cgContext.translateBy(x: 0, y: b.height)
+            ctx.cgContext.scaleBy(x: 1, y: -1)
+        }
+        layer.render(in: ctx.cgContext)
+    }
+    NSGraphicsContext.restoreGraphicsState()
+    return rep
+}
+
+private func countRGBPixels(
+    in rep: NSBitmapImageRep,
+    windowRect: NSRect,
+    windowHeight: CGFloat,
+    predicate: (Double, Double, Double) -> Bool
+) -> Int {
+    // NSBitmapImageRep y=0 is TOP of view, while AppKit window coords y=0 is BOTTOM.
+    let minX = max(0, Int(floor(windowRect.minX)))
+    let maxX = min(rep.pixelsWide - 1, Int(ceil(windowRect.maxX)))
+    let topY = max(0, Int(floor(windowHeight - windowRect.maxY)))
+    let botY = min(rep.pixelsHigh - 1, Int(ceil(windowHeight - windowRect.minY)))
+    guard minX <= maxX && topY <= botY else { return 0 }
+    var count = 0
+    for y in topY...botY {
+        for x in minX...maxX {
+            if let c = rep.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) {
+                if predicate(Double(c.redComponent), Double(c.greenComponent), Double(c.blueComponent)) {
+                    count += 1
+                }
+            }
+        }
+    }
+    return count
+}
+
+private func averageLuminance(
+    in rep: NSBitmapImageRep,
+    windowRect: NSRect,
+    windowHeight: CGFloat
+) -> Double {
+    let minX = max(0, Int(floor(windowRect.minX)))
+    let maxX = min(rep.pixelsWide - 1, Int(ceil(windowRect.maxX)))
+    let topY = max(0, Int(floor(windowHeight - windowRect.maxY)))
+    let botY = min(rep.pixelsHigh - 1, Int(ceil(windowHeight - windowRect.minY)))
+    guard minX <= maxX && topY <= botY else { return 0 }
+    var sum = 0.0
+    var n = 0
+    for y in topY...botY {
+        for x in minX...maxX {
+            if let c = rep.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) {
+                sum += 0.2126 * Double(c.redComponent) + 0.7152 * Double(c.greenComponent) + 0.0722 * Double(c.blueComponent)
+                n += 1
+            }
+        }
+    }
+    return n > 0 ? sum / Double(n) : 0
+}
+
+@MainActor
+private func findLeftScrollView(in root: NSView, maxMidX: CGFloat) -> NSScrollView? {
+    if let sv = root as? NSScrollView {
+        let rect = sv.convert(sv.bounds, to: nil)
+        if rect.midX <= maxMidX && rect.height > 200 {
+            return sv
+        }
+    }
+    for sub in root.subviews {
+        if let found = findLeftScrollView(in: sub, maxMidX: maxMidX) {
+            return found
+        }
+    }
+    return nil
+}
+
+@MainActor
+private func sendKey(
+    in window: NSWindow,
+    keyCode: UInt16,
+    characters: String = "",
+    modifierFlags: NSEvent.ModifierFlags = []
+) {
+    let now = ProcessInfo.processInfo.systemUptime
+    guard let ev = NSEvent.keyEvent(
+        with: .keyDown,
+        location: .zero,
+        modifierFlags: modifierFlags,
+        timestamp: now,
+        windowNumber: window.windowNumber,
+        context: nil,
+        characters: characters,
+        charactersIgnoringModifiers: characters,
+        isARepeat: false,
+        keyCode: keyCode
+    ) else { return }
+    NSApp.sendEvent(ev)
+    pumpRunLoop(0.06)
+}
+
+@MainActor
+private func runReviewFixRegressionTests(stub: SeriesStubServer, profile: ServerProfile) {
+    // -------------------------------------------------------------------------
+    // Issue #1: LazyVStack cross-group refresh & selection highlight (5 eps -> 4 move to resolved)
+    // Also tests manual move, undo move back, and target toggle move!
+    // -------------------------------------------------------------------------
+    stub.reset()
+    do {
+        let initialItems = (1...5).map { i in
+            EditTrimItem(videoID: 600 + i, cuts: [EditTrimCut(kind: "intro"), EditTrimCut(kind: "outro")])
+        }
+        let sources = (1...5).map { i in
+            EditSourceInfo(
+                videoID: 600 + i,
+                name: "Show S01E0\(i).mkv",
+                title: "第 0\(i) 集",
+                durationMS: 2_700_000,
+                displayWidth: 1920,
+                displayHeight: 1080,
+                frameRate: "25/1",
+                sourceVersion: "sv\(i)"
+            )
+        }
+        stub.setProject(.init(
+            id: 601,
+            title: "去片头：Show.S01E01 等 5 个",
+            status: "draft",
+            revision: 1,
+            progress: 0,
+            recipe: EditRecipe(v: 1, trimIntro: EditTrimRecipe(targets: ["intro", "outro"], items: initialItems)),
+            analysisJSON: nil,
+            sources: sources
+        ))
+
+        let appState = AppState()
+        appState.activeProfile = profile
+        appState.api = APIClient(profile: profile)
+
+        // Complete analysis shortly after start: ep 601..604 detected (move to resolved), ep 605 outro undetected (stays in needsAttention)
+        stub.onAnalyzeStarted = { pid in
+            DispatchQueue.global().asyncAfter(deadline: .now() + 0.15) {
+                stub.updateProject(pid) { rec in
+                    rec.status = "draft"
+                    rec.progress = 1.0
+                    rec.revision += 1
+                    rec.recipe.trimIntro = EditTrimRecipe(
+                        targets: ["intro", "outro"],
+                        items: [
+                            EditTrimItem(videoID: 601, cuts: [
+                                EditTrimCut(kind: "intro", status: "detected", startMS: 60_000, endMS: 240_000),
+                                EditTrimCut(kind: "outro", status: "detected", startMS: 2_460_000, endMS: 2_640_000),
+                            ]),
+                            EditTrimItem(videoID: 602, cuts: [
+                                EditTrimCut(kind: "intro", status: "detected", startMS: 60_000, endMS: 240_000),
+                                EditTrimCut(kind: "outro", status: "detected", startMS: 2_460_000, endMS: 2_640_000),
+                            ]),
+                            EditTrimItem(videoID: 603, cuts: [
+                                EditTrimCut(kind: "intro", status: "detected", startMS: 60_000, endMS: 240_000),
+                                EditTrimCut(kind: "outro", status: "detected", startMS: 2_460_000, endMS: 2_640_000),
+                            ]),
+                            EditTrimItem(videoID: 604, cuts: [
+                                EditTrimCut(kind: "intro", status: "detected", startMS: 60_000, endMS: 240_000),
+                                EditTrimCut(kind: "outro", status: "detected", startMS: 2_460_000, endMS: 2_640_000),
+                            ]),
+                            EditTrimItem(videoID: 605, cuts: [
+                                EditTrimCut(kind: "intro", status: "detected", startMS: 60_000, endMS: 240_000),
+                                EditTrimCut(kind: "outro", status: "undetected", startMS: 0, endMS: 0),
+                            ]),
+                        ]
+                    )
+                    rec.analysisJSON = "{\"kind\":\"trim_intro\",\"status\":\"completed\",\"error\":\"\",\"window_ms\":600000,\"cuts\":[]}"
+                }
+                Task { @MainActor in
+                    let evJSON = "{\"project_id\":\(pid),\"item_id\":0,\"status\":\"draft\",\"item_status\":\"\",\"phase\":\"done\",\"progress\":1.0}"
+                    if let ev = try? JSONDecoder().decode(VideoEditStateEvent.self, from: Data(evJSON.utf8)) {
+                        appState.emitVideoEditSSE(ev)
+                    }
+                }
+            }
+        }
+
+        let req = StudioEditorRequest(kind: .trimIntro, videoIDs: [601, 602, 603, 604, 605], projectID: 601, title: "去片头：Show.S01E01 等 5 个")
+        let win = makeStrictStudioWindow(width: 1120, height: 740)
+        win.appearance = NSAppearance(named: .darkAqua)
+        let host = FirstMouseHostingView(
+            rootView: StudioSeriesEditorView(request: req) {}
+                .environment(appState)
+                .frame(width: 1120, height: 740)
+        )
+        win.contentView = host
+        host.frame = win.contentView!.bounds
+        win.orderBack(nil)
+        win.layoutIfNeeded()
+        host.layoutSubtreeIfNeeded()
+
+        // Capture BEFORE analysis completion (all 5 rows unrecognized -> 0 coral cut bars)
+        _ = waitUntil(timeout: 2.0) { stub.analyzeCallProjectIDs.contains(601) }
+        pumpRunLoop(0.03)
+        let leftListRect = NSRect(x: 18, y: 120, width: 680, height: 520)
+        let repBefore = renderViewBitmap(host)
+        let coralBefore = countRGBPixels(in: repBefore, windowRect: leftListRect, windowHeight: win.frame.height) { r, g, b in
+            // Coral bar (0.957, 0.247, 0.369) blended on dark surfaceHighlight -> distinct pinkish-red with b > g + 0.04
+            r > 0.45 && b > g + 0.03 && r > b + 0.15
+        }
+
+        // Wait for analysis completion and 4 rows moving to "都处理好了"
+        let finished = waitUntil(timeout: 3.5) {
+            (appState.activeStudioSession as? StudioDraftSession)?.project?.analysis?.status == "completed"
+        }
+        expect(finished, "Issue #1: 5-episode project completed auto-analysis")
+        pumpRunLoop(0.15)
+        win.layoutIfNeeded()
+        host.layoutSubtreeIfNeeded()
+
+        // Deduplicate by Y coordinate in case SwiftUI retains hidden/overlapping focus ring views
+        let rawLeftRows = findButtonFrames(in: host).inScroll
+            .filter { $0.midX < win.frame.width - 400 && $0.width > 400 && $0.midY < win.frame.height - 90 && $0.midY > 20 }
+            .sorted { $0.midY > $1.midY }
+        var leftRowsAfter: [NSRect] = []
+        for r in rawLeftRows {
+            if leftRowsAfter.allSatisfy({ abs($0.midY - r.midY) > 10 }) {
+                leftRowsAfter.append(r)
+            }
+        }
+        expect(leftRowsAfter.count == 5, "Issue #1: all 5 rows mounted in LazyVStack after cross-group move (got \(leftRowsAfter.count), raw=\(rawLeftRows.count))")
+
+        let repAfter = renderViewBitmap(host)
+        let coralAfter = countRGBPixels(in: repAfter, windowRect: leftListRect, windowHeight: win.frame.height) { r, g, b in
+            r > 0.45 && b > g + 0.03 && r > b + 0.15
+        }
+        expect(coralBefore < 50 && coralAfter > 400,
+               "Issue #1: moved rows in '都处理好了' actually refreshed and rendered coral cut bars (before=\(coralBefore), after=\(coralAfter))")
+
+        // Verify EACH of the 4 moved rows specifically renders coral cut bars (not frozen as "还没识别"!)
+        if leftRowsAfter.count == 5 {
+            for idx in 1...4 {
+                let rowCoral = countRGBPixels(in: repAfter, windowRect: leftRowsAfter[idx], windowHeight: win.frame.height) { r, g, b in
+                    r > 0.45 && b > g + 0.03 && r > b + 0.15
+                }
+                expect(rowCoral > 60, "Issue #1: moved row #\(idx) renders coral bars (got \(rowCoral) px)")
+            }
+
+            // Verify selection highlight moves when clicking a moved row (row #2 = ep 602)
+            let row0Sample = NSRect(x: leftRowsAfter[0].minX + 4, y: leftRowsAfter[0].minY + 4, width: 12, height: leftRowsAfter[0].height - 8)
+            let row2Sample = NSRect(x: leftRowsAfter[2].minX + 4, y: leftRowsAfter[2].minY + 4, width: 12, height: leftRowsAfter[2].height - 8)
+            let r0BeforeClick = averageLuminance(in: repAfter, windowRect: row0Sample, windowHeight: win.frame.height)
+            let r2BeforeClick = averageLuminance(in: repAfter, windowRect: row2Sample, windowHeight: win.frame.height)
+            expect(r0BeforeClick > r2BeforeClick + 0.015,
+                   "Issue #1: initially selected row 0 (ep 605) is visibly brighter than unselected moved row 2 (\(r0BeforeClick) vs \(r2BeforeClick))")
+
+            clickRect(in: win, leftRowsAfter[2])
+            pumpRunLoop(0.12)
+            let repClicked = renderViewBitmap(host)
+            let r0AfterClick = averageLuminance(in: repClicked, windowRect: row0Sample, windowHeight: win.frame.height)
+            let r2AfterClick = averageLuminance(in: repClicked, windowRect: row2Sample, windowHeight: win.frame.height)
+            expect(r2AfterClick > r0AfterClick + 0.015,
+                   "Issue #1: clicking moved row 2 visibly updates selection highlight (r0=\(r0AfterClick), r2=\(r2AfterClick))")
+
+            // Toggle off "片尾" target -> ep 605 (which only had outro undetected) moves into "都处理好了" and refreshes cleanly!
+            let tb = topBarButtons(in: win)
+            if tb.count >= 3 {
+                clickRect(in: win, tb[2]) // disable outro
+            }
+            let outroDisabled = waitUntil(timeout: 2.0) {
+                (appState.activeStudioSession as? StudioDraftSession)?.recipe.trimIntro?.targets == ["intro"]
+            }
+            expect(outroDisabled, "Issue #1: disabling outro moved ep 605 into resolved group")
+            pumpRunLoop(0.12)
+            let rawAfterToggle = findButtonFrames(in: host).inScroll
+                .filter { $0.midX < win.frame.width - 400 && $0.width > 400 && $0.midY < win.frame.height - 90 && $0.midY > 20 }
+                .sorted { $0.midY > $1.midY }
+            var rowsAfterToggle: [NSRect] = []
+            for r in rawAfterToggle {
+                if rowsAfterToggle.allSatisfy({ abs($0.midY - r.midY) > 10 }) {
+                    rowsAfterToggle.append(r)
+                }
+            }
+            if rowsAfterToggle.count == 5 {
+                // Click the last row (ep 605, now in resolved!) and confirm highlight moves to it
+                let lastSample = NSRect(x: rowsAfterToggle[4].minX + 4, y: rowsAfterToggle[4].minY + 4, width: 12, height: rowsAfterToggle[4].height - 8)
+                let firstSample = NSRect(x: rowsAfterToggle[0].minX + 4, y: rowsAfterToggle[0].minY + 4, width: 12, height: rowsAfterToggle[0].height - 8)
+                clickRect(in: win, rowsAfterToggle[4])
+                pumpRunLoop(0.12)
+                let repSelLast = renderViewBitmap(host)
+                let lumLast = averageLuminance(in: repSelLast, windowRect: lastSample, windowHeight: win.frame.height)
+                let lumFirst = averageLuminance(in: repSelLast, windowRect: firstSample, windowHeight: win.frame.height)
+                expect(lumLast > lumFirst + 0.015,
+                       "Issue #1: after target-toggle move, clicking moved ep 605 highlights cleanly (last=\(lumLast), first=\(lumFirst))")
+            }
+
+            // Undo target toggle -> ep 605 moves back to needsAttention -> verify row refreshes cleanly
+            let tbAfterToggle = topBarButtons(in: win)
+            if tbAfterToggle.count >= 4 {
+                clickRect(in: win, tbAfterToggle[3]) // Undo
+            }
+            let restoredOutro = waitUntil(timeout: 2.0) {
+                (appState.activeStudioSession as? StudioDraftSession)?.recipe.trimIntro?.targets == ["intro", "outro"]
+            }
+            expect(restoredOutro, "Issue #1: Undo moved ep 605 back to needsAttention")
+
+            // Manual skip on ep 605 outro -> click ep 601 to release pin -> ep 605 moves into resolved and highlights cleanly on click!
+            // First switch inspector kind chip back to "片尾" (index 1: [0] 片头, [1] 片尾) because disabling outro switched to intro.
+            pumpRunLoop(0.12)
+            let inspEp605Init = inspectorButtons(in: win)
+            if inspEp605Init.count >= 2 {
+                clickRect(in: win, inspEp605Init[1]) // select "片尾"
+            }
+            pumpRunLoop(0.12)
+            let inspEp605 = inspectorButtons(in: win)
+            if inspEp605.count >= 2 {
+                // Click "不剪片尾" (second-to-last button in inspector, right above "从这批移出")
+                clickRect(in: win, inspEp605[inspEp605.count - 2])
+            }
+            let ep605Skipped = waitUntil(timeout: 2.0) {
+                guard let t = (appState.activeStudioSession as? StudioDraftSession)?.recipe.trimIntro else { return false }
+                return StudioSeriesEditorModel.cut(for: .outro, in: t.items[4]).status == VideoEditCutStatus.skipped
+            }
+            expect(ep605Skipped, "Issue #1: manual skip resolved ep 605 outro")
+            pumpRunLoop(0.1)
+            // Click ep 601 (index 1) to release ep 605's pin -> ep 605 moves to bottom of "都处理好了"
+            let rowsBeforeUnpin = findButtonFrames(in: host).inScroll
+                .filter { $0.midX < win.frame.width - 400 && $0.width > 400 && $0.midY < win.frame.height - 90 && $0.midY > 20 }
+                .sorted { $0.midY > $1.midY }
+            var dedupBeforeUnpin: [NSRect] = []
+            for r in rowsBeforeUnpin where dedupBeforeUnpin.allSatisfy({ abs($0.midY - r.midY) > 10 }) {
+                dedupBeforeUnpin.append(r)
+            }
+            if dedupBeforeUnpin.count == 5 {
+                clickRect(in: win, dedupBeforeUnpin[1]) // click ep 601 -> releases ep 605 pin
+                pumpRunLoop(0.12)
+                let rowsAfterManualMove = findButtonFrames(in: host).inScroll
+                    .filter { $0.midX < win.frame.width - 400 && $0.width > 400 && $0.midY < win.frame.height - 90 && $0.midY > 20 }
+                    .sorted { $0.midY > $1.midY }
+                var dedupAfterManual: [NSRect] = []
+                for r in rowsAfterManualMove where dedupAfterManual.allSatisfy({ abs($0.midY - r.midY) > 10 }) {
+                    dedupAfterManual.append(r)
+                }
+                if dedupAfterManual.count == 5 {
+                    clickRect(in: win, dedupAfterManual[4]) // click moved ep 605 at bottom of resolved
+                    pumpRunLoop(0.12)
+                    let repManual = renderViewBitmap(host)
+                    let s0 = NSRect(x: dedupAfterManual[0].minX + 4, y: dedupAfterManual[0].minY + 4, width: 12, height: dedupAfterManual[0].height - 8)
+                    let s4 = NSRect(x: dedupAfterManual[4].minX + 4, y: dedupAfterManual[4].minY + 4, width: 12, height: dedupAfterManual[4].height - 8)
+                    let lum0 = averageLuminance(in: repManual, windowRect: s0, windowHeight: win.frame.height)
+                    let lum4 = averageLuminance(in: repManual, windowRect: s4, windowHeight: win.frame.height)
+                    expect(lum4 > lum0 + 0.015,
+                           "Issue #1: after manual resolution move, clicking ep 605 highlights cleanly (lum4=\(lum4), lum0=\(lum0))")
+                }
+            }
+        }
+
+        (appState.activeStudioSession as? StudioDraftSession)?.shutdownImmediately()
+        win.contentView = nil
+        win.close()
+    }
+
+    // -------------------------------------------------------------------------
+    // Issue #2: Progress monotonic via GET /video-edit/status (never resets to 0 on project progress=0)
+    // -------------------------------------------------------------------------
+    stub.reset()
+    do {
+        let api = APIClient(profile: profile)
+        let recipe = EditRecipe(v: 1, trimIntro: EditTrimRecipe(
+            targets: ["intro"],
+            items: [
+                EditTrimItem(videoID: 701, cuts: [EditTrimCut(kind: "intro")]),
+                EditTrimItem(videoID: 702, cuts: [EditTrimCut(kind: "intro")]),
+            ]
+        ))
+        // Project is already analyzing on server with real backend progress=0 on project, 0.62 on /status
+        stub.setProject(.init(
+            id: 602, title: "进度测试", status: "analyzing", revision: 2, progress: 0.62,
+            recipe: recipe, analysisJSON: nil, sources: [
+                EditSourceInfo(videoID: 701, durationMS: 1_800_000),
+                EditSourceInfo(videoID: 702, durationMS: 1_800_000),
+            ]
+        ))
+
+        let session = StudioSeriesEditorSession()
+        session.analysisFallbackPollIntervalMS = 120
+        session.open(request: StudioEditorRequest(kind: .trimIntro, videoIDs: [701, 702], projectID: 602), api: api, profile: profile)
+
+        let pickedUpStatus = waitUntil(timeout: 2.0) {
+            session.isAnalyzing && session.analysisProgress >= 0.61
+        }
+        expect(pickedUpStatus, "Issue #2: reopening analyzing project reads initial progress 0.62 from GET /status (got \(session.analysisProgress))")
+
+        // Emit higher SSE progress 0.78, then server /status stays lower at 0.62 and project returns 0 -> must NEVER regress!
+        let evHigher = try! JSONDecoder().decode(
+            VideoEditStateEvent.self,
+            from: Data("{\"project_id\":602,\"item_id\":0,\"status\":\"analyzing\",\"item_status\":\"\",\"phase\":\"analyze\",\"progress\":0.78}".utf8)
+        )
+        session.handleVideoEditSSE(evHigher)
+        let countBefore = stub.statusCallCount
+        _ = waitUntil(timeout: 1.5) { stub.statusCallCount >= countBefore + 2 }
+        expect(session.analysisProgress >= 0.77,
+               "Issue #2: progress stays monotonic >= 0.78 across polls & never regresses to 0 (got \(session.analysisProgress))")
+
+        session.shutdownImmediately()
+    }
+
+    // -------------------------------------------------------------------------
+    // Issue #3: Cancel failure surfaced & keeps isAnalyzing=true + auto-save suspended;
+    // cancel success stays analyzing until server actually leaves analyzing
+    // -------------------------------------------------------------------------
+    stub.reset()
+    do {
+        let api = APIClient(profile: profile)
+        let recipe = EditRecipe(v: 1, trimIntro: EditTrimRecipe(
+            targets: ["intro"],
+            items: [
+                EditTrimItem(videoID: 711, cuts: [EditTrimCut(kind: "intro")]),
+                EditTrimItem(videoID: 712, cuts: [EditTrimCut(kind: "intro")]),
+            ]
+        ))
+        stub.setProject(.init(
+            id: 603, title: "取消测试", status: "analyzing", revision: 2, progress: 0.35,
+            recipe: recipe, analysisJSON: nil, sources: [
+                EditSourceInfo(videoID: 711, durationMS: 1_800_000),
+                EditSourceInfo(videoID: 712, durationMS: 1_800_000),
+            ]
+        ))
+        stub.failCancelProjectIDs.insert(603)
+
+        let session = StudioSeriesEditorSession()
+        session.analysisFallbackPollIntervalMS = 120
+        session.open(request: StudioEditorRequest(kind: .trimIntro, videoIDs: [711, 712], projectID: 603), api: api, profile: profile)
+        _ = waitUntil(timeout: 2.0) { session.isAnalyzing }
+
+        var cancelToastErr: String?
+        session.cancelAnalysis { msg, isErr in
+            if isErr { cancelToastErr = msg }
+        }
+        let sawCancelErr = waitUntil(timeout: 2.0) { session.analysisError != nil && !session.isCancellingAnalysis }
+        expect(sawCancelErr && cancelToastErr != nil,
+               "Issue #3: cancel failure surfaces visible error (err=\(String(describing: session.analysisError)))")
+        expect(session.isAnalyzing && session.draft.saveCoordinator.isSuspended,
+               "Issue #3: after cancel failure, stays isAnalyzing=true and keeps auto-save suspended")
+
+        // Now cancel succeeds (200 OK) but server stays analyzing briefly -> must NOT exit analyzing early
+        stub.failCancelProjectIDs.remove(603)
+        stub.cancelLeavesAnalyzingProjectIDs.insert(603)
+        session.cancelAnalysis(toast: nil)
+        pumpRunLoop(0.35)
+        expect(session.isAnalyzing && session.draft.saveCoordinator.isSuspended,
+               "Issue #3: stays analyzing while server status is still 'analyzing'")
+
+        // Once server actually exits analyzing -> finishes cleanly and resumes auto-save
+        stub.updateProject(603) { rec in
+            rec.status = "draft"
+            rec.analysisJSON = "{\"kind\":\"trim_intro\",\"status\":\"cancelled\",\"error\":\"\",\"window_ms\":600000,\"cuts\":[]}"
+        }
+        let exited = waitUntil(timeout: 2.0) { !session.isAnalyzing && !session.draft.saveCoordinator.isSuspended }
+        expect(exited, "Issue #3: exits analyzing and resumes auto-save ONLY after server leaves analyzing")
+        session.shutdownImmediately()
+    }
+
+    // -------------------------------------------------------------------------
+    // Issue #4: Poll network failure keeps isAnalyzing=true & auto-save suspended, shows Retry, recovers
+    // -------------------------------------------------------------------------
+    stub.reset()
+    do {
+        let api = APIClient(profile: profile)
+        let recipe = EditRecipe(v: 1, trimIntro: EditTrimRecipe(
+            targets: ["intro"],
+            items: [
+                EditTrimItem(videoID: 721, cuts: [EditTrimCut(kind: "intro")]),
+                EditTrimItem(videoID: 722, cuts: [EditTrimCut(kind: "intro")]),
+            ]
+        ))
+        stub.setProject(.init(
+            id: 604, title: "断线重试测试", status: "analyzing", revision: 2, progress: 0.5,
+            recipe: recipe, analysisJSON: nil, sources: [
+                EditSourceInfo(videoID: 721, durationMS: 1_800_000),
+                EditSourceInfo(videoID: 722, durationMS: 1_800_000),
+            ]
+        ))
+        stub.failStatusRequest = true
+
+        let session = StudioSeriesEditorSession()
+        session.analysisFallbackPollIntervalMS = 100
+        session.open(request: StudioEditorRequest(kind: .trimIntro, videoIDs: [721, 722], projectID: 604), api: api, profile: profile)
+
+        let sawPollErr = waitUntil(timeout: 2.0) { session.analysisPollError != nil }
+        expect(sawPollErr, "Issue #4: status poll failure sets visible analysisPollError")
+        expect(session.isAnalyzing && session.draft.saveCoordinator.isSuspended,
+               "Issue #4: poll failure keeps isAnalyzing=true and auto-save suspended")
+
+        // Restore server and complete analysis -> click Retry -> recovers cleanly!
+        stub.failStatusRequest = false
+        stub.updateProject(604) { rec in
+            rec.status = "draft"
+            rec.recipe.trimIntro = EditTrimRecipe(targets: ["intro"], items: [
+                EditTrimItem(videoID: 721, cuts: [EditTrimCut(kind: "intro", status: "detected", startMS: 0, endMS: 80_000)]),
+                EditTrimItem(videoID: 722, cuts: [EditTrimCut(kind: "intro", status: "detected", startMS: 0, endMS: 82_000)]),
+            ])
+            rec.analysisJSON = "{\"kind\":\"trim_intro\",\"status\":\"completed\",\"error\":\"\",\"window_ms\":600000,\"cuts\":[]}"
+        }
+        session.retryFollowAnalysis()
+        let recovered = waitUntil(timeout: 2.0) {
+            !session.isAnalyzing && session.analysisPollError == nil && !session.draft.saveCoordinator.isSuspended &&
+            session.effectiveTrimRecipe?.items.first?.cuts?.first?.status == VideoEditCutStatus.detected
+        }
+        expect(recovered, "Issue #4: retryFollowAnalysis recovered, merged results, and resumed auto-save")
+        session.shutdownImmediately()
+    }
+
+    // -------------------------------------------------------------------------
+    // Issues #5, #6, #8: stepSelectedEndpoint visible error; drag & endpoint snap to real 25fps frames;
+    // stale snap discard; zoom in/out/all + pan + edge clamp + filmstrip refetch + reset on switch
+    // -------------------------------------------------------------------------
+    stub.reset()
+    do {
+        // Pure viewport zoom/pan/edge-clamp logic checks (Issue #8)
+        let introWin = StudioSeriesEditorModel.windowRange(for: .intro, durationMS: 2_700_000)
+        var vp = StudioSeriesWindowViewport(window: introWin, fps: 25.0)
+        expect(!vp.isZoomedIn && vp.canZoomIn && !vp.canZoomOut, "Issue #8: initial viewport is full window")
+        let anchor: Int64 = 120_000
+        vp.zoomIn(anchorMS: anchor)
+        expect(vp.isZoomedIn && vp.visibleRange.durationMS < introWin.durationMS,
+               "Issue #8: zoomIn narrows visibleRange around endpoint anchor")
+        expect(vp.visibleStartMS <= anchor && vp.visibleEndMS >= anchor,
+               "Issue #8: zoomIn keeps anchor inside visibleRange")
+        // Zoom repeatedly until single-frame inspection floor
+        for _ in 0..<12 { vp.zoomIn(anchorMS: anchor) }
+        expect(vp.visibleRange.durationMS <= 1_000 && !vp.canZoomIn,
+               "Issue #8: zoom reaches single-frame floor (span=\(vp.visibleRange.durationMS)ms)")
+        // Edge clamping when dragging past visible edge
+        let clampedRight = StudioSeriesEditorModel.clampedEndpointTimeMS(forNormalizedX: 1.5, in: vp.visibleRange, durationMS: 2_700_000)
+        let clampedLeft = StudioSeriesEditorModel.clampedEndpointTimeMS(forNormalizedX: -0.5, in: vp.visibleRange, durationMS: 2_700_000)
+        expect(clampedRight == vp.visibleEndMS && clampedLeft == vp.visibleStartMS,
+               "Issue #8: endpoint drag clamps strictly within visibleRange edges")
+        // Panning shifts range within window
+        let beforePanStart = vp.visibleStartMS
+        vp.pan(toCenterMS: 300_000)
+        expect(vp.visibleStartMS > beforePanStart && vp.visibleEndMS <= introWin.endMS,
+               "Issue #8: pan moves viewport inside window bounds")
+        vp.zoomToFitAll()
+        expect(!vp.isZoomedIn && vp.visibleRange == introWin, "Issue #8: zoomToFitAll restores full window")
+
+        // Session tests for Issues #5, #6, #8
+        let api = APIClient(profile: profile)
+        let recipe = EditRecipe(v: 1, trimIntro: EditTrimRecipe(
+            targets: ["intro", "outro"],
+            items: [
+                EditTrimItem(videoID: 801, cuts: [
+                    EditTrimCut(kind: "intro", status: "detected", startMS: 60_000, endMS: 120_000),
+                    EditTrimCut(kind: "outro", status: "detected", startMS: 2_500_000, endMS: 2_620_000),
+                ]),
+                EditTrimItem(videoID: 802, cuts: [
+                    EditTrimCut(kind: "intro", status: "detected", startMS: 50_000, endMS: 110_000),
+                    EditTrimCut(kind: "outro", status: "detected", startMS: 2_500_000, endMS: 2_620_000),
+                ]),
+            ]
+        ))
+        stub.setProject(.init(
+            id: 605, title: "帧吸附与缩放", status: "draft", revision: 1, progress: 0,
+            recipe: recipe, analysisJSON: nil, sources: [
+                EditSourceInfo(videoID: 801, name: "E01.mkv", durationMS: 2_700_000, displayWidth: 1920, displayHeight: 1080, frameRate: "25/1", sourceVersion: "v1"),
+                EditSourceInfo(videoID: 802, name: "E02.mkv", durationMS: 2_700_000, displayWidth: 1920, displayHeight: 1080, frameRate: "25/1", sourceVersion: "v2"),
+            ]
+        ))
+
+        let session = StudioSeriesEditorSession()
+        session.open(request: StudioEditorRequest(kind: .trimIntro, videoIDs: [801, 802], projectID: 605), api: api, profile: profile)
+        _ = waitUntil(timeout: 2.0) { !session.draft.isOpening && session.draft.sources.count == 2 }
+        session.handleSourcesUpdated()
+        _ = waitUntil(timeout: 2.0) { !stub.filmstripRequests.isEmpty }
+
+        // Issue #5: stepSelectedEndpoint failure is visible (not silent)
+        stub.failFramePosition = true
+        session.stepSelectedEndpoint(direction: 1)
+        let sawStepErr = waitUntil(timeout: 2.0) { session.frameActionError != nil }
+        expect(sawStepErr, "Issue #5: stepSelectedEndpoint failure sets visible frameActionError")
+        expect(session.selectedCut?.endMS == 120_000, "Issue #5: failed step leaves cut unchanged")
+
+        // Issue #6 (failure): drag commit when frame-position fails -> shows error & does NOT write non-real ms
+        session.commitFilmstripDrag(startNormalizedX: 0.0996067, endNormalizedX: 0.25123)
+        let sawDragErr = waitUntil(timeout: 2.0) { session.frameActionError != nil && session.dragPreviewRange == nil }
+        expect(sawDragErr, "Issue #6: drag snap failure sets visible frameActionError")
+        expect(session.selectedCut?.startMS == 60_000 && session.selectedCut?.endMS == 120_000,
+               "Issue #6: drag snap failure does NOT write non-real interpolated ms")
+
+        // Issue #6 (success on 25fps 40ms grid): fractional 0.0996067 (~59764ms) MUST snap to 59800ms (% 40 == 0)!
+        stub.failFramePosition = false
+        session.commitFilmstripDrag(startNormalizedX: 0.0996067, endNormalizedX: 0.25004)
+        let snapped = waitUntil(timeout: 2.0) {
+            session.selectedCut?.status == VideoEditCutStatus.manual && session.selectedCut?.startMS != 60_000
+        }
+        expect(snapped, "Issue #6: filmstrip drag snapped via frame-position and wrote manual cut")
+        if let cut = session.selectedCut {
+            expect(cut.startMS % 40 == 0 && cut.endMS % 40 == 0 && cut.startMS != 59_764,
+                   "Issue #6: dragged start/end snapped to 25fps real frames (got \(cut.startMS)..\(cut.endMS))")
+        }
+
+        // Issue #8: zoom in -> refetches filmstrip with narrowed visibleRange; drag inside zoomed range uses visibleRange!
+        let filmCountBeforeZoom = stub.filmstripRequests.count
+        session.zoomInFilmstrip()
+        expect(session.isFilmstripZoomedIn, "Issue #8: session entered zoomed-in state")
+        let refetchedZoomed = waitUntil(timeout: 2.0) { stub.filmstripRequests.count > filmCountBeforeZoom }
+        expect(refetchedZoomed, "Issue #8: zoomInFilmstrip triggered filmstrip refetch")
+        if let lastReq = stub.filmstripRequests.last {
+            expect(lastReq.startMS == session.visibleFilmstripRange.startMS &&
+                   lastReq.endMS == session.visibleFilmstripRange.endMS &&
+                   (lastReq.endMS - lastReq.startMS) < 600_000,
+                   "Issue #8: zoomed filmstrip request matches visibleRange (\(lastReq.startMS)..\(lastReq.endMS))")
+        }
+
+        // Issue #6 (stale discard): delay frame-position, start endpoint drag on ep 801, immediately switch to ep 802
+        let ep801EndBefore = session.selectedCut?.endMS ?? 0
+        stub.framePositionDelayMS = 180
+        session.commitEndpointDrag(endpoint: .end, normalizedX: 0.9)
+        session.selectEpisode(802, userInitiated: true)
+        expect(!session.isFilmstripZoomedIn, "Issue #8: switching episode resets zoom back to full window")
+        pumpRunLoop(0.32)
+        let ep801EndAfter = session.effectiveTrimRecipe?.items.first(where: { $0.videoID == 801 }).map {
+            StudioSeriesEditorModel.cut(for: .intro, in: $0).endMS
+        } ?? 0
+        expect(ep801EndAfter == ep801EndBefore,
+               "Issue #6: delayed frame-position snap discarded after switching episode (before=\(ep801EndBefore), after=\(ep801EndAfter))")
+
+        // Issue #8: switch cut kind also resets zoom
+        stub.framePositionDelayMS = 0
+        session.zoomInFilmstrip()
+        expect(session.isFilmstripZoomedIn, "Issue #8: zoomed in on ep 802 intro")
+        session.selectCutKind(.outro)
+        expect(!session.isFilmstripZoomedIn, "Issue #8: switching intro->outro resets zoom to full window")
+
+        // Issue #9: fallbackPreviewToAVKit switches directly to AVKit playback AND disables broken libmpv for subsequent plays!
+        MPVNativePlayerView.testLibraryPath = "/tmp/fake-libmpv.dylib"
+        session.playCutPreview()
+        let startedMPV = waitUntil(timeout: 2.0) { session.isPreviewPlaying && !session.previewUseAVKitFallback }
+        expect(startedMPV && session.previewMPVHandle.loadedTargets.count == 1,
+               "Issue #9: initial cut preview attempted libmpv EDL")
+        session.fallbackPreviewToAVKit(reason: "mpv gl init failed")
+        expect(session.isPreviewPlaying && session.previewUseAVKitFallback && session.previewAVPlayer != nil && session.previewError == nil,
+               "Issue #9: fallbackPreviewToAVKit stays playing via AVKit without error")
+        session.stopPreview()
+        session.playCutPreview()
+        let playedAVKitDirectly = waitUntil(timeout: 2.0) { session.isPreviewPlaying && session.previewUseAVKitFallback }
+        expect(playedAVKitDirectly && session.previewMPVHandle.loadedTargets.count == 1,
+               "Issue #9: subsequent playCutPreview goes directly to AVKit without retrying broken libmpv")
+        session.stopPreview()
+
+        session.shutdownImmediately()
+    }
+
+    // -------------------------------------------------------------------------
+    // Issue #7: List auto-scrolls when selecting offscreen row (arrow keys), does NOT scroll when already visible
+    // -------------------------------------------------------------------------
+    stub.reset()
+    do {
+        let items = (1...50).map { i in
+            EditTrimItem(videoID: 900 + i, cuts: [
+                EditTrimCut(kind: "intro", status: "detected", startMS: 30_000, endMS: 120_000),
+                EditTrimCut(kind: "outro", status: "detected", startMS: 2_500_000, endMS: 2_620_000),
+            ])
+        }
+        let sources = (1...50).map { i in
+            EditSourceInfo(videoID: 900 + i, name: "Ep \(i).mkv", title: "第 \(i) 集", durationMS: 2_700_000)
+        }
+        stub.setProject(.init(
+            id: 606, title: "滚动测试 50 集", status: "draft", revision: 1, progress: 0,
+            recipe: EditRecipe(v: 1, trimIntro: EditTrimRecipe(targets: ["intro", "outro"], items: items)),
+            analysisJSON: nil, sources: sources
+        ))
+
+        let appState = AppState()
+        appState.activeProfile = profile
+        appState.api = APIClient(profile: profile)
+
+        let req = StudioEditorRequest(kind: .trimIntro, videoIDs: items.map(\.videoID), projectID: 606, title: "滚动测试")
+        let win = makeStrictStudioWindow(width: 1120, height: 700)
+        let host = FirstMouseHostingView(
+            rootView: StudioSeriesEditorView(request: req) {}
+                .environment(appState)
+                .frame(width: 1120, height: 700)
+        )
+        win.contentView = host
+        host.frame = win.contentView!.bounds
+        win.orderBack(nil)
+
+        _ = waitUntil(timeout: 2.5) { (appState.activeStudioSession as? StudioDraftSession)?.sources.count == 50 }
+        pumpRunLoop(0.15)
+        let sv = findLeftScrollView(in: host, maxMidX: win.frame.width - 400)
+        expect(sv != nil, "Issue #7: found left episode NSScrollView")
+        let initialY = sv?.contentView.bounds.origin.y ?? 0
+
+        // Pressing Down once moves to row 2 (already visible) -> scroll offset MUST NOT change
+        sendKey(in: win, keyCode: 125) // ArrowDown
+        pumpRunLoop(0.12)
+        let afterVisibleMoveY = sv?.contentView.bounds.origin.y ?? 0
+        expect(abs(afterVisibleMoveY - initialY) < 1.0,
+               "Issue #7: moving to already-visible row 2 does not scroll (initial=\(initialY), after=\(afterVisibleMoveY))")
+
+        // Pressing Down 28 more times moves far offscreen -> list MUST scroll to keep selected row visible!
+        for _ in 0..<28 {
+            sendKey(in: win, keyCode: 125)
+        }
+        let scrolled = waitUntil(timeout: 2.0) {
+            abs((sv?.contentView.bounds.origin.y ?? initialY) - initialY) > 100.0
+        }
+        expect(scrolled,
+               "Issue #7: moving to offscreen row 30 scrolled list into view (initialY=\(initialY), currentY=\(sv?.contentView.bounds.origin.y ?? -1))")
+
+        (appState.activeStudioSession as? StudioDraftSession)?.shutdownImmediately()
+        win.contentView = nil
+        win.close()
+    }
+
+    // -------------------------------------------------------------------------
+    // Issue #10: Concise export sheet title & no duplicate save-copy line
+    // -------------------------------------------------------------------------
+    do {
+        expect(StudioSeriesEditorModel.exportSheetTitle(exportableCount: 5) == "导出 5 集",
+               "Issue #10: export sheet title is concise '导出 5 集' (not '导出 去片头：...')")
+        expect(StudioSeriesEditorModel.exportSheetTitle(exportableCount: 0) == "导出",
+               "Issue #10: export sheet title fallback for 0")
+    }
+}
+
 // MARK: - Main Entrypoint
 
 MainActor.assumeIsolated {
@@ -1761,6 +2569,7 @@ MainActor.assumeIsolated {
     )
 
     runOffscreenWindowE2ETests(stub: stub, profile: profile)
+    runReviewFixRegressionTests(stub: stub, profile: profile)
 
     if failCount > 0 {
         fputs("StudioSeriesCheck: \(failCount) FAILED, \(passCount) passed.\n", stderr)
