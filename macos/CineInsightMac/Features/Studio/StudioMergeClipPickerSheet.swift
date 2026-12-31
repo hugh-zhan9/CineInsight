@@ -1,6 +1,7 @@
+import AppKit
 import SwiftUI
 
-/// Multi-select video picker sheet opened from the merge editor's trailing「添加片段…」card.
+/// Multi-select video picker sheet presented via native `.sheet(isPresented:)` from the merge editor.
 /// Reuses `api.queryVideos` with cursor pagination, disables already-present videos (no duplicates),
 /// enforces the 500-clip cap, surfaces search/load-more errors visibly, and discards stale responses.
 struct StudioMergeClipPickerSheet: View {
@@ -63,6 +64,7 @@ struct StudioMergeClipPickerSheet: View {
                     .foregroundStyle(CinemaTheme.inkPrimary)
                     .focused($isSearchFocused)
                     .onSubmit {
+                        guard !isComposingMarkedText else { return }
                         triggerSearch(keyword: query, immediate: true)
                     }
                 if !query.isEmpty {
@@ -177,12 +179,11 @@ struct StudioMergeClipPickerSheet: View {
         .padding(24)
         .frame(width: 560)
         .background(CinemaTheme.surface)
-        .clipShape(RoundedRectangle(cornerRadius: CinemaTheme.radiusLG, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: CinemaTheme.radiusLG, style: .continuous)
-                .stroke(CinemaTheme.hairlineBright, lineWidth: 1)
-        )
-        .shadow(color: Color.black.opacity(0.45), radius: 28, y: 12)
+        .onExitCommand {
+            guard !isComposingMarkedText else { return }
+            cancelTasks()
+            onCancel()
+        }
         .onAppear {
             isSearchFocused = true
             triggerSearch(keyword: query, immediate: true)
@@ -337,6 +338,14 @@ struct StudioMergeClipPickerSheet: View {
         .disabled(disabled)
         .opacity(disabled ? 0.55 : 1.0)
         .accessibilityAddTraits(isSelected ? .isSelected : [])
+    }
+
+    private var isComposingMarkedText: Bool {
+        let responder: NSResponder? =
+            NSApp.keyWindow?.firstResponder ??
+            NSApp.windows.compactMap(\.attachedSheet).first?.firstResponder
+        return (responder as? NSTextView)?.hasMarkedText() == true ||
+            (responder as? NSTextInputClient)?.hasMarkedText() == true
     }
 
     private func toggleSelection(_ video: VideoCard) {

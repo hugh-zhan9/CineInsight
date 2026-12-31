@@ -79,36 +79,8 @@ struct StudioMergeEditorView: View {
                     editorContent
                 }
             }
-
-            if session.showAddClipSheet {
-                ZStack {
-                    Color.black.opacity(0.62)
-                        .ignoresSafeArea()
-                        .onTapGesture {
-                            session.showAddClipSheet = false
-                        }
-
-                    StudioMergeClipPickerSheet(
-                        existingVideoIDs: Set(session.state.sources.map(\.videoID)),
-                        remainingCapacity: session.state.remainingCapacity,
-                        onAddVideos: { chosen in
-                            session.showAddClipSheet = false
-                            let res = session.addVideos(chosen)
-                            if let lastAdded = res.addedVideoIDs.last {
-                                requestScrollToSegment(videoID: lastAdded)
-                                if res.limitSkippedCount > 0 {
-                                    appState.showToast("已添加 \(String(res.addedVideoIDs.count)) 段，已达 \(String(StudioMergeLimits.maxSources)) 段上限")
-                                }
-                            }
-                        },
-                        onCancel: {
-                            session.showAddClipSheet = false
-                        }
-                    )
-                }
-                .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.98)))
-                .zIndex(20)
-            }
+            .allowsHitTesting(!session.showExportSheet)
+            .accessibilityHidden(session.showExportSheet)
 
             if session.showExportSheet {
                 ZStack {
@@ -137,6 +109,26 @@ struct StudioMergeEditorView: View {
                 .zIndex(20)
             }
         }
+        .sheet(isPresented: $session.showAddClipSheet) {
+            StudioMergeClipPickerSheet(
+                existingVideoIDs: Set(session.state.sources.map(\.videoID)),
+                remainingCapacity: session.state.remainingCapacity,
+                onAddVideos: { chosen in
+                    session.showAddClipSheet = false
+                    let res = session.addVideos(chosen)
+                    if let lastAdded = res.addedVideoIDs.last {
+                        requestScrollToSegment(videoID: lastAdded)
+                        if res.limitSkippedCount > 0 {
+                            appState.showToast("已添加 \(String(res.addedVideoIDs.count)) 段，已达 \(String(StudioMergeLimits.maxSources)) 段上限")
+                        }
+                    }
+                },
+                onCancel: {
+                    session.showAddClipSheet = false
+                }
+            )
+            .environment(appState)
+        }
         .background(
             MergeHostWindowReader(box: hostWindowBox)
                 .allowsHitTesting(false)
@@ -153,14 +145,14 @@ struct StudioMergeEditorView: View {
         .onChange(of: session.showExportSheet) { _, isOpen in
             if isOpen {
                 dragResetToken += 1
-                resignTextInputFocus()
             }
+            resignTextInputFocus()
         }
         .onChange(of: session.showAddClipSheet) { _, isOpen in
             if isOpen {
                 dragResetToken += 1
-                resignTextInputFocus()
             }
+            resignTextInputFocus()
         }
         .onChange(of: session.draft.sources) { _, _ in
             session.handleSourcesStateChanged()
@@ -433,6 +425,7 @@ struct StudioMergeEditorView: View {
                     .textFieldStyle(.plain)
                     .focusEffectDisabled()
                     .focused($focusedField, equals: .chapterTitle)
+                    .disabled(session.showExportSheet)
                     .onSubmit {
                         if !isHostWindowComposingText && !hostWindowBox.suppressSubmitForIMEKey {
                             resignTextInputFocus()
@@ -446,7 +439,7 @@ struct StudioMergeEditorView: View {
                     .clipShape(RoundedRectangle(cornerRadius: CinemaTheme.radiusSM, style: .continuous))
                     .overlay(
                         RoundedRectangle(cornerRadius: CinemaTheme.radiusSM, style: .continuous)
-                            .stroke(focusedField == .chapterTitle ? CinemaTheme.hairlineBright : CinemaTheme.hairline, lineWidth: 1)
+                            .stroke(!session.showExportSheet && focusedField == .chapterTitle ? CinemaTheme.hairlineBright : CinemaTheme.hairline, lineWidth: 1)
                     )
             }
 
@@ -630,6 +623,7 @@ struct StudioMergeEditorView: View {
                 .textFieldStyle(.plain)
                 .focusEffectDisabled()
                 .focused($focusedField, equals: .outputBaseName)
+                .disabled(session.showExportSheet)
                 .onSubmit {
                     if !isHostWindowComposingText && !hostWindowBox.suppressSubmitForIMEKey {
                         resignTextInputFocus()
@@ -643,7 +637,7 @@ struct StudioMergeEditorView: View {
                 .clipShape(RoundedRectangle(cornerRadius: CinemaTheme.radiusSM, style: .continuous))
                 .overlay(
                     RoundedRectangle(cornerRadius: CinemaTheme.radiusSM, style: .continuous)
-                        .stroke(focusedField == .outputBaseName ? CinemaTheme.hairlineBright : CinemaTheme.hairline, lineWidth: 1)
+                        .stroke(!session.showExportSheet && focusedField == .outputBaseName ? CinemaTheme.hairlineBright : CinemaTheme.hairline, lineWidth: 1)
                 )
         }
     }
@@ -731,9 +725,14 @@ struct StudioMergeEditorView: View {
     private func installKeyMonitor() {
         removeKeyMonitor()
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
-            // Only intercept events targeting this editor's own window (never Settings or other windows).
-            if let hostWin = hostWindowBox.window, let evWin = event.window, evWin !== hostWin {
-                return event
+            // Only intercept events targeting this editor's own window (never Settings or an attached native .sheet).
+            if let hostWin = hostWindowBox.window {
+                if hostWin.attachedSheet != nil {
+                    return event
+                }
+                if let evWin = event.window, evWin !== hostWin {
+                    return event
+                }
             }
 
             let responder = event.window?.firstResponder ?? hostWindowBox.window?.firstResponder
@@ -751,19 +750,13 @@ struct StudioMergeEditorView: View {
                 return event
             }
 
-            // When modal sheets are open, Esc closes immediately in one press; Return and typing go to the sheet itself.
-            if session.showAddClipSheet {
-                if event.keyCode == 53 {
-                    resignTextInputFocus()
-                    session.showAddClipSheet = false
-                    return nil
-                }
-                return event
-            }
+            // When the export overlay is open, Esc closes it immediately and Tab does not escape to background controls.
             if session.showExportSheet {
                 if event.keyCode == 53 {
-                    resignTextInputFocus()
                     session.showExportSheet = false
+                    return nil
+                }
+                if event.keyCode == 48 {
                     return nil
                 }
                 return event
@@ -1220,6 +1213,7 @@ struct StudioMergeCardStripView: View {
             // Container-level drag gesture: never torn down when LazyHStack recycles offscreen cards (Item 1).
             .simultaneousGesture(containerDragGesture)
             .simultaneousGesture(TapGesture().onEnded {
+                guard !session.showAddClipSheet && !session.showExportSheet else { return }
                 onResignFocus()
             })
             .onAppear {
