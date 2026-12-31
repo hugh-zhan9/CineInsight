@@ -17,12 +17,36 @@ struct StudioExportWarningGroup: Identifiable, Equatable, Sendable {
     let itemLabels: [String]
     let rawEntries: [StudioExportWarningEntry]
     let hasDistinctRawMessages: Bool
+    let unitLabel: String
+
+    init(
+        id: String,
+        code: String,
+        message: String,
+        keys: [String],
+        itemLabels: [String],
+        rawEntries: [StudioExportWarningEntry],
+        hasDistinctRawMessages: Bool,
+        unitLabel: String = "项"
+    ) {
+        self.id = id
+        self.code = code
+        self.message = message
+        self.keys = keys
+        self.itemLabels = itemLabels
+        self.rawEntries = rawEntries
+        self.hasDistinctRawMessages = hasDistinctRawMessages
+        self.unitLabel = unitLabel
+    }
 
     var count: Int { keys.count }
 
     var headlineText: String {
         if count > 1 {
-            return "\(message)（共 \(count) 项）"
+            if unitLabel == "段" {
+                return "\(message)（影响 \(String(count)) 段）"
+            }
+            return "\(message)（共 \(String(count)) \(unitLabel)）"
         }
         if let label = itemLabels.first, !label.isEmpty, !message.contains("《") {
             return "\(label)：\(message)"
@@ -35,7 +59,7 @@ struct StudioExportWarningGroup: Identifiable, Equatable, Sendable {
         if itemLabels.count <= 3 {
             return itemLabels.joined(separator: "、")
         }
-        return "\(itemLabels.prefix(3).joined(separator: "、")) 等 \(itemLabels.count) 项"
+        return "\(itemLabels.prefix(3).joined(separator: "、")) 等 \(String(itemLabels.count)) \(unitLabel)"
     }
 
     var canExpandDetails: Bool {
@@ -175,12 +199,17 @@ struct StudioExportMultiSummary: Equatable, Sendable {
 }
 
 enum StudioExportIssueOrganizer {
-    static func sourceLabel(seq: Int, videoID: Int, sources: [EditPreflightSource]) -> String {
+    static func sourceLabel(
+        seq: Int,
+        videoID: Int,
+        sources: [EditPreflightSource],
+        includeSeqPrefix: Bool = true
+    ) -> String {
         if videoID > 0, let src = sources.first(where: { $0.videoID == videoID }), !src.name.isEmpty {
             let clean = MediaFormatting.cleanTitle(src.name)
-            return seq > 0 ? "第 \(seq) 集 · \(clean)" : clean
+            return (includeSeqPrefix && seq > 0) ? "第 \(seq) 集 · \(clean)" : clean
         }
-        if seq > 0 {
+        if includeSeqPrefix && seq > 0 {
             return "第 \(seq) 集"
         }
         return ""
@@ -216,18 +245,20 @@ enum StudioExportIssueOrganizer {
     }
 
     /// Groups preflight warnings.
-    /// - Single-output exports keep every warning individually.
-    /// - Multi-output exports (e.g. `trim_intro`) group by `code` (so warnings with per-episode `《片名》`
-    ///   collapse into one checkbox with a generic headline + expandable raw details), while still
-    ///   preserving and submitting EVERY underlying `key` in `acknowledged_warnings`.
+    /// - When `groupByCode` is false, keeps every warning individually.
+    /// - When `groupByCode` is true (e.g. `trim_intro` or `merge`), collapses warnings sharing a `code`
+    ///   into one checkbox with a generic headline + expandable raw details, while still preserving and
+    ///   submitting EVERY underlying `key` in `acknowledged_warnings`.
     static func groupWarnings(
         _ warnings: [EditIssue],
         sources: [EditPreflightSource],
-        isMultiOutput: Bool
+        groupByCode: Bool,
+        unitLabel: String = "项",
+        includeSeqPrefix: Bool = true
     ) -> [StudioExportWarningGroup] {
         guard !warnings.isEmpty else { return [] }
 
-        if !isMultiOutput {
+        if !groupByCode {
             return warnings.map { warn in
                 let msg = warn.message.isEmpty ? warn.code : warn.message
                 let entry = StudioExportWarningEntry(id: warn.id, key: warn.key, itemLabel: "", message: msg)
@@ -238,7 +269,8 @@ enum StudioExportIssueOrganizer {
                     keys: warn.key.isEmpty ? [] : [warn.key],
                     itemLabels: [],
                     rawEntries: [entry],
-                    hasDistinctRawMessages: false
+                    hasDistinctRawMessages: false,
+                    unitLabel: unitLabel
                 )
             }
         }
@@ -268,7 +300,12 @@ enum StudioExportIssueOrganizer {
                 bucket.seenKeys.insert(warn.key)
                 bucket.keys.append(warn.key)
             }
-            let label = sourceLabel(seq: warn.seq, videoID: warn.videoID, sources: sources)
+            let label = sourceLabel(
+                seq: warn.seq,
+                videoID: warn.videoID,
+                sources: sources,
+                includeSeqPrefix: includeSeqPrefix
+            )
             if !label.isEmpty && !bucket.seenLabels.contains(label) {
                 bucket.seenLabels.insert(label)
                 bucket.labels.append(label)
@@ -302,9 +339,18 @@ enum StudioExportIssueOrganizer {
                 keys: b.keys,
                 itemLabels: b.labels,
                 rawEntries: b.entries,
-                hasDistinctRawMessages: hasDistinct
+                hasDistinctRawMessages: hasDistinct,
+                unitLabel: unitLabel
             )
         }
+    }
+
+    static func groupWarnings(
+        _ warnings: [EditIssue],
+        sources: [EditPreflightSource],
+        isMultiOutput: Bool
+    ) -> [StudioExportWarningGroup] {
+        groupWarnings(warnings, sources: sources, groupByCode: isMultiOutput)
     }
 
     /// Groups preflight errors by episode/item for multi-output exports; flat list for single-output.

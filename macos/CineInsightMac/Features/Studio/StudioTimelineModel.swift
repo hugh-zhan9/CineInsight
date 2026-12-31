@@ -502,6 +502,56 @@ enum StudioTimeFormatting {
     }
 }
 
+// MARK: - Media Spec Formatting (Unlocalized Pixel Dimensions & Human-Readable Frame Rate)
+
+enum StudioSpecFormatting {
+    /// Formats pixel dimensions without locale thousands separators (e.g. "1280 × 720", never "1,280 × 720").
+    static func resolution(width: Int, height: Int) -> String {
+        "\(String(width)) × \(String(height))"
+    }
+
+    /// Formats a raw ffprobe frame-rate string such as "25/1", "30000/1001", or "29.97" into
+    /// a readable Chinese label like "25 帧/秒" or "29.97 帧/秒". Returns nil for empty or invalid values.
+    static func frameRate(_ raw: String) -> String? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+
+        let value: Double
+        if let slash = trimmed.firstIndex(of: "/") {
+            let numStr = trimmed[..<slash].trimmingCharacters(in: .whitespaces)
+            let denStr = trimmed[trimmed.index(after: slash)...].trimmingCharacters(in: .whitespaces)
+            guard let num = Double(numStr), let den = Double(denStr), den > 0, num > 0 else {
+                return nil
+            }
+            value = num / den
+        } else {
+            guard let parsed = Double(trimmed), parsed > 0 else { return nil }
+            value = parsed
+        }
+        guard value.isFinite && value > 0 else { return nil }
+
+        let rounded = value.rounded()
+        if abs(value - rounded) < 0.005 {
+            return "\(String(Int(rounded))) 帧/秒"
+        }
+        var formatted = String(format: "%.2f", value)
+        while formatted.contains(".") && (formatted.last == "0" || formatted.last == ".") {
+            let ch = formatted.removeLast()
+            if ch == "." { break }
+        }
+        return "\(formatted) 帧/秒"
+    }
+
+    /// Combines resolution and optional formatted frame rate (e.g. "1280 × 720 · 25 帧/秒").
+    static func resolutionAndFrameRate(width: Int, height: Int, frameRate rawFPS: String) -> String {
+        let res = resolution(width: width, height: height)
+        if let fps = frameRate(rawFPS) {
+            return "\(res) · \(fps)"
+        }
+        return res
+    }
+}
+
 // MARK: - Timeline Viewport (Zoom & Pan)
 
 struct StudioTimelineViewport: Equatable, Sendable {

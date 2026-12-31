@@ -10,8 +10,10 @@ import Observation
 @MainActor
 @Observable
 final class StudioMergePlayerController {
+    static var libraryPathResolver: () -> String? = { MPVNativePlayerView.resolveLibraryPath() }
+
     let mpvHandle = MPVPlayerHandle()
-    private(set) var libraryPath: String? = MPVNativePlayerView.resolveLibraryPath()
+    private(set) var libraryPath: String? = StudioMergePlayerController.libraryPathResolver()
     private(set) var useAVKitFallback: Bool = false
     private(set) var avPlayer: AVPlayer?
 
@@ -674,6 +676,19 @@ final class StudioMergeSession {
             lastLoadedSelectionKey = nil
             loadPlaybackForCurrentSelection(autoPlay: false)
         }
+
+        // Item 4: If a previous add-clip save failed and later recovered via retry or another save,
+        // automatically trigger reloadSources() once those newly-added IDs are persisted on the server.
+        let savedIDs = Set(project.recipe.merge?.sources.map(\.videoID) ?? [])
+        let currentMap = sourcesByID
+        let needsProbe = state.sources.contains { entry in
+            savedIDs.contains(entry.videoID) &&
+            currentMap[entry.videoID] == nil &&
+            pendingAddedVideoIDs.contains(entry.videoID)
+        }
+        if needsProbe && !draft.isLoadingSources && addReloadTask == nil {
+            draft.reloadSources()
+        }
     }
 
     /// Called when `draft.sources` or `draft.isLoadingSources` changes so newly-loaded clips
@@ -810,6 +825,17 @@ final class StudioMergeSession {
     }
 
     // MARK: - Editing Actions
+
+    func moveSource(videoID: Int, toInsertionIndex insertionIndex: Int) {
+        guard state.moveSource(videoID: videoID, toInsertionIndex: insertionIndex) else { return }
+        let prevSel = selection
+        selection = state.reconciledSelection(selection)
+        if selection != prevSel {
+            lastLoadedSelectionKey = nil
+            loadPlaybackForCurrentSelection(autoPlay: false)
+        }
+        syncStateToDraft()
+    }
 
     func moveSource(from sourceIndex: Int, toInsertionIndex insertionIndex: Int) {
         guard state.moveSource(from: sourceIndex, toInsertionIndex: insertionIndex) else { return }

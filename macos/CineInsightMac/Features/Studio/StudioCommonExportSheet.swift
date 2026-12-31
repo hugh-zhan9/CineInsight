@@ -7,7 +7,7 @@ struct StudioCommonExportSheet<SummaryContent: View, ExtraOptions: View>: View {
     let primaryButtonTitle: String
     let api: APIClient
     let projectID: Int?
-    let isMultiOutput: Bool
+    let groupWarningsByCode: Bool
     let serverRevision: () -> UInt64
     let currentTracks: () -> EditTrackChoices
     let commitBeforePreflight: (_ tracksOverride: EditTrackChoices?) async -> Result<Void, Error>
@@ -31,12 +31,17 @@ struct StudioCommonExportSheet<SummaryContent: View, ExtraOptions: View>: View {
     @State private var checkGeneration: Int = 0
     @State private var checkTask: Task<Void, Never>?
 
-    private var effectiveMultiOutput: Bool {
-        if isMultiOutput { return true }
-        if let preflight {
-            return preflight.outputs.count > 1 || preflight.kind == VideoEditKind.trimIntro
-        }
-        return false
+    private var isMultiOutputExport: Bool {
+        guard let preflight else { return false }
+        return preflight.outputs.count > 1 || preflight.kind == VideoEditKind.trimIntro
+    }
+
+    private var isMergeExport: Bool {
+        preflight?.kind == VideoEditKind.merge
+    }
+
+    private var effectiveGroupWarningsByCode: Bool {
+        groupWarningsByCode || isMultiOutputExport || isMergeExport
     }
 
     private var warningGroups: [StudioExportWarningGroup] {
@@ -44,7 +49,9 @@ struct StudioCommonExportSheet<SummaryContent: View, ExtraOptions: View>: View {
         return StudioExportIssueOrganizer.groupWarnings(
             preflight.warnings,
             sources: preflight.sources,
-            isMultiOutput: effectiveMultiOutput
+            groupByCode: effectiveGroupWarningsByCode,
+            unitLabel: isMergeExport ? "段" : "项",
+            includeSeqPrefix: !isMergeExport
         )
     }
 
@@ -53,7 +60,7 @@ struct StudioCommonExportSheet<SummaryContent: View, ExtraOptions: View>: View {
         return StudioExportIssueOrganizer.groupErrors(
             preflight.errors,
             sources: preflight.sources,
-            isMultiOutput: effectiveMultiOutput
+            isMultiOutput: isMultiOutputExport
         )
     }
 
@@ -193,9 +200,15 @@ struct StudioCommonExportSheet<SummaryContent: View, ExtraOptions: View>: View {
                 .foregroundStyle(CinemaTheme.inkPrimary)
 
             ForEach(conflicts) { conflict in
-                let epLabel = effectiveMultiOutput
-                    ? StudioExportIssueOrganizer.sourceLabel(seq: conflict.seq, videoID: conflict.videoID, sources: sources)
-                    : ""
+                let epLabel: String = {
+                    if isMultiOutputExport {
+                        return StudioExportIssueOrganizer.sourceLabel(seq: conflict.seq, videoID: conflict.videoID, sources: sources)
+                    }
+                    if isMergeExport {
+                        return StudioExportIssueOrganizer.sourceLabel(seq: 0, videoID: conflict.videoID, sources: sources, includeSeqPrefix: false)
+                    }
+                    return ""
+                }()
                 let trackHeading = "\(conflict.kind == "subtitle" ? "字幕轨" : "音轨") #\(conflict.outputIndex + 1)：\(conflict.reason)"
 
                 VStack(alignment: .leading, spacing: 8) {
@@ -465,7 +478,7 @@ extension StudioCommonExportSheet {
         api: APIClient,
         title: String,
         primaryButtonTitle: String = "导出",
-        isMultiOutput: Bool,
+        groupWarningsByCode: Bool,
         recheckTrigger: Int = 0,
         beforeCommit: (() -> Void)? = nil,
         onPreflightUpdated: ((EditPreflight) -> Void)? = nil,
@@ -479,7 +492,7 @@ extension StudioCommonExportSheet {
             primaryButtonTitle: primaryButtonTitle,
             api: api,
             projectID: draft.project?.id,
-            isMultiOutput: isMultiOutput,
+            groupWarningsByCode: groupWarningsByCode,
             serverRevision: { draft.serverRevision },
             currentTracks: { draft.currentTracks },
             commitBeforePreflight: { tracksOverride in

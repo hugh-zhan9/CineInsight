@@ -265,7 +265,7 @@ private struct StudioHDWorkspace: View {
         let owner = session
         let matched = owner.segments.filter { $0.status == VideoEditHDSegmentStatus.matched }.count
         return StudioCommonExportSheet(
-            draft: draft, api: appState.api, title: "导出《\(title)》", isMultiOutput: false,
+            draft: draft, api: appState.api, title: "导出《\(title)》", groupWarningsByCode: false,
             beforeCommit: owner.confirmMatches,
             onEnqueued: {
                 guard appState.activeStudioSession === owner.draft else { return }
