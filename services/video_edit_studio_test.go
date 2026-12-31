@@ -609,3 +609,98 @@ func TestVideoEditStudioListHDTitles(t *testing.T) {
 		t.Fatalf("deleted HD: %+v %v", page, err)
 	}
 }
+
+func TestVideoEditUpdateRecipeAutoTitle(t *testing.T) {
+	s, m := newFakeEditService(t)
+	dir := t.TempDir()
+	a := m.addFakeSource(t, dir, "旅行 1.mp4", 4000)
+	b := m.addFakeSource(t, dir, "旅行 2.mp4", 4000)
+	c := m.addFakeSource(t, dir, "旅行 3.mp4", 4000)
+	ctx := context.Background()
+	p := mustEditProject(t, s, "merge", a.ID, b.ID)
+	copyDraft, err := s.DuplicateProject(ctx, p.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	batch, err := s.CreateBatchMergeProjects(ctx, BatchMergeProjectCreateRequest{Groups: []BatchMergeGroupSpec{{Title: "Trip 横屏 SDR · 1280×720 · 25 帧/秒", VideoIDs: []uint{a.ID, b.ID}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	save := func(view *EditProjectView, title, want string, ids ...uint) *EditProjectView {
+		t.Helper()
+		recipe := view.Recipe
+		recipe.Merge.Sources = nil
+		for _, id := range ids {
+			recipe.Merge.Sources = append(recipe.Merge.Sources, EditMergeSource{VideoID: id})
+		}
+		updated, err := s.UpdateRecipe(ctx, EditRecipeUpdateRequest{ProjectID: view.ID, ExpectedRevision: view.Revision, Recipe: recipe, Title: title})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if updated.Title != want || updated.Revision != view.Revision+1 || !slices.Equal(updated.Recipe.VideoIDs(), ids) {
+			t.Errorf("title=%q, want %q, revision=%d, sources=%v", updated.Title, want, updated.Revision, updated.Recipe.VideoIDs())
+		}
+		return updated
+	}
+	// 原生保存会回传当前标题，旧界面传空串。
+	p = save(p, p.Title, "合并：旅行 1 等 3 个", a.ID, b.ID, c.ID)
+	if _, err := s.UpdateRecipe(ctx, EditRecipeUpdateRequest{ProjectID: p.ID, ExpectedRevision: 1, Recipe: copyDraft.Recipe, Title: "过期改名"}); VideoEditErrorCode(err) != "edit_project_conflict" {
+		t.Fatalf("stale revision: %v", err)
+	}
+	p = save(p, "", "合并：旅行 2 等 3 个", b.ID, c.ID, a.ID)
+	p = save(p, p.Title, "合并：旅行 3 等 2 个", c.ID, a.ID)
+	t.Run("unchanged", func(t *testing.T) {
+		reads := 0
+		const hook = "test:edit_title_reads"
+		if err := database.DB.Callback().Query().After("gorm:query").Register(hook, func(tx *gorm.DB) {
+			if tx.Statement.Table == "videos" {
+				reads++
+			}
+		}); err != nil {
+			t.Fatal(err)
+		}
+		defer database.DB.Callback().Query().Remove(hook)
+		for range 2 {
+			p = mustUpdateRecipe(t, s, p, func(r *EditRecipe) { r.Merge.WriteChapters = !r.Merge.WriteChapters })
+			if p.Title != "合并：旅行 3 等 2 个" {
+				t.Error(p.Title)
+			}
+		}
+		if reads != 2 {
+			t.Errorf("unchanged sources: %d video queries for two saves, want 2", reads)
+		}
+	})
+	p = save(p, "我的旅行", "我的旅行", a.ID, c.ID)
+	save(p, "", "我的旅行", b.ID, a.ID, c.ID)
+	save(copyDraft, "", "合并：旅行 1 等 2 个（副本）", b.ID, a.ID, c.ID)
+	save(&batch[0], "", batch[0].Title, b.ID, a.ID, c.ID)
+	stale := mustEditProject(t, s, "merge", a.ID, b.ID)
+	stale = save(stale, "合并：旅行 1 等 5 个", "合并：旅行 1 等 5 个", a.ID, b.ID)
+	save(stale, "", stale.Title, b.ID, c.ID)
+
+	// 已被删除的旧首项无法核对标题，不应阻止用户把它移出草稿。
+	missing := mustEditProject(t, s, "merge", a.ID, b.ID, c.ID)
+	if err := database.DB.Delete(&a).Error; err != nil {
+		t.Fatal(err)
+	}
+	save(missing, "", missing.Title, b.ID, c.ID)
+}
+
+func TestVideoEditStudioSeasonTitleAfterRemoval(t *testing.T) {
+	s, m := newFakeEditService(t)
+	dir := t.TempDir()
+	a := m.addFakeSource(t, dir, "第1集.mp4", 4000)
+	b := m.addFakeSource(t, dir, "第2集.mp4", 4000)
+	opened, err := s.OpenProject(context.Background(), "trim_intro", []uint{b.ID, a.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := mustUpdateRecipe(t, s, opened.Project, func(r *EditRecipe) { r.TrimIntro.Targets = []string{"outro"} })
+	if p.Title != "去片头：第1集 等 2 个" {
+		t.Fatal(p.Title)
+	}
+	p = mustUpdateRecipe(t, s, p, func(r *EditRecipe) { r.TrimIntro.Items = r.TrimIntro.Items[1:] })
+	if p.Title != "去片头：第2集 等 1 个" {
+		t.Fatal(p.Title)
+	}
+}
