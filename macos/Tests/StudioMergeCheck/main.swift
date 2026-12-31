@@ -2201,6 +2201,300 @@ private func runReviewRegressionTests(stub: MergeStudioStubServer, profile: Serv
     }
 }
 
+// MARK: - Suite 7: Second-Review Regression Tests (Items 1, 2, 3, 6)
+
+@MainActor
+private func findScrollViewWidth(in root: NSView) -> CGFloat? {
+    var found: CGFloat?
+    func walk(_ view: NSView) {
+        if let sv = view as? NSScrollView, sv.frame.height < 200 && sv.frame.width > 400 {
+            found = sv.contentView.bounds.width
+            return
+        }
+        for sub in view.subviews {
+            walk(sub)
+            if found != nil { return }
+        }
+    }
+    walk(root)
+    return found
+}
+
+@MainActor
+private func runSecondReviewRegressionTests(stub: MergeStudioStubServer, profile: ServerProfile) {
+    // S1 (Item 1): IME marked text (hasMarkedText) must pass Return & Esc through untouched; after unmarkText Return resigns focus
+    do {
+        stub.resetStandardProject()
+        let appState = AppState()
+        appState.activeProfile = profile
+        appState.api = APIClient(profile: profile)
+        let req = StudioEditorRequest(kind: .merge, videoIDs: [1, 2, 3], projectID: 70, title: "旅行合集")
+        let view = StudioMergeEditorView(request: req) {}
+            .environment(appState)
+            .frame(width: 1060, height: 700)
+
+        let hosting = FirstMouseHostingView(rootView: view)
+        let win = makeStrictStudioWindow(width: 1060, height: 700)
+        win.contentView = hosting
+        hosting.frame = win.contentView!.bounds
+        win.orderBack(nil)
+        win.makeKey()
+        win.layoutIfNeeded()
+        hosting.layoutSubtreeIfNeeded()
+
+        let waitOpen = Date().addingTimeInterval(3.0)
+        while Date() < waitOpen {
+            pumpRunLoop(0.04)
+            if let d = appState.activeStudioSession as? StudioDraftSession, !d.isOpening && !d.isLoadingSources && d.sources.count == 3 {
+                break
+            }
+        }
+        let chapterTF = findAllEditableTextFields(in: hosting).first
+        expect(chapterTF != nil, "S1 (Item 1): found chapter title TextField")
+        if let tf = chapterTF {
+            win.makeFirstResponder(tf)
+            pumpRunLoop(0.04)
+            if let editor = win.firstResponder as? NSTextView {
+                editor.setMarkedText(
+                    "nihao",
+                    selectedRange: NSRange(location: 5, length: 0),
+                    replacementRange: NSRange(location: NSNotFound, length: 0)
+                )
+                expect(editor.hasMarkedText(), "S1 (Item 1): field editor entered IME marked-text composition")
+
+                // Press Esc while composing -> must NOT resign focus or lose marked text
+                sendKeyDown(in: win, keyCode: 53, characters: "\u{1B}")
+                expect(win.firstResponder === editor, "S1 (Item 1): Esc during IME marked text did NOT resign focus")
+                expect(editor.hasMarkedText() && editor.string.contains("nihao"),
+                       "S1 (Item 1): Esc during IME marked text preserved composition")
+
+                // Press Return while composing -> must NOT resign focus and must keep composed text
+                sendKeyDown(in: win, keyCode: 36, characters: "\r")
+                expect(win.firstResponder === editor, "S1 (Item 1): Return during IME marked text did NOT resign focus")
+                expect(editor.string.contains("nihao"), "S1 (Item 1): Return during IME marked text preserved composed text")
+
+                // Ensure composition is ended, THEN press Return -> NOW must resign focus!
+                if editor.hasMarkedText() {
+                    editor.unmarkText()
+                }
+                expect(!editor.hasMarkedText(), "S1 (Item 1): composition ended")
+                sendKeyDown(in: win, keyCode: 36, characters: "\r")
+                expect(!(win.firstResponder is NSTextView) && !(win.firstResponder is NSTextField),
+                       "S1 (Item 1): Return after ending composition resigned text focus")
+            } else {
+                expect(false, "S1 (Item 1): window firstResponder became NSTextView field editor")
+            }
+        }
+
+        win.contentView = nil
+        win.close()
+        let drainWait = Date().addingTimeInterval(2.0)
+        while Date() < drainWait && StudioPendingSaveRegistry.shared.hasPendingDrains {
+            pumpRunLoop(0.03)
+        }
+    }
+
+    // S2 (Item 2): Add-clip sheet search box Return triggers immediate search (< 240ms debounce) & single Esc closes sheet
+    do {
+        stub.resetStandardProject()
+        let appState = AppState()
+        appState.activeProfile = profile
+        appState.api = APIClient(profile: profile)
+        let req = StudioEditorRequest(kind: .merge, videoIDs: [1, 2, 3], projectID: 70, title: "旅行合集")
+        let view = StudioMergeEditorView(request: req) {}
+            .environment(appState)
+            .frame(width: 1060, height: 700)
+
+        let hosting = FirstMouseHostingView(rootView: view)
+        let win = makeStrictStudioWindow(width: 1060, height: 700)
+        win.contentView = hosting
+        hosting.frame = win.contentView!.bounds
+        win.orderBack(nil)
+        win.makeKey()
+        win.layoutIfNeeded()
+        hosting.layoutSubtreeIfNeeded()
+
+        let waitOpen = Date().addingTimeInterval(3.0)
+        while Date() < waitOpen {
+            pumpRunLoop(0.04)
+            if let d = appState.activeStudioSession as? StudioDraftSession, !d.isOpening && !d.isLoadingSources && d.sources.count == 3 {
+                break
+            }
+        }
+        let fieldsBeforeSheet = Set(findAllEditableTextFields(in: hosting).map(ObjectIdentifier.init))
+        // Click trailing "添加片段…" card (right of card 2: x ≈ 680, y ≈ 95)
+        sendClick(in: win, atWindowPoint: NSPoint(x: 680, y: 95))
+        let waitInitQuery = Date().addingTimeInterval(2.0)
+        while Date() < waitInitQuery && stub.queryReceived.isEmpty {
+            pumpRunLoop(0.04)
+        }
+        pumpRunLoop(0.08)
+        win.layoutIfNeeded()
+        hosting.layoutSubtreeIfNeeded()
+
+        let sheetSearchTF = findAllEditableTextFields(in: hosting).first { !fieldsBeforeSheet.contains(ObjectIdentifier($0)) }
+        expect(sheetSearchTF != nil, "S2 (Item 2): add-clip sheet opened with search TextField")
+        if let tf = sheetSearchTF {
+            win.makeFirstResponder(tf)
+            pumpRunLoop(0.02)
+            if let ed = win.firstResponder as? NSTextView {
+                ed.string = "新词"
+                NotificationCenter.default.post(name: NSText.didChangeNotification, object: ed)
+            } else {
+                tf.stringValue = "新词"
+            }
+            NotificationCenter.default.post(name: NSControl.textDidChangeNotification, object: tf)
+            pumpRunLoop(0.02)
+
+            // Press Return immediately (WELL before 240ms debounce!) -> must trigger onSubmit immediate search!
+            sendKeyDown(in: win, keyCode: 36, characters: "\r")
+            pumpRunLoop(0.08) // Total elapsed ~120ms < 240ms debounce!
+            expect(stub.queryReceived.contains(where: { $0.keyword == "新词" }),
+                   "S2 (Item 2): Return in add-clip search box triggered immediate onSubmit search before 240ms debounce (received=\(stub.queryReceived))")
+
+            // Press Esc ONCE while focused in search box (not composing) -> must close sheet immediately!
+            win.makeFirstResponder(tf)
+            pumpRunLoop(0.02)
+            sendKeyDown(in: win, keyCode: 53, characters: "\u{1B}")
+            pumpRunLoop(0.08)
+            win.layoutIfNeeded()
+            hosting.layoutSubtreeIfNeeded()
+            let remainingSheetFields = findAllEditableTextFields(in: hosting).filter { !fieldsBeforeSheet.contains(ObjectIdentifier($0)) }
+            expect(remainingSheetFields.isEmpty,
+                   "S2 (Item 2): single Esc while focused in search box closed add-clip sheet immediately (remainingSheetFields=\(remainingSheetFields.count))")
+        }
+
+        win.contentView = nil
+        win.close()
+    }
+
+    // S3 (Item 3): resignTextInputFocus only clears the merge editor's own window, NOT another open window (e.g. Settings)
+    do {
+        stub.resetStandardProject()
+        let otherWin = NSWindow(
+            contentRect: NSRect(x: -12_000, y: -12_000, width: 320, height: 120),
+            styleMask: [.titled, .closable],
+            backing: .buffered,
+            defer: false
+        )
+        let otherTF = NSTextField(frame: NSRect(x: 20, y: 40, width: 240, height: 24))
+        otherTF.isEditable = true
+        otherTF.stringValue = "设置项"
+        otherWin.contentView?.addSubview(otherTF)
+        otherWin.orderBack(nil)
+        otherWin.makeFirstResponder(otherTF)
+        pumpRunLoop(0.04)
+        expect(otherWin.firstResponder is NSTextView || otherWin.firstResponder is NSTextField,
+               "S3 (Item 3): separate Settings window text field initially holds focus")
+
+        let appState = AppState()
+        appState.activeProfile = profile
+        appState.api = APIClient(profile: profile)
+        let req = StudioEditorRequest(kind: .merge, videoIDs: [1, 2, 3], projectID: 70, title: "旅行合集")
+        let view = StudioMergeEditorView(request: req) {}
+            .environment(appState)
+            .frame(width: 1060, height: 700)
+
+        let hosting = FirstMouseHostingView(rootView: view)
+        let win = makeStrictStudioWindow(width: 1060, height: 700)
+        win.contentView = hosting
+        hosting.frame = win.contentView!.bounds
+        win.orderBack(nil)
+        win.makeKey()
+        win.layoutIfNeeded()
+        hosting.layoutSubtreeIfNeeded()
+
+        let waitOpen = Date().addingTimeInterval(3.0)
+        while Date() < waitOpen {
+            pumpRunLoop(0.04)
+            if let d = appState.activeStudioSession as? StudioDraftSession, !d.isOpening && !d.isLoadingSources && d.sources.count == 3 {
+                break
+            }
+        }
+        if let chapterTF = findAllEditableTextFields(in: hosting).first {
+            win.makeFirstResponder(chapterTF)
+            pumpRunLoop(0.04)
+        }
+        // Click card 1 in Merge editor -> resigns Merge editor's text focus ONLY
+        sendClick(in: win, atWindowPoint: NSPoint(x: 308, y: 95))
+        pumpRunLoop(0.06)
+
+        expect(!(win.firstResponder is NSTextView) && !(win.firstResponder is NSTextField),
+               "S3 (Item 3): merge editor's own window resigned text focus")
+        expect(otherWin.firstResponder is NSTextView || otherWin.firstResponder is NSTextField,
+               "S3 (Item 3): unrelated Settings window kept its text focus untouched")
+
+        win.contentView = nil
+        win.close()
+        otherWin.close()
+    }
+
+    // S6 (Item 6): Dropping card near viewport edge scrolls moved card completely into view (no clipped sliver)
+    do {
+        stub.resetStandardProject()
+        stub.project.recipe.merge = EditMergeRecipe(
+            sources: (1...45).map { EditMergeSource(videoID: $0, chapterTitle: "段 \($0)") },
+            specSourceVideoID: 1,
+            outputBaseName: "四十五段可见性",
+            writeChapters: true,
+            inheritTags: true,
+            inheritCollections: true
+        )
+        let appState = AppState()
+        appState.activeProfile = profile
+        appState.api = APIClient(profile: profile)
+        let req = StudioEditorRequest(kind: .merge, videoIDs: Array(1...45), projectID: 70, title: "四十五段可见性")
+        let view = StudioMergeEditorView(request: req) {}
+            .environment(appState)
+            .frame(width: 1060, height: 700)
+
+        let hosting = FirstMouseHostingView(rootView: view)
+        let win = makeStrictStudioWindow(width: 1060, height: 700)
+        win.contentView = hosting
+        hosting.frame = win.contentView!.bounds
+        win.orderBack(nil)
+        win.makeKey()
+        win.layoutIfNeeded()
+        hosting.layoutSubtreeIfNeeded()
+
+        let waitOpen = Date().addingTimeInterval(3.0)
+        while Date() < waitOpen {
+            pumpRunLoop(0.04)
+            if let d = appState.activeStudioSession as? StudioDraftSession, !d.isOpening && !d.isLoadingSources && d.sources.count == 45 {
+                break
+            }
+        }
+        guard let draft = appState.activeStudioSession as? StudioDraftSession else {
+            expect(false, "S6 (Item 6): opened 45-clip editor")
+            win.close()
+            return
+        }
+
+        // Drag card 0 directly to the far right edge of the initial viewport (x=768, where slot 3 is partially clipped!) and release without waiting for long auto-scroll
+        sendDrag(in: win, from: NSPoint(x: 100, y: 95), to: NSPoint(x: 768, y: 95), steps: 8)
+        pumpRunLoop(0.15)
+        win.layoutIfNeeded()
+        hosting.layoutSubtreeIfNeeded()
+
+        let order = draft.recipe.merge?.sources.map(\.videoID) ?? []
+        let movedIdx = order.firstIndex(of: 1) ?? -1
+        let offsetX = findScrollViewOffsetX(in: hosting) ?? 0
+        let viewportW = findScrollViewWidth(in: hosting) ?? 784
+        let cardLeft = 18.0 + CGFloat(movedIdx) * 208.0
+        let cardRight = cardLeft + 164.0
+        expect(movedIdx >= 3, "S6 (Item 6): card 0 moved to right edge slot (movedIdx=\(movedIdx))")
+        expect(cardLeft >= offsetX - 1 && cardRight <= offsetX + viewportW + 1,
+               "S6 (Item 6): moved card [\(Int(cardLeft))..\(Int(cardRight))] is fully visible inside viewport [\(Int(offsetX))..\(Int(offsetX + viewportW))]")
+
+        win.contentView = nil
+        win.close()
+        let drainWait = Date().addingTimeInterval(2.0)
+        while Date() < drainWait && StudioPendingSaveRegistry.shared.hasPendingDrains {
+            pumpRunLoop(0.03)
+        }
+    }
+}
+
 MainActor.assumeIsolated {
     let app = NSApplication.shared
     app.setActivationPolicy(.prohibited)
@@ -2226,6 +2520,7 @@ MainActor.assumeIsolated {
     runMissingGateAndCloseReopenTests(stub: stub, profile: profile)
     runScaleAndFastModeTests(stub: stub, profile: profile)
     runReviewRegressionTests(stub: stub, profile: profile)
+    runSecondReviewRegressionTests(stub: stub, profile: profile)
 
     if failures > 0 {
         fputs("StudioMergeCheck: \(failures) failed out of \(checks) assertions\n", stderr)

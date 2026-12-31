@@ -345,14 +345,6 @@ enum StudioExportIssueOrganizer {
         }
     }
 
-    static func groupWarnings(
-        _ warnings: [EditIssue],
-        sources: [EditPreflightSource],
-        isMultiOutput: Bool
-    ) -> [StudioExportWarningGroup] {
-        groupWarnings(warnings, sources: sources, groupByCode: isMultiOutput)
-    }
-
     /// Groups preflight errors by episode/item for multi-output exports; flat list for single-output.
     static func groupErrors(
         _ errors: [EditIssue],
