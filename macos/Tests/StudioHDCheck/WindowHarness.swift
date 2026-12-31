@@ -242,3 +242,11 @@ func hasVisibleStillSpinner(in hosting: NSView) -> Bool {
     }
     return false
 }
+
+@MainActor
+func sampleBrightness(in hosting: NSView, at point: NSPoint) -> CGFloat {
+    let rect = hosting.convert(NSRect(origin: point, size: NSSize(width: 2, height: 2)), from: nil)
+    let bitmap = hosting.bitmapImageRepForCachingDisplay(in: rect)!
+    hosting.cacheDisplay(in: rect, to: bitmap)
+    return bitmap.colorAt(x: 1, y: 1)!.usingColorSpace(.sRGB)!.brightnessComponent
+}

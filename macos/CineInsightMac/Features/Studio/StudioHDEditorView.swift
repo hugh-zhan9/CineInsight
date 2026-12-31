@@ -8,6 +8,32 @@ struct StudioHDEditorView: View {
         StudioHDWorkspace(request: request, onClose: onClose)
             .id(request.id)
     }
+
+    static func exportRows(output: EditPreflightOutput?, long: EditSourceInfo?, hd: EditSourceInfo?,
+                           segmentCount: Int) -> [(label: String, value: String)] {
+        var rows: [(String, String)] = []
+        if let name = output?.plannedName, !name.isEmpty {
+            rows.append(("成品名称", name))
+        }
+        if let duration = output?.durationMS ?? long?.durationMS, duration > 0 {
+            rows.append(("替换内容", "替换 \(segmentCount) 段 · 共 \(StudioTimeFormatting.formatClock(ms: duration))"))
+        }
+        if let output, output.width > 0, output.height > 0 {
+            rows.append(("输出画面", StudioSpecFormatting.resolutionAndFrameRate(
+                width: output.width, height: output.height, frameRate: output.frameRate)))
+        } else if let hd, hd.displayWidth > 0, hd.displayHeight > 0 {
+            rows.append(("输出画面", StudioSpecFormatting.resolutionAndFrameRate(
+                width: hd.displayWidth, height: hd.displayHeight, frameRate: hd.frameRate)))
+        }
+        if let output {
+            var sizes: [String] = []
+            if output.estimatedBytes > 0 { sizes.append(MediaFormatting.fileSizeString(bytes: output.estimatedBytes)) }
+            if output.freeBytes > 0 { sizes.append("磁盘可用 \(MediaFormatting.fileSizeString(bytes: output.freeBytes))") }
+            if !sizes.isEmpty { rows.append(("大小约", sizes.joined(separator: "，"))) }
+        }
+        rows.append(("文件影响", "另存为新视频，原片不动"))
+        return rows
+    }
 }
 
 private struct StudioHDWorkspace: View {
@@ -15,7 +41,9 @@ private struct StudioHDWorkspace: View {
     let onClose: () -> Void
 
     @Environment(AppState.self) private var appState
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var session = StudioHDEditorSession()
+    @State private var submittingExport = false
     private var draft: StudioDraftSession { session.draft }
     private var title: String { session.longSource?.effectiveTitle ?? (request.title.isEmpty ? draft.displayTitle : request.title) }
 
@@ -31,10 +59,20 @@ private struct StudioHDWorkspace: View {
                 .zIndex(1)
                 content.frame(maxWidth: .infinity, maxHeight: .infinity)
             }
-            .disabled(session.showingExport)
+            .allowsHitTesting(!session.showingExport)
+            .accessibilityHidden(session.showingExport)
             if session.showingExport {
-                CinemaTheme.canvas.opacity(0.78).ignoresSafeArea()
-                exportSheet
+                ZStack {
+                    Color.black.opacity(0.62)
+                        .ignoresSafeArea()
+                        .onTapGesture {
+                            if !submittingExport { session.cancelExport() }
+                        }
+
+                    exportSheet
+                }
+                .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.98)))
+                .zIndex(20)
             }
         }
         .font(CinemaTheme.metadata())
@@ -81,10 +119,10 @@ private struct StudioHDWorkspace: View {
                 }
                 StudioIconButton(systemImage: "arrow.uturn.backward", label: "撤销", isDisabled: !session.canUndo || !sourcesReady) {
                     session.undo()
-                }.keyboardShortcut("z", modifiers: .command)
+                }.keyboardShortcut(session.showingExport ? nil : KeyboardShortcut("z", modifiers: .command))
                 StudioIconButton(systemImage: "arrow.uturn.forward", label: "重做", isDisabled: !session.canRedo || !sourcesReady) {
                     session.redo()
-                }.keyboardShortcut("Z", modifiers: [.command, .shift])
+                }.keyboardShortcut(session.showingExport ? nil : KeyboardShortcut("Z", modifiers: [.command, .shift]))
                 StudioPrimaryButton(title: "导出…", isDisabled: !session.canExport || !sourcesReady) {
                     session.openExport()
                 }
@@ -277,20 +315,27 @@ private struct StudioHDWorkspace: View {
             },
             onDismiss: owner.cancelExport,
             summaryContent: { check in
-                VStack(alignment: .leading, spacing: 10) {
-                    Text("自动对上的 \(matched) 段会一起换").font(CinemaTheme.cardTitle())
-                    if let hd = owner.hdSource, let long = owner.longSource {
-                        let output = check?.outputs.first
-                        row("画面", "\(output?.width ?? hd.displayWidth) × \(output?.height ?? hd.displayHeight)")
-                        row("时长", StudioTimeFormatting.formatClock(ms: long.durationMS))
-                        if let output, output.estimatedBytes > 0 {
-                            row("大小约", MediaFormatting.fileSizeString(bytes: output.estimatedBytes))
+                let rows = StudioHDEditorView.exportRows(output: check?.outputs.first, long: owner.longSource,
+                                                         hd: owner.hdSource, segmentCount: owner.segments.count)
+                VStack(spacing: 6) {
+                    ForEach(rows, id: \.label) { item in
+                        HStack(alignment: .firstTextBaseline, spacing: 12) {
+                            Text(verbatim: item.label)
+                                .font(CinemaTheme.caption(12.5))
+                                .foregroundStyle(CinemaTheme.inkSecondary)
+                            Spacer()
+                            Text(verbatim: item.value)
+                                .font(CinemaTheme.metadata(12.5))
+                                .foregroundStyle(CinemaTheme.inkPrimary)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
                         }
                     }
                 }
             }, extraOptions: { _, submitting in
-                Text("另存为新文件，保留两部原片")
-                    .foregroundStyle(CinemaTheme.inkSecondary)
+                Text("自动对上的 \(matched) 段会一起换")
+                    .font(CinemaTheme.cardTitle())
+                    .onChange(of: submitting, initial: true) { _, value in submittingExport = value }
                     .onExitCommand { if !submitting { owner.cancelExport() } }
             }
         )

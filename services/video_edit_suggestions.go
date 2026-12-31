@@ -205,7 +205,7 @@ func (s *VideoEditService) compareCutWindows(ctx context.Context, sc *editSource
 		return err
 	}
 	videos := []models.Video{sc.video}
-	durations := []int64{sc.probe.DurationMS}
+	durations := map[uint]int64{sc.video.ID: sc.probe.DurationMS}
 	for _, v := range neighbors {
 		probe, err := s.probeEditSource(ctx, v.Path)
 		if ctx.Err() != nil {
@@ -214,9 +214,9 @@ func (s *VideoEditService) compareCutWindows(ctx context.Context, sc *editSource
 		if err != nil || probe.Video == nil {
 			continue
 		}
-		if probe.DurationMS*4 >= durations[0]*3 && probe.DurationMS*4 <= durations[0]*5 {
+		if probe.DurationMS*4 >= sc.probe.DurationMS*3 && probe.DurationMS*4 <= sc.probe.DurationMS*5 {
 			videos = append(videos, v)
-			durations = append(durations, probe.DurationMS)
+			durations[v.ID] = probe.DurationMS
 		}
 	}
 	if len(videos) < 2 {
@@ -241,13 +241,13 @@ func (s *VideoEditService) compareCutWindows(ctx context.Context, sc *editSource
 }
 
 // 单片建议中 current 读取失败须向调用方报错。整季传 0，任一集不可读均只剔除该集。
-func (s *VideoEditService) matchCutWindow(ctx context.Context, bin, kind string, videos []models.Video, durations []int64, current uint, progress func(float64)) ([]editalign.IntroResult, map[uint]bool, error) {
+func (s *VideoEditService) matchCutWindow(ctx context.Context, bin, kind string, videos []models.Video, durations map[uint]int64, current uint, progress func(float64)) ([]editalign.IntroResult, map[uint]bool, error) {
 	var err error
 	sources := make([]editalign.Source, 0, len(videos))
 	var failedNeighbor uint
 	unreadable := map[uint]bool{}
 	for i, v := range videos {
-		d := durations[i]
+		d := durations[v.ID]
 		start, window := int64(0), min(d/2, 600_000)
 		if kind == "outro" {
 			window = min(d/2, 300_000)
@@ -310,5 +310,14 @@ func (s *VideoEditService) matchCutWindow(ctx context.Context, bin, kind string,
 		matches = nil
 	}
 
+	// 只修正跨集比对的片尾。不足两个采样步的余量会在导出时留下几帧片尾。
+	if kind == "outro" {
+		for i, match := range matches {
+			duration := durations[match.SourceID]
+			if gap := duration - match.EndMS; match.Status == editalign.IntroDetected && gap > 0 && gap < 2*editAnalysisStepMS {
+				matches[i].EndMS = duration
+			}
+		}
+	}
 	return matches, unreadable, ctx.Err()
 }

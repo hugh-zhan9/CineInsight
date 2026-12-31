@@ -152,7 +152,7 @@ func TestVideoEditCutSuggestionsStaleChapters(t *testing.T) {
 	s := newRealEditService(t)
 	dir := t.TempDir()
 	metaPath := filepath.Join(dir, "chapters.txt")
-	writeEditTestFile(t, metaPath, ";FFMETADATA1\n[CHAPTER]\nTIMEBASE=1/1000\nSTART=8000\nEND=9000\ntitle=Credits\n")
+	writeEditTestFile(t, metaPath, ";FFMETADATA1\n[CHAPTER]\nTIMEBASE=1/1000\nSTART=8000\nEND=9800\ntitle=Credits\n")
 	path := filepath.Join(dir, "film.mkv")
 	runAnalysisFFmpeg(t, ffmpeg, "-f", "lavfi", "-i", "color=s=160x90:r=5:d=10", "-i", metaPath, "-map_chapters", "1", "-c:v", "libx264", path)
 	v := insertEditVideo(t, path)
@@ -166,7 +166,7 @@ func TestVideoEditCutSuggestionsStaleChapters(t *testing.T) {
 		t.Fatal(err)
 	}
 	got, err := s.CutSuggestions(context.Background(), v.ID)
-	if err != nil || len(got.Suggestions) != 1 || got.Suggestions[0] != (EditCutSuggestion{Kind: "outro", StartMS: 8000, EndMS: 9000, Source: "chapter"}) {
+	if err != nil || len(got.Suggestions) != 1 || got.Suggestions[0] != (EditCutSuggestion{Kind: "outro", StartMS: 8000, EndMS: 9800, Source: "chapter"}) {
 		t.Fatalf("stale: %+v %v", got, err)
 	}
 }
@@ -328,6 +328,79 @@ func TestVideoEditCutNeighborsCollectionPosition(t *testing.T) {
 	for i, pos := range []int{51, 48, 53, 46} {
 		if got[i].ID != byPosition[pos] {
 			t.Fatalf("expected position %d at index %d, got %s", pos, i, got[i].Path)
+		}
+	}
+}
+
+// 同一段 13 秒片尾，前两集分别以 3 帧和 6 帧黑画面收尾，第三集后接 2 秒彩蛋。
+func TestVideoEditOutroEnd(t *testing.T) {
+	ffmpeg, _ := requireEditFFmpeg(t)
+	s := newRealEditService(t)
+	ctx := context.Background()
+	dir := studioScanDir(t)
+	master := makeAnalysisMaster(t, ffmpeg, dir, 13)
+	var ids []uint
+	for i, ep := range []struct{ lead, tail string }{
+		{"74.60", "color=black:s=160x90:r=25:d=0.12"},
+		{"80.36", "color=black:s=160x90:r=25:d=0.24"},
+		{"68.00", "testsrc2=s=160x90:r=25:d=2"},
+	} {
+		path := filepath.Join(dir, fmt.Sprintf("Outro.S01E%02d.mp4", i+1))
+		runAnalysisFFmpeg(t, ffmpeg, "-f", "lavfi", "-i", "color=black:s=160x90:r=25:d="+ep.lead, "-i", master, "-f", "lavfi", "-i", ep.tail,
+			"-filter_complex", "[1:v]scale=160:90,setsar=1[ed];[0:v][ed][2:v]concat=n=3:v=1:a=0[out]", "-map", "[out]", "-c:v", "libx264", "-threads", "2", "-preset", "ultrafast", "-g", "25", path)
+		ids = append(ids, insertEditVideo(t, path).ID)
+	}
+	want := []int64{87720, 93600, 81000}
+	t.Run("single", func(t *testing.T) {
+		for i, id := range ids {
+			got, err := s.CutSuggestions(ctx, id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(got.Suggestions) != 1 || got.Suggestions[0].Kind != "outro" || got.Suggestions[0].EndMS != want[i] {
+				t.Errorf("episode %d: suggestions %+v, want outro end %d", i+1, got.Suggestions, want[i])
+			}
+		}
+	})
+	t.Run("season", func(t *testing.T) {
+		opened, err := s.OpenProject(ctx, "trim_intro", ids)
+		if err != nil {
+			t.Fatal(err)
+		}
+		p := opened.Project
+		if _, err := s.AnalyzeProject(ctx, EditAnalyzeRequest{ProjectID: p.ID, ExpectedRevision: p.Revision}); err != nil {
+			t.Fatal(err)
+		}
+		done := waitEditAnalysis(t, s, p.ID)
+		for i, item := range done.Recipe.TrimIntro.Items {
+			cut := item.Cuts[1]
+			j := slices.IndexFunc(done.Analysis.Cuts, func(c EditCutResult) bool { return c.VideoID == item.VideoID && c.Kind == "outro" })
+			if cut.Kind != "outro" || cut.Status != "detected" || cut.EndMS != want[i] || j < 0 || done.Analysis.Cuts[j].EndMS != want[i] {
+				t.Errorf("episode %d: cut %+v, want outro end %d", i+1, cut, want[i])
+			}
+		}
+	})
+}
+
+func TestVideoEditOutroEndThreshold(t *testing.T) {
+	s, m := newFakeEditService(t)
+	fakeEditAnalysisReaders(s)
+	dir := t.TempDir()
+	a := m.addFakeSource(t, dir, "Limit.S01E01.mkv", 90499)
+	b := m.addFakeSource(t, dir, "Limit.S01E02.mkv", 90500)
+	s.detectIntros = func(context.Context, []editalign.Source, editalign.IntroOptions) ([]editalign.IntroResult, error) {
+		return []editalign.IntroResult{
+			{SourceID: b.ID, Status: editalign.IntroDetected, StartMS: 78000, EndMS: 90000},
+			{SourceID: a.ID, Status: editalign.IntroDetected, StartMS: 78000, EndMS: 90000},
+		}, nil
+	}
+	for _, tc := range []struct {
+		id  uint
+		end int64
+	}{{a.ID, 90499}, {b.ID, 90000}} {
+		got, err := s.CutSuggestions(context.Background(), tc.id)
+		if err != nil || len(got.Suggestions) != 2 || got.Suggestions[0].EndMS != 90000 || got.Suggestions[1].EndMS != tc.end {
+			t.Errorf("video %d: cuts %+v, err %v", tc.id, got, err)
 		}
 	}
 }

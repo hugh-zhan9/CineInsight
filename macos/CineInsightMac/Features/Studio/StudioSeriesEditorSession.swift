@@ -3,6 +3,34 @@ import AVFoundation
 import Foundation
 import Observation
 
+/// Non-observable reference store for tracking which `LazyVStack` list rows are currently visible.
+/// Mutating this never invalidates SwiftUI view `body`, and `markDisappeared` removes recycled rows
+/// even if `onScrollVisibilityChange(false)` is missed during fast scrolling.
+@MainActor
+final class StudioSeriesVisibleRowTracker {
+    private var visibleItemIDs: Set<String> = []
+
+    func setVisible(_ isVisible: Bool, itemID: String) {
+        if isVisible {
+            visibleItemIDs.insert(itemID)
+        } else {
+            visibleItemIDs.remove(itemID)
+        }
+    }
+
+    func markDisappeared(itemID: String) {
+        visibleItemIDs.remove(itemID)
+    }
+
+    func isVisible(itemID: String) -> Bool {
+        visibleItemIDs.contains(itemID)
+    }
+
+    func clear() {
+        visibleItemIDs.removeAll()
+    }
+}
+
 struct StudioSeriesFilmstripState: Equatable {
     let videoID: Int
     let kind: StudioSeriesCutKind
@@ -68,6 +96,8 @@ final class StudioSeriesEditorSession {
 
     // Export sheet
     var showExportSheet: Bool = false
+
+    @ObservationIgnored let visibleRowTracker = StudioSeriesVisibleRowTracker()
 
     @ObservationIgnored private weak var api: APIClient?
     @ObservationIgnored private var profile: ServerProfile = .localDefault
@@ -349,6 +379,7 @@ final class StudioSeriesEditorSession {
         dragPreviewRange = nil
         showExportSheet = false
         framePositionCache.clear()
+        visibleRowTracker.clear()
         mpvDisabledDueToFailure = false
         pendingAVKitFallback = nil
     }
@@ -901,6 +932,16 @@ final class StudioSeriesEditorSession {
                       self.selectedCutKind == kind
                 else { return }
 
+                // Exclusive endMS: dragging to/past the last frame resolves to durationMS itself so the last frame is not left behind
+                let hiNormalizedX = max(min(1.0, startNormalizedX), min(1.0, endNormalizedX))
+                snappedEnd = StudioSeriesEditorModel.resolvedSnappedEndMS(
+                    rawMS: rawRange.endMS,
+                    snappedFrameMS: snappedEnd,
+                    normalizedX: hiNormalizedX,
+                    visibleRange: visible,
+                    durationMS: durationMS
+                )
+
                 // Clamp snapped end into visible range if `direction: 0` stepped past the right edge
                 if snappedEnd > visible.endMS {
                     let prev = try await self.resolveRealFrameMS(
@@ -943,7 +984,7 @@ final class StudioSeriesEditorSession {
                           self.selectedVideoID == vid,
                           self.selectedCutKind == kind
                     else { return }
-                    snappedEnd = next
+                    snappedEnd = (next > snappedStart) ? next : durationMS
                 }
 
                 guard snappedEnd > snappedStart else {
@@ -1030,6 +1071,16 @@ final class StudioSeriesEditorSession {
                       self.selectedCutKind == kind
                 else { return }
 
+                if endpoint == .end {
+                    snappedMS = StudioSeriesEditorModel.resolvedSnappedEndMS(
+                        rawMS: rawMS,
+                        snappedFrameMS: snappedMS,
+                        normalizedX: normalizedX,
+                        visibleRange: visible,
+                        durationMS: durationMS
+                    )
+                }
+
                 // Never allow snapping to spill outside the visible range edge
                 if snappedMS > visible.endMS {
                     let prev = try await self.resolveRealFrameMS(
@@ -1078,7 +1129,7 @@ final class StudioSeriesEditorSession {
                     newStart = snappedMS
                 case .end:
                     if snappedMS <= cut.startMS {
-                        snappedMS = try await self.resolveRealFrameMS(
+                        let next = try await self.resolveRealFrameMS(
                             api: api,
                             projectID: projectID,
                             videoID: vid,
@@ -1089,6 +1140,7 @@ final class StudioSeriesEditorSession {
                             generation: gen,
                             expectedKind: kind
                         )
+                        snappedMS = (next > cut.startMS) ? next : durationMS
                     }
                     guard snappedMS > cut.startMS && snappedMS <= durationMS else {
                         self.dragPreviewRange = nil
@@ -1140,9 +1192,14 @@ final class StudioSeriesEditorSession {
     ) async throws -> Int64 {
         if direction == 0,
            !framePositionCache.isEmpty,
-           atMS >= framePositionCache.windowStartMS && atMS <= framePositionCache.windowEndMS,
-           let cached = framePositionCache.stepFrame(from: atMS, steps: 0) {
-            return cached
+           atMS >= framePositionCache.windowStartMS && atMS <= framePositionCache.windowEndMS {
+            if let exactOrNext = framePositionCache.frameTimesMS.first(where: { $0 >= atMS }) {
+                return exactOrNext
+            }
+            if durationMS > 0 && framePositionCache.windowEndMS >= durationMS,
+               let lastFrame = framePositionCache.frameTimesMS.last {
+                return lastFrame
+            }
         }
         let reqAtMS = StudioTimelineModel.clampedFramePositionRequestMS(atMS, durationMS: durationMS)
         let pos = try await api.navigateVideoEditFrame(
@@ -1165,6 +1222,8 @@ final class StudioSeriesEditorSession {
     }
 
     /// Steps the currently selected cut endpoint by one real video frame using `/frame-position` (never FPS math).
+    /// For exclusive `.end`, stepping forward from the last frame lands on `durationMS`, and stepping backward
+    /// from `durationMS` returns to the last real frame. Start endpoint stays strictly on real frames.
     func stepSelectedEndpoint(direction: Int) {
         guard direction != 0, !isAnalyzing else { return }
         guard let row = selectedRow else { return }
@@ -1183,11 +1242,30 @@ final class StudioSeriesEditorSession {
         let durationMS = row.durationMS
         let sourceVersion = row.source?.sourceVersion ?? ""
 
-        if let cachedNext = framePositionCache.stepFrame(from: currentEndpointMS, steps: direction) {
+        if endpoint == .end && direction > 0 && durationMS > 0 && currentEndpointMS >= durationMS {
+            return
+        }
+
+        // Fast-path from cached exhaustive frame-position window
+        if endpoint == .end && direction < 0 && durationMS > 0 && currentEndpointMS >= durationMS {
+            if !framePositionCache.isEmpty && framePositionCache.windowEndMS >= durationMS,
+               let lastFrame = framePositionCache.frameTimesMS.last(where: { $0 < currentEndpointMS }) {
+                applySteppedEndpointMS(lastFrame, videoID: vid, kind: kind, endpoint: endpoint, durationMS: durationMS)
+                return
+            }
+        } else if let cachedNext = framePositionCache.stepFrame(from: currentEndpointMS, steps: direction) {
             applySteppedEndpointMS(cachedNext, videoID: vid, kind: kind, endpoint: endpoint, durationMS: durationMS)
             if framePositionCache.needsPrefetch(atMS: cachedNext, direction: direction, durationMS: durationMS) {
                 prefetchFrameWindow(projectID: projectID, videoID: vid, sourceVersion: sourceVersion, atMS: cachedNext, durationMS: durationMS)
             }
+            return
+        } else if endpoint == .end && direction > 0 && durationMS > 0 &&
+                    !framePositionCache.isEmpty &&
+                    framePositionCache.windowEndMS >= durationMS &&
+                    currentEndpointMS >= framePositionCache.windowStartMS &&
+                    currentEndpointMS <= framePositionCache.windowEndMS {
+            // Exhaustive cache reaches EOF and has no frame after currentEndpointMS -> step to durationMS
+            applySteppedEndpointMS(durationMS, videoID: vid, kind: kind, endpoint: endpoint, durationMS: durationMS)
             return
         }
 
@@ -1195,7 +1273,9 @@ final class StudioSeriesEditorSession {
         frameStepTaskToken += 1
         let token = frameStepTaskToken
         let gen = sessionGeneration
+        let steppingBackFromEOF = (endpoint == .end && direction < 0 && durationMS > 0 && currentEndpointMS >= durationMS)
         let reqAtMS = StudioTimelineModel.clampedFramePositionRequestMS(currentEndpointMS, durationMS: durationMS)
+        let reqDir = steppingBackFromEOF ? 0 : (direction > 0 ? 1 : -1)
 
         frameStepTask = Task { [weak self] in
             defer {
@@ -1209,7 +1289,7 @@ final class StudioSeriesEditorSession {
                     videoID: vid,
                     sourceVersion: sourceVersion,
                     atMS: reqAtMS,
-                    direction: direction > 0 ? 1 : -1
+                    direction: reqDir
                 )
                 guard let self,
                       gen == self.sessionGeneration,
@@ -1222,8 +1302,38 @@ final class StudioSeriesEditorSession {
                 if let ws = pos.windowStartMS, let we = pos.windowEndMS, let frames = pos.frameTimesMS, !frames.isEmpty {
                     self.framePositionCache.update(windowStartMS: ws, windowEndMS: we, frameTimesMS: frames)
                 }
+
+                let resolvedMS: Int64
+                if steppingBackFromEOF {
+                    if let lastBeforeEOF = pos.frameTimesMS?.last(where: { $0 < currentEndpointMS }) {
+                        resolvedMS = lastBeforeEOF
+                    } else if pos.atMS < currentEndpointMS {
+                        resolvedMS = pos.atMS
+                    } else {
+                        let fallback = try await api.navigateVideoEditFrame(
+                            projectID: projectID,
+                            videoID: vid,
+                            sourceVersion: sourceVersion,
+                            atMS: reqAtMS,
+                            direction: -1
+                        )
+                        guard gen == self.sessionGeneration,
+                              self.frameStepTaskToken == token,
+                              !Task.isCancelled,
+                              self.selectedVideoID == vid,
+                              self.selectedCutKind == kind
+                        else { return }
+                        resolvedMS = fallback.atMS
+                    }
+                } else if endpoint == .end && direction > 0 && durationMS > 0 && pos.atMS <= currentEndpointMS {
+                    // Backend found no frame strictly after the last frame -> step exclusive endMS to durationMS
+                    resolvedMS = durationMS
+                } else {
+                    resolvedMS = pos.atMS
+                }
+
                 self.frameActionError = nil
-                self.applySteppedEndpointMS(pos.atMS, videoID: vid, kind: kind, endpoint: endpoint, durationMS: durationMS)
+                self.applySteppedEndpointMS(resolvedMS, videoID: vid, kind: kind, endpoint: endpoint, durationMS: durationMS)
             } catch is CancellationError {
                 return
             } catch {
@@ -1268,6 +1378,17 @@ final class StudioSeriesEditorSession {
         }
     }
 
+    private func ensureEndpointVisibleInZoomedViewport(_ ms: Int64) {
+        guard isFilmstripZoomedIn else { return }
+        syncViewportWindowIfNeeded()
+        let before = windowViewport.visibleRange
+        guard ms < before.startMS || ms > before.endMS else { return }
+        windowViewport.pan(toCenterMS: ms)
+        if windowViewport.visibleRange != before {
+            requestSelectedFilmstrip(immediate: true)
+        }
+    }
+
     private func applySteppedEndpointMS(
         _ nextMS: Int64,
         videoID: Int,
@@ -1301,6 +1422,7 @@ final class StudioSeriesEditorSession {
             endMS: newEnd,
             autoAdvanceIfNewlyResolved: false
         )
+        ensureEndpointVisibleInZoomedViewport(nextMS)
         requestStill(atMS: nextMS)
     }
 

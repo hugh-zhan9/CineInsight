@@ -511,3 +511,29 @@ func TestVideoEditStudioSeasonProgress(t *testing.T) {
 		}
 	}
 }
+
+func TestVideoEditStudioOpenSeasonNaturalOrder(t *testing.T) {
+	s, m := newFakeEditService(t)
+	ctx := context.Background()
+	dir := t.TempDir()
+	ten := m.addFakeSource(t, dir, "第10集.mp4", 90000)
+	two := m.addFakeSource(t, dir, "第2集.mp4", 90000)
+	one := m.addFakeSource(t, dir, "第1集.mp4", 90000)
+	opened, err := s.OpenProject(ctx, "trim_intro", []uint{ten.ID, two.ID, one.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := opened.Project
+	if !opened.Created || !slices.Equal(p.Recipe.VideoIDs(), []uint{one.ID, two.ID, ten.ID}) || p.Title != "去片头：第1集 等 3 个" {
+		t.Errorf("created=%t, ids=%v, title=%q", opened.Created, p.Recipe.VideoIDs(), p.Title)
+	}
+	// 保存用户调整过的顺序，重开时不能再次排序。
+	p = mustUpdateRecipe(t, s, p, func(r *EditRecipe) { slices.Reverse(r.TrimIntro.Items) })
+	reopened, err := s.OpenProject(ctx, "trim_intro", []uint{two.ID, one.ID, ten.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reopened.Created || reopened.Project.ID != p.ID || !slices.Equal(reopened.Project.Recipe.VideoIDs(), p.Recipe.VideoIDs()) || reopened.Project.Title != p.Title {
+		t.Fatalf("draft changed on reopen: %+v", reopened.Project)
+	}
+}

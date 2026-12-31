@@ -514,6 +514,25 @@ enum StudioSeriesEditorModel {
         return max(lowerBound, min(upperBound, raw))
     }
 
+    /// Resolves the final exclusive cut `endMS` after snapping `rawMS` via `frame-position(direction: 0)`.
+    /// Because cut `endMS` is exclusive (`[startMS, endMS)`), snapping to the last frame would leave that
+    /// last frame in the exported video. When the drag reaches the video end edge (`visibleRange.endMS == durationMS`)
+    /// or `rawMS` has already crossed past the last frame (`rawMS > snappedFrameMS`), writes `durationMS` itself.
+    static func resolvedSnappedEndMS(
+        rawMS: Int64,
+        snappedFrameMS: Int64,
+        normalizedX: Double,
+        visibleRange: StudioTimeRange,
+        durationMS: Int64
+    ) -> Int64 {
+        guard durationMS > 0 else { return snappedFrameMS }
+        let atVideoEndEdge = visibleRange.endMS >= durationMS && (normalizedX >= 0.999 || rawMS >= durationMS)
+        if atVideoEndEdge || rawMS > snappedFrameMS {
+            return durationMS
+        }
+        return snappedFrameMS
+    }
+
     static func exportSheetTitle(exportableCount: Int) -> String {
         exportableCount > 0 ? "导出 \(exportableCount) 集" : "导出"
     }
