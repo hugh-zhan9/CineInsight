@@ -6,6 +6,40 @@ private enum MergeInspectorField: Hashable {
     case outputBaseName
 }
 
+private final class MergeHostWindowBox {
+    weak var window: NSWindow?
+    var suppressSubmitForIMEKey: Bool = false
+}
+
+private struct MergeHostWindowReader: NSViewRepresentable {
+    let box: MergeHostWindowBox
+
+    func makeNSView(context: Context) -> HostWindowProbeNSView {
+        let view = HostWindowProbeNSView()
+        view.onWindowChange = { [weak box] win in
+            box?.window = win
+        }
+        return view
+    }
+
+    func updateNSView(_ nsView: HostWindowProbeNSView, context: Context) {
+        nsView.onWindowChange = { [weak box] win in
+            box?.window = win
+        }
+        if let win = nsView.window {
+            box.window = win
+        }
+    }
+
+    final class HostWindowProbeNSView: NSView {
+        var onWindowChange: ((NSWindow?) -> Void)?
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            onWindowChange?(window)
+        }
+    }
+}
+
 /// Native macOS Phase 2 "合并几段" editor.
 /// Uses shared `StudioDraftSession`, `StudioCommonExportSheet`, `CinemaTheme`, and `Studio*` components.
 struct StudioMergeEditorView: View {
@@ -19,6 +53,8 @@ struct StudioMergeEditorView: View {
     @State private var keyMonitor: Any?
     @State private var scrollToVideoRequest: (id: Int, token: Int) = (0, 0)
     @State private var dragResetToken: Int = 0
+    @State private var isCardDragging: Bool = false
+    @State private var hostWindowBox = MergeHostWindowBox()
     @FocusState private var focusedField: MergeInspectorField?
 
     var body: some View {
@@ -101,6 +137,10 @@ struct StudioMergeEditorView: View {
                 .zIndex(20)
             }
         }
+        .background(
+            MergeHostWindowReader(box: hostWindowBox)
+                .allowsHitTesting(false)
+        )
         .ignoresSafeArea(.container, edges: .top)
         .task(id: request.id) {
             dragResetToken += 1
@@ -267,6 +307,7 @@ struct StudioMergeEditorView: View {
                     session: session,
                     scrollToVideoRequest: scrollToVideoRequest,
                     dragResetToken: dragResetToken,
+                    isDragging: $isCardDragging,
                     onResignFocus: { resignTextInputFocus() },
                     onRemoveSource: { removeWithSpecFeedback(videoID: $0) },
                     onOpenAddClipSheet: {
@@ -317,14 +358,17 @@ struct StudioMergeEditorView: View {
         }
     }
 
+    private var isHostWindowComposingText: Bool {
+        guard let responder = hostWindowBox.window?.firstResponder else { return false }
+        return (responder as? NSTextView)?.hasMarkedText() == true ||
+            (responder as? NSTextInputClient)?.hasMarkedText() == true
+    }
+
     private func resignTextInputFocus() {
         focusedField = nil
-        if let keyWin = NSApp.keyWindow,
-           (keyWin.firstResponder is NSTextView || keyWin.firstResponder is NSTextField) {
-            keyWin.makeFirstResponder(nil)
-        }
-        for win in NSApp.windows where win.firstResponder is NSTextView || win.firstResponder is NSTextField {
-            win.makeFirstResponder(nil)
+        if let hostWin = hostWindowBox.window,
+           (hostWin.firstResponder is NSTextView || hostWin.firstResponder is NSTextField) {
+            hostWin.makeFirstResponder(nil)
         }
     }
 
@@ -390,7 +434,9 @@ struct StudioMergeEditorView: View {
                     .focusEffectDisabled()
                     .focused($focusedField, equals: .chapterTitle)
                     .onSubmit {
-                        resignTextInputFocus()
+                        if !isHostWindowComposingText && !hostWindowBox.suppressSubmitForIMEKey {
+                            resignTextInputFocus()
+                        }
                     }
                     .font(.system(size: 13))
                     .foregroundStyle(CinemaTheme.inkPrimary)
@@ -585,7 +631,9 @@ struct StudioMergeEditorView: View {
                 .focusEffectDisabled()
                 .focused($focusedField, equals: .outputBaseName)
                 .onSubmit {
-                    resignTextInputFocus()
+                    if !isHostWindowComposingText && !hostWindowBox.suppressSubmitForIMEKey {
+                        resignTextInputFocus()
+                    }
                 }
                 .font(.system(size: 13))
                 .foregroundStyle(CinemaTheme.inkPrimary)
@@ -683,17 +731,30 @@ struct StudioMergeEditorView: View {
     private func installKeyMonitor() {
         removeKeyMonitor()
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
-            let responder = event.window?.firstResponder ?? NSApp.keyWindow?.firstResponder
-            if responder is NSTextView || responder is NSTextField {
-                // Return/Enter or Escape inside a text input resigns focus cleanly (Item 2).
-                if event.keyCode == 36 || event.keyCode == 76 || event.keyCode == 53 {
-                    resignTextInputFocus()
-                    return nil
+            // Only intercept events targeting this editor's own window (never Settings or other windows).
+            if let hostWin = hostWindowBox.window, let evWin = event.window, evWin !== hostWin {
+                return event
+            }
+
+            let responder = event.window?.firstResponder ?? hostWindowBox.window?.firstResponder
+
+            // Never intercept Return/Esc/anything while an IME composition (e.g. Chinese Pinyin) is active.
+            let isComposing =
+                (responder as? NSTextView)?.hasMarkedText() == true ||
+                (responder as? NSTextInputClient)?.hasMarkedText() == true
+            if isComposing {
+                let box = hostWindowBox
+                box.suppressSubmitForIMEKey = true
+                DispatchQueue.main.async { [weak box] in
+                    box?.suppressSubmitForIMEKey = false
                 }
                 return event
             }
+
+            // When modal sheets are open, Esc closes immediately in one press; Return and typing go to the sheet itself.
             if session.showAddClipSheet {
                 if event.keyCode == 53 {
+                    resignTextInputFocus()
                     session.showAddClipSheet = false
                     return nil
                 }
@@ -701,11 +762,22 @@ struct StudioMergeEditorView: View {
             }
             if session.showExportSheet {
                 if event.keyCode == 53 {
+                    resignTextInputFocus()
                     session.showExportSheet = false
                     return nil
                 }
                 return event
             }
+
+            // Inside editor's own text fields (chapter title / output filename), Return or Esc resigns focus when not composing.
+            if responder is NSTextView || responder is NSTextField {
+                if event.keyCode == 36 || event.keyCode == 76 || event.keyCode == 53 {
+                    resignTextInputFocus()
+                    return nil
+                }
+                return event
+            }
+
             if session.draft.isOpening || session.draft.openError != nil {
                 if event.keyCode == 53 {
                     session.closeCleanly(onFinished: onClose)
@@ -753,7 +825,7 @@ struct StudioMergeEditorView: View {
                 }
                 return event
             case .escape:
-                if StudioMergeCardStripView.isActiveDragging {
+                if isCardDragging {
                     dragResetToken += 1
                     return nil
                 }
@@ -967,7 +1039,9 @@ private struct StudioMergeStageView: View {
 // MARK: - Isolated Transport Bar Subview (Sole Observer of 16 Hz `player.currentMS` Updates)
 
 struct StudioMergeTransportBarView: View {
+    #if DEBUG
     @MainActor static var debugBodyEvaluationCount: Int = 0
+    #endif
 
     let player: StudioMergePlayerController
     let selection: StudioMergeSelection?
@@ -978,7 +1052,9 @@ struct StudioMergeTransportBarView: View {
     let onMoveRight: () -> Void
 
     var body: some View {
+        #if DEBUG
         let _ = Self.recordEval()
+        #endif
         HStack(spacing: 10) {
             StudioIconButton(
                 systemImage: player.isPlaying ? "pause.fill" : "play.fill",
@@ -1043,21 +1119,25 @@ struct StudioMergeTransportBarView: View {
         }
     }
 
+    #if DEBUG
     @MainActor
     private static func recordEval() {
         debugBodyEvaluationCount += 1
     }
+    #endif
 }
 
 // MARK: - Isolated Horizontal Card Strip Subview (Container-Level Drag + Zero Playback Progress Observation)
 
 struct StudioMergeCardStripView: View {
+    #if DEBUG
     @MainActor static var debugBodyEvaluationCount: Int = 0
-    @MainActor static var isActiveDragging: Bool = false
+    #endif
 
     let session: StudioMergeSession
     let scrollToVideoRequest: (id: Int, token: Int)
     let dragResetToken: Int
+    @Binding var isDragging: Bool
     let onResignFocus: () -> Void
     let onRemoveSource: (Int) -> Void
     let onOpenAddClipSheet: () -> Void
@@ -1080,7 +1160,9 @@ struct StudioMergeCardStripView: View {
     private static let stripHorizontalPadding: CGFloat = 18
 
     var body: some View {
+        #if DEBUG
         let _ = Self.recordEval()
+        #endif
         GeometryReader { stripGeo in
             ZStack(alignment: .leading) {
                 ScrollView(.horizontal, showsIndicators: true) {
@@ -1166,10 +1248,12 @@ struct StudioMergeCardStripView: View {
         }
     }
 
+    #if DEBUG
     @MainActor
     private static func recordEval() {
         debugBodyEvaluationCount += 1
     }
+    #endif
 
     // MARK: - Container-Level Drag Gesture & O(1) Hit Testing (Items 1 & 3)
 
@@ -1187,7 +1271,7 @@ struct StudioMergeCardStripView: View {
                     }
                     onResignFocus()
                     draggingVideoID = hitVideoID
-                    Self.isActiveDragging = true
+                    isDragging = true
                 }
                 dragPointerViewportX = value.location.x
                 updateDropInsertionIndex(pointerViewportX: value.location.x)
@@ -1206,6 +1290,7 @@ struct StudioMergeCardStripView: View {
                     // Resolve CURRENT position by videoID (never a stale drag-start index — Item 3).
                     session.moveSource(videoID: dragID, toInsertionIndex: finalInsert)
                     session.selectSegment(videoID: dragID, autoPlay: false)
+                    scrollToSegment(videoID: dragID)
                 }
             }
     }
@@ -1230,7 +1315,7 @@ struct StudioMergeCardStripView: View {
         draggingVideoID = nil
         dragIgnoredCurrentGesture = false
         dropInsertionIndex = nil
-        Self.isActiveDragging = false
+        isDragging = false
     }
 
     private func updateDropInsertionIndex(pointerViewportX: CGFloat) {

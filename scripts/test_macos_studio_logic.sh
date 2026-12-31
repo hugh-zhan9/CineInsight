@@ -126,7 +126,7 @@ build_and_run_merge_check() {
     "$ROOT_DIR/macos/CineInsightMac/Player/MPVNativeBridge.m" \
     -o "$TMP_DIR/MPVNativeBridgeMerge.o"
 
-  xcrun swiftc -Onone -target arm64-apple-macos15.0 \
+  xcrun swiftc -Onone -D DEBUG -target arm64-apple-macos15.0 \
     -import-objc-header "$ROOT_DIR/macos/CineInsightMac/Player/CineInsightMac-Bridging-Header.h" \
     -I "$ROOT_DIR/native/playback/include" \
     -framework AppKit -framework SwiftUI -framework OpenGL -framework QuartzCore -framework AVFoundation -framework AVKit -framework Security \

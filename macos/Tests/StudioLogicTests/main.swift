@@ -1114,7 +1114,7 @@ do {
     expectEqual(errorGroups[0].issues.count, 2, "ep 4 has 2 errors")
     expectEqual(errorGroups[1].issues.count, 1, "ep 7 has 1 error")
 
-    let warningGroups = StudioExportIssueOrganizer.groupWarnings(preflight.warnings, sources: preflight.sources, isMultiOutput: true)
+    let warningGroups = StudioExportIssueOrganizer.groupWarnings(preflight.warnings, sources: preflight.sources, groupByCode: true)
     expectEqual(warningGroups.count, 2, "200 real per-episode warnings collapsed into 2 code-grouped checkboxes")
     expectEqual(warningGroups[0].count, 120, "first code group (dolby_vision) holds 120 keys")
     expectEqual(warningGroups[1].count, 80, "second code group (sidecar_unsupported) holds 80 keys")
@@ -1123,7 +1123,7 @@ do {
     expect(warningGroups[0].canExpandDetails && warningGroups[0].rawEntries.count == 120, "grouped warnings retain all 120 raw messages for expansion")
 
     // Single-output mode must keep every warning individually (never collapse)
-    let singleGroups = StudioExportIssueOrganizer.groupWarnings(Array(preflight.warnings.prefix(3)), sources: preflight.sources, isMultiOutput: false)
+    let singleGroups = StudioExportIssueOrganizer.groupWarnings(Array(preflight.warnings.prefix(3)), sources: preflight.sources, groupByCode: false)
     expectEqual(singleGroups.count, 3, "single-output keeps all warnings individually")
 
     var ackSet: Set<String> = []
