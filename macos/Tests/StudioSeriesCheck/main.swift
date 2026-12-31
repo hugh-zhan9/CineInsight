@@ -756,6 +756,8 @@ final class SeriesStubServer: @unchecked Sendable {
 
         // POST /projects/{id}/frame-position
         if method == "POST", path.hasPrefix("\(prefix)/projects/"), path.hasSuffix("/frame-position") {
+            let mid = path.dropFirst("\(prefix)/projects/".count).dropLast("/frame-position".count)
+            let projectID = Int(mid) ?? 0
             struct FrameReq: Decodable {
                 let video_id: Int
                 let at_ms: Int64
@@ -767,6 +769,7 @@ final class SeriesStubServer: @unchecked Sendable {
                 let customFrames = frameTimesByVideoID[req.video_id]
                 let shouldFail = failFramePosition
                 let delayMS = framePositionDelayMS
+                let sourceDur = projects[projectID]?.sources.first(where: { $0.videoID == req.video_id })?.durationMS ?? 0
                 lock.unlock()
 
                 if delayMS > 0 {
@@ -775,25 +778,29 @@ final class SeriesStubServer: @unchecked Sendable {
                 if shouldFail {
                     return ("500 Internal Server Error", "application/json", [], Data("{\"code\":\"frame_invalid\",\"message\":\"无法读取帧位置\"}".utf8))
                 }
+                if sourceDur > 0 && req.at_ms >= sourceDur {
+                    return ("400 Bad Request", "application/json", [], Data("{\"code\":\"frame_invalid\",\"message\":\"时间点超出视频时长\"}".utf8))
+                }
 
-                // Default 25fps (40ms grid) real-frame generator when no custom frames are set
+                // Default 25fps (40ms grid) real-frame generator capped strictly < durationMS (matches backend)
                 let frames: [Int64]
                 if let customFrames {
                     frames = customFrames
                 } else {
                     let base = (max(0, req.at_ms) / 40) * 40
-                    frames = (-5...5).map { base + Int64($0) * 40 }.filter { $0 >= 0 }
+                    let raw = (-50...50).map { base + Int64($0) * 40 }.filter { $0 >= 0 && (sourceDur <= 0 || $0 < sourceDur) }
+                    frames = raw.isEmpty ? [0] : raw
                 }
-                let targetMS: Int64
-                if req.direction > 0 {
-                    targetMS = frames.first(where: { $0 > req.at_ms }) ?? frames.last ?? req.at_ms
-                } else if req.direction < 0 {
-                    targetMS = frames.last(where: { $0 < req.at_ms }) ?? frames.first ?? req.at_ms
-                } else {
-                    targetMS = frames.first(where: { $0 >= req.at_ms }) ?? frames.last ?? req.at_ms
-                }
+                let rawIdx = frames.firstIndex(where: { $0 >= req.at_ms }) ?? (frames.count - 1)
+                let targetIdx = max(0, min(frames.count - 1, rawIdx + req.direction))
+                let targetMS = frames[targetIdx]
                 let ws = frames.first ?? 0
-                let we = frames.last ?? targetMS
+                let we: Int64
+                if customFrames == nil && sourceDur > 0 && (req.at_ms + 2000) >= sourceDur {
+                    we = sourceDur
+                } else {
+                    we = frames.last ?? targetMS
+                }
                 let framesList = frames.map(String.init).joined(separator: ",")
                 let json = "{\"at_ms\":\(targetMS),\"window_start_ms\":\(ws),\"window_end_ms\":\(we),\"frame_times_ms\":[\(framesList)]}"
                 return ("200 OK", "application/json", [], Data(json.utf8))
@@ -1408,12 +1415,14 @@ private func runOffscreenWindowE2ETests(stub: SeriesStubServer, profile: ServerP
         // Wait briefly for ep 103 outro filmstrip layout, then drag on filmstrip [0.2 -> 0.8] -> maps to [2_460_000, 2_640_000]
         pumpRunLoop(0.15)
         // Inspector inner x is [winW - 382, winW - 18] (width 364pt).
-        // Filmstrip sits directly below header row + 12pt spacing + 16:9 preview (204.75pt) + 12pt spacing + ruler (~14pt) + 6pt spacing.
+        // Filmstrip sits 6pt + 10pt overview bar + 6pt + 28pt (half of 56pt filmstrip) = 50pt below the ruler row ("全部" button at index 4).
         let inspBeforeDrag = inspectorButtons(in: win)
-        let headerMinY = inspBeforeDrag.first?.minY ?? (win.frame.height - 96.0)
         let stripLeft = win.frame.width - 382.0
         let stripWidth: CGFloat = 364.0
-        let stripMidY = headerMinY - (12.0 + 204.75 + 12.0 + 20.0 + 28.0)
+        let rulerMinY = inspBeforeDrag.count >= 5
+            ? inspBeforeDrag[4].minY
+            : (inspBeforeDrag.first?.minY ?? (win.frame.height - 96.0)) - (12.0 + 204.75 + 12.0 + 26.0)
+        let stripMidY = rulerMinY - (6.0 + 10.0 + 6.0 + 28.0)
         sendDrag(
             in: win,
             from: NSPoint(x: stripLeft + stripWidth * 0.2, y: stripMidY),
@@ -1428,13 +1437,13 @@ private func runOffscreenWindowE2ETests(stub: SeriesStubServer, profile: ServerP
         expect(outroDragged, "E2E 1: dragging ep 103 outro filmstrip wrote manual full-movie range")
 
         // Now ep 103 outro has a range -> endpoint fine-tune bar is visible:
-        // Buttons top-to-bottom: [0] 片头, [1] 片尾, [2] zoomOut, [3] zoomIn, [4] 起点, [5] 终点, [6] stepPrev, [7] stepNext, [8] 试播切口, [9] 不剪片尾, [10] 从这批移出
+        // Buttons top-to-bottom: [0] 片头, [1] 片尾, [2] zoomOut, [3] zoomIn, [4] 全部, [5] 起点, [6] 终点, [7] stepPrev, [8] stepNext, [9] 试播切口, [10] 不剪片尾, [11] 从这批移出
         pumpRunLoop(0.15)
         let insp2 = inspectorButtons(in: win)
         let beforeStepStart = draft?.recipe.trimIntro.map { StudioSeriesEditorModel.cut(for: .outro, in: $0.items[2]).startMS } ?? 0
-        expect(insp2.count >= 8, "E2E 1: endpoint fine-tune buttons mounted for manual cut (got \(insp2.count))")
-        if insp2.count >= 8 {
-            clickRect(in: win, insp2[7]) // stepNext
+        expect(insp2.count >= 9, "E2E 1: endpoint fine-tune buttons mounted for manual cut (got \(insp2.count))")
+        if insp2.count >= 9 {
+            clickRect(in: win, insp2[8]) // stepNext
         }
         let stepped = waitUntil(timeout: 2.0) {
             (draft?.recipe.trimIntro.map { StudioSeriesEditorModel.cut(for: .outro, in: $0.items[2]).startMS } ?? 0) == 2_460_042
@@ -2543,6 +2552,481 @@ private func runReviewFixRegressionTests(stub: SeriesStubServer, profile: Server
     }
 }
 
+// MARK: - Part 4: Round 3 Real-Window Regression Tests (EOF Exclusive End, Stable Zoom Clicks, Zoomed Step Pan, Non-Invalidating Visible Row Tracker, Fast-Scroll Recycling)
+
+@MainActor
+private func runRound3RegressionTests(stub: SeriesStubServer, profile: ServerProfile) {
+    // -------------------------------------------------------------------------
+    // Round 3 Issue #1: Exclusive endMS at EOF (73_000ms, 25fps last frame 72_960ms)
+    // Covers: pure model helper, filmstrip drag selection, endpoint handle drag,
+    // and forward/backward frame stepping (both cached and cold-cache). Start unaffected.
+    // -------------------------------------------------------------------------
+    do {
+        let fullWin = StudioTimeRange(startMS: 0, endMS: 73_000)
+        expect(
+            StudioSeriesEditorModel.resolvedSnappedEndMS(
+                rawMS: 73_000, snappedFrameMS: 72_960, normalizedX: 1.0, visibleRange: fullWin, durationMS: 73_000
+            ) == 73_000,
+            "R3 #1: dragging to right edge at EOF resolves exclusive endMS to durationMS (73000)"
+        )
+        let zoomedEOF = StudioTimeRange(startMS: 72_000, endMS: 73_000)
+        expect(
+            StudioSeriesEditorModel.resolvedSnappedEndMS(
+                rawMS: 72_970, snappedFrameMS: 72_960, normalizedX: 0.97, visibleRange: zoomedEOF, durationMS: 73_000
+            ) == 73_000,
+            "R3 #1: dragging past last frame (72970 > 72960) resolves exclusive endMS to durationMS (73000)"
+        )
+        expect(
+            StudioSeriesEditorModel.resolvedSnappedEndMS(
+                rawMS: 72_950, snappedFrameMS: 72_960, normalizedX: 0.95, visibleRange: zoomedEOF, durationMS: 73_000
+            ) == 72_960,
+            "R3 #1: dragging before last frame (72950 <= 72960) stays on last frame (72960)"
+        )
+        let zoomedMid = StudioTimeRange(startMS: 10_000, endMS: 20_000)
+        expect(
+            StudioSeriesEditorModel.resolvedSnappedEndMS(
+                rawMS: 20_000, snappedFrameMS: 20_000, normalizedX: 1.0, visibleRange: zoomedMid, durationMS: 73_000
+            ) == 20_000,
+            "R3 #1: dragging to right edge of non-EOF zoomed range stays at 20000 (not durationMS)"
+        )
+    }
+
+    stub.reset()
+    do {
+        let dur: Int64 = 73_000 // 25fps -> last real frame is 72_960
+        let item = EditTrimItem(videoID: 1101, cuts: [
+            EditTrimCut(kind: "intro", status: "detected", startMS: 0, endMS: 10_000),
+            EditTrimCut(kind: "outro", status: "undetected", startMS: 0, endMS: 0),
+        ])
+        let src = EditSourceInfo(
+            videoID: 1101, name: "Short25.mkv", title: "短片 25fps",
+            durationMS: dur, displayWidth: 1920, displayHeight: 1080, frameRate: "25/1", sourceVersion: "v1"
+        )
+        stub.setProject(.init(
+            id: 701, title: "EOF 边界", status: "draft", revision: 1, progress: 0,
+            recipe: EditRecipe(v: 1, trimIntro: EditTrimRecipe(targets: ["intro", "outro"], items: [item])),
+            analysisJSON: nil, sources: [src]
+        ))
+
+        let api = APIClient(profile: profile)
+        let session = StudioSeriesEditorSession()
+        session.openIfNeeded(
+            request: StudioEditorRequest(kind: .trimIntro, videoIDs: [1101], projectID: 701, title: "EOF 边界"),
+            api: api,
+            profile: profile
+        )
+        _ = waitUntil(timeout: 2.0) { session.draft.sources.count == 1 && session.selectedVideoID == 1101 }
+        session.selectCutKind(.outro)
+
+        // (a) Filmstrip drag selection to right edge (normalizedX = 1.0) -> endMS == 73_000, startMS is real 40ms frame
+        session.commitFilmstripDrag(startNormalizedX: 0.75, endNormalizedX: 1.0)
+        let draggedEOF = waitUntil(timeout: 2.0) { session.selectedCut?.endMS == dur }
+        expect(draggedEOF,
+               "R3 #1 (drag select): dragging outro selection to right edge wrote durationMS 73000 (got \(session.selectedCut?.endMS ?? -1))")
+        expect((session.selectedCut?.startMS ?? -1) % 40 == 0 && (session.selectedCut?.startMS ?? 0) < dur,
+               "R3 #1 (drag select): startMS remains a real 25fps frame (got \(session.selectedCut?.startMS ?? -1))")
+
+        // (b) Endpoint handle drag: drag .end to middle -> real frame; drag .end to right edge -> 73_000
+        session.commitEndpointDrag(endpoint: .end, normalizedX: 0.90)
+        let draggedMid = waitUntil(timeout: 2.0) {
+            let e = session.selectedCut?.endMS ?? 0
+            return e > 60_000 && e < 72_960
+        }
+        expect(draggedMid && (session.selectedCut?.endMS ?? -1) % 40 == 0,
+               "R3 #1 (handle drag): mid-range .end snapped to real 25fps frame (got \(session.selectedCut?.endMS ?? -1))")
+
+        session.commitEndpointDrag(endpoint: .end, normalizedX: 1.0)
+        let handleEOF = waitUntil(timeout: 2.0) { session.selectedCut?.endMS == dur }
+        expect(handleEOF,
+               "R3 #1 (handle drag): dragging .end handle to right edge wrote durationMS 73000 (got \(session.selectedCut?.endMS ?? -1))")
+
+        // Zoom in near EOF so visibleRange.endMS == 73_000, test dragging .end to 72_970 (past last frame 72_960) vs 72_950 (before 72_960)
+        session.selectEndpoint(.end)
+        for _ in 0..<4 {
+            session.zoomInFilmstrip()
+        }
+        let visEOF = session.visibleFilmstripRange
+        expect(visEOF.endMS == dur && visEOF.durationMS <= 2000,
+               "R3 #1: zoomed viewport ends at EOF (\(visEOF.startMS)..\(visEOF.endMS))")
+        let nx72950 = StudioSeriesEditorModel.normalizedX(forTimeMS: 72_950, in: visEOF)
+        session.commitEndpointDrag(endpoint: .end, normalizedX: nx72950)
+        let landedLastFrame = waitUntil(timeout: 2.0) { session.selectedCut?.endMS == 72_960 }
+        expect(landedLastFrame,
+               "R3 #1 (handle drag): dragging .end to 72950 landed on last real frame 72960 (got \(session.selectedCut?.endMS ?? -1))")
+
+        let nx72970 = StudioSeriesEditorModel.normalizedX(forTimeMS: 72_970, in: visEOF)
+        session.commitEndpointDrag(endpoint: .end, normalizedX: nx72970)
+        let landedEOFByPastLast = waitUntil(timeout: 2.0) { session.selectedCut?.endMS == dur }
+        expect(landedEOFByPastLast,
+               "R3 #1 (handle drag): dragging .end to 72970 (past last frame 72960) wrote durationMS 73000 (got \(session.selectedCut?.endMS ?? -1))")
+
+        // Dragging .start to 72_970 stays on last real frame 72_960 (start is unaffected by exclusive EOF)
+        session.commitEndpointDrag(endpoint: .start, normalizedX: nx72970)
+        let startStayedReal = waitUntil(timeout: 2.0) { session.selectedCut?.startMS == 72_960 }
+        expect(startStayedReal && session.selectedCut?.endMS == dur,
+               "R3 #1 (start unaffected): dragging .start past last frame stays on real frame 72960 (got \(session.selectedCut?.startMS ?? -1))")
+
+        // Stepping .start forward from 72_960 must NOT jump to 73_000
+        session.selectEndpoint(.start)
+        session.stepSelectedEndpoint(direction: 1)
+        pumpRunLoop(0.15)
+        expect(session.selectedCut?.startMS == 72_960,
+               "R3 #1 (start step): stepping .start forward from last frame stays on 72960 (got \(session.selectedCut?.startMS ?? -1))")
+
+        // (c) Frame stepping for .end (cached path): 72_960 -> 73_000 -> 73_000 (no-op) -> 72_960 -> 72_920
+        session.setManualCut(videoID: 1101, kind: .outro, startMS: 60_000, endMS: 72_960, autoAdvanceIfNewlyResolved: false)
+        session.selectEndpoint(.end)
+        session.stepSelectedEndpoint(direction: 1)
+        let steppedToEOF = waitUntil(timeout: 2.0) { session.selectedCut?.endMS == dur }
+        expect(steppedToEOF,
+               "R3 #1 (step forward cached): .end stepped from last frame 72960 to durationMS 73000 (got \(session.selectedCut?.endMS ?? -1))")
+
+        session.stepSelectedEndpoint(direction: 1)
+        pumpRunLoop(0.1)
+        expect(session.selectedCut?.endMS == dur,
+               "R3 #1 (step forward at EOF): stepping past durationMS stays at 73000")
+
+        session.stepSelectedEndpoint(direction: -1)
+        let steppedBackToLast = waitUntil(timeout: 2.0) { session.selectedCut?.endMS == 72_960 }
+        expect(steppedBackToLast,
+               "R3 #1 (step back cached): .end stepped back from 73000 to last frame 72960 (got \(session.selectedCut?.endMS ?? -1))")
+
+        session.stepSelectedEndpoint(direction: -1)
+        let steppedToPrev = waitUntil(timeout: 2.0) { session.selectedCut?.endMS == 72_920 }
+        expect(steppedToPrev,
+               "R3 #1 (step back again): .end stepped from 72960 to 72920 (got \(session.selectedCut?.endMS ?? -1))")
+        session.shutdownImmediately()
+
+        // (d) Cold-cache frame stepping from 73_000 -> 72_960 and from 72_960 -> 73_000
+        stub.updateProject(701) { rec in
+            rec.recipe.trimIntro = EditTrimRecipe(targets: ["intro", "outro"], items: [
+                EditTrimItem(videoID: 1101, cuts: [
+                    EditTrimCut(kind: "intro", status: "detected", startMS: 0, endMS: 10_000),
+                    EditTrimCut(kind: "outro", status: "manual", startMS: 60_000, endMS: dur),
+                ])
+            ])
+        }
+        let coldSession = StudioSeriesEditorSession()
+        coldSession.openIfNeeded(
+            request: StudioEditorRequest(kind: .trimIntro, videoIDs: [1101], projectID: 701, title: "EOF 冷缓存"),
+            api: api,
+            profile: profile
+        )
+        _ = waitUntil(timeout: 2.0) { coldSession.draft.sources.count == 1 }
+        coldSession.selectCutKind(.outro)
+        coldSession.selectEndpoint(.end)
+        coldSession.stepSelectedEndpoint(direction: -1)
+        let coldBack = waitUntil(timeout: 2.0) { coldSession.selectedCut?.endMS == 72_960 }
+        expect(coldBack,
+               "R3 #1 (cold-cache back): stepping back from durationMS 73000 landed on last frame 72960 (got \(coldSession.selectedCut?.endMS ?? -1))")
+        coldSession.shutdownImmediately()
+
+        // Cold-cache forward from 72_960 -> 73_000
+        stub.updateProject(701) { rec in
+            rec.recipe.trimIntro = EditTrimRecipe(targets: ["intro", "outro"], items: [
+                EditTrimItem(videoID: 1101, cuts: [
+                    EditTrimCut(kind: "intro", status: "detected", startMS: 0, endMS: 10_000),
+                    EditTrimCut(kind: "outro", status: "manual", startMS: 60_000, endMS: 72_960),
+                ])
+            ])
+        }
+        let coldFwdSession = StudioSeriesEditorSession()
+        coldFwdSession.openIfNeeded(
+            request: StudioEditorRequest(kind: .trimIntro, videoIDs: [1101], projectID: 701, title: "EOF 冷缓存前进"),
+            api: api,
+            profile: profile
+        )
+        _ = waitUntil(timeout: 2.0) { coldFwdSession.draft.sources.count == 1 }
+        coldFwdSession.selectCutKind(.outro)
+        coldFwdSession.selectEndpoint(.end)
+        coldFwdSession.stepSelectedEndpoint(direction: 1)
+        let coldFwd = waitUntil(timeout: 2.0) { coldFwdSession.selectedCut?.endMS == dur }
+        expect(coldFwd,
+               "R3 #1 (cold-cache forward): stepping forward from last frame 72960 landed on durationMS 73000 (got \(coldFwdSession.selectedCut?.endMS ?? -1))")
+        coldFwdSession.shutdownImmediately()
+    }
+
+    // -------------------------------------------------------------------------
+    // Round 3 Issue #2: Real mouse clicks 3x at the EXACT SAME coordinate on Zoom In
+    // Visible range must shrink monotonically on every click (never hits "全部"),
+    // and neither Zoom In nor the filmstrip/controls below may shift position!
+    // -------------------------------------------------------------------------
+    stub.reset()
+    do {
+        let item = EditTrimItem(videoID: 1201, cuts: [
+            EditTrimCut(kind: "intro", status: "detected", startMS: 60_000, endMS: 180_000),
+            EditTrimCut(kind: "outro", status: "detected", startMS: 2_500_000, endMS: 2_620_000),
+        ])
+        let src = EditSourceInfo(
+            videoID: 1201, name: "ZoomTest.mkv", title: "连点放大测试",
+            durationMS: 2_700_000, displayWidth: 1920, displayHeight: 1080, frameRate: "25/1", sourceVersion: "v1"
+        )
+        stub.setProject(.init(
+            id: 702, title: "连点放大", status: "draft", revision: 1, progress: 0,
+            recipe: EditRecipe(v: 1, trimIntro: EditTrimRecipe(targets: ["intro", "outro"], items: [item])),
+            analysisJSON: nil, sources: [src]
+        ))
+
+        let appState = AppState()
+        appState.activeProfile = profile
+        appState.api = APIClient(profile: profile)
+
+        let req = StudioEditorRequest(kind: .trimIntro, videoIDs: [1201], projectID: 702, title: "连点放大")
+        let win = makeStrictStudioWindow(width: 1120, height: 740)
+        let host = FirstMouseHostingView(
+            rootView: StudioSeriesEditorView(request: req) {}
+                .environment(appState)
+                .frame(width: 1120, height: 740)
+        )
+        win.contentView = host
+        host.frame = win.contentView!.bounds
+        win.orderBack(nil)
+
+        let loaded = waitUntil(timeout: 2.5) {
+            (appState.activeStudioSession as? StudioDraftSession)?.sources.count == 1 && !stub.filmstripRequests.isEmpty
+        }
+        expect(loaded, "R3 #2: loaded zoom test window and initial filmstrip")
+        pumpRunLoop(0.15)
+
+        // Buttons top-to-bottom: [0] 片头, [1] 片尾, [2] zoomOut, [3] zoomIn, [4] 全部, [5] 起点, ...
+        let btns0 = inspectorButtons(in: win)
+        expect(btns0.count >= 6, "R3 #2: permanent '全部' button mounted before zooming (got \(btns0.count))")
+        let zoomInRect0 = btns0[3]
+        let endpointStartRect0 = btns0[5] // sits directly below filmstrip -> detects any vertical filmstrip shift
+        let fixedClickPoint = NSPoint(x: zoomInRect0.midX, y: zoomInRect0.midY)
+
+        let span0 = stub.filmstripRequests.last.map { $0.endMS - $0.startMS } ?? 600_000
+        var spans: [Int64] = [span0]
+
+        for clickIdx in 1...3 {
+            let prevCount = stub.filmstripRequests.count
+            sendClick(in: win, atWindowPoint: fixedClickPoint)
+            let gotRefetch = waitUntil(timeout: 2.0) { stub.filmstripRequests.count > prevCount }
+            expect(gotRefetch, "R3 #2: same-coordinate click #\(clickIdx) triggered zoom filmstrip refetch")
+            let newSpan = stub.filmstripRequests.last.map { $0.endMS - $0.startMS } ?? Int64.max
+            spans.append(newSpan)
+
+            pumpRunLoop(0.1)
+            let btnsNow = inspectorButtons(in: win)
+            expect(btnsNow.count == btns0.count,
+                   "R3 #2 (click #\(clickIdx)): inspector button count unchanged (\(btns0.count) vs \(btnsNow.count))")
+            if btnsNow.count >= 6 {
+                let zoomInNow = btnsNow[3]
+                let endpointStartNow = btnsNow[5]
+                expect(abs(zoomInNow.midX - zoomInRect0.midX) < 0.5 && abs(zoomInNow.midY - zoomInRect0.midY) < 0.5,
+                       "R3 #2 (click #\(clickIdx)): Zoom In button did NOT move (before=\(zoomInRect0), after=\(zoomInNow))")
+                expect(abs(endpointStartNow.minY - endpointStartRect0.minY) < 0.5,
+                       "R3 #2 (click #\(clickIdx)): filmstrip/below controls did NOT shift vertically (before=\(endpointStartRect0.minY), after=\(endpointStartNow.minY))")
+            }
+        }
+
+        expect(spans.count == 4 && spans[1] < spans[0] && spans[2] < spans[1] && spans[3] < spans[2],
+               "R3 #2: 3 clicks at identical point shrunk visible range monotonically: \(spans)")
+
+        (appState.activeStudioSession as? StudioDraftSession)?.shutdownImmediately()
+        win.contentView = nil
+        win.close()
+    }
+
+    // -------------------------------------------------------------------------
+    // Round 3 Issue #3: Zoomed frame-step pans viewport when endpoint leaves visible range
+    // (preserving exact zoom level), and does NOT pan while endpoint stays inside visible range
+    // -------------------------------------------------------------------------
+    stub.reset()
+    do {
+        let item = EditTrimItem(videoID: 1301, cuts: [
+            EditTrimCut(kind: "intro", status: "detected", startMS: 60_000, endMS: 120_000),
+            EditTrimCut(kind: "outro", status: "detected", startMS: 2_500_000, endMS: 2_620_000),
+        ])
+        let src = EditSourceInfo(
+            videoID: 1301, name: "ZoomPan.mkv", title: "缩放跟随测试",
+            durationMS: 2_700_000, displayWidth: 1920, displayHeight: 1080, frameRate: "25/1", sourceVersion: "v1"
+        )
+        stub.setProject(.init(
+            id: 703, title: "缩放跟随", status: "draft", revision: 1, progress: 0,
+            recipe: EditRecipe(v: 1, trimIntro: EditTrimRecipe(targets: ["intro", "outro"], items: [item])),
+            analysisJSON: nil, sources: [src]
+        ))
+
+        let api = APIClient(profile: profile)
+        let session = StudioSeriesEditorSession()
+        session.openIfNeeded(
+            request: StudioEditorRequest(kind: .trimIntro, videoIDs: [1301], projectID: 703, title: "缩放跟随"),
+            api: api,
+            profile: profile
+        )
+        _ = waitUntil(timeout: 2.0) { session.draft.sources.count == 1 && session.selectedVideoID == 1301 }
+        session.selectEndpoint(.end)
+
+        // Zoom in until visible span is tight (~1s..2s, at most 2000ms)
+        while session.canZoomInFilmstrip && session.visibleFilmstripRange.durationMS > 1200 {
+            session.zoomInFilmstrip()
+        }
+        let range0 = session.visibleFilmstripRange
+        let span0 = range0.durationMS
+        expect(session.isFilmstripZoomedIn && span0 <= 1200 && range0.startMS <= 120_000 && 120_000 <= range0.endMS,
+               "R3 #3: zoomed tightly around endMS=120000 (\(range0.startMS)..\(range0.endMS), span=\(span0))")
+
+        // Step forward by 1 frame (120_000 -> 120_040), still strictly inside range0 -> viewport MUST NOT move
+        session.stepSelectedEndpoint(direction: 1)
+        _ = waitUntil(timeout: 2.0) { session.selectedCut?.endMS == 120_040 }
+        expect(session.visibleFilmstripRange == range0,
+               "R3 #3: stepping inside visible range did NOT pan viewport")
+
+        // Step forward repeatedly until endpoint crosses range0.endMS -> viewport MUST pan while keeping exact span0!
+        let filmCountBeforePan = stub.filmstripRequests.count
+        var safety = 0
+        while (session.selectedCut?.endMS ?? 0) <= range0.endMS && safety < 50 {
+            let prevEnd = session.selectedCut?.endMS ?? 0
+            session.stepSelectedEndpoint(direction: 1)
+            _ = waitUntil(timeout: 1.5) { (session.selectedCut?.endMS ?? 0) > prevEnd }
+            safety += 1
+        }
+        let endAfterRightCross = session.selectedCut?.endMS ?? 0
+        let rangeAfterRightPan = session.visibleFilmstripRange
+        expect(endAfterRightCross > range0.endMS,
+               "R3 #3: stepped past initial right edge (end=\(endAfterRightCross), oldEnd=\(range0.endMS))")
+        expect(rangeAfterRightPan != range0,
+               "R3 #3: viewport panned right when endpoint left visible range")
+        expect(rangeAfterRightPan.startMS <= endAfterRightCross && endAfterRightCross <= rangeAfterRightPan.endMS,
+               "R3 #3: panned viewport contains stepped endpoint (\(rangeAfterRightPan.startMS) <= \(endAfterRightCross) <= \(rangeAfterRightPan.endMS))")
+        expect(rangeAfterRightPan.durationMS == span0,
+               "R3 #3: auto-pan preserved exact zoom level (span before=\(span0), after=\(rangeAfterRightPan.durationMS))")
+        let refetchedAfterPan = waitUntil(timeout: 1.5) { stub.filmstripRequests.count > filmCountBeforePan }
+        expect(refetchedAfterPan, "R3 #3: auto-pan triggered filmstrip refetch for panned range")
+
+        // Now step backward until endpoint crosses rangeAfterRightPan.startMS -> pans left preserving span0
+        safety = 0
+        while (session.selectedCut?.endMS ?? 0) >= rangeAfterRightPan.startMS && safety < 60 {
+            let prevEnd = session.selectedCut?.endMS ?? 0
+            session.stepSelectedEndpoint(direction: -1)
+            _ = waitUntil(timeout: 1.5) { (session.selectedCut?.endMS ?? 0) < prevEnd }
+            safety += 1
+        }
+        let endAfterLeftCross = session.selectedCut?.endMS ?? 0
+        let rangeAfterLeftPan = session.visibleFilmstripRange
+        expect(endAfterLeftCross < rangeAfterRightPan.startMS &&
+               rangeAfterLeftPan.startMS <= endAfterLeftCross && endAfterLeftCross <= rangeAfterLeftPan.endMS &&
+               rangeAfterLeftPan.durationMS == span0,
+               "R3 #3: stepping past left edge panned left preserving span (end=\(endAfterLeftCross), range=\(rangeAfterLeftPan.startMS)..\(rangeAfterLeftPan.endMS), span=\(rangeAfterLeftPan.durationMS))")
+
+        session.shutdownImmediately()
+    }
+
+    // -------------------------------------------------------------------------
+    // Round 3 Issue #4: visibleRowTracker mutations do NOT invalidate @Observable session
+    // -------------------------------------------------------------------------
+    do {
+        final class FlagBox: @unchecked Sendable {
+            private let lock = NSLock()
+            private var value = false
+            func set() { lock.lock(); value = true; lock.unlock() }
+            func get() -> Bool { lock.lock(); defer { lock.unlock() }; return value }
+        }
+        let session = StudioSeriesEditorSession()
+        let invalidated = FlagBox()
+        withObservationTracking {
+            _ = session.selectedVideoID
+            _ = session.visibleRowTracker.isVisible(itemID: "ep:done:1")
+        } onChange: {
+            invalidated.set()
+        }
+        session.visibleRowTracker.setVisible(true, itemID: "ep:done:1")
+        session.visibleRowTracker.setVisible(false, itemID: "ep:done:1")
+        session.visibleRowTracker.markDisappeared(itemID: "ep:done:1")
+        session.visibleRowTracker.clear()
+        expect(!invalidated.get(),
+               "R3 #4: mutating visibleRowTracker does NOT trigger @Observable body invalidation")
+    }
+
+    // -------------------------------------------------------------------------
+    // Round 3 Issue #5: onDisappear removes recycled rows (no stale visibleRowIDs on fast scroll)
+    // Unit test + real offscreen NSWindow 120-episode fast-scroll test
+    // -------------------------------------------------------------------------
+    do {
+        let tracker = StudioSeriesVisibleRowTracker()
+        tracker.setVisible(true, itemID: "ep:needs:10")
+        expect(tracker.isVisible(itemID: "ep:needs:10"), "R3 #5 (unit): row marked visible")
+
+        // Cross-group move: new group item becomes visible, then old group item fires onDisappear -> MUST NOT clobber new group!
+        tracker.setVisible(true, itemID: "ep:done:10")
+        tracker.markDisappeared(itemID: "ep:needs:10")
+        expect(!tracker.isVisible(itemID: "ep:needs:10") && tracker.isVisible(itemID: "ep:done:10"),
+               "R3 #5 (unit): old group onDisappear removes only old group key, keeps new group visible")
+
+        // Fast scroll recycling without onScrollVisibilityChange(false): onDisappear removes it
+        tracker.markDisappeared(itemID: "ep:done:10")
+        expect(!tracker.isVisible(itemID: "ep:done:10"),
+               "R3 #5 (unit): onDisappear clears recycled row visibility")
+    }
+
+    stub.reset()
+    do {
+        let items = (1...120).map { i in
+            EditTrimItem(videoID: 1500 + i, cuts: [
+                EditTrimCut(kind: "intro", status: "detected", startMS: 30_000, endMS: 120_000),
+                EditTrimCut(kind: "outro", status: "detected", startMS: 2_500_000, endMS: 2_620_000),
+            ])
+        }
+        let sources = (1...120).map { i in
+            EditSourceInfo(videoID: 1500 + i, name: "FastScroll \(i).mkv", title: "第 \(i) 集", durationMS: 2_700_000)
+        }
+        stub.setProject(.init(
+            id: 705, title: "长列表快滚 120 集", status: "draft", revision: 1, progress: 0,
+            recipe: EditRecipe(v: 1, trimIntro: EditTrimRecipe(targets: ["intro", "outro"], items: items)),
+            analysisJSON: nil, sources: sources
+        ))
+
+        let appState = AppState()
+        appState.activeProfile = profile
+        appState.api = APIClient(profile: profile)
+
+        let req = StudioEditorRequest(kind: .trimIntro, videoIDs: items.map(\.videoID), projectID: 705, title: "快滚测试")
+        let win = makeStrictStudioWindow(width: 1120, height: 700)
+        let host = FirstMouseHostingView(
+            rootView: StudioSeriesEditorView(request: req) {}
+                .environment(appState)
+                .frame(width: 1120, height: 700)
+        )
+        win.contentView = host
+        host.frame = win.contentView!.bounds
+        win.orderBack(nil)
+
+        _ = waitUntil(timeout: 3.0) { (appState.activeStudioSession as? StudioDraftSession)?.sources.count == 120 }
+        pumpRunLoop(0.2)
+
+        guard let sv = findLeftScrollView(in: host, maxMidX: win.frame.width - 400),
+              let docView = sv.documentView else {
+            expect(false, "R3 #5: found left NSScrollView for 120-episode fast scroll")
+            win.contentView = nil
+            win.close()
+            return
+        }
+
+        // Fast-jump straight to the bottom so top rows (ep 1..20) are recycled offscreen in one leap!
+        let maxY = max(0, docView.bounds.height - sv.contentView.bounds.height)
+        expect(maxY > 1500, "R3 #5: 120-episode list has large scrollable height (maxY=\(maxY))")
+        sv.contentView.scroll(to: NSPoint(x: 0, y: maxY))
+        sv.reflectScrolledClipView(sv.contentView)
+        pumpRunLoop(0.35)
+        let bottomY = sv.contentView.bounds.origin.y
+        expect(bottomY > 1500, "R3 #5: scrolled fast to bottom (bottomY=\(bottomY))")
+
+        // Selection is still on ep 1 (offscreen at top). Pressing ArrowDown selects ep 2 (also offscreen & recycled!).
+        // If ep 2 had remained stale in visibleRowTracker, auto-scroll would NOT happen and scrollY would stay at bottomY!
+        sendKey(in: win, keyCode: 125) // ArrowDown -> selects ep 2
+        let scrolledBackToTop = waitUntil(timeout: 2.5) {
+            sv.contentView.bounds.origin.y < 300
+        }
+        expect(scrolledBackToTop,
+               "R3 #5: selecting offscreen recycled row 2 after fast scroll brought list back to top (bottomY=\(bottomY), nowY=\(sv.contentView.bounds.origin.y))")
+
+        (appState.activeStudioSession as? StudioDraftSession)?.shutdownImmediately()
+        win.contentView = nil
+        win.close()
+    }
+}
+
 // MARK: - Main Entrypoint
 
 MainActor.assumeIsolated {
@@ -2570,6 +3054,7 @@ MainActor.assumeIsolated {
 
     runOffscreenWindowE2ETests(stub: stub, profile: profile)
     runReviewFixRegressionTests(stub: stub, profile: profile)
+    runRound3RegressionTests(stub: stub, profile: profile)
 
     if failCount > 0 {
         fputs("StudioSeriesCheck: \(failCount) FAILED, \(passCount) passed.\n", stderr)

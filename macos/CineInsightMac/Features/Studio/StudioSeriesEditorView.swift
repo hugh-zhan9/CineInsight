@@ -10,7 +10,6 @@ struct StudioSeriesEditorView: View {
 
     @State private var session = StudioSeriesEditorSession()
     @State private var keyMonitor: Any?
-    @State private var visibleRowIDs: Set<Int> = []
 
     var body: some View {
         ZStack {
@@ -408,11 +407,10 @@ struct StudioSeriesEditorView: View {
                                 episodeRowView(row)
                                     .id(item.id)
                                     .onScrollVisibilityChange(threshold: 0.9) { visible in
-                                        if visible {
-                                            visibleRowIDs.insert(row.videoID)
-                                        } else {
-                                            visibleRowIDs.remove(row.videoID)
-                                        }
+                                        session.visibleRowTracker.setVisible(visible, itemID: item.id)
+                                    }
+                                    .onDisappear {
+                                        session.visibleRowTracker.markDisappeared(itemID: item.id)
                                     }
                             }
                         }
@@ -420,8 +418,8 @@ struct StudioSeriesEditorView: View {
                 }
                 .onChange(of: session.selectedVideoID) { _, newID in
                     guard let newID else { return }
-                    guard !visibleRowIDs.contains(newID) else { return }
                     guard let anchorID = session.scrollAnchorID(for: newID) else { return }
+                    guard !session.visibleRowTracker.isVisible(itemID: anchorID) else { return }
                     if reduceMotion {
                         proxy.scrollTo(anchorID, anchor: .center)
                     } else {
@@ -725,14 +723,26 @@ struct StudioSeriesEditorView: View {
         }()
 
         return VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 6) {
-                Text(showDetailedTime
-                     ? StudioTimeFormatting.formatMilliseconds(ms: visibleRange.startMS)
-                     : StudioTimeFormatting.formatClock(ms: visibleRange.startMS))
-                    .font(CinemaTheme.caption(11.5))
-                    .foregroundStyle(CinemaTheme.inkSecondary)
+            ZStack {
+                HStack(spacing: 6) {
+                    Text(showDetailedTime
+                         ? StudioTimeFormatting.formatMilliseconds(ms: visibleRange.startMS)
+                         : StudioTimeFormatting.formatClock(ms: visibleRange.startMS))
+                        .font(CinemaTheme.caption(11.5))
+                        .foregroundStyle(CinemaTheme.inkSecondary)
+                        .monospacedDigit()
+                        .lineLimit(1)
 
-                Spacer(minLength: 4)
+                    Spacer(minLength: 4)
+
+                    Text(showDetailedTime
+                         ? StudioTimeFormatting.formatMilliseconds(ms: visibleRange.endMS)
+                         : StudioTimeFormatting.formatClock(ms: visibleRange.endMS))
+                        .font(CinemaTheme.caption(11.5))
+                        .foregroundStyle(CinemaTheme.inkSecondary)
+                        .monospacedDigit()
+                        .lineLimit(1)
+                }
 
                 HStack(spacing: 4) {
                     StudioIconButton(
@@ -755,26 +765,23 @@ struct StudioSeriesEditorView: View {
                     }
                     .accessibilityIdentifier("studio.series.zoomIn")
 
-                    if session.isFilmstripZoomedIn {
-                        StudioChipButton(title: "全部") {
-                            session.resetFilmstripZoom()
-                        }
-                        .accessibilityIdentifier("studio.series.zoomReset")
+                    StudioChipButton(
+                        title: "全部",
+                        isDisabled: !session.isFilmstripZoomedIn
+                    ) {
+                        session.resetFilmstripZoom()
                     }
+                    .accessibilityIdentifier("studio.series.zoomReset")
                 }
-
-                Spacer(minLength: 4)
-
-                Text(showDetailedTime
-                     ? StudioTimeFormatting.formatMilliseconds(ms: visibleRange.endMS)
-                     : StudioTimeFormatting.formatClock(ms: visibleRange.endMS))
-                    .font(CinemaTheme.caption(11.5))
-                    .foregroundStyle(CinemaTheme.inkSecondary)
             }
+            .frame(height: 26)
 
-            if session.isFilmstripZoomedIn {
-                filmstripOverviewBar(window: window, visibleRange: visibleRange, selectedRange: displayRange)
-            }
+            filmstripOverviewBar(
+                window: window,
+                visibleRange: visibleRange,
+                selectedRange: displayRange,
+                isZoomedIn: session.isFilmstripZoomedIn
+            )
 
             StudioSeriesFilmstripControl(
                 filmstripImage: session.filmstrip?.videoID == row.videoID && session.filmstrip?.kind == session.selectedCutKind
@@ -838,7 +845,8 @@ struct StudioSeriesEditorView: View {
     private func filmstripOverviewBar(
         window: StudioTimeRange,
         visibleRange: StudioTimeRange,
-        selectedRange: StudioTimeRange?
+        selectedRange: StudioTimeRange?,
+        isZoomedIn: Bool
     ) -> some View {
         GeometryReader { geo in
             let w = max(1, geo.size.width)
@@ -854,25 +862,27 @@ struct StudioSeriesEditorView: View {
                     let sx1 = CGFloat(StudioSeriesEditorModel.normalizedX(forTimeMS: sel.startMS, in: window)) * w
                     let sx2 = CGFloat(StudioSeriesEditorModel.normalizedX(forTimeMS: sel.endMS, in: window)) * w
                     Rectangle()
-                        .fill(CinemaTheme.coral.opacity(0.55))
+                        .fill(CinemaTheme.coral.opacity(isZoomedIn ? 0.55 : 0.30))
                         .frame(width: max(2, sx2 - sx1), height: geo.size.height)
                         .offset(x: sx1)
                 }
 
                 RoundedRectangle(cornerRadius: 4, style: .continuous)
-                    .fill(CinemaTheme.inkPrimary.opacity(0.14))
+                    .fill(CinemaTheme.inkPrimary.opacity(isZoomedIn ? 0.14 : 0.05))
                     .overlay(
                         RoundedRectangle(cornerRadius: 4, style: .continuous)
-                            .stroke(CinemaTheme.inkPrimary, lineWidth: 1.5)
+                            .stroke(isZoomedIn ? CinemaTheme.inkPrimary : CinemaTheme.hairline, lineWidth: isZoomedIn ? 1.5 : 1)
                     )
                     .frame(width: vpW, height: geo.size.height)
                     .offset(x: min(max(0, vpX), max(0, w - vpW)))
             }
             .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
             .contentShape(Rectangle())
+            .allowsHitTesting(isZoomedIn)
             .gesture(
                 DragGesture(minimumDistance: 0)
                     .onChanged { value in
+                        guard isZoomedIn else { return }
                         let frac = max(0, min(1, Double(value.location.x / w)))
                         let centerMS = StudioSeriesEditorModel.timeMS(forNormalizedX: frac, in: window)
                         session.panFilmstrip(toCenterMS: centerMS)
