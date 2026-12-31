@@ -314,6 +314,7 @@ func (s *iosHTTPServer) handleVideoEdit(w http.ResponseWriter, r *http.Request, 
 		list, err := svc.ListProjectsBefore(ctx, parseIOSUintQuery(r, "before_id", 0), parseIOSIntQuery(r, "limit", 0))
 		for i := range list {
 			list[i].Title = editPublicText(list[i].Title)
+			list[i].HDTitle = editPublicText(list[i].HDTitle)
 			list[i].ErrorMessage = editPublicText(list[i].ErrorMessage)
 		}
 		reply(map[string]any{"projects": list}, err)

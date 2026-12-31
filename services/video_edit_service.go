@@ -207,6 +207,7 @@ type EditProjectView struct {
 
 // EditProjectSummary 是项目列表的一行。
 type EditProjectSummary struct {
+	HDTitle        string     `json:"hd_title,omitempty"`
 	VideoIDs       []uint     `json:"video_ids"`
 	ID             uint       `json:"id"`
 	Kind           string     `json:"kind"`
@@ -484,6 +485,7 @@ func (s *VideoEditService) ListProjectsBefore(ctx context.Context, beforeID uint
 	for _, item := range items {
 		byProject[item.ProjectID] = append(byProject[item.ProjectID], item)
 	}
+	hdRows := make(map[uint][]int)
 	for _, project := range projects {
 		projectItems := byProject[project.ID]
 		completed := 0
@@ -501,6 +503,10 @@ func (s *VideoEditService) ListProjectsBefore(ctx context.Context, beforeID uint
 		if err != nil {
 			return nil, err
 		}
+		if project.Kind == models.VideoEditKindHDReplace && recipe.HDReplace != nil {
+			hdID := recipe.HDReplace.HDVideoID
+			hdRows[hdID] = append(hdRows[hdID], len(summaries))
+		}
 		summaries = append(summaries, EditProjectSummary{
 			VideoIDs: editRecipeVideoIDs(recipe),
 			ID:       project.ID, Kind: project.Kind, Title: project.Title, Status: project.Status,
@@ -508,6 +514,22 @@ func (s *VideoEditService) ListProjectsBefore(ctx context.Context, beforeID uint
 			Progress: editItemsProgress(projectItems), ErrorCode: errorCode, ErrorMessage: errorMessage,
 			CreatedAt: project.CreatedAt, UpdatedAt: project.UpdatedAt, FinishedAt: project.FinishedAt,
 		})
+	}
+	if len(hdRows) > 0 {
+		hdIDs := make([]uint, 0, len(hdRows))
+		for id := range hdRows {
+			hdIDs = append(hdIDs, id)
+		}
+		videos, err := visibleEditVideos(db.Select("videos.id", "videos.name", "videos.display_title"), hdIDs, s.now())
+		if err != nil {
+			return nil, err
+		}
+		for id, video := range videos {
+			title := scrubAbsolutePaths(editVideoDisplayName(video))
+			for _, i := range hdRows[id] {
+				summaries[i].HDTitle = title
+			}
+		}
 	}
 	return summaries, nil
 }

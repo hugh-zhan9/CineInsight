@@ -318,3 +318,36 @@ func TestVideoEditStudioVersionVisibility(t *testing.T) {
 		t.Fatal(members, err)
 	}
 }
+
+func TestVideoEditStudioHTTPHDTitle(t *testing.T) {
+	h := newIOSTestHarness(t)
+	web := h.server.WebHandler(newWebTestFS())
+	hd := models.Video{Name: "HD.mp4", Directory: h.scanDir, Path: filepath.Join(h.scanDir, "HD.mp4"), DisplayTitle: "蓝光版：" + h.scanDir + "/private.mp4"}
+	if err := database.DB.Create(&hd).Error; err != nil {
+		t.Fatal(err)
+	}
+	for _, kind := range []string{"merge", "hd_replace"} {
+		body := map[string]any{"kind": kind, "video_ids": []uint{h.video.ID, hd.ID}}
+		if rec := doWebReq(t, web, "POST", editAPI+"open-project", "127.0.0.1:1", body, nil, nil); rec.Code != 200 {
+			t.Fatalf("%d %s", rec.Code, rec.Body)
+		}
+	}
+	rec := doWebReq(t, web, "GET", editAPI+"projects", "127.0.0.1:1", nil, nil, nil)
+	if rec.Code != 200 || strings.Contains(rec.Body.String(), h.scanDir) {
+		t.Fatalf("%d %s", rec.Code, rec.Body)
+	}
+	var body struct {
+		Projects []map[string]any `json:"projects"`
+	}
+	decodeTestJSON(t, rec, &body)
+	if len(body.Projects) != 2 {
+		t.Fatal(body.Projects)
+	}
+	title, _ := body.Projects[0]["hd_title"].(string)
+	if !strings.HasPrefix(title, "蓝光版") || strings.Contains(title, "private.mp4") {
+		t.Fatal(body.Projects[0])
+	}
+	if _, ok := body.Projects[1]["hd_title"]; ok {
+		t.Fatal(body.Projects[1])
+	}
+}
