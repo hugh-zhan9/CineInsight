@@ -14,7 +14,7 @@ import (
 
 // readHashSequence 单趟读取 [startMS, startMS+durationMS) 的 4fps（或 stepMS）dHash 序列。
 // 一个 ffmpeg 进程、参数数组、不经 shell；读失败先杀进程再 Wait，否则 ffmpeg 会卡在满管道上。
-func readHashSequence(ctx context.Context, ffmpegBin, path string, startMS, durationMS, stepMS int64) (Sequence, error) {
+func readHashSequence(ctx context.Context, ffmpegBin, path string, startMS, durationMS, stepMS int64, progress func(float64)) (Sequence, error) {
 	if ffmpegBin == "" || path == "" {
 		return Sequence{}, errors.New("editalign: 缺少 ffmpeg 或视频路径")
 	}
@@ -34,6 +34,7 @@ func readHashSequence(ctx context.Context, ffmpegBin, path string, startMS, dura
 		"-vf", fmt.Sprintf("fps=1000/%d,scale=9:8:flags=area,format=gray", stepMS),
 		"-f", "rawvideo", "pipe:1")
 
+	lastStep := int64(0)
 	sequence := Sequence{StartMS: startMS, StepMS: stepMS}
 	err := runFFmpegStream(ctx, ffmpegBin, path, args, hashGrayBytes, func(frame []byte) error {
 		if len(sequence.Hashes) >= maxHashFrames {
@@ -44,6 +45,13 @@ func readHashSequence(ctx context.Context, ffmpegBin, path string, startMS, dura
 			return err
 		}
 		sequence.Hashes = append(sequence.Hashes, hash)
+		if progress != nil && durationMS > 0 {
+			step := min(int64(20), int64(len(sequence.Hashes))*stepMS*20/durationMS)
+			if step > lastStep {
+				progress(float64(step) / 20)
+				lastStep = step
+			}
+		}
 		return nil
 	})
 	if err != nil {

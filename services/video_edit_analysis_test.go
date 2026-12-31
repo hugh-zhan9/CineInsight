@@ -10,7 +10,7 @@ import (
 )
 
 func fakeEditAnalysisReaders(service *VideoEditService) {
-	service.readHashes = func(ctx context.Context, ffmpeg, path string, startMS, durationMS, stepMS int64) (editalign.Sequence, error) {
+	service.readHashes = func(ctx context.Context, ffmpeg, path string, startMS, durationMS, stepMS int64, progress func(float64)) (editalign.Sequence, error) {
 		return editalign.Sequence{StartMS: startMS, StepMS: stepMS, Hashes: make([]uint64, durationMS/stepMS)}, ctx.Err()
 	}
 	service.grayReader = func(ffmpeg, path string, side int) editalign.GrayFrameReader {
@@ -26,7 +26,7 @@ func TestVideoEditAnalyzeIntrosWritesUnconfirmedItems(t *testing.T) {
 	dir := t.TempDir()
 	a, b, c := media.addFakeSource(t, dir, "e1.mkv", 1_500_000), media.addFakeSource(t, dir, "e2.mkv", 1_500_000), media.addFakeSource(t, dir, "e3.mkv", 300_000)
 	var windows []int64
-	service.readHashes = func(ctx context.Context, ffmpeg, path string, startMS, durationMS, stepMS int64) (editalign.Sequence, error) {
+	service.readHashes = func(ctx context.Context, ffmpeg, path string, startMS, durationMS, stepMS int64, progress func(float64)) (editalign.Sequence, error) {
 		windows = append(windows, durationMS)
 		return editalign.Sequence{StepMS: stepMS}, nil
 	}

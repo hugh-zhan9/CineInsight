@@ -22,6 +22,7 @@ const editAnalysisStepMS = 250
 
 // EditAnalysisResult 是项目最近一轮分析的结果（存于 analysis_json）。
 type EditAnalysisResult struct {
+	Cuts       []EditCutResult      `json:"cuts,omitempty"`
 	Kind       string               `json:"kind"`
 	Crops      []EditCropResult     `json:"crops"`
 	Status     string               `json:"status"`
@@ -31,6 +32,15 @@ type EditAnalysisResult struct {
 	FinishedAt *time.Time           `json:"finished_at" ts_type:"string"`
 	Intros     []EditIntroResult    `json:"intros"`
 	Segments   []EditAlignedSegment `json:"segments"`
+}
+
+type EditCutResult struct {
+	VideoID uint `json:"video_id"`
+	EditCut
+	MatchedWith int    `json:"matched_with"`
+	Source      string `json:"source"`
+	Applied     bool   `json:"applied"`
+	DurationMS  int64  `json:"duration_ms"`
 }
 
 // EditIntroResult 是一个来源的片头识别结果；applied=false 表示该项已确认、没有被覆盖。
@@ -99,6 +109,10 @@ func (s *VideoEditService) AnalyzeProject(ctx context.Context, request EditAnaly
 		if recipe.TrimIntro == nil || len(recipe.TrimIntro.Items) < 2 {
 			return nil, editError("analysis_not_applicable", "自动识别片头至少需要两项")
 		}
+		if len(recipe.TrimIntro.Targets) > 0 {
+			window = videoEditDefaultIntroWindowMS
+			break
+		}
 		window = request.WindowMS
 		if window == 0 {
 			window = recipe.TrimIntro.AnalysisWindowMS
@@ -114,8 +128,10 @@ func (s *VideoEditService) AnalyzeProject(ctx context.Context, request EditAnaly
 	default:
 		return nil, editError("analysis_not_applicable", "顺序合并不需要分析")
 	}
-	if _, err := loadEditVideos(ctx, editRecipeVideoIDs(recipe)); err != nil {
-		return nil, err
+	if recipe.TrimIntro == nil || len(recipe.TrimIntro.Targets) == 0 {
+		if _, err := loadEditVideos(ctx, editRecipeVideoIDs(recipe)); err != nil {
+			return nil, err
+		}
 	}
 	s.mu.Lock()
 	if s.stopping {
@@ -130,10 +146,11 @@ func (s *VideoEditService) AnalyzeProject(ctx context.Context, request EditAnaly
 	s.analysis.Add(1)
 	s.mu.Unlock()
 	db, err := editDB(ctx)
+	project.UpdatedAt = s.now()
 	if err == nil {
 		result := db.Model(&models.VideoEditProject{}).
 			Where("id = ? AND revision = ? AND status = ?", project.ID, request.ExpectedRevision, models.VideoEditStatusDraft).
-			Updates(map[string]any{"status": models.VideoEditStatusAnalyzing, "updated_at": s.now()})
+			Updates(map[string]any{"status": models.VideoEditStatusAnalyzing, "updated_at": project.UpdatedAt})
 		err = result.Error
 		if err == nil && result.RowsAffected == 0 {
 			err = s.conflictError(ctx, project.ID)
@@ -158,9 +175,11 @@ func (s *VideoEditService) AnalyzeProject(ctx context.Context, request EditAnaly
 		cancel()
 	}
 	s.mu.Unlock()
-	go s.runAnalysis(analysisCtx, cancel, done, project, recipe, window)
 	s.emit(VideoEditStateEvent{ProjectID: project.ID, Status: models.VideoEditStatusAnalyzing})
-	return s.GetProject(ctx, project.ID)
+	project.Status = models.VideoEditStatusAnalyzing
+	view := buildEditProjectView(project, nil)
+	go s.runAnalysis(analysisCtx, cancel, done, project, recipe, window)
+	return view, nil
 }
 
 // CancelAnalysis 取消进行中的分析并等它写回 draft（最多 15 秒）；配方不变。
@@ -220,7 +239,11 @@ func (s *VideoEditService) runAnalysis(ctx context.Context, cancel context.Cance
 			defer s.slot.Release()
 			switch project.Kind {
 			case models.VideoEditKindTrimIntro:
-				err = s.analyzeIntros(ctx, project.ID, &recipe, window, &result)
+				if len(recipe.TrimIntro.Targets) > 0 {
+					err = s.analyzeSeasonCuts(ctx, project.ID, recipe.TrimIntro, &result)
+				} else {
+					err = s.analyzeIntros(ctx, project.ID, &recipe, window, &result)
+				}
 			case models.VideoEditKindCrop:
 				err = s.analyzeCrops(ctx, project.ID, &recipe, &result)
 			case models.VideoEditKindHDReplace:
@@ -232,6 +255,7 @@ func (s *VideoEditService) runAnalysis(ctx context.Context, cancel context.Cance
 	result.FinishedAt = &finished
 	writeRecipe := err == nil && ctx.Err() == nil
 	if !writeRecipe {
+		result.Cuts = nil
 		result.Crops = nil
 		result.Intros, result.Segments = []EditIntroResult{}, []EditAlignedSegment{}
 		if ctx.Err() != nil || errors.Is(err, context.Canceled) {
@@ -269,7 +293,7 @@ func (s *VideoEditService) finishAnalysis(ctx context.Context, projectID uint, r
 }
 
 // editAlignSource 读一个视频前 windowMS（≤0 为全片）的 4fps dHash 序列并组装 editalign.Source。
-func (s *VideoEditService) editAlignSource(ctx context.Context, ffmpeg string, video models.Video, windowMS int64) (editalign.Source, error) {
+func (s *VideoEditService) editAlignSource(ctx context.Context, ffmpeg string, video models.Video, windowMS int64, progress func(float64)) (editalign.Source, error) {
 	probe, err := s.probeEditSource(ctx, video.Path)
 	if err != nil {
 		return editalign.Source{}, editError("probe_failed", "《%s》探测失败", video.Name)
@@ -278,7 +302,7 @@ func (s *VideoEditService) editAlignSource(ctx context.Context, ffmpeg string, v
 	if windowMS > 0 && windowMS < readMS {
 		readMS = windowMS
 	}
-	sequence, err := s.readHashes(ctx, ffmpeg, video.Path, 0, readMS, editAnalysisStepMS)
+	sequence, err := s.readHashes(ctx, ffmpeg, video.Path, 0, readMS, editAnalysisStepMS, progress)
 	if err != nil {
 		if ctx.Err() != nil {
 			return editalign.Source{}, ctx.Err()
@@ -305,7 +329,7 @@ func (s *VideoEditService) analyzeIntros(ctx context.Context, projectID uint, re
 	}
 	sources := make([]editalign.Source, 0, len(items))
 	for index, item := range items {
-		source, err := s.editAlignSource(ctx, ffmpeg, videos[item.VideoID], window)
+		source, err := s.editAlignSource(ctx, ffmpeg, videos[item.VideoID], window, nil)
 		if err != nil {
 			return err
 		}
@@ -362,12 +386,12 @@ func (s *VideoEditService) analyzeAlignment(ctx context.Context, projectID uint,
 	if err != nil {
 		return err
 	}
-	long, err := s.editAlignSource(ctx, ffmpeg, videos[hd.LongVideoID], 0)
+	long, err := s.editAlignSource(ctx, ffmpeg, videos[hd.LongVideoID], 0, func(p float64) { s.setAnalysisProgress(projectID, 0.3*p) })
 	if err != nil {
 		return err
 	}
 	s.setAnalysisProgress(projectID, 0.3)
-	high, err := s.editAlignSource(ctx, ffmpeg, videos[hd.HDVideoID], 0)
+	high, err := s.editAlignSource(ctx, ffmpeg, videos[hd.HDVideoID], 0, func(p float64) { s.setAnalysisProgress(projectID, 0.3+0.3*p) })
 	if err != nil {
 		return err
 	}
@@ -415,4 +439,94 @@ func (s *VideoEditService) analyzeAlignment(ctx context.Context, projectID uint,
 	hd.Segments = kept
 	s.setAnalysisProgress(projectID, 1)
 	return nil
+}
+
+// 每集只探测一次。章节优先，缺少结果的种类才读取本批的对应窗口。
+func (s *VideoEditService) analyzeSeasonCuts(ctx context.Context, projectID uint, trim *EditTrimRecipe, result *EditAnalysisResult) error {
+	db, err := editDB(ctx)
+	if err != nil {
+		return err
+	}
+	ids := make([]uint, len(trim.Items))
+	for i, item := range trim.Items {
+		ids[i] = item.VideoID
+	}
+	sources, err := s.visibleEditSources(ctx, db, ids)
+	if err != nil {
+		return err
+	}
+	var videos []models.Video
+	var durations []int64
+	chapters := map[uint]map[string]EditCutSuggestion{}
+	for _, id := range ids {
+		sc := sources[id]
+		if !sc.ok {
+			continue
+		}
+		ch, err := s.cutChapters(ctx, db, sc)
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if err != nil {
+			if VideoEditErrorCode(err) == "probe_failed" {
+				continue
+			}
+			return err
+		}
+		chapters[id] = chapterCuts(ch, sc.probe.DurationMS)
+		videos = append(videos, sc.video)
+		durations = append(durations, sc.probe.DurationMS)
+	}
+	for k, kind := range trim.Targets {
+		needMatch := false
+		for _, v := range videos {
+			if _, ok := chapters[v.ID][kind]; !ok {
+				needMatch = true
+				break
+			}
+		}
+		byID := map[uint]editalign.IntroResult{}
+		var failed map[uint]bool
+		if needMatch && len(videos) >= 2 {
+			bin, err := s.findFFmpeg()
+			if err != nil {
+				return editError("analysis_failed", "找不到 ffmpeg")
+			}
+			var matches []editalign.IntroResult
+			// 各种类平分总进度，每种前 80% 按集读取指纹，后 20% 留给比对和细化。
+			matches, failed, err = s.matchCutWindow(ctx, bin, kind, videos, durations, 0, func(fraction float64) {
+				s.setAnalysisProgress(projectID, (float64(k)+0.8*fraction)/float64(len(trim.Targets)))
+			})
+			if err != nil {
+				return err
+			}
+			for _, m := range matches {
+				byID[m.SourceID] = m
+			}
+		}
+		for i, item := range trim.Items {
+			id := item.VideoID
+			entry := EditCutResult{VideoID: id, EditCut: EditCut{Kind: kind, Status: EditDetectUndetected}, DurationMS: sources[id].probe.DurationMS}
+			if ch, ok := chapters[id][kind]; ok {
+				entry.Status, entry.Source, entry.StartMS, entry.EndMS = EditDetectDetected, "chapter", ch.StartMS, ch.EndMS
+			} else if chapters[id] == nil || failed[id] {
+				entry.Status, entry.DurationMS = "unreadable", 0
+			} else if m, ok := byID[id]; ok {
+				entry.Status = string(m.Status)
+				if m.Status == editalign.IntroDetected {
+					entry.StartMS, entry.EndMS = m.StartMS, m.EndMS
+					entry.MatchRate, entry.MatchedWith, entry.Source = clampEditRate(m.MatchRate), m.MatchedWith, "episodes"
+				}
+			}
+			for j, cut := range item.Cuts {
+				if cut.Kind == kind && !oneOf(cut.Status, EditOriginManual, "skipped") {
+					trim.Items[i].Cuts[j] = entry.EditCut
+					entry.Applied = true
+				}
+			}
+			result.Cuts = append(result.Cuts, entry)
+		}
+		s.setAnalysisProgress(projectID, float64(k+1)/float64(len(trim.Targets)))
+	}
+	return ctx.Err()
 }

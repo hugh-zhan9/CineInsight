@@ -44,7 +44,7 @@ type VideoEditService struct {
 	now           func() time.Time
 	detectIntros  func(ctx context.Context, sources []editalign.Source, opts editalign.IntroOptions) ([]editalign.IntroResult, error)
 	alignSegments func(ctx context.Context, long, hd editalign.Source, opts editalign.AlignOptions, progress func(done, total int)) ([]editalign.AlignedSegment, error)
-	readHashes    func(ctx context.Context, ffmpeg, path string, startMS, durationMS, stepMS int64) (editalign.Sequence, error)
+	readHashes    func(ctx context.Context, ffmpeg, path string, startMS, durationMS, stepMS int64, progress func(float64)) (editalign.Sequence, error)
 	grayReader    func(ffmpeg, path string, side int) editalign.GrayFrameReader
 	// publishTxHook 只在单测里设置：在入库事务内最后调用，返回错误即模拟事务失败。
 	publishTxHook func(tx *gorm.DB) error

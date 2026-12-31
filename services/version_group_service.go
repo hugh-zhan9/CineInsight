@@ -711,3 +711,99 @@ func (s *VersionGroupService) DismissSuggestion(ctx context.Context, videoIDs []
 		return tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&rows).Error
 	})
 }
+
+type EditVersionFailure struct {
+	ItemID  uint   `json:"item_id"`
+	Code    string `json:"code"`
+	Message string `json:"message"`
+}
+
+type EditVersionResult struct {
+	Linked  int                  `json:"linked"`
+	Skipped int                  `json:"skipped"`
+	Failed  []EditVersionFailure `json:"failed"`
+}
+
+// LinkEditOutputs 按成品独立处理，复用版本组的成员校验与 revision CAS。
+func (s *VersionGroupService) LinkEditOutputs(ctx context.Context, project *EditProjectView) (*EditVersionResult, error) {
+	if !oneOf(project.Kind, models.VideoEditKindTrimIntro, models.VideoEditKindHDReplace) {
+		return nil, editError("recipe_invalid", "只有去片头片尾和高清替换成品可建立版本组")
+	}
+	db, err := editDB(ctx)
+	if err != nil {
+		return nil, err
+	}
+	result := &EditVersionResult{Failed: []EditVersionFailure{}}
+	// 高清替换只需长版可见，不能从冻结计划的来源顺序推断长版。
+	originalID := func(item EditItemView) uint {
+		if project.Kind == models.VideoEditKindHDReplace {
+			return project.Recipe.HDReplace.LongVideoID
+		}
+		if len(item.SourceVideoIDs) == 0 {
+			return 0
+		}
+		return item.SourceVideoIDs[0]
+	}
+	var ids []uint
+	for _, item := range project.Items {
+		if item.Status == models.VideoEditStatusCompleted && item.OutputVideoID != nil {
+			ids = append(ids, originalID(item), *item.OutputVideoID)
+		}
+	}
+	visible, err := visibleEditVideos(db.Select("videos.id"), ids, time.Now())
+	if err != nil {
+		return nil, err
+	}
+	for _, item := range project.Items {
+		if item.Status != models.VideoEditStatusCompleted {
+			continue
+		}
+		original := originalID(item)
+		if item.OutputVideoID == nil || visible[original].ID == 0 || visible[*item.OutputVideoID].ID == 0 {
+			result.Failed = append(result.Failed, EditVersionFailure{item.ID, "source_missing", "原片或成品不存在或不可访问"})
+			continue
+		}
+		output := *item.OutputVideoID
+		pair := []uint{original, output}
+		membership, err := findVersionMemberConflict(db, pair)
+		if err != nil {
+			return nil, err
+		}
+		switch {
+		case membership == nil:
+			_, err = s.Create(ctx, pair, "")
+		case len(membership.GroupIDs) > 1:
+			err = membership
+		case len(membership.VideoIDs) == 2:
+			result.Skipped++
+			continue
+		default:
+			var group *VersionGroupDetail
+			group, err = s.Get(ctx, membership.GroupIDs[0])
+			if err == nil {
+				add := output
+				if membership.VideoIDs[0] == output {
+					add = original
+				}
+				_, err = s.AddMembers(ctx, group.GroupID, group.Revision, []uint{add})
+			}
+		}
+		if err == nil {
+			result.Linked++
+			continue
+		}
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		code, message, _ := strings.Cut(err.Error(), ": ")
+		switch {
+		case errors.Is(err, ErrVersionMemberConflict):
+			code, message = versionMemberConflictLabel, "视频已属于其他版本组"
+		case errors.Is(err, ErrVersionGroupConflict), errors.Is(err, ErrVersionGroupInvalid), errors.Is(err, ErrVersionGroupNotFound):
+		default:
+			code, message = "internal_error", "建立版本组失败"
+		}
+		result.Failed = append(result.Failed, EditVersionFailure{item.ID, code, scrubAbsolutePaths(message)})
+	}
+	return result, nil
+}

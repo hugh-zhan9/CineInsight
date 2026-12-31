@@ -126,8 +126,8 @@ func Informative(hash uint64) bool {
 }
 
 // ReadHashSequence 用 ffmpeg 读取 [startMS, startMS+durationMS) 的 dHash 序列（durationMS≤0 表示到结尾）。
-func ReadHashSequence(ctx context.Context, ffmpegBin, path string, startMS, durationMS, stepMS int64) (Sequence, error) {
-	return readHashSequence(ctx, ffmpegBin, path, startMS, durationMS, stepMS)
+func ReadHashSequence(ctx context.Context, ffmpegBin, path string, startMS, durationMS, stepMS int64, progress func(float64)) (Sequence, error) {
+	return readHashSequence(ctx, ffmpegBin, path, startMS, durationMS, stepMS, progress)
 }
 
 // NewFFmpegGrayReader 返回读取原帧率 side×side 灰度帧的读取器。

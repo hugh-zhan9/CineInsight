@@ -1,9 +1,11 @@
 package services
 
 import (
+	"context"
 	"fmt"
 	"math"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -730,58 +732,111 @@ func sanitizeEditBaseName(name string) string {
 	return cleaned
 }
 
-// buildTrimPlans：每个来源一项，去掉 [remove_start, remove_end)，画面规格取自身；已完成的项跳过。
-func (s *VideoEditService) buildTrimPlans(pre *EditPreflight, mode string, recipe EditRecipe, sources map[uint]*editSourceCtx, completedSeqs map[int]bool) []editPlan {
+// buildTrimPlans：每个来源一项，新模式按 targets 取移除区间并集，旧模式仍按单区间和确认状态导出。
+func (s *VideoEditService) buildTrimPlans(ctx context.Context, pre *EditPreflight, mode string, recipe EditRecipe, sources map[uint]*editSourceCtx, completedSeqs map[int]bool) []editPlan {
 	plans := []editPlan{}
+	targets := recipe.TrimIntro.Targets
+	allSkipped := len(targets) > 0
 	for index, item := range recipe.TrimIntro.Items {
 		seq := index + 1
+		if item.allSkipped(targets) {
+			continue
+		}
+		allSkipped = false
 		if completedSeqs[seq] {
 			continue
 		}
 		sc := sources[item.VideoID]
-		if sc == nil || !sc.ok {
-			continue
-		}
-		duration := sc.probe.DurationMS
-		key := fmt.Sprintf("%d", seq)
-		switch {
-		case item.RemoveStartMS >= item.RemoveEndMS:
-			pre.addError("range_invalid", "range_invalid:"+key, item.VideoID, seq, "第 %d 项的移除区间无效（开始须早于结束）", seq)
-			continue
-		case item.RemoveEndMS > duration:
-			pre.addError("range_invalid", "range_invalid:"+key, item.VideoID, seq, "第 %d 项的移除区间超出视频时长", seq)
-			continue
-		}
-		if !item.Confirmed {
-			pre.addError("unconfirmed", "unconfirmed:"+key, item.VideoID, seq, "第 %d 项尚未确认", seq)
+		suffix := " (去片头)"
+		var ranges []EditCropRange
+		if len(targets) > 0 {
+			var removed []EditCropRange
+			var intro, outro, unresolved bool
+			for _, cut := range item.Cuts {
+				if !slices.Contains(targets, cut.Kind) {
+					continue
+				}
+				switch cut.Status {
+				case "skipped":
+					continue
+				case EditDetectDetected, EditOriginManual:
+					removed = append(removed, EditCropRange{cut.StartMS, cut.EndMS})
+					if cut.Kind == "intro" {
+						intro = true
+					} else {
+						outro = true
+					}
+				default:
+					unresolved = true
+					pre.addError("unresolved_cut", fmt.Sprintf("unresolved_cut:%d:%s", seq, cut.Kind), item.VideoID, seq, "第 %d 项的片头或片尾尚未处理", seq)
+				}
+			}
+			if unresolved || sc == nil || !sc.ok {
+				continue
+			}
+			merged, err := mergeEditRanges(removed)
+			if err == nil {
+				ranges = keptEditRanges(sc.probe.DurationMS, nil, merged)
+			}
+			if len(ranges) == 0 {
+				pre.addError("range_invalid", fmt.Sprintf("range_invalid:%d", seq), item.VideoID, seq, "第 %d 项的移除区间超出视频时长或移除后没有剩余内容", seq)
+				continue
+			}
+			if !s.checkKeptFrames(ctx, pre, sc, seq, ranges) {
+				continue
+			}
+			if intro && outro {
+				suffix = " (去片头片尾)"
+			} else if outro {
+				suffix = " (去片尾)"
+			}
+		} else {
+			if sc == nil || !sc.ok {
+				continue
+			}
+			duration := sc.probe.DurationMS
+			key := fmt.Sprintf("%d", seq)
+			switch {
+			case item.RemoveStartMS >= item.RemoveEndMS:
+				pre.addError("range_invalid", "range_invalid:"+key, item.VideoID, seq, "第 %d 项的移除区间无效（开始须早于结束）", seq)
+				continue
+			case item.RemoveEndMS > duration:
+				pre.addError("range_invalid", "range_invalid:"+key, item.VideoID, seq, "第 %d 项的移除区间超出视频时长", seq)
+				continue
+			}
+			if !item.Confirmed {
+				pre.addError("unconfirmed", "unconfirmed:"+key, item.VideoID, seq, "第 %d 项尚未确认", seq)
+			}
+			if item.RemoveStartMS >= editMinSegmentMS {
+				ranges = append(ranges, EditCropRange{0, item.RemoveStartMS})
+			}
+			if duration-item.RemoveEndMS >= editMinSegmentMS {
+				ranges = append(ranges, EditCropRange{item.RemoveEndMS, duration})
+			}
+			if len(ranges) == 0 {
+				pre.addError("range_invalid", "range_invalid:"+key, item.VideoID, seq, "第 %d 项移除后没有剩余内容", seq)
+				continue
+			}
 		}
 		builder := newEditPlanBuilder(seq, models.VideoEditKindTrimIntro, mode)
 		builder.plan.Video = s.planVideoSpec(sc, mode)
 		audio := mapEditTracks(pre, seq, editTrackAudio, sc.video.ID, "source", sc.probe.Audio, nil, nil, mode)
 		subtitles := mapEditTracks(pre, seq, editTrackSubtitle, sc.video.ID, "source", sc.probe.Subtitles, nil, nil, mode)
 		source := builder.source(sc)
-		ranges := [][2]int64{}
-		if item.RemoveStartMS >= editMinSegmentMS {
-			ranges = append(ranges, [2]int64{0, item.RemoveStartMS})
-		}
-		if duration-item.RemoveEndMS >= editMinSegmentMS {
-			ranges = append(ranges, [2]int64{item.RemoveEndMS, duration})
-		}
-		if len(ranges) == 0 {
-			pre.addError("range_invalid", "range_invalid:"+key, item.VideoID, seq, "第 %d 项移除后没有剩余内容", seq)
-			continue
-		}
 		out := int64(0)
 		for _, r := range ranges {
 			builder.plan.Segments = append(builder.plan.Segments, editPlanSegment{
-				VideoSource: source, VideoStream: sc.probe.Video.Index, InMS: r[0], RequestedInMS: r[0], DurMS: r[1] - r[0], OutMS: out,
-				Audio: audio.segmentRefs(sc.video.ID, source, r[0]), Subtitles: subtitles.segmentRefs(sc.video.ID, source, r[0]),
-				SidecarSource: source, SidecarInMS: r[0],
+				VideoSource: source, VideoStream: sc.probe.Video.Index, InMS: r.StartMS, RequestedInMS: r.StartMS, DurMS: r.EndMS - r.StartMS, OutMS: out,
+				Audio: audio.segmentRefs(sc.video.ID, source, r.StartMS), Subtitles: subtitles.segmentRefs(sc.video.ID, source, r.StartMS),
+				SidecarSource: source, SidecarInMS: r.StartMS,
 			})
-			out += r[1] - r[0]
+			out += r.EndMS - r.StartMS
 		}
-		s.completeEditPlan(pre, builder, []*editSourceCtx{sc}, sc, " (去片头)", audio, subtitles)
+		s.completeEditPlan(pre, builder, []*editSourceCtx{sc}, sc, suffix, audio, subtitles)
 		plans = append(plans, builder.plan)
+	}
+	if allSkipped {
+		pre.addError("nothing_to_export", "nothing_to_export", 0, 0, "所有集均已跳过，没有可导出的内容")
 	}
 	return plans
 }

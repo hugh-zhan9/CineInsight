@@ -8,6 +8,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -554,7 +555,7 @@ func (s *VideoEditService) preflight(ctx context.Context, project models.VideoEd
 		pre.addError("recipe_invalid", "recipe_invalid", 0, 0, "%s", err.Error())
 		return pre, nil, nil
 	}
-	ids := editPreflightVideoIDs(recipe, completedSeqs)
+	ids := recipe.PreflightVideoIDs(completedSeqs)
 	sources, err := s.collectEditSources(ctx, pre, ids)
 	if err != nil {
 		return nil, nil, err
@@ -568,7 +569,7 @@ func (s *VideoEditService) preflight(ctx context.Context, project models.VideoEd
 			plans = append(plans, plan)
 		}
 	case models.VideoEditKindTrimIntro:
-		plans = s.buildTrimPlans(pre, project.Mode, recipe, sources, completedSeqs)
+		plans = s.buildTrimPlans(ctx, pre, project.Mode, recipe, sources, completedSeqs)
 	case models.VideoEditKindHDReplace:
 		if plan, ok := s.buildHDPlan(pre, project.Mode, recipe, sources); ok {
 			plans = append(plans, plan)
@@ -605,8 +606,17 @@ func (s *VideoEditService) preflight(ctx context.Context, project models.VideoEd
 	return pre, plans, nil
 }
 
-// editPreflightVideoIDs 列出本次要导出的项引用的视频（跳过已完成的去片头项）。
-func editPreflightVideoIDs(recipe EditRecipe, completedSeqs map[int]bool) []uint {
+func (item EditTrimItem) allSkipped(targets []string) bool {
+	for _, kind := range targets {
+		if !slices.ContainsFunc(item.Cuts, func(c EditCut) bool { return c.Kind == kind && c.Status == "skipped" }) {
+			return false
+		}
+	}
+	return len(targets) > 0
+}
+
+// PreflightVideoIDs 列出本次要导出的项引用的视频（跳过已完成的去片头项）。
+func (recipe EditRecipe) PreflightVideoIDs(completedSeqs map[int]bool) []uint {
 	if recipe.Crop != nil {
 		ids := []uint{}
 		for index, item := range recipe.Crop.Items {
@@ -621,7 +631,7 @@ func editPreflightVideoIDs(recipe EditRecipe, completedSeqs map[int]bool) []uint
 	}
 	ids := []uint{}
 	for index, item := range recipe.TrimIntro.Items {
-		if !completedSeqs[index+1] {
+		if !completedSeqs[index+1] && !item.allSkipped(recipe.TrimIntro.Targets) {
 			ids = append(ids, item.VideoID)
 		}
 	}
@@ -643,6 +653,10 @@ func (s *VideoEditService) collectEditSources(ctx context.Context, pre *EditPref
 	for _, video := range videos {
 		byID[video.ID] = video
 	}
+	return s.inspectEditSources(ctx, pre, ids, byID)
+}
+
+func (s *VideoEditService) inspectEditSources(ctx context.Context, pre *EditPreflight, ids []uint, byID map[uint]models.Video) (map[uint]*editSourceCtx, error) {
 	type inspection struct {
 		source  editSourceCtx
 		issues  EditPreflight
