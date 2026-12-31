@@ -1,88 +1,240 @@
+import AppKit
 import SwiftUI
 
-/// Placeholder view for the Phase 2 "整季去片头片尾" editor.
-/// Uses `StudioDraftSession` so close/reopen, autosave, conflict handling, and quit guards work out of the box.
 struct StudioSeriesEditorView: View {
     let request: StudioEditorRequest
     let onClose: () -> Void
 
     @Environment(AppState.self) private var appState
-    @State private var draft = StudioDraftSession()
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    @State private var session = StudioSeriesEditorSession()
+    @State private var keyMonitor: Any?
 
     var body: some View {
         ZStack {
             CinemaTheme.canvas.ignoresSafeArea()
 
             VStack(spacing: 0) {
+                // Keep top bar and status banners above scrolling content and opt backgrounds/dividers
+                // out of safe-area expansion so top-bar controls remain clickable in frameless titlebar.
                 VStack(spacing: 0) {
                     topBar
                     Divider().overlay(CinemaTheme.hairline, ignoresSafeAreaEdges: [])
-                    StudioDraftStatusBanners(draft: draft) { msg, isErr in
+
+                    StudioDraftStatusBanners(draft: session.draft) { msg, isErr in
                         appState.showToast(msg, isError: isErr)
+                    }
+
+                    if session.isAnalyzing {
+                        analyzingBanner
+                        Divider().overlay(CinemaTheme.hairline, ignoresSafeAreaEdges: [])
+                    } else if let analysisError = session.analysisError {
+                        analysisMessageBanner(text: analysisError, isError: true)
+                        Divider().overlay(CinemaTheme.hairline, ignoresSafeAreaEdges: [])
+                    } else if let analysisNotice = session.analysisNotice {
+                        analysisMessageBanner(text: analysisNotice, isError: false)
+                        Divider().overlay(CinemaTheme.hairline, ignoresSafeAreaEdges: [])
+                    }
+
+                    if let sourcesError = session.draft.sourcesError {
+                        sourcesErrorBanner(sourcesError)
+                        Divider().overlay(CinemaTheme.hairline, ignoresSafeAreaEdges: [])
                     }
                 }
                 .zIndex(1)
 
-                if draft.isOpening {
+                if session.draft.isOpening {
                     loadingState
-                } else if let openError = draft.openError {
+                } else if let openError = session.draft.openError {
                     errorState(openError)
                 } else {
-                    sourcesPlaceholderList
+                    editorBody
                 }
+            }
+
+            if session.showExportSheet {
+                ZStack {
+                    Color.black.opacity(0.62)
+                        .ignoresSafeArea()
+                        .onTapGesture {
+                            session.showExportSheet = false
+                        }
+
+                    StudioCommonExportSheet(
+                        draft: session.draft,
+                        api: appState.api,
+                        title: "导出 \(session.displayTitle)",
+                        primaryButtonTitle: "导出 \(session.exportableEpisodeCount) 集",
+                        isMultiOutput: true,
+                        onEnqueued: {
+                            session.showExportSheet = false
+                            session.shutdownImmediately()
+                            Task { await appState.refreshVideoEditStatusCount() }
+                            appState.showToast("已开始导出，可以继续看片")
+                            onClose()
+                        },
+                        onDismiss: {
+                            session.showExportSheet = false
+                        },
+                        summaryContent: { preflight in
+                            StudioMultiOutputExportSummaryView(
+                                preflight: preflight,
+                                isChecking: preflight == nil,
+                                fallbackItemCount: session.exportableEpisodeCount
+                            )
+                        },
+                        extraOptions: { _, _ in
+                            HStack(spacing: 8) {
+                                Image(systemName: "doc.on.doc")
+                                    .font(.system(size: 12, weight: .medium))
+                                    .foregroundStyle(CinemaTheme.inkSecondary)
+                                Text("一律另存为新视频，原片不动")
+                                    .font(.system(size: 12.5))
+                                    .foregroundStyle(CinemaTheme.inkSecondary)
+                                Spacer(minLength: 0)
+                            }
+                            .padding(10)
+                            .background(CinemaTheme.surfaceElevated)
+                            .clipShape(RoundedRectangle(cornerRadius: CinemaTheme.radiusSM, style: .continuous))
+                        }
+                    )
+                }
+                .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.98)))
+                .zIndex(20)
             }
         }
         .ignoresSafeArea(.container, edges: .top)
         .task(id: request.id) {
-            draft.openIfNeeded(request: request, api: appState.api)
+            session.openIfNeeded(request: request, api: appState.api, profile: appState.activeProfile)
+        }
+        .onChange(of: session.draft.sources) { _, _ in
+            session.handleSourcesUpdated()
+        }
+        .onChange(of: appState.videoEditEventToken) { _, _ in
+            if let ev = appState.lastVideoEditEvent {
+                session.handleVideoEditSSE(ev)
+            }
+        }
+        .onChange(of: appState.videoEditReconnectToken) { _, _ in
+            session.handleSSEReconnected()
+        }
+        .onChange(of: appState.activePlayer != nil) { _, hasPlayer in
+            if hasPlayer {
+                session.stopPreview()
+            }
         }
         .onAppear {
-            appState.activeStudioSession = draft
-            draft.openIfNeeded(request: request, api: appState.api)
+            appState.activeStudioSession = session.draft
+            installKeyMonitor()
+            session.openIfNeeded(request: request, api: appState.api, profile: appState.activeProfile)
         }
         .onDisappear {
-            let retiring = draft
-            if appState.activeStudioSession === retiring {
+            let retiring = session
+            if appState.activeStudioSession === retiring.draft {
                 appState.activeStudioSession = nil
             }
+            removeKeyMonitor()
             retiring.handleViewDisappear { msg in
                 appState.showToastOrDefer(msg, isError: false)
             }
-            draft = StudioDraftSession()
+            session = StudioSeriesEditorSession()
         }
     }
+
+    // MARK: - Top Bar
 
     private var topBar: some View {
         ZStack {
             WindowDragStrip()
 
-            HStack(spacing: 12) {
+            HStack(spacing: 10) {
                 Color.clear
                     .frame(width: appState.isWindowFullScreen ? 12 : 78, height: 1)
                     .allowsHitTesting(false)
 
-                StudioIconButton(systemImage: "chevron.left", label: "返回", isDisabled: draft.isClosing) {
-                    draft.closeCleanly(onFinished: onClose)
+                StudioIconButton(
+                    systemImage: "chevron.left",
+                    label: "返回",
+                    isDisabled: session.draft.isClosing
+                ) {
+                    session.closeCleanly(onFinished: onClose)
                 }
+                .accessibilityIdentifier("studio.series.back")
 
-                Text(draft.displayTitle)
+                Text(session.displayTitle)
                     .font(CinemaTheme.cardTitle(14))
                     .foregroundStyle(CinemaTheme.inkPrimary)
                     .lineLimit(1)
+                    .truncationMode(.tail)
 
-                if !draft.sources.isEmpty {
-                    Text("\(draft.sources.count) 集")
+                if !session.items.isEmpty {
+                    Text("\(session.items.count) 集")
                         .font(CinemaTheme.metadata(12))
                         .foregroundStyle(CinemaTheme.inkSecondary)
+                        .fixedSize()
                 }
 
-                if let statusText = draft.saveStatusText {
+                HStack(spacing: 6) {
+                    targetToggleChip(.intro)
+                    targetToggleChip(.outro)
+                }
+
+                if let statusText = session.draft.saveStatusText, !session.isAnalyzing {
                     Text(statusText)
                         .font(CinemaTheme.metadata(12))
                         .foregroundStyle(CinemaTheme.inkSecondary)
+                        .lineLimit(1)
+                        .fixedSize()
                 }
 
-                Spacer(minLength: 12)
+                Spacer(minLength: 8)
+
+                StudioIconButton(
+                    systemImage: "arrow.uturn.backward",
+                    label: "撤销（⌘Z）",
+                    isDisabled: !session.canUndo || session.draft.isOpening
+                ) {
+                    session.undo()
+                }
+                .accessibilityIdentifier("studio.series.undo")
+
+                StudioIconButton(
+                    systemImage: "arrow.uturn.forward",
+                    label: "重做（⇧⌘Z）",
+                    isDisabled: !session.canRedo || session.draft.isOpening
+                ) {
+                    session.redo()
+                }
+                .accessibilityIdentifier("studio.series.redo")
+
+                if !session.isAnalyzing {
+                    StudioPillButton(
+                        title: "重新识别",
+                        isDisabled: !session.canAnalyze
+                    ) {
+                        session.startAnalysis { msg, isErr in
+                            appState.showToast(msg, isError: isErr)
+                        }
+                    }
+                    .accessibilityIdentifier("studio.series.reanalyze")
+                }
+
+                if session.unresolvedEpisodeCount > 0 && !session.isAnalyzing {
+                    Text("还有 \(session.unresolvedEpisodeCount) 集要处理")
+                        .font(CinemaTheme.metadata(12))
+                        .foregroundStyle(CinemaTheme.inkSecondary)
+                        .fixedSize()
+                }
+
+                StudioPrimaryButton(
+                    title: "导出 \(session.exportableEpisodeCount) 集…",
+                    isDisabled: !session.canExport
+                ) {
+                    session.stopPreview()
+                    session.showExportSheet = true
+                }
+                .accessibilityIdentifier("studio.series.export")
             }
             .padding(.trailing, 20)
         }
@@ -90,76 +242,565 @@ struct StudioSeriesEditorView: View {
         .background(CinemaTheme.canvas, ignoresSafeAreaEdges: [])
     }
 
-    private var sourcesPlaceholderList: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 10) {
-                HStack(spacing: 10) {
-                    Text("已载入来源（\(draft.sources.count) 集）")
-                        .font(CinemaTheme.cardTitle(13.5))
+    private func targetToggleChip(_ kind: StudioSeriesCutKind) -> some View {
+        let enabled = session.isTargetEnabled(kind)
+        let isOnlyRemaining = enabled && session.enabledTargets.count <= 1
+        return StudioChipButton(
+            title: kind.displayName,
+            active: enabled,
+            isDisabled: session.isAnalyzing || session.draft.isOpening || isOnlyRemaining
+        ) {
+            session.toggleTarget(kind)
+        }
+        .accessibilityIdentifier("studio.series.target.\(kind.rawValue)")
+    }
+
+    // MARK: - Status Banners
+
+    private var analyzingBanner: some View {
+        let percent = Int((max(0, min(1, session.analysisProgress)) * 100).rounded())
+        return HStack(spacing: 12) {
+            ProgressView()
+                .controlSize(.small)
+            Text("正在识别片头片尾… \(percent)%")
+                .font(CinemaTheme.metadata(12))
+                .foregroundStyle(CinemaTheme.inkPrimary)
+                .fixedSize()
+            StudioLinearProgressBar(progress: session.analysisProgress)
+                .frame(maxWidth: 260)
+            Spacer(minLength: 8)
+            StudioPillButton(
+                title: session.isCancellingAnalysis ? "正在取消…" : "取消",
+                isDisabled: session.isCancellingAnalysis
+            ) {
+                session.cancelAnalysis { msg, isErr in
+                    appState.showToast(msg, isError: isErr)
+                }
+            }
+            .accessibilityIdentifier("studio.series.cancelAnalyze")
+        }
+        .padding(.horizontal, 18)
+        .padding(.vertical, 9)
+        .background(CinemaTheme.surface, ignoresSafeAreaEdges: [])
+    }
+
+    private func analysisMessageBanner(text: String, isError: Bool) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: isError ? "exclamationmark.triangle.fill" : "info.circle.fill")
+                .foregroundStyle(isError ? CinemaTheme.crimson : CinemaTheme.inkSecondary)
+            Text(text)
+                .font(.system(size: 12.5, weight: .medium))
+                .foregroundStyle(CinemaTheme.inkPrimary)
+                .lineLimit(2)
+            Spacer(minLength: 8)
+            StudioPillButton(title: "重新识别", isDisabled: !session.canAnalyze) {
+                session.startAnalysis { msg, isErr in
+                    appState.showToast(msg, isError: isErr)
+                }
+            }
+        }
+        .padding(.horizontal, 18)
+        .padding(.vertical, 9)
+        .background(
+            (isError ? CinemaTheme.crimson.opacity(0.10) : CinemaTheme.surfaceElevated),
+            ignoresSafeAreaEdges: []
+        )
+        .background(CinemaTheme.canvas, ignoresSafeAreaEdges: [])
+    }
+
+    private func sourcesErrorBanner(_ message: String) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .foregroundStyle(CinemaTheme.crimson)
+            Text("读取剧集信息失败：\(message)")
+                .font(.system(size: 12.5))
+                .foregroundStyle(CinemaTheme.inkPrimary)
+                .lineLimit(2)
+            Spacer(minLength: 8)
+            StudioPillButton(title: "重试读取") {
+                session.draft.reloadSources()
+            }
+        }
+        .padding(.horizontal, 18)
+        .padding(.vertical, 9)
+        .background(CinemaTheme.crimson.opacity(0.10), ignoresSafeAreaEdges: [])
+        .background(CinemaTheme.canvas, ignoresSafeAreaEdges: [])
+    }
+
+    // MARK: - Main Split Body
+
+    private var editorBody: some View {
+        HStack(spacing: 0) {
+            episodeListColumn
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+            Rectangle()
+                .fill(CinemaTheme.hairline)
+                .frame(width: 1)
+
+            inspectorColumn
+                .frame(width: 400)
+                .frame(maxHeight: .infinity)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    // MARK: - Left Episode List (Lazy for 200+ Episodes)
+
+    private var episodeListColumn: some View {
+        let grouped = session.groupedRows
+        return VStack(spacing: 0) {
+            // Column headers ("开头 10 分钟" / "结尾 5 分钟")
+            HStack(spacing: 14) {
+                HStack(spacing: 6) {
+                    Text("剧集")
+                        .font(CinemaTheme.metadata(12))
                         .foregroundStyle(CinemaTheme.inkSecondary)
-                    if draft.isLoadingSources {
-                        ProgressView().controlSize(.small)
-                        Text("正在读取来源信息…")
-                            .font(CinemaTheme.caption(11.5))
-                            .foregroundStyle(CinemaTheme.inkSecondary)
+                    if session.draft.isLoadingSources {
+                        ProgressView()
+                            .controlSize(.mini)
                     }
-                    Spacer()
+                }
+                .frame(width: 156, alignment: .leading)
+
+                Text(StudioSeriesCutKind.intro.columnTitle)
+                    .font(CinemaTheme.metadata(12))
+                    .foregroundStyle(CinemaTheme.inkSecondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+
+                Text(StudioSeriesCutKind.outro.columnTitle)
+                    .font(CinemaTheme.metadata(12))
+                    .foregroundStyle(CinemaTheme.inkSecondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .padding(.horizontal, 18)
+            .padding(.vertical, 10)
+            .background(CinemaTheme.canvas, ignoresSafeAreaEdges: [])
+
+            Divider().overlay(CinemaTheme.hairline, ignoresSafeAreaEdges: [])
+
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    if !grouped.needsAttention.isEmpty {
+                        groupHeader("需要你看一下")
+                        ForEach(grouped.needsAttention) { row in
+                            episodeRowView(row)
+                        }
+                    }
+                    if !grouped.resolved.isEmpty {
+                        groupHeader("都处理好了")
+                        ForEach(grouped.resolved) { row in
+                            episodeRowView(row)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func groupHeader(_ title: String) -> some View {
+        Text(title)
+            .font(CinemaTheme.metadata(12))
+            .foregroundStyle(CinemaTheme.inkSecondary)
+            .padding(.horizontal, 18)
+            .padding(.top, 14)
+            .padding(.bottom, 7)
+    }
+
+    private func episodeRowView(_ row: StudioSeriesEpisodeRow) -> some View {
+        let isSelected = (session.selectedVideoID == row.videoID)
+        return StudioSeriesEpisodeRowButton(
+            row: row,
+            isSelected: isSelected,
+            introEnabled: session.isTargetEnabled(.intro),
+            outroEnabled: session.isTargetEnabled(.outro)
+        ) {
+            session.selectEpisode(row.videoID, userInitiated: true)
+        }
+        .accessibilityIdentifier("studio.series.row.\(row.videoID)")
+    }
+
+    // MARK: - Right Inspector (Fixed 400pt Width, No Outer ScrollView So Filmstrip Drag Never Collides)
+
+    private var inspectorColumn: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            if let row = session.selectedRow, let cut = session.selectedCut {
+                let kind = session.selectedCutKind
+                let window = session.selectedWindow
+                let hasRange = VideoEditCutStatus.hasRange(cut.status) && cut.endMS > cut.startMS
+                let sourceAvailable = row.source?.isAvailable != false
+
+                // Episode title + Intro/Outro switcher
+                HStack(alignment: .center, spacing: 8) {
+                    Text(row.displayTitle)
+                        .font(CinemaTheme.cardTitle(14))
+                        .foregroundStyle(CinemaTheme.inkPrimary)
+                        .lineLimit(2)
+                        .help(row.displayTitle)
+
+                    Spacer(minLength: 8)
+
+                    HStack(spacing: 6) {
+                        ForEach(session.enabledTargets) { target in
+                            StudioChipButton(
+                                title: target.displayName,
+                                active: session.selectedCutKind == target
+                            ) {
+                                session.selectCutKind(target)
+                            }
+                            .accessibilityIdentifier("studio.series.inspector.kind.\(target.rawValue)")
+                        }
+                    }
                 }
 
-                if let sourcesError = draft.sourcesError {
-                    HStack(spacing: 10) {
+                if let srcErr = row.sourceErrorText {
+                    HStack(alignment: .top, spacing: 8) {
                         Image(systemName: "exclamationmark.triangle.fill")
+                            .font(.system(size: 13))
                             .foregroundStyle(CinemaTheme.crimson)
-                        Text(sourcesError)
+                            .padding(.top, 1)
+                        Text(srcErr)
                             .font(.system(size: 12.5))
                             .foregroundStyle(CinemaTheme.inkPrimary)
-                        Spacer()
-                        StudioPillButton(title: "重试读取") {
-                            draft.reloadSources()
-                        }
+                            .fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: 0)
                     }
                     .padding(10)
                     .background(CinemaTheme.crimson.opacity(0.10))
                     .clipShape(RoundedRectangle(cornerRadius: CinemaTheme.radiusSM, style: .continuous))
                 }
 
-                ForEach(Array(draft.sources.enumerated()), id: \.element.id) { idx, source in
-                    HStack(spacing: 12) {
-                        Text("\(idx + 1)")
-                            .font(CinemaTheme.metadata(12))
+                // 16:9 Still / Cut-Preview Stage (always dark background for crisp overlays)
+                inspectorPreviewStage(row: row, sourceAvailable: sourceAvailable)
+
+                // Window filmstrip & interactive drag/handle selector
+                inspectorFilmstripSection(
+                    row: row,
+                    cut: cut,
+                    window: window,
+                    hasRange: hasRange,
+                    sourceAvailable: sourceAvailable
+                )
+
+                // Endpoint frame-step controls when cut has range
+                if hasRange {
+                    endpointFineTuneBar(cut: cut, sourceAvailable: sourceAvailable)
+                }
+
+                // Concise guidance text
+                Text(StudioSeriesEditorModel.inspectorGuidanceText(cut: cut, kind: kind))
+                    .font(.system(size: 12))
+                    .foregroundStyle(CinemaTheme.inkSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                if let previewErr = session.previewError {
+                    HStack(spacing: 6) {
+                        Image(systemName: "exclamationmark.circle.fill")
+                            .font(.system(size: 12))
+                            .foregroundStyle(CinemaTheme.crimson)
+                        Text(previewErr)
+                            .font(CinemaTheme.caption(11.5))
+                            .foregroundStyle(CinemaTheme.crimson)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+
+                // Primary per-episode cut actions
+                HStack(spacing: 8) {
+                    if hasRange {
+                        StudioPillButton(
+                            title: session.isPreviewPlaying ? "停止试播" : "试播切口",
+                            systemImage: session.isPreviewPlaying ? "stop.fill" : "play.fill",
+                            isDisabled: session.isAnalyzing || !sourceAvailable || session.isLoadingPreview
+                        ) {
+                            session.toggleCutPreview()
+                        }
+                        .accessibilityIdentifier("studio.series.previewCut")
+                    }
+
+                    if cut.status != VideoEditCutStatus.skipped {
+                        StudioPillButton(
+                            title: "不剪\(kind.displayName)",
+                            isDisabled: session.isAnalyzing
+                        ) {
+                            session.setSkippedCut(videoID: row.videoID, kind: kind)
+                        }
+                        .accessibilityIdentifier("studio.series.skipCut")
+                    }
+                }
+
+                Spacer(minLength: 0)
+
+                Divider().overlay(CinemaTheme.hairline, ignoresSafeAreaEdges: [])
+
+                HStack {
+                    StudioPillButton(
+                        title: "从这批移出",
+                        destructive: true,
+                        isDisabled: session.isAnalyzing || session.items.count <= 1
+                    ) {
+                        session.removeEpisode(row.videoID)
+                    }
+                    .accessibilityIdentifier("studio.series.removeEpisode")
+
+                    Spacer()
+
+                    if row.durationMS > 0 {
+                        Text("片长 \(StudioTimeFormatting.formatClock(ms: row.durationMS))")
+                            .font(CinemaTheme.caption(11.5))
                             .foregroundStyle(CinemaTheme.inkSecondary)
-                            .frame(width: 28, alignment: .trailing)
+                    }
+                }
+            } else {
+                Text("从左侧选择一集查看")
+                    .font(.system(size: 13))
+                    .foregroundStyle(CinemaTheme.inkSecondary)
+                    .frame(maxWidth: .infinity, alignment: .center)
+                    .padding(.top, 40)
+                Spacer(minLength: 0)
+            }
+        }
+        .padding(.horizontal, 18)
+        .padding(.vertical, 14)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .background(CinemaTheme.canvas, ignoresSafeAreaEdges: [])
+    }
 
-                        Text(source.effectiveTitle)
-                            .font(CinemaTheme.cardTitle(13.5))
-                            .foregroundStyle(CinemaTheme.inkPrimary)
-                            .lineLimit(1)
+    private func inspectorPreviewStage(row: StudioSeriesEpisodeRow, sourceAvailable: Bool) -> some View {
+        Color.black
+            .aspectRatio(16.0 / 9.0, contentMode: .fit)
+            .overlay {
+                ZStack {
+                    if session.isPreviewPlaying {
+                        if !session.previewUseAVKitFallback, let libPath = session.previewLibraryPath {
+                            MPVPlayerRepresentable(
+                                libraryPath: libPath,
+                                handle: session.previewMPVHandle
+                            ) { err in
+                                session.fallbackPreviewToAVKit(reason: err)
+                            }
+                        } else if let avPlayer = session.previewAVPlayer {
+                            AVKitFallbackPlayerView(player: avPlayer)
+                        }
 
-                        Spacer()
-
-                        if !source.isAvailable {
-                            Text(source.errorMessage.isEmpty ? source.errorCode : source.errorMessage)
-                                .font(CinemaTheme.caption(11.5))
-                                .foregroundStyle(CinemaTheme.crimson)
-                        } else {
-                            Text(MediaFormatting.durationString(milliseconds: source.durationMS))
-                                .font(CinemaTheme.metadata(12))
-                                .foregroundStyle(CinemaTheme.inkSecondary)
-                            if source.displayWidth > 0 && source.displayHeight > 0 {
-                                Text("\(source.displayWidth) × \(source.displayHeight)")
+                        VStack {
+                            HStack {
+                                Text("正在试播切口")
                                     .font(CinemaTheme.caption(11.5))
-                                    .foregroundStyle(CinemaTheme.inkSecondary)
+                                    .foregroundStyle(Color.white)
+                                    .padding(.horizontal, 9)
+                                    .padding(.vertical, 4)
+                                    .background(Color.black.opacity(0.68))
+                                    .clipShape(Capsule())
+                                Spacer()
+                            }
+                            Spacer()
+                        }
+                        .padding(8)
+                    } else if let img = session.stillImage {
+                        Image(nsImage: img)
+                            .resizable()
+                            .aspectRatio(contentMode: .fit)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    } else if session.isLoadingStill || session.isLoadingPreview {
+                        ProgressView()
+                            .controlSize(.small)
+                    } else if !sourceAvailable {
+                        VStack(spacing: 6) {
+                            Image(systemName: "film.stack")
+                                .font(.system(size: 22))
+                                .foregroundStyle(Color.white.opacity(0.65))
+                            Text("无法读取画面")
+                                .font(CinemaTheme.caption(11.5))
+                                .foregroundStyle(Color.white.opacity(0.8))
+                        }
+                    } else if let stillErr = session.stillError {
+                        VStack(spacing: 8) {
+                            Text(stillErr)
+                                .font(CinemaTheme.caption(11.5))
+                                .foregroundStyle(Color.white.opacity(0.85))
+                                .multilineTextAlignment(.center)
+                                .padding(.horizontal, 12)
+                            StudioPillButton(title: "重试画面") {
+                                session.retrySelectedMedia()
                             }
                         }
+                    } else {
+                        Image(systemName: "photo")
+                            .font(.system(size: 22))
+                            .foregroundStyle(Color.white.opacity(0.5))
                     }
-                    .padding(.vertical, 8)
-                    Divider().overlay(CinemaTheme.hairline, ignoresSafeAreaEdges: [])
+
+                    if !session.isPreviewPlaying, let ms = session.stillMS {
+                        VStack {
+                            Spacer()
+                            HStack {
+                                Spacer()
+                                Text(StudioTimeFormatting.formatMilliseconds(ms: ms))
+                                    .font(CinemaTheme.caption(11.5))
+                                    .foregroundStyle(Color.white)
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 3)
+                                    .background(Color.black.opacity(0.68))
+                                    .clipShape(Capsule())
+                            }
+                        }
+                        .padding(8)
+                    }
                 }
             }
-            .padding(.horizontal, 28)
-            .padding(.vertical, 20)
+            .clipShape(RoundedRectangle(cornerRadius: CinemaTheme.radiusSM, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: CinemaTheme.radiusSM, style: .continuous)
+                    .stroke(CinemaTheme.hairline, lineWidth: 1)
+            )
+            .environment(\.colorScheme, .dark)
+    }
+
+    private func inspectorFilmstripSection(
+        row: StudioSeriesEpisodeRow,
+        cut: EditTrimCut,
+        window: StudioTimeRange,
+        hasRange: Bool,
+        sourceAvailable: Bool
+    ) -> some View {
+        let displayRange: StudioTimeRange? = {
+            if let drag = session.dragPreviewRange {
+                return drag
+            }
+            if hasRange {
+                return StudioTimeRange(startMS: cut.startMS, endMS: cut.endMS)
+            }
+            return nil
+        }()
+
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text(StudioTimeFormatting.formatClock(ms: window.startMS))
+                    .font(CinemaTheme.caption(11.5))
+                    .foregroundStyle(CinemaTheme.inkSecondary)
+                Spacer()
+                Text(StudioTimeFormatting.formatClock(ms: window.endMS))
+                    .font(CinemaTheme.caption(11.5))
+                    .foregroundStyle(CinemaTheme.inkSecondary)
+            }
+
+            StudioSeriesFilmstripControl(
+                filmstripImage: session.filmstrip?.videoID == row.videoID && session.filmstrip?.kind == session.selectedCutKind
+                    ? session.filmstrip?.image
+                    : nil,
+                isLoading: session.isLoadingFilmstrip,
+                errorMessage: sourceAvailable ? session.filmstripError : nil,
+                window: window,
+                selectedRange: displayRange,
+                selectedEndpoint: session.selectedEndpoint,
+                isInteractive: !session.isAnalyzing && sourceAvailable && row.durationMS > 0,
+                onRetry: { session.retrySelectedMedia() },
+                onTapNormalizedX: { nx in
+                    let ms = StudioSeriesEditorModel.timeMS(forNormalizedX: nx, in: window)
+                    session.requestStill(atMS: ms)
+                },
+                onSelectEndpoint: { ep in
+                    session.selectEndpoint(ep)
+                },
+                onDragChanged: { startNX, endNX in
+                    let lo = min(startNX, endNX)
+                    let hi = max(startNX, endNX)
+                    let startMS = StudioSeriesEditorModel.timeMS(forNormalizedX: lo, in: window)
+                    let endMS = StudioSeriesEditorModel.timeMS(forNormalizedX: hi, in: window)
+                    let preview = endMS > startMS ? StudioTimeRange(startMS: startMS, endMS: endMS) : nil
+                    let currentMS = StudioSeriesEditorModel.timeMS(forNormalizedX: endNX, in: window)
+                    session.updateDragPreview(preview, throttleStillMS: currentMS)
+                },
+                onDragEnded: { startNX, endNX in
+                    session.commitFilmstripDrag(startNormalizedX: startNX, endNormalizedX: endNX)
+                },
+                onEndpointDragChanged: { ep, nx in
+                    guard let existing = displayRange ?? (hasRange ? StudioTimeRange(startMS: cut.startMS, endMS: cut.endMS) : nil) else { return }
+                    let rawMS = StudioSeriesEditorModel.timeMS(forNormalizedX: nx, in: window)
+                    let preview: StudioTimeRange
+                    switch ep {
+                    case .start:
+                        let s = max(0, min(existing.endMS - 100, rawMS))
+                        preview = StudioTimeRange(startMS: s, endMS: existing.endMS)
+                    case .end:
+                        let limit = row.durationMS > 0 ? row.durationMS : window.endMS
+                        let e = min(limit, max(existing.startMS + 100, rawMS))
+                        preview = StudioTimeRange(startMS: existing.startMS, endMS: e)
+                    }
+                    session.updateDragPreview(preview, throttleStillMS: ep == .start ? preview.startMS : preview.endMS)
+                },
+                onEndpointDragEnded: { ep, nx in
+                    session.commitEndpointDrag(endpoint: ep, normalizedX: nx)
+                }
+            )
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("窗口胶片")
+            .accessibilityIdentifier("studio.series.filmstrip")
         }
     }
+
+    private func endpointFineTuneBar(cut: EditTrimCut, sourceAvailable: Bool) -> some View {
+        let currentMS = (session.selectedEndpoint == .start) ? cut.startMS : cut.endMS
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                StudioChipButton(
+                    title: "起点 \(StudioTimeFormatting.formatClock(ms: cut.startMS))",
+                    active: session.selectedEndpoint == .start,
+                    isDisabled: session.isAnalyzing
+                ) {
+                    session.selectEndpoint(.start)
+                }
+                .accessibilityIdentifier("studio.series.endpoint.start")
+
+                StudioChipButton(
+                    title: "终点 \(StudioTimeFormatting.formatClock(ms: cut.endMS))",
+                    active: session.selectedEndpoint == .end,
+                    isDisabled: session.isAnalyzing
+                ) {
+                    session.selectEndpoint(.end)
+                }
+                .accessibilityIdentifier("studio.series.endpoint.end")
+
+                Spacer(minLength: 4)
+
+                StudioIconButton(
+                    systemImage: "backward.frame",
+                    label: "往前一帧（←）",
+                    isDisabled: session.isAnalyzing || !sourceAvailable,
+                    size: 28
+                ) {
+                    session.stepSelectedEndpoint(direction: -1)
+                }
+                .accessibilityIdentifier("studio.series.stepPrev")
+
+                StudioIconButton(
+                    systemImage: "forward.frame",
+                    label: "往后一帧（→）",
+                    isDisabled: session.isAnalyzing || !sourceAvailable,
+                    size: 28
+                ) {
+                    session.stepSelectedEndpoint(direction: 1)
+                }
+                .accessibilityIdentifier("studio.series.stepNext")
+            }
+
+            HStack {
+                Text("当前\(session.selectedEndpoint.displayName)：\(StudioTimeFormatting.formatMilliseconds(ms: currentMS))")
+                    .font(CinemaTheme.caption(11.5))
+                    .foregroundStyle(CinemaTheme.inkSecondary)
+                Spacer()
+                Text("← → 逐帧")
+                    .font(CinemaTheme.caption(11.5))
+                    .foregroundStyle(CinemaTheme.inkSecondary)
+            }
+        }
+        .padding(10)
+        .background(CinemaTheme.surfaceElevated)
+        .clipShape(RoundedRectangle(cornerRadius: CinemaTheme.radiusSM, style: .continuous))
+    }
+
+    // MARK: - Loading & Error States
 
     private var loadingState: some View {
         VStack(spacing: 12) {
@@ -190,10 +831,391 @@ struct StudioSeriesEditorView: View {
                     onClose()
                 }
                 StudioPrimaryButton(title: "重试") {
-                    draft.open(request: request, api: appState.api)
+                    session.open(request: request, api: appState.api, profile: appState.activeProfile)
                 }
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    // MARK: - Keyboard Shortcuts
+
+    private func installKeyMonitor() {
+        removeKeyMonitor()
+        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown]) { event in
+            if let responder = NSApp.keyWindow?.firstResponder,
+               (responder is NSTextView || responder is NSTextField) {
+                return event
+            }
+
+            if session.showExportSheet {
+                if event.keyCode == 53 {
+                    session.showExportSheet = false
+                    return nil
+                }
+                return event
+            }
+
+            if session.draft.isOpening || session.draft.openError != nil {
+                if event.keyCode == 53 {
+                    session.closeCleanly(onFinished: onClose)
+                    return nil
+                }
+                return event
+            }
+
+            var mods: StudioKeyModifiers = []
+            if event.modifierFlags.contains(.command) { mods.insert(.command) }
+            if event.modifierFlags.contains(.option) { mods.insert(.option) }
+            if event.modifierFlags.contains(.control) { mods.insert(.control) }
+            if event.modifierFlags.contains(.shift) { mods.insert(.shift) }
+
+            guard let action = StudioKeyShortcutResolver.resolve(
+                keyCode: event.keyCode,
+                charactersIgnoringModifiers: event.charactersIgnoringModifiers,
+                modifiers: mods
+            ) else {
+                return event
+            }
+
+            switch action {
+            case .undo:
+                if session.canUndo {
+                    session.undo()
+                    return nil
+                }
+            case .redo:
+                if session.canRedo {
+                    session.redo()
+                    return nil
+                }
+            case .escape:
+                if session.isPreviewPlaying || session.isLoadingPreview {
+                    session.stopPreview()
+                    return nil
+                }
+                if session.draft.pendingCloseFailure != nil {
+                    session.draft.cancelPendingClose()
+                    return nil
+                }
+                session.closeCleanly(onFinished: onClose)
+                return nil
+            case .togglePlay:
+                if let cut = session.selectedCut, VideoEditCutStatus.hasRange(cut.status), !session.isAnalyzing {
+                    session.toggleCutPreview()
+                    return nil
+                }
+            case .arrowLeft:
+                if let cut = session.selectedCut, VideoEditCutStatus.hasRange(cut.status), !session.isAnalyzing {
+                    session.stepSelectedEndpoint(direction: -1)
+                    return nil
+                }
+            case .arrowRight:
+                if let cut = session.selectedCut, VideoEditCutStatus.hasRange(cut.status), !session.isAnalyzing {
+                    session.stepSelectedEndpoint(direction: 1)
+                    return nil
+                }
+            case .arrowUp:
+                session.selectAdjacentEpisode(delta: -1)
+                return nil
+            case .arrowDown:
+                session.selectAdjacentEpisode(delta: 1)
+                return nil
+            }
+            return event
+        }
+    }
+
+    private func removeKeyMonitor() {
+        if let monitor = keyMonitor {
+            NSEvent.removeMonitor(monitor)
+            keyMonitor = nil
+        }
+    }
+}
+
+// MARK: - Episode Row Subview
+
+private struct StudioSeriesEpisodeRowButton: View {
+    let row: StudioSeriesEpisodeRow
+    let isSelected: Bool
+    let introEnabled: Bool
+    let outroEnabled: Bool
+    let action: () -> Void
+
+    @State private var isHovered = false
+
+    var body: some View {
+        Button(action: action) {
+            VStack(spacing: 0) {
+                HStack(spacing: 14) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(row.displayTitle)
+                            .font(CinemaTheme.cardTitle(13.5))
+                            .foregroundStyle(CinemaTheme.inkPrimary)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+
+                        if let err = row.sourceErrorText {
+                            HStack(spacing: 4) {
+                                Image(systemName: "exclamationmark.triangle.fill")
+                                    .font(.system(size: 10))
+                                    .foregroundStyle(CinemaTheme.crimson)
+                                Text(err)
+                                    .font(CinemaTheme.caption(11.5))
+                                    .foregroundStyle(CinemaTheme.crimson)
+                                    .lineLimit(1)
+                            }
+                        }
+                    }
+                    .frame(width: 156, alignment: .leading)
+
+                    cutCell(kind: .intro, cut: row.introCut, enabled: introEnabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+
+                    cutCell(kind: .outro, cut: row.outroCut, enabled: outroEnabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .padding(.horizontal, 18)
+                .padding(.vertical, 9)
+                .background(rowBackground)
+
+                Divider().overlay(CinemaTheme.hairline, ignoresSafeAreaEdges: [])
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { isHovered = $0 }
+    }
+
+    private var rowBackground: Color {
+        if isSelected { return CinemaTheme.surfaceElevated }
+        if isHovered { return CinemaTheme.surface }
+        return Color.clear
+    }
+
+    @ViewBuilder
+    private func cutCell(kind: StudioSeriesCutKind, cut: EditTrimCut, enabled: Bool) -> some View {
+        if !enabled {
+            Text("不处理")
+                .font(CinemaTheme.metadata(12))
+                .foregroundStyle(CinemaTheme.inkSecondary)
+        } else {
+            let hasRange = VideoEditCutStatus.hasRange(cut.status) && cut.endMS > cut.startMS
+            let needsAttention = StudioSeriesEditorModel.cutNeedsAttention(cut)
+            let window = StudioSeriesEditorModel.windowRange(for: kind, durationMS: row.durationMS, existingCut: cut)
+            let label = StudioSeriesEditorModel.cellStatusText(cut: cut, targetEnabled: true)
+
+            HStack(spacing: 8) {
+                // Mini position bar inside the window
+                GeometryReader { geo in
+                    ZStack(alignment: .leading) {
+                        RoundedRectangle(cornerRadius: 5, style: .continuous)
+                            .fill(CinemaTheme.surfaceHighlight)
+
+                        if hasRange {
+                            let x1 = StudioSeriesEditorModel.normalizedX(forTimeMS: cut.startMS, in: window)
+                            let x2 = StudioSeriesEditorModel.normalizedX(forTimeMS: cut.endMS, in: window)
+                            let barX = CGFloat(x1) * geo.size.width
+                            let barW = max(3, CGFloat(max(0, x2 - x1)) * geo.size.width)
+                            Rectangle()
+                                .fill(CinemaTheme.coral.opacity(0.62))
+                                .frame(width: barW, height: geo.size.height)
+                                .offset(x: barX)
+                        }
+                    }
+                    .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+                }
+                .frame(minWidth: 36, maxWidth: .infinity)
+                .frame(height: 24)
+
+                HStack(spacing: 4) {
+                    if needsAttention {
+                        Image(systemName: "exclamationmark.circle.fill")
+                            .font(.system(size: 11))
+                            .foregroundStyle(CinemaTheme.crimson)
+                    }
+                    Text(label)
+                        .font(CinemaTheme.metadata(12))
+                        .foregroundStyle(needsAttention ? CinemaTheme.crimson : CinemaTheme.inkSecondary)
+                        .lineLimit(1)
+                        .fixedSize()
+                }
+            }
+        }
+    }
+}
+
+// MARK: - Interactive Window Filmstrip Control
+
+private struct StudioSeriesFilmstripControl: View {
+    let filmstripImage: NSImage?
+    let isLoading: Bool
+    let errorMessage: String?
+    let window: StudioTimeRange
+    let selectedRange: StudioTimeRange?
+    let selectedEndpoint: StudioSeriesCutEndpoint
+    let isInteractive: Bool
+    let onRetry: () -> Void
+    let onTapNormalizedX: (Double) -> Void
+    let onSelectEndpoint: (StudioSeriesCutEndpoint) -> Void
+    let onDragChanged: (Double, Double) -> Void
+    let onDragEnded: (Double, Double) -> Void
+    let onEndpointDragChanged: (StudioSeriesCutEndpoint, Double) -> Void
+    let onEndpointDragEnded: (StudioSeriesCutEndpoint, Double) -> Void
+
+    @State private var dragMode: DragMode?
+
+    private enum DragMode {
+        case newSelection(startNX: Double)
+        case endpoint(StudioSeriesCutEndpoint)
+    }
+
+    var body: some View {
+        GeometryReader { geo in
+            let w = max(1, geo.size.width)
+            let h = geo.size.height
+
+            ZStack(alignment: .topLeading) {
+                RoundedRectangle(cornerRadius: CinemaTheme.radiusSM, style: .continuous)
+                    .fill(CinemaTheme.surfaceElevated)
+
+                if let img = filmstripImage {
+                    Image(nsImage: img)
+                        .resizable()
+                        .frame(width: w, height: h)
+                        .clipped()
+                } else if isLoading {
+                    HStack(spacing: 6) {
+                        ProgressView().controlSize(.small)
+                        Text("正在加载胶片…")
+                            .font(CinemaTheme.caption(11.5))
+                            .foregroundStyle(CinemaTheme.inkSecondary)
+                    }
+                    .frame(width: w, height: h)
+                } else if let errorMessage {
+                    HStack(spacing: 8) {
+                        Text(errorMessage)
+                            .font(CinemaTheme.caption(11.5))
+                            .foregroundStyle(CinemaTheme.inkSecondary)
+                            .lineLimit(1)
+                        Button("重试") { onRetry() }
+                            .font(CinemaTheme.caption(11.5))
+                            .foregroundStyle(CinemaTheme.inkPrimary)
+                            .buttonStyle(.plain)
+                    }
+                    .padding(.horizontal, 10)
+                    .frame(width: w, height: h)
+                }
+
+                if let range = selectedRange, range.endMS > range.startMS {
+                    let x1 = CGFloat(StudioSeriesEditorModel.normalizedX(forTimeMS: range.startMS, in: window)) * w
+                    let x2 = CGFloat(StudioSeriesEditorModel.normalizedX(forTimeMS: range.endMS, in: window)) * w
+                    let boxW = max(4, x2 - x1)
+
+                    RoundedRectangle(cornerRadius: 4, style: .continuous)
+                        .fill(CinemaTheme.coral.opacity(0.22))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                .stroke(CinemaTheme.coral, lineWidth: 2)
+                        )
+                        .frame(width: boxW, height: h)
+                        .offset(x: x1)
+                        .allowsHitTesting(false)
+
+                    // Start handle
+                    endpointHandleBar(isSelected: selectedEndpoint == .start, height: h)
+                        .offset(x: max(0, min(w - 4, x1 - 2)))
+                        .allowsHitTesting(false)
+
+                    // End handle
+                    endpointHandleBar(isSelected: selectedEndpoint == .end, height: h)
+                        .offset(x: max(0, min(w - 4, x2 - 2)))
+                        .allowsHitTesting(false)
+                }
+            }
+            .clipShape(RoundedRectangle(cornerRadius: CinemaTheme.radiusSM, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: CinemaTheme.radiusSM, style: .continuous)
+                    .stroke(CinemaTheme.hairlineBright, lineWidth: 1)
+            )
+            .contentShape(Rectangle())
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { value in
+                        guard isInteractive else { return }
+                        let startNX = max(0, min(1, Double(value.startLocation.x / w)))
+                        let currentNX = max(0, min(1, Double(value.location.x / w)))
+
+                        if dragMode == nil {
+                            if let range = selectedRange, range.endMS > range.startMS {
+                                let x1 = CGFloat(StudioSeriesEditorModel.normalizedX(forTimeMS: range.startMS, in: window)) * w
+                                let x2 = CGFloat(StudioSeriesEditorModel.normalizedX(forTimeMS: range.endMS, in: window)) * w
+                                let handleHitRadius: CGFloat = 10
+                                let dStart = abs(value.startLocation.x - x1)
+                                let dEnd = abs(value.startLocation.x - x2)
+                                if dStart <= handleHitRadius && dStart <= dEnd {
+                                    dragMode = .endpoint(.start)
+                                    onSelectEndpoint(.start)
+                                } else if dEnd <= handleHitRadius {
+                                    dragMode = .endpoint(.end)
+                                    onSelectEndpoint(.end)
+                                } else {
+                                    dragMode = .newSelection(startNX: startNX)
+                                }
+                            } else {
+                                dragMode = .newSelection(startNX: startNX)
+                            }
+                        }
+
+                        switch dragMode {
+                        case .endpoint(let ep):
+                            if abs(value.translation.width) >= 2 {
+                                onEndpointDragChanged(ep, currentNX)
+                            }
+                        case .newSelection(let sNX):
+                            if abs(value.translation.width) >= 4 {
+                                onDragChanged(sNX, currentNX)
+                            }
+                        case nil:
+                            break
+                        }
+                    }
+                    .onEnded { value in
+                        guard isInteractive else {
+                            dragMode = nil
+                            return
+                        }
+                        let currentNX = max(0, min(1, Double(value.location.x / w)))
+                        let mode = dragMode
+                        dragMode = nil
+
+                        switch mode {
+                        case .endpoint(let ep):
+                            if abs(value.translation.width) >= 2 {
+                                onEndpointDragEnded(ep, currentNX)
+                            } else {
+                                onSelectEndpoint(ep)
+                            }
+                        case .newSelection(let sNX):
+                            if abs(value.translation.width) >= 4 {
+                                onDragEnded(sNX, currentNX)
+                            } else {
+                                onTapNormalizedX(currentNX)
+                            }
+                        case nil:
+                            break
+                        }
+                    }
+            )
+        }
+        .frame(height: 56)
+    }
+
+    private func endpointHandleBar(isSelected: Bool, height: CGFloat) -> some View {
+        RoundedRectangle(cornerRadius: 2, style: .continuous)
+            .fill(isSelected ? CinemaTheme.coralBright : Color.white)
+            .frame(width: 4, height: height)
+            .shadow(color: Color.black.opacity(0.6), radius: 2, x: 0, y: 0)
     }
 }

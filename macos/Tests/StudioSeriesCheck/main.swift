@@ -1,0 +1,1770 @@
+import AppKit
+import AVKit
+import Darwin
+import Foundation
+import Observation
+import SwiftUI
+
+// MARK: - Test-Only NSHostingView Subclass for Inactive Offscreen First-Mouse Clicks
+
+final class FirstMouseHostingView<Content: View>: NSHostingView<Content> {
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+}
+
+// MARK: - Minimal Test-Only Shims for Non-Studio Symbols
+
+struct PlayerLaunchRequest: Equatable {
+    let id = UUID()
+}
+
+struct CinemaFlowLayout: Layout {
+    var spacing: CGFloat = 6
+    var lineSpacing: CGFloat = 6
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        CGSize(width: proposal.width ?? 200, height: 28)
+    }
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        var x = bounds.minX
+        for sub in subviews {
+            let sz = sub.sizeThatFits(.unspecified)
+            sub.place(at: CGPoint(x: x, y: bounds.minY), proposal: ProposedViewSize(sz))
+            x += sz.width + spacing
+        }
+    }
+}
+
+struct WindowDragStrip: NSViewRepresentable {
+    func makeNSView(context: Context) -> NSView { DraggableHeaderNSView() }
+    func updateNSView(_ nsView: NSView, context: Context) {}
+
+    private final class DraggableHeaderNSView: NSView {
+        override var mouseDownCanMoveWindow: Bool { true }
+        override func mouseDown(with event: NSEvent) {
+            window?.performDrag(with: event)
+        }
+    }
+}
+
+struct MPVPlaybackSnapshot {
+    var position: Double = 0
+    var duration: Double = 0
+    var paused: Bool = false
+    var eofReached: Bool = false
+    var errorMessage: String = ""
+}
+
+enum MPVNativePlayerView {
+    static var testLibraryPath: String? = "/tmp/fake-libmpv.dylib"
+    static func resolveLibraryPath() -> String? { testLibraryPath }
+}
+
+@MainActor
+final class MPVPlayerHandle {
+    var onLoadError: ((String) -> Void)?
+    var loadedTargets: [String] = []
+    var shutdownCount: Int = 0
+    func load(target: String, start: Double, startPaused: Bool = false) {
+        loadedTargets.append(target)
+    }
+    func play() {}
+    func pause() {}
+    func seekAbsoluteExact(_ seconds: Double) {}
+    func snapshot() -> MPVPlaybackSnapshot? { nil }
+    func shutdown() { shutdownCount += 1 }
+}
+
+struct MPVPlayerRepresentable: NSViewRepresentable {
+    let libraryPath: String
+    let handle: MPVPlayerHandle
+    var onInitFailed: (String) -> Void
+    func makeNSView(context: Context) -> NSView { NSView() }
+    func updateNSView(_ nsView: NSView, context: Context) {}
+}
+
+struct AVKitFallbackPlayerView: NSViewRepresentable {
+    let player: AVPlayer
+    func makeNSView(context: Context) -> NSView { NSView() }
+    func updateNSView(_ nsView: NSView, context: Context) {}
+}
+
+@MainActor
+@Observable
+final class AppState {
+    var api = APIClient()
+    var activeProfile = ServerProfile.localDefault
+    var isWindowFullScreen: Bool = false
+    var activeStudioSession: (any StudioActiveEditorSession)?
+    var videoEditEventToken: Int = 0
+    var lastVideoEditEvent: VideoEditStateEvent?
+    var videoEditReconnectToken: Int = 0
+    var activePlayer: PlayerLaunchRequest?
+    var lastToast: String?
+    var statusRefreshCount: Int = 0
+    private(set) var isMainWindowVisible: Bool = true
+    private(set) var deferredToastText: String?
+
+    func showToast(_ message: String, isError: Bool = false) {
+        lastToast = message
+    }
+
+    func showToastOrDefer(_ message: String, isError: Bool = false) {
+        if isMainWindowVisible {
+            showToast(message, isError: isError)
+        } else {
+            deferredToastText = message
+        }
+    }
+
+    func setMainWindowVisible(_ visible: Bool) {
+        isMainWindowVisible = visible
+        if visible, let pending = deferredToastText {
+            deferredToastText = nil
+            showToast(pending, isError: false)
+        }
+    }
+
+    func refreshVideoEditStatusCount() async {
+        statusRefreshCount += 1
+    }
+
+    func emitVideoEditSSE(_ event: VideoEditStateEvent) {
+        lastVideoEditEvent = event
+        videoEditEventToken += 1
+    }
+}
+
+// MARK: - Assertion Harness
+
+private var passCount = 0
+private var failCount = 0
+
+private func expect(_ condition: @autoclosure () -> Bool, _ message: String) {
+    if condition() {
+        passCount += 1
+    } else {
+        failCount += 1
+        fputs("FAIL: \(message)\n", stderr)
+    }
+}
+
+private func pumpRunLoop(_ seconds: TimeInterval = 0.03) {
+    RunLoop.main.run(until: Date().addingTimeInterval(seconds))
+}
+
+@MainActor
+private func waitUntil(timeout: TimeInterval = 3.0, _ predicate: () -> Bool) -> Bool {
+    let deadline = Date().addingTimeInterval(timeout)
+    while Date() < deadline {
+        if predicate() { return true }
+        pumpRunLoop(0.025)
+    }
+    return predicate()
+}
+
+// MARK: - Strict Frameless Window & Accessibility Hit-Test / Click Helpers
+
+@MainActor
+private func makeStrictStudioWindow(width: CGFloat = 1120, height: CGFloat = 740) -> NSWindow {
+    let win = NSWindow(
+        contentRect: NSRect(x: -4000, y: -4000, width: width, height: height),
+        styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
+        backing: .buffered,
+        defer: false
+    )
+    win.titlebarAppearsTransparent = true
+    win.titleVisibility = .hidden
+    win.isReleasedWhenClosed = false
+    return win
+}
+
+/// Collects all SwiftUI Button hit-target rects (`_FocusRingView`) inside `root` in window coordinates,
+/// partitioned by whether they live inside an `NSScrollView`.
+@MainActor
+private func findButtonFrames(in root: NSView) -> (inScroll: [NSRect], outsideScroll: [NSRect]) {
+    root.window?.layoutIfNeeded()
+    root.layoutSubtreeIfNeeded()
+
+    func isInScrollView(_ view: NSView) -> Bool {
+        var cur = view.superview
+        while let v = cur {
+            if v is NSScrollView || String(describing: type(of: v)).contains("ScrollView") {
+                return true
+            }
+            cur = v.superview
+        }
+        return false
+    }
+
+    var inScroll: [NSRect] = []
+    var outsideScroll: [NSRect] = []
+    func walk(_ view: NSView) {
+        let name = String(describing: type(of: view))
+        if name.contains("FocusRingView") {
+            let winRect = view.convert(view.bounds, to: nil)
+            if winRect.width > 1 && winRect.height > 1 {
+                if isInScrollView(view) {
+                    inScroll.append(winRect)
+                } else {
+                    outsideScroll.append(winRect)
+                }
+            }
+        }
+        for sub in view.subviews {
+            walk(sub)
+        }
+    }
+    walk(root)
+    return (inScroll, outsideScroll)
+}
+
+@MainActor
+private func topBarButtons(in window: NSWindow) -> [NSRect] {
+    guard let root = window.contentView else { return [] }
+    let h = window.frame.height
+    return findButtonFrames(in: root).outsideScroll
+        .filter { $0.midY >= h - 54 }
+        .sorted { $0.minX < $1.minX }
+}
+
+@MainActor
+private func bannerButtons(in window: NSWindow) -> [NSRect] {
+    guard let root = window.contentView else { return [] }
+    let h = window.frame.height
+    return findButtonFrames(in: root).outsideScroll
+        .filter { $0.midY < h - 54 && $0.midY >= h - 120 }
+        .sorted { $0.minX < $1.minX }
+}
+
+@MainActor
+private func inspectorButtons(in window: NSWindow) -> [NSRect] {
+    guard let root = window.contentView else { return [] }
+    let inspectorMinX = window.frame.width - 400
+    let maxY = window.frame.height - 54
+    return findButtonFrames(in: root).outsideScroll
+        .filter { $0.midX >= inspectorMinX && $0.midY < maxY }
+        .sorted { a, b in
+            if abs(a.midY - b.midY) > 6 { return a.midY > b.midY } // top to bottom in AppKit coords
+            return a.minX < b.minX
+        }
+}
+
+@MainActor
+private func sheetButtons(in window: NSWindow) -> [NSRect] {
+    guard let root = window.contentView else { return [] }
+    let h = window.frame.height
+    let w = window.frame.width
+    let sheetMinX = w / 2 - 250
+    let sheetMaxX = w / 2 + 250
+    let candidates = findButtonFrames(in: root).outsideScroll
+        .filter { $0.midY < h - 120 && $0.midX >= sheetMinX && $0.midX <= sheetMaxX }
+    // The sheet's Cancel button is to the left of the inspector divider (w - 400); find the row containing it.
+    guard let cancelRef = candidates.first(where: { $0.midX < w - 400 }) else {
+        return []
+    }
+    return candidates
+        .filter { abs($0.midY - cancelRef.midY) <= 6 }
+        .sorted { $0.minX < $1.minX }
+}
+
+@MainActor
+private func clickRect(in window: NSWindow, _ rect: NSRect) {
+    sendClick(in: window, atWindowPoint: NSPoint(x: rect.midX, y: rect.midY))
+}
+
+@MainActor
+private func sendClick(in window: NSWindow, atWindowPoint pt: NSPoint) {
+    let now = ProcessInfo.processInfo.systemUptime
+    guard let down = NSEvent.mouseEvent(
+        with: .leftMouseDown,
+        location: pt,
+        modifierFlags: [],
+        timestamp: now,
+        windowNumber: window.windowNumber,
+        context: nil,
+        eventNumber: 1,
+        clickCount: 1,
+        pressure: 1.0
+    ),
+    let up = NSEvent.mouseEvent(
+        with: .leftMouseUp,
+        location: pt,
+        modifierFlags: [],
+        timestamp: now + 0.02,
+        windowNumber: window.windowNumber,
+        context: nil,
+        eventNumber: 2,
+        clickCount: 1,
+        pressure: 0.0
+    ) else { return }
+    window.sendEvent(down)
+    pumpRunLoop(0.03)
+    window.sendEvent(up)
+    pumpRunLoop(0.08)
+}
+
+@MainActor
+private func sendDrag(in window: NSWindow, from startPt: NSPoint, to endPt: NSPoint, steps: Int = 6) {
+    let now = ProcessInfo.processInfo.systemUptime
+    guard let down = NSEvent.mouseEvent(
+        with: .leftMouseDown,
+        location: startPt,
+        modifierFlags: [],
+        timestamp: now,
+        windowNumber: window.windowNumber,
+        context: nil,
+        eventNumber: 10,
+        clickCount: 1,
+        pressure: 1.0
+    ) else { return }
+    window.sendEvent(down)
+    pumpRunLoop(0.02)
+
+    for i in 1...steps {
+        let t = CGFloat(i) / CGFloat(steps)
+        let pt = NSPoint(x: startPt.x + (endPt.x - startPt.x) * t, y: startPt.y + (endPt.y - startPt.y) * t)
+        if let drag = NSEvent.mouseEvent(
+            with: .leftMouseDragged,
+            location: pt,
+            modifierFlags: [],
+            timestamp: now + Double(i) * 0.015,
+            windowNumber: window.windowNumber,
+            context: nil,
+            eventNumber: 10,
+            clickCount: 1,
+            pressure: 1.0
+        ) {
+            window.sendEvent(drag)
+            pumpRunLoop(0.015)
+        }
+    }
+
+    if let up = NSEvent.mouseEvent(
+        with: .leftMouseUp,
+        location: endPt,
+        modifierFlags: [],
+        timestamp: now + Double(steps + 1) * 0.015,
+        windowNumber: window.windowNumber,
+        context: nil,
+        eventNumber: 10,
+        clickCount: 1,
+        pressure: 0.0
+    ) {
+        window.sendEvent(up)
+        pumpRunLoop(0.08)
+    }
+}
+
+// (Click helpers replaced by clickRect + partitioned topBarButtons/bannerButtons/inspectorButtons/sheetButtons)
+
+// MARK: - Minimal Valid 1x1 JPEG Generator for Still & Filmstrip Stubs
+
+private func makeTinyJPEGData() -> Data {
+    let rep = NSBitmapImageRep(
+        bitmapDataPlanes: nil,
+        pixelsWide: 16,
+        pixelsHigh: 9,
+        bitsPerSample: 8,
+        samplesPerPixel: 4,
+        hasAlpha: true,
+        isPlanar: false,
+        colorSpaceName: .deviceRGB,
+        bytesPerRow: 0,
+        bitsPerPixel: 0
+    )!
+    NSGraphicsContext.saveGraphicsState()
+    NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+    NSColor.darkGray.setFill()
+    NSRect(x: 0, y: 0, width: 16, height: 9).fill()
+    NSGraphicsContext.restoreGraphicsState()
+    return rep.representation(using: .jpeg, properties: [:]) ?? Data()
+}
+
+// MARK: - Ephemeral Loopback Stub Server for Series Editor E2E Tests
+
+final class SeriesStubServer: @unchecked Sendable {
+    private var listenFD: Int32 = -1
+    private(set) var port: UInt16 = 0
+    private var isStopped = false
+    private let lock = NSLock()
+    private let tinyJPEG = makeTinyJPEGData()
+
+    struct ProjectRecord {
+        var id: Int
+        var title: String
+        var status: String
+        var revision: UInt64
+        var progress: Double
+        var recipe: EditRecipe
+        var analysisJSON: String?
+        var sources: [EditSourceInfo]
+    }
+
+    var projects: [Int: ProjectRecord] = [:]
+    var putHistory: [(projectID: Int, recipe: EditRecipe, rawBody: String)] = []
+    var analyzeCallProjectIDs: [Int] = []
+    var cancelCallProjectIDs: [Int] = []
+    var preflightCallProjectIDs: [Int] = []
+    var queueCallProjectIDs: [Int] = []
+    var filmstripVideoIDs: [Int] = []
+    var stillVideoIDs: [Int] = []
+    var framePositionCalls: [(videoID: Int, atMS: Int64, direction: Int)] = []
+
+    /// Optional callback fired when `POST /projects/{id}/analyze` is received.
+    var onAnalyzeStarted: ((Int) -> Void)?
+
+    /// Custom frame-position responses keyed by videoID.
+    var frameTimesByVideoID: [Int: [Int64]] = [:]
+
+    func reset() {
+        lock.lock()
+        projects.removeAll()
+        putHistory.removeAll()
+        analyzeCallProjectIDs.removeAll()
+        cancelCallProjectIDs.removeAll()
+        preflightCallProjectIDs.removeAll()
+        queueCallProjectIDs.removeAll()
+        filmstripVideoIDs.removeAll()
+        stillVideoIDs.removeAll()
+        framePositionCalls.removeAll()
+        onAnalyzeStarted = nil
+        frameTimesByVideoID.removeAll()
+        lock.unlock()
+    }
+
+    func setProject(_ rec: ProjectRecord) {
+        lock.lock()
+        projects[rec.id] = rec
+        lock.unlock()
+    }
+
+    func updateProject(_ id: Int, _ mutate: (inout ProjectRecord) -> Void) {
+        lock.lock()
+        if var rec = projects[id] {
+            mutate(&rec)
+            projects[id] = rec
+        }
+        lock.unlock()
+    }
+
+    func snapshotProject(_ id: Int) -> ProjectRecord? {
+        lock.lock()
+        defer { lock.unlock() }
+        return projects[id]
+    }
+
+    func start() -> Bool {
+        let fd = socket(AF_INET, SOCK_STREAM, 0)
+        guard fd >= 0 else { return false }
+        var yes: Int32 = 1
+        setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &yes, socklen_t(MemoryLayout<Int32>.size))
+
+        var addr = sockaddr_in()
+        addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        addr.sin_family = sa_family_t(AF_INET)
+        addr.sin_port = 0
+        addr.sin_addr = in_addr(s_addr: inet_addr("127.0.0.1"))
+
+        let bindRes = withUnsafePointer(to: &addr) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                bind(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+            }
+        }
+        guard bindRes == 0, listen(fd, 64) == 0 else {
+            close(fd)
+            return false
+        }
+        var boundAddr = sockaddr_in()
+        var addrLen = socklen_t(MemoryLayout<sockaddr_in>.size)
+        guard withUnsafeMutablePointer(to: &boundAddr, {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                getsockname(fd, $0, &addrLen)
+            }
+        }) == 0 else {
+            close(fd)
+            return false
+        }
+        self.listenFD = fd
+        self.port = UInt16(bigEndian: boundAddr.sin_port)
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            self?.acceptLoop()
+        }
+        return true
+    }
+
+    func stop() {
+        lock.lock()
+        isStopped = true
+        let fd = listenFD
+        listenFD = -1
+        lock.unlock()
+        if fd >= 0 {
+            shutdown(fd, SHUT_RDWR)
+            close(fd)
+        }
+    }
+
+    private func acceptLoop() {
+        while true {
+            lock.lock()
+            let stopped = isStopped
+            let fd = listenFD
+            lock.unlock()
+            if stopped || fd < 0 { break }
+            var clientAddr = sockaddr_in()
+            var clientLen = socklen_t(MemoryLayout<sockaddr_in>.size)
+            let clientFD = withUnsafeMutablePointer(to: &clientAddr) {
+                $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                    accept(fd, $0, &clientLen)
+                }
+            }
+            if clientFD < 0 {
+                if errno == EINTR { continue }
+                break
+            }
+            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+                self?.handleClient(clientFD)
+            }
+        }
+    }
+
+    private func handleClient(_ fd: Int32) {
+        defer { close(fd) }
+        var data = Data()
+        var buf = [UInt8](repeating: 0, count: 16384)
+        var expectedTotalLength: Int?
+        var headerEndOffset: Int?
+        let headerDelim = Data("\r\n\r\n".utf8)
+
+        while true {
+            let n = recv(fd, &buf, buf.count, 0)
+            if n <= 0 { break }
+            data.append(buf, count: n)
+            if headerEndOffset == nil, let range = data.range(of: headerDelim) {
+                headerEndOffset = range.upperBound
+                let headerStr = String(decoding: data[..<range.lowerBound], as: UTF8.self)
+                var contentLength = 0
+                for line in headerStr.components(separatedBy: "\r\n") {
+                    if line.lowercased().hasPrefix("content-length:") {
+                        let val = line.dropFirst("content-length:".count).trimmingCharacters(in: .whitespaces)
+                        contentLength = Int(val) ?? 0
+                    }
+                }
+                expectedTotalLength = range.upperBound + contentLength
+            }
+            if let total = expectedTotalLength, data.count >= total {
+                break
+            }
+        }
+        guard !data.isEmpty else { return }
+        let raw = String(decoding: data, as: UTF8.self)
+        guard let reqLine = raw.components(separatedBy: "\r\n").first else { return }
+        let parts = reqLine.split(separator: " ")
+        guard parts.count >= 2 else { return }
+        let method = String(parts[0])
+        let pathWithQuery = String(parts[1])
+        let path = pathWithQuery.split(separator: "?").first.map(String.init) ?? pathWithQuery
+        let query = pathWithQuery.split(separator: "?", maxSplits: 1).dropFirst().first.map(String.init) ?? ""
+        let body: String = (headerEndOffset != nil && headerEndOffset! <= data.count)
+            ? String(decoding: data[headerEndOffset!...], as: UTF8.self)
+            : ""
+
+        let (status, contentType, extraHeaders, payload) = route(method: method, path: path, query: query, body: body)
+        var header = "HTTP/1.1 \(status)\r\n"
+        header += "Content-Type: \(contentType)\r\n"
+        header += "Content-Length: \(payload.count)\r\n"
+        for (k, v) in extraHeaders {
+            header += "\(k): \(v)\r\n"
+        }
+        header += "Connection: close\r\n\r\n"
+        var response = Data(header.utf8)
+        response.append(payload)
+        response.withUnsafeBytes { ptr in
+            guard let base = ptr.baseAddress else { return }
+            var sent = 0
+            while sent < response.count {
+                let w = send(fd, base.advanced(by: sent), response.count - sent, 0)
+                if w <= 0 { break }
+                sent += w
+            }
+        }
+    }
+
+    private func encodeProjectJSON(_ rec: ProjectRecord) -> String {
+        let recipeData = (try? JSONEncoder().encode(rec.recipe)) ?? Data("{}".utf8)
+        let recipeStr = String(decoding: recipeData, as: UTF8.self)
+        let escapedTitle = rec.title.replacingOccurrences(of: "\"", with: "\\\"")
+        let analysisPart = rec.analysisJSON.map { ",\"analysis\":\($0)" } ?? ""
+        return """
+        {"id":\(rec.id),"kind":"trim_intro","title":"\(escapedTitle)","status":"\(rec.status)","revision":\(rec.revision),"mode":"precise","progress":\(rec.progress)\(analysisPart),"recipe":\(recipeStr),"items":[]}
+        """
+    }
+
+    private func encodeSourcesJSON(_ sources: [EditSourceInfo]) -> String {
+        let items = sources.map { s -> String in
+            let escName = s.name.replacingOccurrences(of: "\"", with: "\\\"")
+            let escTitle = s.title.replacingOccurrences(of: "\"", with: "\\\"")
+            let escErr = s.errorMessage.replacingOccurrences(of: "\"", with: "\\\"")
+            return """
+            {"video_id":\(s.videoID),"name":"\(escName)","title":"\(escTitle)","duration_ms":\(s.durationMS),"display_width":\(s.displayWidth),"display_height":\(s.displayHeight),"frame_rate":"\(s.frameRate)","hdr":\(s.hdr ? "true" : "false"),"size_bytes":\(s.sizeBytes),"source_version":"\(s.sourceVersion)","error_code":"\(s.errorCode)","error_message":"\(escErr)"}
+            """
+        }
+        return "{\"sources\":[\(items.joined(separator: ","))]}"
+    }
+
+    private func route(method: String, path: String, query: String, body: String) -> (String, String, [(String, String)], Data) {
+        let prefix = "/api/ios/v1/video-edit"
+
+        // GET /projects/{id}
+        if method == "GET", path.hasPrefix("\(prefix)/projects/"), !path.hasSuffix("/sources") {
+            if let id = Int(path.dropFirst("\(prefix)/projects/".count)) {
+                lock.lock()
+                let rec = projects[id]
+                lock.unlock()
+                if let rec {
+                    return ("200 OK", "application/json", [], Data(encodeProjectJSON(rec).utf8))
+                }
+                return ("404 Not Found", "application/json", [], Data("{\"code\":\"edit_project_not_found\",\"message\":\"not found\"}".utf8))
+            }
+        }
+
+        // GET /projects/{id}/sources
+        if method == "GET", path.hasPrefix("\(prefix)/projects/"), path.hasSuffix("/sources") {
+            let mid = path.dropFirst("\(prefix)/projects/".count).dropLast("/sources".count)
+            if let id = Int(mid) {
+                lock.lock()
+                let rec = projects[id]
+                lock.unlock()
+                if let rec {
+                    return ("200 OK", "application/json", [], Data(encodeSourcesJSON(rec.sources).utf8))
+                }
+            }
+        }
+
+        // PUT /projects/{id}/recipe
+        if method == "PUT", path.hasPrefix("\(prefix)/projects/"), path.hasSuffix("/recipe") {
+            let mid = path.dropFirst("\(prefix)/projects/".count).dropLast("/recipe".count)
+            if let id = Int(mid) {
+                struct PutPayload: Decodable {
+                    let expected_revision: UInt64
+                    let recipe: EditRecipe
+                    let title: String?
+                }
+                guard let payload = try? JSONDecoder().decode(PutPayload.self, from: Data(body.utf8)) else {
+                    return ("400 Bad Request", "application/json", [], Data("{\"code\":\"recipe_invalid\",\"message\":\"bad json\"}".utf8))
+                }
+                lock.lock()
+                guard var rec = projects[id] else {
+                    lock.unlock()
+                    return ("404 Not Found", "application/json", [], Data("{\"code\":\"edit_project_not_found\",\"message\":\"not found\"}".utf8))
+                }
+                rec.recipe = payload.recipe
+                if let t = payload.title, !t.isEmpty { rec.title = t }
+                rec.revision += 1
+                projects[id] = rec
+                putHistory.append((id, payload.recipe, body))
+                let out = encodeProjectJSON(rec)
+                lock.unlock()
+                return ("200 OK", "application/json", [], Data(out.utf8))
+            }
+        }
+
+        // POST /projects/{id}/analyze
+        if method == "POST", path.hasPrefix("\(prefix)/projects/"), path.hasSuffix("/analyze") {
+            let mid = path.dropFirst("\(prefix)/projects/".count).dropLast("/analyze".count)
+            if let id = Int(mid) {
+                lock.lock()
+                guard var rec = projects[id] else {
+                    lock.unlock()
+                    return ("404 Not Found", "application/json", [], Data("{\"code\":\"edit_project_not_found\",\"message\":\"not found\"}".utf8))
+                }
+                analyzeCallProjectIDs.append(id)
+                rec.status = VideoEditProjectStatus.analyzing
+                rec.progress = 0.1
+                rec.revision += 1
+                projects[id] = rec
+                let cb = onAnalyzeStarted
+                let out = encodeProjectJSON(rec)
+                lock.unlock()
+                cb?(id)
+                return ("200 OK", "application/json", [], Data(out.utf8))
+            }
+        }
+
+        // POST /projects/{id}/cancel
+        if method == "POST", path.hasPrefix("\(prefix)/projects/"), path.hasSuffix("/cancel") {
+            let mid = path.dropFirst("\(prefix)/projects/".count).dropLast("/cancel".count)
+            if let id = Int(mid) {
+                lock.lock()
+                cancelCallProjectIDs.append(id)
+                if var rec = projects[id] {
+                    rec.status = VideoEditProjectStatus.draft
+                    rec.analysisJSON = "{\"kind\":\"trim_intro\",\"status\":\"cancelled\",\"error\":\"\",\"window_ms\":600000,\"cuts\":[]}"
+                    rec.revision += 1
+                    projects[id] = rec
+                }
+                lock.unlock()
+                return ("200 OK", "application/json", [], Data("{\"ok\":true}".utf8))
+            }
+        }
+
+        // POST /projects/{id}/frame-position
+        if method == "POST", path.hasPrefix("\(prefix)/projects/"), path.hasSuffix("/frame-position") {
+            struct FrameReq: Decodable {
+                let video_id: Int
+                let at_ms: Int64
+                let direction: Int
+            }
+            if let req = try? JSONDecoder().decode(FrameReq.self, from: Data(body.utf8)) {
+                lock.lock()
+                framePositionCalls.append((req.video_id, req.at_ms, req.direction))
+                let customFrames = frameTimesByVideoID[req.video_id]
+                lock.unlock()
+
+                let frames: [Int64] = customFrames ?? [
+                    req.at_ms - 83,
+                    req.at_ms - 42,
+                    req.at_ms,
+                    req.at_ms + 42,
+                    req.at_ms + 84
+                ].filter { $0 >= 0 }
+                let targetMS: Int64
+                if req.direction > 0 {
+                    targetMS = frames.first(where: { $0 > req.at_ms }) ?? frames.last ?? req.at_ms
+                } else if req.direction < 0 {
+                    targetMS = frames.last(where: { $0 < req.at_ms }) ?? frames.first ?? req.at_ms
+                } else {
+                    targetMS = frames.first(where: { $0 >= req.at_ms }) ?? frames.last ?? req.at_ms
+                }
+                let ws = frames.first ?? 0
+                let we = frames.last ?? targetMS
+                let framesList = frames.map(String.init).joined(separator: ",")
+                let json = "{\"at_ms\":\(targetMS),\"window_start_ms\":\(ws),\"window_end_ms\":\(we),\"frame_times_ms\":[\(framesList)]}"
+                return ("200 OK", "application/json", [], Data(json.utf8))
+            }
+        }
+
+        // POST /projects/{id}/preflight
+        if method == "POST", path.hasPrefix("\(prefix)/projects/"), path.hasSuffix("/preflight") {
+            let mid = path.dropFirst("\(prefix)/projects/".count).dropLast("/preflight".count)
+            if let id = Int(mid) {
+                lock.lock()
+                preflightCallProjectIDs.append(id)
+                let rec = projects[id]
+                lock.unlock()
+                if let rec, let trim = rec.recipe.trimIntro {
+                    let targets = StudioSeriesEditorModel.enabledTargets(in: trim)
+                    var outputsJSON: [String] = []
+                    var sourcesJSON: [String] = []
+                    for (idx, item) in trim.items.enumerated() {
+                        let src = rec.sources.first(where: { $0.videoID == item.videoID })
+                        let dur = src?.durationMS ?? 2_700_000
+                        let name = src?.name ?? "ep\(idx + 1).mkv"
+                        sourcesJSON.append("""
+                        {"video_id":\(item.videoID),"display_width":1920,"display_height":1080,"source_version":"v1","name":"\(name)","duration_ms":\(dur),"container":"mkv","size":500000000}
+                        """)
+                        if StudioSeriesEditorModel.itemProducesOutput(item, targets: targets) {
+                            var removed: Int64 = 0
+                            for t in targets {
+                                let c = StudioSeriesEditorModel.cut(for: t, in: item)
+                                if VideoEditCutStatus.hasRange(c.status) {
+                                    removed += max(0, c.endMS - c.startMS)
+                                }
+                            }
+                            let outDur = max(1000, dur - removed)
+                            outputsJSON.append("""
+                            {"publish_mode":"save_copy","seq":\(idx + 1),"video_ids":[\(item.videoID)],"planned_name":"\(name) (去片头片尾).mkv","container":"mkv","video_codec":"h264","encoder":"libx264","width":1920,"height":1080,"frame_rate":"24/1","duration_ms":\(outDur),"estimated_bytes":480000000,"work_bytes":500000000,"free_bytes":100000000000}
+                            """)
+                        }
+                    }
+                    let json = """
+                    {"project_id":\(rec.id),"revision":\(rec.revision),"kind":"trim_intro","mode":"precise","sources":[\(sourcesJSON.joined(separator: ","))],"outputs":[\(outputsJSON.joined(separator: ","))],"conflicts":[],"fast":{"available":false,"reasons":[],"cut_points":[]},"warnings":[],"errors":[],"ready":\(!outputsJSON.isEmpty ? "true" : "false")}
+                    """
+                    return ("200 OK", "application/json", [], Data(json.utf8))
+                }
+            }
+        }
+
+        // POST /projects/{id}/queue
+        if method == "POST", path.hasPrefix("\(prefix)/projects/"), path.hasSuffix("/queue") {
+            let mid = path.dropFirst("\(prefix)/projects/".count).dropLast("/queue".count)
+            if let id = Int(mid) {
+                lock.lock()
+                queueCallProjectIDs.append(id)
+                if var rec = projects[id] {
+                    rec.status = VideoEditProjectStatus.queued
+                    projects[id] = rec
+                    let out = "{\"queued\":true,\"project\":\(encodeProjectJSON(rec)),\"unacknowledged\":[]}"
+                    lock.unlock()
+                    return ("200 OK", "application/json", [], Data(out.utf8))
+                }
+                lock.unlock()
+            }
+        }
+
+        // GET /videos/{id}/filmstrip
+        if method == "GET", path.hasPrefix("\(prefix)/videos/"), path.hasSuffix("/filmstrip") {
+            let mid = path.dropFirst("\(prefix)/videos/".count).dropLast("/filmstrip".count)
+            if let vid = Int(mid) {
+                lock.lock()
+                filmstripVideoIDs.append(vid)
+                lock.unlock()
+                let b64 = tinyJPEG.base64EncodedString()
+                let json = "{\"source_version\":\"v1\",\"tile_width\":160,\"tile_height\":90,\"exact\":false,\"frames\":[{\"at_ms\":0},{\"at_ms\":60000}],\"image_base64\":\"\(b64)\"}"
+                return ("200 OK", "application/json", [], Data(json.utf8))
+            }
+        }
+
+        // GET /videos/{id}/still
+        if method == "GET", path.hasPrefix("\(prefix)/videos/"), path.hasSuffix("/still") {
+            let mid = path.dropFirst("\(prefix)/videos/".count).dropLast("/still".count)
+            if let vid = Int(mid) {
+                lock.lock()
+                stillVideoIDs.append(vid)
+                lock.unlock()
+                return ("200 OK", "image/jpeg", [("X-Frame-Width", "640"), ("X-Frame-Height", "360")], tinyJPEG)
+            }
+        }
+
+        return ("404 Not Found", "application/json", [], Data("{\"code\":\"not_found\",\"message\":\"\(method) \(path)\"}".utf8))
+    }
+}
+
+// MARK: - Part 1: Pure Logic Tests
+
+private func runPureLogicTests() {
+    // 1. Grouping, Sorting & Auto-Advance + Anti-Jump Pinning
+    do {
+        let trim = EditTrimRecipe(
+            targets: [VideoEditCutKind.intro, VideoEditCutKind.outro],
+            analysisWindowMS: 600_000,
+            items: [
+                EditTrimItem(videoID: 1, cuts: [
+                    EditTrimCut(kind: "intro", status: "detected", startMS: 60_000, endMS: 150_000),
+                    EditTrimCut(kind: "outro", status: "detected", startMS: 2_500_000, endMS: 2_650_000),
+                ]),
+                EditTrimItem(videoID: 2, cuts: [
+                    EditTrimCut(kind: "intro", status: "undetected", startMS: 0, endMS: 0),
+                    EditTrimCut(kind: "outro", status: "ambiguous", startMS: 0, endMS: 0),
+                ]),
+                EditTrimItem(videoID: 3, cuts: [
+                    EditTrimCut(kind: "intro", status: "skipped", startMS: 0, endMS: 0),
+                    EditTrimCut(kind: "outro", status: "skipped", startMS: 0, endMS: 0),
+                ]),
+                EditTrimItem(videoID: 4, cuts: [
+                    EditTrimCut(kind: "intro", status: "detected", startMS: 45_000, endMS: 135_000),
+                    EditTrimCut(kind: "outro", status: "unreadable", startMS: 0, endMS: 0),
+                ]),
+            ]
+        )
+
+        let grouped = StudioSeriesEditorModel.buildEpisodeRows(trim: trim, analysis: nil, sourcesByID: [:])
+        expect(grouped.needsAttention.map(\.videoID) == [2, 4],
+               "Logic 1: needsAttention group comes first in original order [2, 4], got \(grouped.needsAttention.map(\.videoID))")
+        expect(grouped.resolved.map(\.videoID) == [1, 3],
+               "Logic 1: resolved group comes second in original order [1, 3], got \(grouped.resolved.map(\.videoID))")
+
+        // Fix episode 2 intro -> outro still unresolved -> stays on episode 2, switches to outro
+        let afterEp2Intro = StudioSeriesEditorModel.settingManualCut(
+            videoID: 2, kind: .intro, startMS: 30_000, endMS: 120_000, durationMS: 2_700_000, in: trim
+        )!
+        let next1 = StudioSeriesEditorModel.nextSelectionAfterResolving(videoID: 2, kind: .intro, in: afterEp2Intro)
+        expect(next1?.videoID == 2 && next1?.kind == .outro,
+               "Logic 1: stays on ep 2 and switches to remaining unresolved outro")
+
+        // Fix episode 2 outro -> ep 2 resolved -> auto-advances to ep 4 outro
+        let afterEp2Outro = StudioSeriesEditorModel.settingSkippedCut(videoID: 2, kind: .outro, in: afterEp2Intro)!
+        let next2 = StudioSeriesEditorModel.nextSelectionAfterResolving(videoID: 2, kind: .outro, in: afterEp2Outro)
+        expect(next2?.videoID == 4 && next2?.kind == .outro,
+               "Logic 1: auto-advances to next unresolved ep 4 outro")
+
+        // Pinning keeps just-resolved ep 2 in needsAttention so row does not jump away
+        let pinnedGrouped = StudioSeriesEditorModel.buildEpisodeRows(
+            trim: afterEp2Outro, analysis: nil, sourcesByID: [:], pinnedGroupByVideoID: [2: .needsAttention]
+        )
+        expect(pinnedGrouped.needsAttention.map(\.videoID) == [2, 4],
+               "Logic 1: pinned ep 2 stays in place without jumping")
+        expect(pinnedGrouped.needsAttention[0].actuallyNeedsAttention == false,
+               "Logic 1: pinned ep 2 accurately reports actuallyNeedsAttention == false")
+
+        // Fix ep 4 outro -> all resolved -> stays on ep 4
+        let afterEp4 = StudioSeriesEditorModel.settingSkippedCut(videoID: 4, kind: .outro, in: afterEp2Outro)!
+        let next3 = StudioSeriesEditorModel.nextSelectionAfterResolving(videoID: 4, kind: .outro, in: afterEp4)
+        expect(next3?.videoID == 4 && next3?.kind == .outro,
+               "Logic 1: stays on ep 4 when all episodes resolved")
+    }
+
+    // 2. All 7 Cut Statuses Export Eligibility & Cell Labels
+    do {
+        let statuses: [(String, Bool, String)] = [
+            (VideoEditCutStatus.unrecognized, false, "还没识别"),
+            (VideoEditCutStatus.detected, true, "01:00 – 02:30"),
+            (VideoEditCutStatus.manual, true, "01:00 – 02:30"),
+            (VideoEditCutStatus.skipped, true, "不剪"),
+            (VideoEditCutStatus.undetected, false, "没找到"),
+            (VideoEditCutStatus.ambiguous, false, "有多个可能"),
+            (VideoEditCutStatus.unreadable, false, "读不出来"),
+        ]
+        for (st, expectedExportable, expectedText) in statuses {
+            let hasRange = VideoEditCutStatus.hasRange(st)
+            let cut = EditTrimCut(kind: "intro", status: st, startMS: hasRange ? 60_000 : 0, endMS: hasRange ? 150_000 : 0)
+            let trim = EditTrimRecipe(
+                targets: ["intro"],
+                items: [
+                    EditTrimItem(videoID: 1, cuts: [cut, EditTrimCut(kind: "outro")]),
+                    EditTrimItem(videoID: 2, cuts: [
+                        EditTrimCut(kind: "intro", status: "detected", startMS: 10_000, endMS: 90_000),
+                        EditTrimCut(kind: "outro")
+                    ]),
+                ]
+            )
+            expect(StudioSeriesEditorModel.canExport(trim: trim, isAnalyzing: false) == expectedExportable,
+                   "Logic 2: status '\(st)' exportable == \(expectedExportable)")
+            expect(StudioSeriesEditorModel.cellStatusText(cut: cut, targetEnabled: true) == expectedText,
+                   "Logic 2: status '\(st)' label == '\(expectedText)' (got '\(StudioSeriesEditorModel.cellStatusText(cut: cut, targetEnabled: true))')")
+            expect(StudioSeriesEditorModel.cellStatusText(cut: cut, targetEnabled: false) == "不处理",
+                   "Logic 2: disabled target shows '不处理'")
+        }
+
+        // All episodes skipped -> exportableEpisodeCount == 0 -> canExport == false
+        let allSkipped = EditTrimRecipe(
+            targets: ["intro", "outro"],
+            items: [
+                EditTrimItem(videoID: 1, cuts: [
+                    EditTrimCut(kind: "intro", status: "skipped"),
+                    EditTrimCut(kind: "outro", status: "skipped"),
+                ]),
+                EditTrimItem(videoID: 2, cuts: [
+                    EditTrimCut(kind: "intro", status: "skipped"),
+                    EditTrimCut(kind: "outro", status: "skipped"),
+                ]),
+            ]
+        )
+        expect(StudioSeriesEditorModel.unresolvedEpisodeCount(in: allSkipped) == 0, "Logic 2: all-skipped has 0 unresolved")
+        expect(StudioSeriesEditorModel.exportableEpisodeCount(in: allSkipped) == 0, "Logic 2: all-skipped has 0 exportable")
+        expect(!StudioSeriesEditorModel.canExport(trim: allSkipped, isAnalyzing: false), "Logic 2: all-skipped disables export")
+
+        // Valid ready trim while analyzing -> canExport == false
+        let readyTrim = EditTrimRecipe(
+            targets: ["intro"],
+            items: [
+                EditTrimItem(videoID: 1, cuts: [EditTrimCut(kind: "intro", status: "detected", startMS: 0, endMS: 90_000)])
+            ]
+        )
+        expect(StudioSeriesEditorModel.canExport(trim: readyTrim, isAnalyzing: false), "Logic 2: ready trim canExport when idle")
+        expect(!StudioSeriesEditorModel.canExport(trim: readyTrim, isAnalyzing: true), "Logic 2: cannot export while analyzing")
+    }
+
+    // 3. Manual / Skipped / Re-drag Skipped -> Manual / Undo / Redo Exact Recipe Fields
+    do {
+        var stack = StudioSeriesUndoStack()
+        let initial = EditTrimRecipe(
+            targets: ["intro", "outro"],
+            analysisWindowMS: 600_000,
+            items: [
+                EditTrimItem(
+                    videoID: 10,
+                    removeStartMS: 123, removeEndMS: 456, origin: "detected", confidence: 0.9, detectStatus: "detected", confirmed: true,
+                    cuts: [
+                        EditTrimCut(kind: "intro", status: "undetected", startMS: 0, endMS: 0, matchRate: 0),
+                        EditTrimCut(kind: "outro", status: "detected", startMS: 2_500_000, endMS: 2_620_000, matchRate: 0.91),
+                    ]
+                )
+            ]
+        )
+
+        // Set manual intro
+        let afterManual = StudioSeriesEditorModel.settingManualCut(
+            videoID: 10, kind: .intro, startMS: 15_000, endMS: 105_000, durationMS: 2_700_000, in: initial
+        )!
+        stack.record(before: initial)
+        let mItem = afterManual.items[0]
+        expect(mItem.removeStartMS == 0 && mItem.removeEndMS == 0 && mItem.origin == VideoEditOrigin.manual &&
+               mItem.confidence == 0 && mItem.detectStatus == "" && mItem.confirmed == false,
+               "Logic 3: manual write zeroes all legacy fields")
+        let mIntro = StudioSeriesEditorModel.cut(for: .intro, in: mItem)
+        let mOutro = StudioSeriesEditorModel.cut(for: .outro, in: mItem)
+        expect(mIntro.status == VideoEditCutStatus.manual && mIntro.startMS == 15_000 && mIntro.endMS == 105_000 && mIntro.matchRate == 0,
+               "Logic 3: manual intro cut exact fields")
+        expect(mOutro.status == VideoEditCutStatus.detected && mOutro.startMS == 2_500_000 && mOutro.endMS == 2_620_000,
+               "Logic 3: manual intro preserves outro cut")
+
+        // Mark skipped
+        let afterSkip = StudioSeriesEditorModel.settingSkippedCut(videoID: 10, kind: .intro, in: afterManual)!
+        stack.record(before: afterManual)
+        let sIntro = StudioSeriesEditorModel.cut(for: .intro, in: afterSkip.items[0])
+        expect(sIntro.status == VideoEditCutStatus.skipped && sIntro.startMS == 0 && sIntro.endMS == 0 && sIntro.matchRate == 0,
+               "Logic 3: skipped zeroes start/end/matchRate")
+
+        // Drag on skipped -> becomes manual again
+        let afterRedrag = StudioSeriesEditorModel.settingManualCut(
+            videoID: 10, kind: .intro, startMS: 20_000, endMS: 110_000, durationMS: 2_700_000, in: afterSkip
+        )!
+        stack.record(before: afterSkip)
+        let rIntro = StudioSeriesEditorModel.cut(for: .intro, in: afterRedrag.items[0])
+        expect(rIntro.status == VideoEditCutStatus.manual && rIntro.startMS == 20_000 && rIntro.endMS == 110_000,
+               "Logic 3: dragging on skipped switches back to manual")
+
+        // Undo -> back to skipped
+        let undo1 = stack.undo(current: afterRedrag)!
+        expect(StudioSeriesEditorModel.cut(for: .intro, in: undo1.items[0]).status == VideoEditCutStatus.skipped,
+               "Logic 3: undo #1 restores skipped")
+        // Undo -> back to first manual (15_000..105_000)
+        let undo2 = stack.undo(current: undo1)!
+        let u2Intro = StudioSeriesEditorModel.cut(for: .intro, in: undo2.items[0])
+        expect(u2Intro.status == VideoEditCutStatus.manual && u2Intro.startMS == 15_000 && u2Intro.endMS == 105_000,
+               "Logic 3: undo #2 restores manual 15000..105000")
+        // Redo -> back to skipped
+        let redo1 = stack.redo(current: undo2)!
+        expect(StudioSeriesEditorModel.cut(for: .intro, in: redo1.items[0]).status == VideoEditCutStatus.skipped,
+               "Logic 3: redo restores skipped")
+    }
+
+    // 4. Merge Server Analysis Results (Preserves manual & skipped)
+    do {
+        let local = EditTrimRecipe(
+            targets: ["intro", "outro"],
+            items: [
+                EditTrimItem(videoID: 1, cuts: [
+                    EditTrimCut(kind: "intro", status: "manual", startMS: 10_000, endMS: 100_000),
+                    EditTrimCut(kind: "outro", status: ""),
+                ]),
+                EditTrimItem(videoID: 2, cuts: [
+                    EditTrimCut(kind: "intro", status: "skipped"),
+                    EditTrimCut(kind: "outro", status: "undetected"),
+                ]),
+            ]
+        )
+        let serverJSON = """
+        {
+          "id": 99, "kind": "trim_intro", "title": "T", "status": "draft", "revision": 3, "mode": "precise",
+          "recipe": {
+            "v": 1,
+            "trim_intro": {
+              "targets": ["intro", "outro"],
+              "analysis_window_ms": 600000,
+              "items": [
+                {"video_id": 1, "cuts": [
+                  {"kind": "intro", "status": "detected", "start_ms": 5000, "end_ms": 95000, "match_rate": 0.9},
+                  {"kind": "outro", "status": "detected", "start_ms": 2450000, "end_ms": 2600000, "match_rate": 0.92}
+                ]},
+                {"video_id": 2, "cuts": [
+                  {"kind": "intro", "status": "detected", "start_ms": 1000, "end_ms": 80000, "match_rate": 0.9},
+                  {"kind": "outro", "status": "ambiguous", "start_ms": 0, "end_ms": 0, "match_rate": 0}
+                ]}
+              ]
+            }
+          },
+          "analysis": {
+            "kind": "trim_intro", "status": "completed", "window_ms": 600000,
+            "cuts": [
+              {"video_id": 1, "kind": "outro", "status": "detected", "start_ms": 2450000, "end_ms": 2600000, "duration_ms": 2712345}
+            ]
+          }
+        }
+        """
+        let serverProj = try! JSONDecoder().decode(EditProjectView.self, from: Data(serverJSON.utf8))
+        let merged = StudioSeriesEditorModel.mergeServerAnalysis(into: local, serverProject: serverProj)
+        let ep1Intro = StudioSeriesEditorModel.cut(for: .intro, in: merged.items[0])
+        let ep1Outro = StudioSeriesEditorModel.cut(for: .outro, in: merged.items[0])
+        let ep2Intro = StudioSeriesEditorModel.cut(for: .intro, in: merged.items[1])
+        let ep2Outro = StudioSeriesEditorModel.cut(for: .outro, in: merged.items[1])
+
+        expect(ep1Intro.status == "manual" && ep1Intro.startMS == 10_000 && ep1Intro.endMS == 100_000,
+               "Logic 4: merge NEVER overwrites manual cut")
+        expect(ep1Outro.status == "detected" && ep1Outro.startMS == 2_450_000 && ep1Outro.endMS == 2_600_000,
+               "Logic 4: merge applies detected outro")
+        expect(ep2Intro.status == "skipped" && ep2Intro.startMS == 0 && ep2Intro.endMS == 0,
+               "Logic 4: merge NEVER overwrites skipped cut")
+        expect(ep2Outro.status == "ambiguous" && ep2Outro.startMS == 0 && ep2Outro.endMS == 0,
+               "Logic 4: merge updates undetected to ambiguous")
+
+        // Duration prefers analysis.cuts.duration_ms over sources
+        let sourcesByID = [1: EditSourceInfo(videoID: 1, durationMS: 2_700_000)]
+        let resolvedDur = StudioSeriesEditorModel.resolvedDurationMS(videoID: 1, analysis: serverProj.analysis, sourcesByID: sourcesByID)
+        expect(resolvedDur == 2_712_345, "Logic 4: duration prefers analysis.cuts.duration_ms (got \(resolvedDur))")
+        let fallbackDur = StudioSeriesEditorModel.resolvedDurationMS(
+            videoID: 2, analysis: serverProj.analysis, sourcesByID: [2: EditSourceInfo(videoID: 2, durationMS: 2_650_000)]
+        )
+        expect(fallbackDur == 2_650_000, "Logic 4: duration falls back to sources when analysis lacks videoID")
+    }
+
+    // 5. Target Toggle: Keep Data & At Least One Target Required
+    do {
+        let trim = EditTrimRecipe(
+            targets: ["intro", "outro"],
+            items: [
+                EditTrimItem(videoID: 1, cuts: [
+                    EditTrimCut(kind: "intro", status: "detected", startMS: 60_000, endMS: 150_000),
+                    EditTrimCut(kind: "outro", status: "manual", startMS: 2_480_000, endMS: 2_620_000),
+                ])
+            ]
+        )
+        let introOnly = StudioSeriesEditorModel.togglingTarget(.outro, in: trim)!
+        expect(introOnly.targets == ["intro"], "Logic 5: disabling outro leaves targets=['intro']")
+        let preservedOutro = StudioSeriesEditorModel.cut(for: .outro, in: introOnly.items[0])
+        expect(preservedOutro.status == "manual" && preservedOutro.startMS == 2_480_000 && preservedOutro.endMS == 2_620_000,
+               "Logic 5: disabling outro preserves outro cut data")
+
+        // Cannot disable the last remaining target
+        expect(StudioSeriesEditorModel.togglingTarget(.intro, in: introOnly) == nil,
+               "Logic 5: refusing to disable last remaining target")
+
+        // Re-enabling outro restores previous data
+        let restored = StudioSeriesEditorModel.togglingTarget(.outro, in: introOnly)!
+        expect(restored.targets == ["intro", "outro"], "Logic 5: re-enabling outro restores canonical targets")
+        let restoredOutro = StudioSeriesEditorModel.cut(for: .outro, in: restored.items[0])
+        expect(restoredOutro.status == "manual" && restoredOutro.startMS == 2_480_000 && restoredOutro.endMS == 2_620_000,
+               "Logic 5: re-enabling outro preserves cut data")
+    }
+
+    // 6. Drag Selection -> Full-Movie Time Conversion (Intro & Outro Offset)
+    do {
+        // 45-minute episode (2,700,000 ms)
+        let introWin = StudioSeriesEditorModel.windowRange(for: .intro, durationMS: 2_700_000)
+        expect(introWin.startMS == 0 && introWin.endMS == 600_000, "Logic 6: intro window is [0, 600000]")
+
+        let outroWin = StudioSeriesEditorModel.windowRange(for: .outro, durationMS: 2_700_000)
+        expect(outroWin.startMS == 2_400_000 && outroWin.endMS == 2_700_000, "Logic 6: outro window is [2400000, 2700000]")
+
+        let draggedOutro = StudioSeriesEditorModel.dragSelectionToTimeRange(
+            startNormalizedX: 0.2, endNormalizedX: 0.8, in: outroWin, durationMS: 2_700_000
+        )
+        expect(draggedOutro?.startMS == 2_460_000 && draggedOutro?.endMS == 2_640_000,
+               "Logic 6: outro drag [0.2, 0.8] maps to full-movie [2460000, 2640000] (got \(String(describing: draggedOutro)))")
+
+        // Right-to-left drag reverses cleanly
+        let reverseDrag = StudioSeriesEditorModel.dragSelectionToTimeRange(
+            startNormalizedX: 0.75, endNormalizedX: 0.25, in: outroWin, durationMS: 2_700_000
+        )
+        expect(reverseDrag?.startMS == 2_475_000 && reverseDrag?.endMS == 2_625_000,
+               "Logic 6: reverse drag normalizes start < end")
+
+        // Tiny click < 500ms rejected
+        expect(StudioSeriesEditorModel.dragSelectionToTimeRange(
+            startNormalizedX: 0.5, endNormalizedX: 0.5005, in: outroWin, durationMS: 2_700_000
+        ) == nil, "Logic 6: sub-500ms accidental drag rejected")
+
+        // Short 4-minute video (240,000 ms): windows are half duration (120,000 ms each, non-overlapping)
+        let shortIntro = StudioSeriesEditorModel.windowRange(for: .intro, durationMS: 240_000)
+        let shortOutro = StudioSeriesEditorModel.windowRange(for: .outro, durationMS: 240_000)
+        expect(shortIntro.startMS == 0 && shortIntro.endMS == 120_000, "Logic 6: short video intro window is first half")
+        expect(shortOutro.startMS == 120_000 && shortOutro.endMS == 240_000, "Logic 6: short video outro window is second half")
+    }
+
+    // 7. EDL Cut Preview URL Pure Function (Chinese + Comma/Space/Semicolon UTF-8 Byte Length)
+    do {
+        let chinesePath = "/Users/影库/雾港 第01集, 导演版;1.mkv"
+        let expectedBytes = chinesePath.utf8.count
+        expect(expectedBytes != chinesePath.count, "Logic 7: UTF-8 byte count (\(expectedBytes)) differs from Character count (\(chinesePath.count))")
+
+        // Middle cut [62_000, 152_000) -> 2s before [60, 2] + 2s after [152, 2]
+        let midSegs = StudioSeriesEditorModel.cutPreviewSegments(
+            target: chinesePath, cutStartMS: 62_000, cutEndMS: 152_000, durationMS: 2_700_000
+        )
+        let midEDL = StudioSeriesEditorModel.buildEDLURL(segments: midSegs)
+        let expectedMid = "edl://%\(expectedBytes)%\(chinesePath),60,2;%\(expectedBytes)%\(chinesePath),152,2"
+        expect(midEDL == expectedMid, "Logic 7: middle cut EDL exact UTF-8 format (got \(String(describing: midEDL)))")
+
+        // Intro starting at 0 [0, 93_500) -> only post-cut segment [93.5, 2]
+        let startZeroSegs = StudioSeriesEditorModel.cutPreviewSegments(
+            target: chinesePath, cutStartMS: 0, cutEndMS: 93_500, durationMS: 2_700_000
+        )
+        let startZeroEDL = StudioSeriesEditorModel.buildEDLURL(segments: startZeroSegs)
+        expect(startZeroEDL == "edl://%\(expectedBytes)%\(chinesePath),93.5,2",
+               "Logic 7: start=0 intro produces only post-cut segment (got \(String(describing: startZeroEDL)))")
+
+        // Outro reaching EOF [2_610_000, 2_700_000] -> only pre-cut segment [2608, 2]
+        let eofSegs = StudioSeriesEditorModel.cutPreviewSegments(
+            target: chinesePath, cutStartMS: 2_610_000, cutEndMS: 2_700_000, durationMS: 2_700_000
+        )
+        let eofEDL = StudioSeriesEditorModel.buildEDLURL(segments: eofSegs)
+        expect(eofEDL == "edl://%\(expectedBytes)%\(chinesePath),2608,2",
+               "Logic 7: outro reaching EOF produces only pre-cut segment (got \(String(describing: eofEDL)))")
+    }
+
+    // 8. Legacy Draft Local Conversion
+    do {
+        let legacy = EditTrimRecipe(
+            targets: nil,
+            analysisWindowMS: 600_000,
+            items: [
+                EditTrimItem(videoID: 1, removeStartMS: 12_000, removeEndMS: 95_000, origin: "detected", confidence: 0.9, detectStatus: "detected", confirmed: true, cuts: nil),
+                EditTrimItem(videoID: 2, removeStartMS: 10_000, removeEndMS: 90_000, origin: "detected", confidence: 0.8, detectStatus: "detected", confirmed: false, cuts: nil),
+                EditTrimItem(videoID: 3, removeStartMS: 0, removeEndMS: 0, origin: "manual", confidence: 0, detectStatus: "", confirmed: true, cuts: nil),
+            ]
+        )
+        expect(StudioSeriesEditorModel.isLegacyDraft(legacy), "Logic 8: detects legacy draft with nil targets")
+        let converted = StudioSeriesEditorModel.convertLegacyToNewMode(legacy)
+        expect(converted.targets == ["intro"], "Logic 8: converted legacy targets == ['intro']")
+        let c1 = StudioSeriesEditorModel.cut(for: .intro, in: converted.items[0])
+        let c2 = StudioSeriesEditorModel.cut(for: .intro, in: converted.items[1])
+        let c3 = StudioSeriesEditorModel.cut(for: .intro, in: converted.items[2])
+        expect(c1.status == "manual" && c1.startMS == 12_000 && c1.endMS == 95_000,
+               "Logic 8: confirmed legacy with range -> manual")
+        expect(c2.status == "" && c2.startMS == 0 && c2.endMS == 0,
+               "Logic 8: unconfirmed legacy -> empty status")
+        expect(c3.status == "" && c3.startMS == 0 && c3.endMS == 0,
+               "Logic 8: confirmed legacy with empty range -> empty status")
+        expect(converted.items.allSatisfy { $0.removeStartMS == 0 && $0.removeEndMS == 0 && !$0.confirmed },
+               "Logic 8: legacy single-range fields zeroed")
+    }
+
+    // 9. Remove Episode Guard (>= 1 item required)
+    do {
+        let twoEp = EditTrimRecipe(targets: ["intro"], items: [EditTrimItem(videoID: 1), EditTrimItem(videoID: 2)])
+        let oneEp = StudioSeriesEditorModel.removingEpisode(videoID: 1, in: twoEp)!
+        expect(oneEp.items.map(\.videoID) == [2], "Logic 9: removes ep 1 cleanly")
+        expect(StudioSeriesEditorModel.removingEpisode(videoID: 2, in: oneEp) == nil,
+               "Logic 9: refuses to remove last remaining episode")
+    }
+}
+
+// MARK: - Part 2: Offscreen NSWindow Real-Click & Stub-Server E2E Tests
+
+@MainActor
+private func runOffscreenWindowE2ETests(stub: SeriesStubServer, profile: ServerProfile) {
+    // E2E 1: Full Flow — Open -> Auto-Analyze (SSE + merge) -> Resolve (Skip + Outro Drag + Frame-Step) -> Export (Preflight + Queue)
+    stub.reset()
+    do {
+        let initialRecipe = EditRecipe(
+            v: 1,
+            trimIntro: EditTrimRecipe(
+                targets: ["intro", "outro"],
+                analysisWindowMS: 600_000,
+                items: [
+                    EditTrimItem(videoID: 101, cuts: [EditTrimCut(kind: "intro"), EditTrimCut(kind: "outro")]),
+                    EditTrimItem(videoID: 102, cuts: [EditTrimCut(kind: "intro"), EditTrimCut(kind: "outro")]),
+                    EditTrimItem(videoID: 103, cuts: [EditTrimCut(kind: "intro"), EditTrimCut(kind: "outro")]),
+                ]
+            )
+        )
+        let sources = [
+            EditSourceInfo(videoID: 101, name: "雾港 E01.mkv", title: "雾港 第 01 集", durationMS: 2_700_000, displayWidth: 1920, displayHeight: 1080, frameRate: "24/1", sourceVersion: "v101"),
+            EditSourceInfo(videoID: 102, name: "雾港 E02.mkv", title: "雾港 第 02 集", durationMS: 2_700_000, displayWidth: 1920, displayHeight: 1080, frameRate: "24/1", sourceVersion: "v102"),
+            EditSourceInfo(videoID: 103, name: "雾港 E03.mkv", title: "雾港 第 03 集", durationMS: 2_700_000, displayWidth: 1920, displayHeight: 1080, frameRate: "24/1", sourceVersion: "v103"),
+        ]
+        stub.setProject(.init(
+            id: 501, title: "雾港 第 01–03 集", status: "draft", revision: 1, progress: 0,
+            recipe: initialRecipe, analysisJSON: nil, sources: sources
+        ))
+        stub.frameTimesByVideoID[103] = [2_459_917, 2_459_958, 2_460_000, 2_460_042, 2_460_083]
+
+        let appState = AppState()
+        appState.activeProfile = profile
+        appState.api = APIClient(profile: profile)
+
+        // When analyze starts, complete it shortly after with ep101 resolved, ep102 intro undetected, ep103 outro ambiguous
+        stub.onAnalyzeStarted = { pid in
+            DispatchQueue.global().asyncAfter(deadline: .now() + 0.12) {
+                stub.updateProject(pid) { rec in
+                    rec.status = "draft"
+                    rec.progress = 1.0
+                    rec.revision += 1
+                    rec.recipe.trimIntro = EditTrimRecipe(
+                        targets: ["intro", "outro"],
+                        analysisWindowMS: 600_000,
+                        items: [
+                            EditTrimItem(videoID: 101, cuts: [
+                                EditTrimCut(kind: "intro", status: "detected", startMS: 60_000, endMS: 150_000, matchRate: 0.95),
+                                EditTrimCut(kind: "outro", status: "detected", startMS: 2_500_000, endMS: 2_650_000, matchRate: 0.94),
+                            ]),
+                            EditTrimItem(videoID: 102, cuts: [
+                                EditTrimCut(kind: "intro", status: "undetected", startMS: 0, endMS: 0),
+                                EditTrimCut(kind: "outro", status: "detected", startMS: 2_510_000, endMS: 2_660_000, matchRate: 0.92),
+                            ]),
+                            EditTrimItem(videoID: 103, cuts: [
+                                EditTrimCut(kind: "intro", status: "detected", startMS: 50_000, endMS: 140_000, matchRate: 0.96),
+                                EditTrimCut(kind: "outro", status: "ambiguous", startMS: 0, endMS: 0),
+                            ]),
+                        ]
+                    )
+                    rec.analysisJSON = """
+                    {"kind":"trim_intro","status":"completed","error":"","window_ms":600000,"cuts":[
+                      {"video_id":101,"kind":"intro","status":"detected","start_ms":60000,"end_ms":150000,"duration_ms":2700000},
+                      {"video_id":102,"kind":"intro","status":"undetected","start_ms":0,"end_ms":0,"duration_ms":2700000},
+                      {"video_id":103,"kind":"outro","status":"ambiguous","start_ms":0,"end_ms":0,"duration_ms":2700000}
+                    ]}
+                    """
+                }
+                Task { @MainActor in
+                    let evJSON = "{\"project_id\":\(pid),\"item_id\":0,\"status\":\"draft\",\"item_status\":\"\",\"phase\":\"done\",\"progress\":1.0}"
+                    if let ev = try? JSONDecoder().decode(VideoEditStateEvent.self, from: Data(evJSON.utf8)) {
+                        appState.emitVideoEditSSE(ev)
+                    }
+                }
+            }
+        }
+
+        var didCloseAfterExport = false
+        let req = StudioEditorRequest(kind: .trimIntro, videoIDs: [101, 102, 103], projectID: 501, title: "雾港")
+        let view = StudioSeriesEditorView(request: req) { didCloseAfterExport = true }
+            .environment(appState)
+            .frame(width: 1120, height: 740)
+
+        let hosting = FirstMouseHostingView(rootView: view)
+        let win = makeStrictStudioWindow(width: 1120, height: 740)
+        win.contentView = hosting
+        hosting.frame = win.contentView!.bounds
+        win.orderBack(nil)
+        win.layoutIfNeeded()
+        hosting.layoutSubtreeIfNeeded()
+
+        // Wait for auto-analyze to trigger and finish via SSE
+        let analyzed = waitUntil(timeout: 4.0) {
+            stub.analyzeCallProjectIDs.contains(501) &&
+            (appState.activeStudioSession as? StudioDraftSession)?.project?.analysis?.status == "completed"
+        }
+        expect(analyzed, "E2E 1: opening empty-status series auto-started analyze and merged results via SSE")
+
+        let draft = appState.activeStudioSession as? StudioDraftSession
+        expect(draft?.recipe.trimIntro?.items.count == 3, "E2E 1: 3 episodes loaded after analysis")
+
+        // Verify top-bar Back button receives hitTest (no safe-area occlusion)
+        let backPt = NSPoint(x: 106, y: win.frame.height - 27)
+        expect(hosting.hitTest(backPt) != nil, "E2E 1: top-bar Back button receives hitTest")
+
+        // Right inspector on ep 102 (undetected intro):
+        // Buttons top-to-bottom: [0] 片头 chip, [1] 片尾 chip, [2] 不剪片头, [3] 从这批移出
+        pumpRunLoop(0.15)
+        let insp1 = inspectorButtons(in: win)
+        expect(insp1.count >= 4, "E2E 1: inspector rendered expected buttons for ep 102 (got \(insp1.count))")
+        if insp1.count >= 4 {
+            clickRect(in: win, insp1[insp1.count - 2]) // "不剪片头" (just above "从这批移出")
+        }
+
+        let skippedSaved = waitUntil(timeout: 2.5) {
+            guard let t = draft?.recipe.trimIntro else { return false }
+            let c102 = StudioSeriesEditorModel.cut(for: .intro, in: t.items[1])
+            return c102.status == VideoEditCutStatus.skipped
+        }
+        expect(skippedSaved, "E2E 1: ep 102 intro marked skipped and auto-advanced to ep 103 outro")
+
+        // Wait briefly for ep 103 outro filmstrip layout, then drag on filmstrip [0.2 -> 0.8] -> maps to [2_460_000, 2_640_000]
+        pumpRunLoop(0.15)
+        // Inspector inner x is [winW - 382, winW - 18] (width 364pt).
+        // Filmstrip sits directly below header row + 12pt spacing + 16:9 preview (204.75pt) + 12pt spacing + ruler (~14pt) + 6pt spacing.
+        let inspBeforeDrag = inspectorButtons(in: win)
+        let headerMinY = inspBeforeDrag.first?.minY ?? (win.frame.height - 96.0)
+        let stripLeft = win.frame.width - 382.0
+        let stripWidth: CGFloat = 364.0
+        let stripMidY = headerMinY - (12.0 + 204.75 + 12.0 + 20.0 + 28.0)
+        sendDrag(
+            in: win,
+            from: NSPoint(x: stripLeft + stripWidth * 0.2, y: stripMidY),
+            to: NSPoint(x: stripLeft + stripWidth * 0.8, y: stripMidY)
+        )
+
+        let outroDragged = waitUntil(timeout: 2.5) {
+            guard let t = draft?.recipe.trimIntro else { return false }
+            let c103 = StudioSeriesEditorModel.cut(for: .outro, in: t.items[2])
+            return c103.status == VideoEditCutStatus.manual && c103.startMS >= 2_450_000 && c103.endMS <= 2_650_000
+        }
+        expect(outroDragged, "E2E 1: dragging ep 103 outro filmstrip wrote manual full-movie range")
+
+        // Now ep 103 outro has a range -> endpoint fine-tune bar is visible:
+        // Buttons top-to-bottom: [0] 片头, [1] 片尾, [2] 起点, [3] 终点, [4] stepPrev, [5] stepNext, [6] 试播切口, [7] 不剪片尾, [8] 从这批移出
+        pumpRunLoop(0.1)
+        let insp2 = inspectorButtons(in: win)
+        let beforeStepStart = draft?.recipe.trimIntro.map { StudioSeriesEditorModel.cut(for: .outro, in: $0.items[2]).startMS } ?? 0
+        expect(insp2.count >= 6, "E2E 1: endpoint fine-tune buttons mounted for manual cut (got \(insp2.count))")
+        if insp2.count >= 6 {
+            clickRect(in: win, insp2[5]) // stepNext
+        }
+        let stepped = waitUntil(timeout: 2.0) {
+            !stub.framePositionCalls.isEmpty &&
+            (draft?.recipe.trimIntro.map { StudioSeriesEditorModel.cut(for: .outro, in: $0.items[2]).startMS } ?? 0) != beforeStepStart
+        }
+        expect(stepped, "E2E 1: frame-position API stepped ep 103 outro endpoint to exact frame")
+
+        // Top bar buttons left-to-right (idle): [0] Back, [1] 片头, [2] 片尾, [3] Undo, [4] Redo, [5] 重新识别, [6] 导出 3 集…
+        let tb1 = topBarButtons(in: win)
+        expect(tb1.count >= 7, "E2E 1: top bar rendered all 7 buttons (got \(tb1.count))")
+        if tb1.count >= 7 {
+            clickRect(in: win, tb1[3]) // Undo
+        }
+        let undone = waitUntil(timeout: 1.5) {
+            (draft?.recipe.trimIntro.map { StudioSeriesEditorModel.cut(for: .outro, in: $0.items[2]).startMS } ?? 0) == beforeStepStart
+        }
+        expect(undone, "E2E 1: Undo reverted frame step")
+        if tb1.count >= 7 {
+            clickRect(in: win, tb1[4]) // Redo
+        }
+
+        // Wait for autosave PUT to hit server
+        let putPersisted = waitUntil(timeout: 2.5) { !stub.putHistory.isEmpty }
+        expect(putPersisted, "E2E 1: edits persisted via PUT /recipe")
+
+        // Click Export primary button (rightmost top-bar button) -> opens StudioCommonExportSheet -> preflight runs -> click confirm -> queues & closes!
+        let tbExport = topBarButtons(in: win)
+        if let exportBtn = tbExport.last {
+            clickRect(in: win, exportBtn)
+        } else {
+            expect(false, "E2E 1: top-bar Export button found")
+        }
+        let preflighted = waitUntil(timeout: 3.0) { stub.preflightCallProjectIDs.contains(501) }
+        expect(preflighted, "E2E 1: export sheet called POST /preflight")
+
+        pumpRunLoop(0.2)
+        let sBtns = sheetButtons(in: win)
+        expect(sBtns.count >= 2, "E2E 1: export sheet rendered Cancel & Confirm buttons (got \(sBtns.count))")
+        if let confirmBtn = sBtns.last {
+            clickRect(in: win, confirmBtn) // rightmost bottom button in sheet = primary "导出 3 集"
+        }
+
+        let queued = waitUntil(timeout: 3.0) { stub.queueCallProjectIDs.contains(501) && didCloseAfterExport }
+        expect(queued, "E2E 1: export queued and editor closed cleanly")
+        expect(appState.statusRefreshCount >= 1, "E2E 1: refreshed global video edit status count after queue")
+
+        win.contentView = nil
+        win.close()
+    }
+
+    // E2E 2: Back/Close During Analysis Does NOT Cancel Server; Reopen Resumes Progress & Merges; Cancel Button DOES Cancel
+    stub.reset()
+    do {
+        let initialRecipe = EditRecipe(
+            v: 1,
+            trimIntro: EditTrimRecipe(
+                targets: ["intro", "outro"],
+                items: [
+                    EditTrimItem(videoID: 201, cuts: [EditTrimCut(kind: "intro"), EditTrimCut(kind: "outro")]),
+                    EditTrimItem(videoID: 202, cuts: [EditTrimCut(kind: "intro"), EditTrimCut(kind: "outro")]),
+                ]
+            )
+        )
+        let sources = [
+            EditSourceInfo(videoID: 201, name: "E01.mkv", title: "第 1 集", durationMS: 1_800_000, displayWidth: 1920, displayHeight: 1080),
+            EditSourceInfo(videoID: 202, name: "E02.mkv", title: "第 2 集", durationMS: 1_800_000, displayWidth: 1920, displayHeight: 1080),
+        ]
+        // Project already analyzing on server (progress 0.45)
+        stub.setProject(.init(
+            id: 502, title: "进行中剧集", status: "analyzing", revision: 2, progress: 0.45,
+            recipe: initialRecipe, analysisJSON: nil, sources: sources
+        ))
+
+        let appState = AppState()
+        appState.activeProfile = profile
+        appState.api = APIClient(profile: profile)
+
+        var closedBack = false
+        let req1 = StudioEditorRequest(kind: .trimIntro, videoIDs: [201, 202], projectID: 502, title: "进行中剧集")
+        let win1 = makeStrictStudioWindow()
+        let host1 = FirstMouseHostingView(
+            rootView: StudioSeriesEditorView(request: req1) { closedBack = true }
+                .environment(appState)
+                .frame(width: 1120, height: 740)
+        )
+        win1.contentView = host1
+        host1.frame = win1.contentView!.bounds
+        win1.orderBack(nil)
+
+        let openedAnalyzing = waitUntil(timeout: 2.5) {
+            (appState.activeStudioSession as? StudioDraftSession)?.project?.status == "analyzing"
+        }
+        expect(openedAnalyzing, "E2E 2: opened analyzing project 502")
+
+        // Click Back while analyzing (leftmost top-bar button) -> must close WITHOUT calling POST /cancel
+        pumpRunLoop(0.1)
+        let tbAnalyzing = topBarButtons(in: win1)
+        expect(!tbAnalyzing.isEmpty, "E2E 2: Back button mounted while analyzing")
+        if let backBtn = tbAnalyzing.first {
+            clickRect(in: win1, backBtn)
+        }
+        let backDone = waitUntil(timeout: 2.0) { closedBack }
+        expect(backDone, "E2E 2: Back closed immediately during analysis")
+        expect(stub.cancelCallProjectIDs.isEmpty, "E2E 2: Back during analysis did NOT cancel server analysis")
+        win1.contentView = nil
+        win1.close()
+
+        // Reopen the SAME analyzing project -> should resume progress and merge when server completes (via low-freq poll without SSE!)
+        let req2 = StudioEditorRequest(kind: .trimIntro, videoIDs: [201, 202], projectID: 502, title: "进行中剧集")
+        let win2 = makeStrictStudioWindow()
+        let host2 = FirstMouseHostingView(
+            rootView: StudioSeriesEditorView(request: req2) {}
+                .environment(appState)
+                .frame(width: 1120, height: 740)
+        )
+        win2.contentView = host2
+        host2.frame = win2.contentView!.bounds
+        win2.orderBack(nil)
+
+        let reopened = waitUntil(timeout: 2.5) {
+            (appState.activeStudioSession as? StudioDraftSession)?.project?.status == "analyzing"
+        }
+        expect(reopened, "E2E 2: reopened analyzing project 502 and attached to progress")
+
+        // Finish on server WITHOUT sending SSE (verifies low-frequency polling fallback!)
+        stub.updateProject(502) { rec in
+            rec.status = "draft"
+            rec.progress = 1.0
+            rec.revision += 1
+            rec.recipe.trimIntro = EditTrimRecipe(
+                targets: ["intro", "outro"],
+                items: [
+                    EditTrimItem(videoID: 201, cuts: [
+                        EditTrimCut(kind: "intro", status: "detected", startMS: 0, endMS: 90_000),
+                        EditTrimCut(kind: "outro", status: "detected", startMS: 1_650_000, endMS: 1_750_000),
+                    ]),
+                    EditTrimItem(videoID: 202, cuts: [
+                        EditTrimCut(kind: "intro", status: "detected", startMS: 0, endMS: 88_000),
+                        EditTrimCut(kind: "outro", status: "detected", startMS: 1_640_000, endMS: 1_740_000),
+                    ]),
+                ]
+            )
+            rec.analysisJSON = "{\"kind\":\"trim_intro\",\"status\":\"completed\",\"error\":\"\",\"window_ms\":600000,\"cuts\":[]}"
+        }
+
+        let mergedViaPoll = waitUntil(timeout: 4.0) {
+            guard let d = appState.activeStudioSession as? StudioDraftSession else { return false }
+            return d.project?.status == "draft" &&
+                d.recipe.trimIntro?.items.first?.cuts?.first?.status == VideoEditCutStatus.detected
+        }
+        expect(mergedViaPoll, "E2E 2: low-frequency polling fallback caught completion and merged detected cuts")
+        win2.contentView = nil
+        win2.close()
+
+        // Explicit Cancel button DOES call POST /cancel
+        stub.updateProject(502) { rec in
+            rec.status = "analyzing"
+            rec.progress = 0.2
+            rec.analysisJSON = nil
+        }
+        let req3 = StudioEditorRequest(kind: .trimIntro, videoIDs: [201, 202], projectID: 502, title: "进行中剧集")
+        let win3 = makeStrictStudioWindow()
+        let host3 = FirstMouseHostingView(
+            rootView: StudioSeriesEditorView(request: req3) {}
+                .environment(appState)
+                .frame(width: 1120, height: 740)
+        )
+        win3.contentView = host3
+        host3.frame = win3.contentView!.bounds
+        win3.orderBack(nil)
+
+        let readyToCancel = waitUntil(timeout: 2.5) {
+            !bannerButtons(in: win3).isEmpty
+        }
+        expect(readyToCancel, "E2E 2: Cancel button visible in analyzing banner")
+        if let cancelBtn = bannerButtons(in: win3).last {
+            clickRect(in: win3, cancelBtn)
+        }
+        let cancelledOnServer = waitUntil(timeout: 2.5) { stub.cancelCallProjectIDs.contains(502) }
+        expect(cancelledOnServer, "E2E 2: clicking Cancel explicitly called POST /cancel on project 502")
+        win3.contentView = nil
+        win3.close()
+    }
+
+    // E2E 3: Legacy Draft (targets empty) — No Write on Open/Close; First Real Edit Persists Converted New-Mode Recipe
+    stub.reset()
+    do {
+        let legacyRecipe = EditRecipe(
+            v: 1,
+            trimIntro: EditTrimRecipe(
+                targets: nil,
+                analysisWindowMS: 600_000,
+                items: [
+                    EditTrimItem(videoID: 301, removeStartMS: 5_000, removeEndMS: 85_000, origin: "detected", confidence: 0.9, detectStatus: "detected", confirmed: true, cuts: nil),
+                    EditTrimItem(videoID: 302, removeStartMS: 5_000, removeEndMS: 85_000, origin: "detected", confidence: 0.5, detectStatus: "undetected", confirmed: false, cuts: nil),
+                ]
+            )
+        )
+        let sources = [
+            EditSourceInfo(videoID: 301, name: "Old 01.mkv", title: "旧草稿 01", durationMS: 2_000_000, displayWidth: 1920, displayHeight: 1080),
+            EditSourceInfo(videoID: 302, name: "Old 02.mkv", title: "旧草稿 02", durationMS: 2_000_000, displayWidth: 1920, displayHeight: 1080),
+        ]
+        stub.setProject(.init(
+            id: 503, title: "旧草稿", status: "draft", revision: 1, progress: 0,
+            recipe: legacyRecipe, analysisJSON: nil, sources: sources
+        ))
+
+        let appState = AppState()
+        appState.activeProfile = profile
+        appState.api = APIClient(profile: profile)
+
+        // Open and immediately close without editing -> ZERO PUT, ZERO analyze
+        let req1 = StudioEditorRequest(kind: .trimIntro, videoIDs: [301, 302], projectID: 503, title: "旧草稿")
+        let win1 = makeStrictStudioWindow()
+        let host1 = FirstMouseHostingView(
+            rootView: StudioSeriesEditorView(request: req1) {}
+                .environment(appState)
+                .frame(width: 1120, height: 740)
+        )
+        win1.contentView = host1
+        host1.frame = win1.contentView!.bounds
+        win1.orderBack(nil)
+        _ = waitUntil(timeout: 2.0) { (appState.activeStudioSession as? StudioDraftSession)?.isOpening == false }
+        pumpRunLoop(0.2)
+        win1.contentView = nil
+        win1.close()
+        pumpRunLoop(0.2)
+        expect(stub.putHistory.isEmpty && stub.analyzeCallProjectIDs.isEmpty,
+               "E2E 3: opening legacy draft without editing triggers zero PUT and zero analyze")
+
+        // Open again and click "不剪片头" on ep 302 -> writes back converted new-mode recipe with targets=["intro"]!
+        let req2 = StudioEditorRequest(kind: .trimIntro, videoIDs: [301, 302], projectID: 503, title: "旧草稿")
+        let win2 = makeStrictStudioWindow()
+        let host2 = FirstMouseHostingView(
+            rootView: StudioSeriesEditorView(request: req2) {}
+                .environment(appState)
+                .frame(width: 1120, height: 740)
+        )
+        win2.contentView = host2
+        host2.frame = win2.contentView!.bounds
+        win2.orderBack(nil)
+        let loadedLegacy = waitUntil(timeout: 2.0) {
+            inspectorButtons(in: win2).count >= 3
+        }
+        expect(loadedLegacy, "E2E 3: legacy draft inspector buttons mounted")
+        let legBtns = inspectorButtons(in: win2)
+        if legBtns.count >= 3 {
+            clickRect(in: win2, legBtns[legBtns.count - 2]) // "不剪片头" (above "从这批移出")
+        }
+        let savedLegacy = waitUntil(timeout: 2.5) { !stub.putHistory.isEmpty }
+        expect(savedLegacy, "E2E 3: first real edit on legacy draft wrote back converted new-mode recipe")
+        if let put = stub.putHistory.last?.recipe.trimIntro {
+            expect(put.targets == ["intro"], "E2E 3: written targets == ['intro'] (got \(String(describing: put.targets)))")
+            let c301 = StudioSeriesEditorModel.cut(for: .intro, in: put.items[0])
+            let c302 = StudioSeriesEditorModel.cut(for: .intro, in: put.items[1])
+            expect(c301.status == "manual" && c301.startMS == 5_000 && c301.endMS == 85_000,
+                   "E2E 3: confirmed legacy ep 301 persisted as manual 5000..85000")
+            expect(c302.status == "skipped" && c302.startMS == 0 && c302.endMS == 0,
+                   "E2E 3: edited ep 302 persisted as skipped")
+        }
+        win2.contentView = nil
+        win2.close()
+    }
+
+    // E2E 4: Source Error Episode (error_code non-empty) -> Can Skip or Remove + Target Toggle Restore + 200-Episode Lazy Loading + 1060x700 Light/Dark
+    stub.reset()
+    do {
+        var items: [EditTrimItem] = []
+        var sources: [EditSourceInfo] = []
+        for i in 1...200 {
+            let vid = 1000 + i
+            let isBroken = (i == 1)
+            items.append(EditTrimItem(videoID: vid, cuts: [
+                EditTrimCut(kind: "intro", status: isBroken ? "unreadable" : "detected", startMS: isBroken ? 0 : 30_000, endMS: isBroken ? 0 : 120_000),
+                EditTrimCut(kind: "outro", status: isBroken ? "unreadable" : "detected", startMS: isBroken ? 0 : 2_480_000, endMS: isBroken ? 0 : 2_620_000),
+            ]))
+            sources.append(EditSourceInfo(
+                videoID: vid,
+                name: String(format: "Series E%03d.mkv", i),
+                title: String(format: "第 %03d 集", i),
+                durationMS: isBroken ? 0 : 2_700_000,
+                displayWidth: 1920, displayHeight: 1080,
+                errorCode: isBroken ? VideoEditErrorCode.sourceMissing : "",
+                errorMessage: isBroken ? "原文件已离线" : ""
+            ))
+        }
+        stub.setProject(.init(
+            id: 504, title: "200 集长剧", status: "draft", revision: 1, progress: 0,
+            recipe: EditRecipe(v: 1, trimIntro: EditTrimRecipe(targets: ["intro", "outro"], items: items)),
+            analysisJSON: nil, sources: sources
+        ))
+
+        let appState = AppState()
+        appState.activeProfile = profile
+        appState.api = APIClient(profile: profile)
+
+        // Render at minimum supported window size 1060x700 in light mode too
+        let req = StudioEditorRequest(kind: .trimIntro, videoIDs: items.map(\.videoID), projectID: 504, title: "200 集长剧")
+        let win = makeStrictStudioWindow(width: 1060, height: 700)
+        win.appearance = NSAppearance(named: .aqua)
+        let host = FirstMouseHostingView(
+            rootView: StudioSeriesEditorView(request: req) {}
+                .environment(appState)
+                .frame(width: 1060, height: 700)
+        )
+        win.contentView = host
+        host.frame = win.contentView!.bounds
+        win.orderBack(nil)
+
+        let loaded200 = waitUntil(timeout: 3.0) {
+            (appState.activeStudioSession as? StudioDraftSession)?.sources.count == 200
+        }
+        expect(loaded200, "E2E 4: loaded 200-episode project at 1060x700 in light mode")
+        pumpRunLoop(0.15)
+
+        // Lazy media check: broken ep 1001 is selected first (duration 0 / unavailable) -> 0 filmstrip/still requests for other 199 episodes!
+        expect(Set(stub.filmstripVideoIDs).count <= 1 && Set(stub.stillVideoIDs).count <= 1,
+               "E2E 4: 200-episode lazy loading fetches media ONLY for selected episode (filmstrip=\(stub.filmstripVideoIDs.count), still=\(stub.stillVideoIDs.count))")
+
+        // Remove broken episode 1001 via "从这批移出" button (bottommost button in inspector)!
+        let inspBroken = inspectorButtons(in: win)
+        expect(!inspBroken.isEmpty, "E2E 4: inspector buttons mounted for broken episode 1001")
+        if let removeBtn = inspBroken.last {
+            clickRect(in: win, removeBtn)
+        }
+        let removedBroken = waitUntil(timeout: 2.0) {
+            (appState.activeStudioSession as? StudioDraftSession)?.recipe.trimIntro?.items.count == 199
+        }
+        expect(removedBroken, "E2E 4: removed error_code episode 1001 (199 remaining)")
+
+        // Now ep 1002 is selected -> still only fetches media for ep 1002!
+        let fetchedSelected = waitUntil(timeout: 2.0) { stub.filmstripVideoIDs.contains(1002) && stub.stillVideoIDs.contains(1002) }
+        expect(fetchedSelected, "E2E 4: lazy loading fetched filmstrip & still for newly selected ep 1002")
+        expect(Set(stub.filmstripVideoIDs) == [1002], "E2E 4: filmstrip only ever requested for selected ep 1002 (got \(Set(stub.filmstripVideoIDs)))")
+
+        // Toggle off "片尾" target (top bar button index 2: [0] Back, [1] 片头, [2] 片尾)
+        let tbTargets = topBarButtons(in: win)
+        expect(tbTargets.count >= 3, "E2E 4: top bar target buttons mounted (got \(tbTargets.count))")
+        if tbTargets.count >= 3 {
+            clickRect(in: win, tbTargets[2]) // disable "片尾"
+        }
+        let outroOff = waitUntil(timeout: 2.0) {
+            (appState.activeStudioSession as? StudioDraftSession)?.recipe.trimIntro?.targets == ["intro"]
+        }
+        expect(outroOff, "E2E 4: disabling outro target updated targets=['intro']")
+        let preservedOutro = (appState.activeStudioSession as? StudioDraftSession)?.recipe.trimIntro?.items.first.map {
+            StudioSeriesEditorModel.cut(for: .outro, in: $0)
+        }
+        expect(preservedOutro?.status == "detected" && preservedOutro?.startMS == 2_480_000,
+               "E2E 4: disabling outro target preserved episode outro interval")
+
+        let tbTargets2 = topBarButtons(in: win)
+        if tbTargets2.count >= 3 {
+            clickRect(in: win, tbTargets2[2]) // re-enable "片尾"
+        }
+        let outroOn = waitUntil(timeout: 2.0) {
+            (appState.activeStudioSession as? StudioDraftSession)?.recipe.trimIntro?.targets == ["intro", "outro"]
+        }
+        expect(outroOn, "E2E 4: re-enabling outro target restored targets=['intro','outro']")
+
+        (appState.activeStudioSession as? StudioDraftSession)?.shutdownImmediately()
+        win.contentView = nil
+        win.close()
+    }
+}
+
+// MARK: - Main Entrypoint
+
+MainActor.assumeIsolated {
+    _ = NSApplication.shared
+    NSApp.setActivationPolicy(.prohibited)
+
+    runPureLogicTests()
+
+    let stub = SeriesStubServer()
+    guard stub.start() else {
+        fputs("FAIL: Could not start local SeriesStubServer\n", stderr)
+        exit(1)
+    }
+    defer { stub.stop() }
+
+    let profile = ServerProfile(
+        id: "series-check",
+        name: "SeriesStub",
+        host: "127.0.0.1",
+        port: Int(stub.port),
+        useTLS: false,
+        fingerprint: "",
+        isLocal: true
+    )
+
+    runOffscreenWindowE2ETests(stub: stub, profile: profile)
+
+    if failCount > 0 {
+        fputs("StudioSeriesCheck: \(failCount) FAILED, \(passCount) passed.\n", stderr)
+        exit(1)
+    }
+    print("StudioSeriesCheck: all \(passCount) series logic & offscreen NSWindow assertions passed.")
+}
