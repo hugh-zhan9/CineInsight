@@ -229,7 +229,7 @@ struct StudioHDComparison: View {
             StudioIconButton(systemImage: "backward.end.fill", label: "跳到段首") { session.seek(0) }
             StudioIconButton(systemImage: session.playback == nil ? "play.fill" : "pause.fill",
                              label: session.playback == nil ? "播放" : "暂停") { session.togglePlay() }
-                .keyboardShortcut(.space, modifiers: [])
+                .keyboardShortcut(session.showingExport ? nil : KeyboardShortcut(.space, modifiers: []))
             StudioIconButton(systemImage: "forward.end.fill", label: "跳到段尾") { session.seek(session.segment?.lengthMS ?? 0) }
             Text(StudioTimeFormatting.formatMilliseconds(ms: position))
             if session.playback?.playing == false { ProgressView().controlSize(.small) }
