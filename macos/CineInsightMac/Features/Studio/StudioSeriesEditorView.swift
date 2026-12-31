@@ -522,7 +522,12 @@ struct StudioSeriesEditorView: View {
                 }
 
                 // Concise guidance text
-                Text(StudioSeriesEditorModel.inspectorGuidanceText(cut: cut, kind: kind))
+                Text(StudioSeriesEditorModel.inspectorGuidanceText(
+                    cut: cut,
+                    kind: kind,
+                    sourceErrorText: row.sourceErrorText,
+                    allTargetsSkipped: StudioSeriesEditorModel.isAllTargetsSkipped(row.item, targets: session.enabledTargets)
+                ))
                     .font(.system(size: 12))
                     .foregroundStyle(CinemaTheme.inkSecondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -748,7 +753,7 @@ struct StudioSeriesEditorView: View {
                     StudioIconButton(
                         systemImage: "minus.magnifyingglass",
                         label: "缩小胶片",
-                        isDisabled: !session.canZoomOutFilmstrip,
+                        isDisabled: !sourceAvailable || !session.canZoomOutFilmstrip,
                         size: 22
                     ) {
                         session.zoomOutFilmstrip()
@@ -758,7 +763,7 @@ struct StudioSeriesEditorView: View {
                     StudioIconButton(
                         systemImage: "plus.magnifyingglass",
                         label: "放大胶片",
-                        isDisabled: !session.canZoomInFilmstrip,
+                        isDisabled: !sourceAvailable || !session.canZoomInFilmstrip,
                         size: 22
                     ) {
                         session.zoomInFilmstrip()
@@ -767,7 +772,7 @@ struct StudioSeriesEditorView: View {
 
                     StudioChipButton(
                         title: "全部",
-                        isDisabled: !session.isFilmstripZoomedIn
+                        isDisabled: !sourceAvailable || !session.isFilmstripZoomedIn
                     ) {
                         session.resetFilmstripZoom()
                     }
@@ -780,7 +785,7 @@ struct StudioSeriesEditorView: View {
                 window: window,
                 visibleRange: visibleRange,
                 selectedRange: displayRange,
-                isZoomedIn: session.isFilmstripZoomedIn
+                isZoomedIn: sourceAvailable && session.isFilmstripZoomedIn
             )
 
             StudioSeriesFilmstripControl(
@@ -900,7 +905,7 @@ struct StudioSeriesEditorView: View {
                 StudioChipButton(
                     title: "起点 \(StudioTimeFormatting.formatClock(ms: cut.startMS))",
                     active: session.selectedEndpoint == .start,
-                    isDisabled: session.isAnalyzing
+                    isDisabled: session.isAnalyzing || !sourceAvailable
                 ) {
                     session.selectEndpoint(.start)
                 }
@@ -909,7 +914,7 @@ struct StudioSeriesEditorView: View {
                 StudioChipButton(
                     title: "终点 \(StudioTimeFormatting.formatClock(ms: cut.endMS))",
                     active: session.selectedEndpoint == .end,
-                    isDisabled: session.isAnalyzing
+                    isDisabled: session.isAnalyzing || !sourceAvailable
                 ) {
                     session.selectEndpoint(.end)
                 }
@@ -943,9 +948,11 @@ struct StudioSeriesEditorView: View {
                     .font(CinemaTheme.caption(11.5))
                     .foregroundStyle(CinemaTheme.inkSecondary)
                 Spacer()
-                Text("← → 逐帧")
-                    .font(CinemaTheme.caption(11.5))
-                    .foregroundStyle(CinemaTheme.inkSecondary)
+                if sourceAvailable {
+                    Text("← → 逐帧")
+                        .font(CinemaTheme.caption(11.5))
+                        .foregroundStyle(CinemaTheme.inkSecondary)
+                }
             }
         }
         .padding(10)
