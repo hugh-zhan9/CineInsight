@@ -116,12 +116,7 @@ func (s *VideoEditService) OpenProject(ctx context.Context, kind string, ids []u
 				return err
 			}
 		}
-		var title string
-		if recipe.TrimIntro != nil {
-			title = editVideoDisplayName(videos[sorted[0].VideoID])
-		} else {
-			title = defaultEditTitle(kind, recipe.VideoIDs(), videos)
-		}
+		title := defaultEditTitle(kind, recipe.VideoIDs(), videos)
 		raw, err := encodeEditRecipe(recipe)
 		if err != nil {
 			return err

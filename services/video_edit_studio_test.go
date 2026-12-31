@@ -524,7 +524,7 @@ func TestVideoEditStudioOpenSeasonNaturalOrder(t *testing.T) {
 		t.Fatal(err)
 	}
 	p := opened.Project
-	if !opened.Created || !slices.Equal(p.Recipe.VideoIDs(), []uint{one.ID, two.ID, ten.ID}) || !strings.HasPrefix(p.Title, "第1集") {
+	if !opened.Created || !slices.Equal(p.Recipe.VideoIDs(), []uint{one.ID, two.ID, ten.ID}) || p.Title != "去片头：第1集 等 3 个" {
 		t.Errorf("created=%t, ids=%v, title=%q", opened.Created, p.Recipe.VideoIDs(), p.Title)
 	}
 	// 保存用户调整过的顺序，重开时不能再次排序。
