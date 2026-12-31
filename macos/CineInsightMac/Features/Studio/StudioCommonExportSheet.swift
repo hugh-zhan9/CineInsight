@@ -134,11 +134,10 @@ struct StudioCommonExportSheet<SummaryContent: View, ExtraOptions: View>: View {
                     }
                 }
                 Spacer()
-                StudioPillButton(title: "取消", isDisabled: isSubmitting) {
+                StudioPillButton(title: "取消", isDisabled: isSubmitting, keyboardShortcut: .cancelAction) {
                     checkTask?.cancel()
                     onDismiss()
                 }
-                .keyboardShortcut(.cancelAction)
                 StudioPrimaryButton(
                     title: primaryButtonTitle,
                     isDisabled: !awaitingConfirmation && !canSubmitExport,
