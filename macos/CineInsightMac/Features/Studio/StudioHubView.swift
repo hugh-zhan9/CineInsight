@@ -71,7 +71,7 @@ struct StudioHubView: View {
 
     private let pageSize = 30
 
-    private struct RequeueReviewState: Identifiable {
+    struct RequeueReviewState: Identifiable {
         let id = UUID()
         let summary: EditProjectSummary
         var preflight: EditPreflight
@@ -266,7 +266,32 @@ struct StudioHubView: View {
             Text("只删除列表里的记录，不会删除原片或已导出的成品文件。")
         }
         .sheet(item: $requeueReview) { review in
-            requeueReviewSheet(review)
+            StudioRequeueReviewSheet(
+                review: review,
+                onToggleWarning: { key in
+                    if var current = requeueReview {
+                        if current.acknowledged.contains(key) {
+                            current.acknowledged.remove(key)
+                        } else {
+                            current.acknowledged.insert(key)
+                        }
+                        requeueReview = current
+                    }
+                },
+                onCancel: {
+                    requeueReview = nil
+                },
+                onSubmit: {
+                    Task {
+                        if var current = requeueReview {
+                            current.isSubmitting = true
+                            current.errorMessage = nil
+                            requeueReview = current
+                            await requeueJob(current.summary, acknowledgedWarnings: Array(current.acknowledged))
+                        }
+                    }
+                }
+            )
         }
         .sheet(item: $cleanupCandidate) { target in
             StudioSourceCleanupSheet(
@@ -447,92 +472,6 @@ struct StudioHubView: View {
 
     private func rowSubtitle(_ item: EditProjectSummary) -> String {
         StudioHubFormatting.rowSubtitle(item)
-    }
-
-    // MARK: - Requeue Warnings Review Sheet
-
-    private func requeueReviewSheet(_ review: RequeueReviewState) -> some View {
-        let allChecked = review.preflight.warnings.allSatisfy { review.acknowledged.contains($0.key) }
-        let canRetry = review.preflight.errors.isEmpty && review.preflight.conflicts.isEmpty && allChecked && !review.isSubmitting
-
-        return VStack(alignment: .leading, spacing: 16) {
-            Text("继续导出《\(review.summary.title)》")
-                .font(CinemaTheme.sectionTitle(17))
-                .foregroundStyle(CinemaTheme.inkPrimary)
-
-            if let err = review.errorMessage, !err.isEmpty {
-                Text(err)
-                    .font(.system(size: 12.5))
-                    .foregroundStyle(CinemaTheme.crimson)
-            }
-
-            ScrollView {
-                VStack(alignment: .leading, spacing: 10) {
-                    ForEach(review.preflight.errors) { err in
-                        HStack(alignment: .top, spacing: 8) {
-                            Image(systemName: "exclamationmark.circle.fill")
-                                .foregroundStyle(CinemaTheme.crimson)
-                            Text(err.message.isEmpty ? err.code : err.message)
-                                .font(.system(size: 12.5))
-                                .foregroundStyle(CinemaTheme.inkPrimary)
-                        }
-                        .padding(10)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(CinemaTheme.crimson.opacity(0.1))
-                        .clipShape(RoundedRectangle(cornerRadius: CinemaTheme.radiusSM, style: .continuous))
-                    }
-
-                    ForEach(review.preflight.warnings) { warn in
-                        let checked = review.acknowledged.contains(warn.key)
-                        Button {
-                            if var current = requeueReview {
-                                if checked {
-                                    current.acknowledged.remove(warn.key)
-                                } else {
-                                    current.acknowledged.insert(warn.key)
-                                }
-                                requeueReview = current
-                            }
-                        } label: {
-                            HStack(alignment: .top, spacing: 8) {
-                                Image(systemName: checked ? "checkmark.square.fill" : "square")
-                                    .foregroundStyle(checked ? CinemaTheme.coralBright : CinemaTheme.inkSecondary)
-                                Text(warn.message.isEmpty ? warn.code : warn.message)
-                                    .font(.system(size: 12.5))
-                                    .foregroundStyle(CinemaTheme.inkPrimary)
-                                    .multilineTextAlignment(.leading)
-                                Spacer(minLength: 0)
-                            }
-                            .padding(10)
-                            .background(CinemaTheme.surfaceElevated)
-                            .clipShape(RoundedRectangle(cornerRadius: CinemaTheme.radiusSM, style: .continuous))
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-            }
-            .frame(maxHeight: 260)
-
-            HStack {
-                Spacer()
-                StudioPillButton(title: "取消", isDisabled: review.isSubmitting) {
-                    requeueReview = nil
-                }
-                StudioPrimaryButton(title: "继续导出", isDisabled: !canRetry, isBusy: review.isSubmitting) {
-                    Task {
-                        if var current = requeueReview {
-                            current.isSubmitting = true
-                            current.errorMessage = nil
-                            requeueReview = current
-                            await requeueJob(current.summary, acknowledgedWarnings: Array(current.acknowledged))
-                        }
-                    }
-                }
-            }
-        }
-        .padding(24)
-        .frame(width: 480)
-        .background(CinemaTheme.surface)
     }
 
     // MARK: - Data Loading & SSE (Rule E.17: preserve loaded pagination range & use /status for badge)
@@ -775,5 +714,92 @@ struct StudioHubView: View {
         } catch {
             appState.showToast("无法打开成品：\(error.localizedDescription)", isError: true)
         }
+    }
+}
+
+struct StudioRequeueReviewSheet: View {
+    let review: StudioHubView.RequeueReviewState
+    let onToggleWarning: (String) -> Void
+    let onCancel: () -> Void
+    let onSubmit: () -> Void
+
+    private var allChecked: Bool {
+        review.preflight.warnings.allSatisfy { review.acknowledged.contains($0.key) }
+    }
+
+    private var canRetry: Bool {
+        review.preflight.errors.isEmpty && review.preflight.conflicts.isEmpty && allChecked && !review.isSubmitting
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Text(verbatim: "继续导出《\(review.summary.title)》")
+                .font(CinemaTheme.sectionTitle(17))
+                .foregroundStyle(CinemaTheme.inkPrimary)
+
+            if let err = review.errorMessage, !err.isEmpty {
+                Text(err)
+                    .font(.system(size: 12.5))
+                    .foregroundStyle(CinemaTheme.crimson)
+            }
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 10) {
+                    ForEach(review.preflight.errors) { err in
+                        HStack(alignment: .top, spacing: 8) {
+                            Image(systemName: "exclamationmark.circle.fill")
+                                .foregroundStyle(CinemaTheme.crimson)
+                            Text(err.message.isEmpty ? err.code : err.message)
+                                .font(.system(size: 12.5))
+                                .foregroundStyle(CinemaTheme.inkPrimary)
+                        }
+                        .padding(10)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(CinemaTheme.crimson.opacity(0.1))
+                        .clipShape(RoundedRectangle(cornerRadius: CinemaTheme.radiusSM, style: .continuous))
+                    }
+
+                    ForEach(review.preflight.warnings) { warn in
+                        let checked = review.acknowledged.contains(warn.key)
+                        Button {
+                            onToggleWarning(warn.key)
+                        } label: {
+                            HStack(alignment: .top, spacing: 8) {
+                                Image(systemName: checked ? "checkmark.square.fill" : "square")
+                                    .foregroundStyle(checked ? CinemaTheme.coralBright : CinemaTheme.inkSecondary)
+                                Text(warn.message.isEmpty ? warn.code : warn.message)
+                                    .font(.system(size: 12.5))
+                                    .foregroundStyle(CinemaTheme.inkPrimary)
+                                    .multilineTextAlignment(.leading)
+                                Spacer(minLength: 0)
+                            }
+                            .padding(10)
+                            .background(CinemaTheme.surfaceElevated)
+                            .clipShape(RoundedRectangle(cornerRadius: CinemaTheme.radiusSM, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(review.isSubmitting)
+                    }
+                }
+            }
+            .frame(maxHeight: 260)
+
+            HStack {
+                Spacer()
+                StudioPillButton(
+                    title: "取消",
+                    isDisabled: review.isSubmitting,
+                    keyboardShortcut: .cancelAction
+                ) {
+                    onCancel()
+                }
+                StudioPrimaryButton(title: "继续导出", isDisabled: !canRetry, isBusy: review.isSubmitting) {
+                    onSubmit()
+                }
+            }
+        }
+        .padding(24)
+        .frame(width: 480)
+        .background(CinemaTheme.surface)
     }
 }

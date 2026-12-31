@@ -78,6 +78,7 @@ build_and_run_phase2_check() {
     "$ROOT_DIR/macos/CineInsightMac/Core/APIClient+VideoEdit.swift" \
     "$ROOT_DIR/macos/CineInsightMac/Player/LocalMediaRelay.swift" \
     "$ROOT_DIR/macos/CineInsightMac/Features/Library/LibrarySelectionModel.swift" \
+    "$ROOT_DIR/macos/CineInsightMac/Features/Library/VideoDetailView.swift" \
     "$ROOT_DIR/macos/CineInsightMac/Features/Studio/StudioSharedComponents.swift" \
     "$ROOT_DIR/macos/CineInsightMac/Features/Studio/StudioTimelineModel.swift" \
     "$ROOT_DIR/macos/CineInsightMac/Features/Studio/StudioExportModel.swift" \

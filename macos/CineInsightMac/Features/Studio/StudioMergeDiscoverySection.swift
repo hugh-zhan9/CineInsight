@@ -425,7 +425,7 @@ struct StudioMergePreviewSheet: View {
 
             HStack(spacing: 10) {
                 Spacer()
-                StudioPillButton(title: "取消", isDisabled: isCreating) {
+                StudioPillButton(title: "取消", isDisabled: isCreating, keyboardShortcut: .cancelAction) {
                     previewTask?.cancel()
                     onDismiss()
                 }

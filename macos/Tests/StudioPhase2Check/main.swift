@@ -27,6 +27,10 @@ final class TestSSEStub {
     func start() {}
 }
 
+enum AppSection {
+    case home, library, photos, explore, collections, rankings, studio, inbox, tasks
+}
+
 @MainActor
 @Observable
 final class AppState {
@@ -36,6 +40,9 @@ final class AppState {
     var isWindowFullScreen: Bool = false
     var activeStudioSession: (any StudioActiveEditorSession)?
     var activeStudioEditor: StudioEditorRequest?
+    var activeDetailVideoID: Int?
+    var pendingLibraryTagID: Int?
+    var selectedSection: AppSection = .library
     var imageCacheEpoch: Int = 0
     var libraryRefreshToken: Int = 0
     var showAuthSheet: Bool = false
@@ -50,10 +57,13 @@ final class AppState {
         title: String,
         startSeconds: Double = 0,
         duration: Double = 0,
+        sourceVersion: String = "",
         forceEmbedded: Bool = false
     ) {
         playedVideoIDs.append(id)
     }
+
+    func openVideoDetail(videoID: Int) { activeDetailVideoID = videoID }
 
     func openVideoInIINA(videoID: Int) async {}
     func revealVideoInFinder(videoID: Int) async {}
@@ -158,6 +168,14 @@ final class Phase2StudioStubServer: @unchecked Sendable {
     var discoverFirstDelayMS: Int = 0
     var hubProjectsJSON: String = "{\"projects\":[]}"
     var hubProjectDetailCalls: Int = 0
+
+    // Suite L blocking gates (submitting cleanup / creating merge drafts)
+    var blockNextTrash: Bool = false
+    var trashEntered = DispatchSemaphore(value: 0)
+    var trashRelease = DispatchSemaphore(value: 0)
+    var blockNextMergeCreate: Bool = false
+    var mergeCreateEntered = DispatchSemaphore(value: 0)
+    var mergeCreateRelease = DispatchSemaphore(value: 0)
 
     func resetSeries() {
         lock.lock()
@@ -665,9 +683,31 @@ final class Phase2StudioStubServer: @unchecked Sendable {
             return ("200 OK", "application/json", Data(json.utf8))
         }
 
-        // Video detail check (for output existence check in Suite B/B2 and version group in Suite E)
+        // Video detail check (for output existence check in Suite B/B2, version group in Suite E, and VideoDetailView in Suite M)
+        if method == "GET" && path == "/api/ios/v1/videos/777/content-analysis" {
+            return ("200 OK", "application/json", Data("{\"analysis\":null,\"jobs\":[]}".utf8))
+        }
+        if method == "GET" && path == "/api/ios/v1/videos/777/qa" {
+            return ("200 OK", "application/json", Data("{\"available\":false,\"turns\":[]}".utf8))
+        }
         if method == "GET" && path.hasPrefix("/api/ios/v1/videos/") && path.split(separator: "/").count == 5 {
             let vid = Int(path.split(separator: "/").last ?? "") ?? 0
+            if vid == 777 {
+                let json = """
+                {
+                  "video": {
+                    "id": 777, "title": "长夜 导演剪辑版", "name": "长夜 导演剪辑版.mkv",
+                    "original_title": "Long Night Director's Cut", "year": 2024,
+                    "duration": 7200, "width": 1920, "height": 1080, "size": 4200000000,
+                    "watch_position": 125, "is_watched": false, "is_favorite": false,
+                    "rating": 8.0, "play_count": 3, "tags": []
+                  },
+                  "description": "", "directory": "", "source_version": "sv-777",
+                  "people": [], "collections": [], "bookmarks": [], "similar": []
+                }
+                """
+                return ("200 OK", "application/json", Data(json.utf8))
+            }
             lock.lock()
             videoDetailCallCounts[vid, default: 0] += 1
             let overrideStatus = videoDetailStatusOverrides[vid]
@@ -695,9 +735,15 @@ final class Phase2StudioStubServer: @unchecked Sendable {
                 sourceVersion = (obj["source_version"] as? String) ?? ""
             }
             lock.lock()
+            let shouldBlockTrash = blockNextTrash
+            if shouldBlockTrash { blockNextTrash = false }
             trashedCalls.append((vid, deleteFile, sourceVersion))
             let shouldFail = failTrashVideoIDs.contains(vid)
             lock.unlock()
+            if shouldBlockTrash {
+                trashEntered.signal()
+                _ = trashRelease.wait(timeout: .now() + 5.0)
+            }
             if shouldFail {
                 return ("409 Conflict", "application/json", Data("{\"code\":\"source_changed\",\"message\":\"原文件已变化，请刷新后再试\"}".utf8))
             }
@@ -832,6 +878,24 @@ final class Phase2StudioStubServer: @unchecked Sendable {
             return ("200 OK", "application/json", Data(json.utf8))
         }
 
+        // Suite M: Ping returning video_edit capability
+        if method == "GET" && path == "/api/ios/v1/ping" {
+            return ("200 OK", "application/json", Data("{\"ok\":true,\"capabilities\":{\"video_edit\":true}}".utf8))
+        }
+
+        // Suite L: Merge batch create (blocking gate for Esc while creating)
+        if method == "POST" && path == "/api/ios/v1/video-edit/merge/create" {
+            lock.lock()
+            let shouldBlock = blockNextMergeCreate
+            if shouldBlock { blockNextMergeCreate = false }
+            lock.unlock()
+            if shouldBlock {
+                mergeCreateEntered.signal()
+                _ = mergeCreateRelease.wait(timeout: .now() + 5.0)
+            }
+            return ("200 OK", "application/json", Data("{\"projects\":[]}".utf8))
+        }
+
         // Suite J & K: StudioHubView projects list
         if method == "GET" && path == "/api/ios/v1/video-edit/projects" {
             lock.lock()
@@ -926,6 +990,42 @@ private func sendClick(
         window.sendEvent(up)
     }
     pumpRunLoop(0.08)
+}
+
+@MainActor
+private func sendEscKey(in window: NSWindow) {
+    let now = ProcessInfo.processInfo.systemUptime
+    guard let kd = NSEvent.keyEvent(
+        with: .keyDown,
+        location: .zero,
+        modifierFlags: [],
+        timestamp: now,
+        windowNumber: window.windowNumber,
+        context: nil,
+        characters: "\u{1B}",
+        charactersIgnoringModifiers: "\u{1B}",
+        isARepeat: false,
+        keyCode: 53
+    ),
+    let ku = NSEvent.keyEvent(
+        with: .keyUp,
+        location: .zero,
+        modifierFlags: [],
+        timestamp: now + 0.02,
+        windowNumber: window.windowNumber,
+        context: nil,
+        characters: "\u{1B}",
+        charactersIgnoringModifiers: "\u{1B}",
+        isARepeat: false,
+        keyCode: 53
+    ) else { return }
+    NSApp.postEvent(kd, atStart: false)
+    NSApp.postEvent(ku, atStart: false)
+    let deadline = Date().addingTimeInterval(0.14)
+    while let ev = NSApp.nextEvent(matching: .any, until: deadline, inMode: .default, dequeue: true) {
+        NSApp.sendEvent(ev)
+    }
+    pumpRunLoop(0.06)
 }
 
 @MainActor
@@ -2266,6 +2366,353 @@ private func runStudioHubLayoutAndSubtitleChecks(stub: Phase2StudioStubServer, p
     }
 }
 
+// MARK: - Suite L: Real Esc Key Dismissal on All 4 Studio Sheets (+ Disabled While Busy + IME MarkedText)
+
+@MainActor
+private func runStudioSheetsEscChecks(stub: Phase2StudioStubServer, profile: ServerProfile) {
+    func waitSem(_ sem: DispatchSemaphore, timeout: TimeInterval = 2.0) -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if sem.wait(timeout: .now()) == .success { return true }
+            pumpRunLoop(0.01)
+        }
+        return sem.wait(timeout: .now()) == .success
+    }
+
+    // L1: StudioSourceCleanupSheet — Esc closes when idle; Esc does NOT close while submitting
+    stub.resetTrashAndQueue()
+    do {
+        let api = APIClient(profile: profile)
+        var dismissCount = 0
+        let sheet = StudioSourceCleanupSheet(
+            projectID: 50,
+            projectTitle: "雾港 整季",
+            api: api,
+            onDidTrashAny: {},
+            onDismiss: { dismissCount += 1 }
+        ).frame(width: 560, height: 540)
+
+        let hosting = FirstMouseHostingView(rootView: sheet)
+        let win = makeStrictStudioWindow(width: 560, height: 540)
+        win.contentView = hosting
+        hosting.frame = win.contentView!.bounds
+        win.orderBack(nil)
+        win.makeKey()
+        win.layoutIfNeeded()
+        hosting.layoutSubtreeIfNeeded()
+        let loadDeadline = Date().addingTimeInterval(2.0)
+        while Date() < loadDeadline {
+            pumpRunLoop(0.04)
+            win.layoutIfNeeded()
+            hosting.layoutSubtreeIfNeeded()
+            let btns = findButtonFrames(in: hosting)
+            if btns.inScroll.count >= 3 && btns.outsideScroll.count >= 3 {
+                break
+            }
+        }
+
+        // Idle Esc MUST dismiss
+        sendEscKey(in: win)
+        expect(dismissCount == 1, "Suite L1 (Cleanup Sheet): Esc dismisses when idle (got \(dismissCount))")
+
+        // While submitting: check gate, click trash (blocked on semaphore), send Esc -> MUST NOT dismiss
+        dismissCount = 0
+        stub.blockNextTrash = true
+        stub.trashEntered = DispatchSemaphore(value: 0)
+        stub.trashRelease = DispatchSemaphore(value: 0)
+        let outerBtns = findButtonFrames(in: hosting).outsideScroll
+        let gateRect = outerBtns.first(where: { $0.width > 300 })
+        let trashRect = outerBtns.filter { $0.width <= 300 }.max(by: { $0.maxX < $1.maxX })
+        if let gateRect, let trashRect {
+            sendClick(in: win, atWindowPoint: NSPoint(x: gateRect.midX, y: gateRect.midY))
+            pumpRunLoop(0.05)
+            sendClick(in: win, atWindowPoint: NSPoint(x: trashRect.midX, y: trashRect.midY))
+            let entered = waitSem(stub.trashEntered, timeout: 2.0)
+            expect(entered, "Suite L1 (Cleanup Sheet): trash submission entered in-flight state")
+            win.layoutIfNeeded()
+            hosting.layoutSubtreeIfNeeded()
+            pumpRunLoop(0.04)
+            sendEscKey(in: win)
+            expect(dismissCount == 0, "Suite L1 (Cleanup Sheet): Esc does NOT dismiss while submitting (got \(dismissCount))")
+            stub.trashRelease.signal()
+            pumpRunLoop(0.25)
+        } else {
+            expect(false, "Suite L1 (Cleanup Sheet): found gate and trash buttons")
+        }
+
+        win.contentView = nil
+        win.close()
+    }
+
+    // L2: StudioRequeueReviewSheet — Esc closes when idle; Esc does NOT close when isSubmitting == true
+    do {
+        let summaryJSON = """
+        {"id":801,"kind":"trim_intro","title":"雾港 整季","status":"partial","revision":3,"mode":"precise","item_count":2,"completed_count":1,"progress":0.5,"error_code":"","error_message":"","created_at":"2026-12-31T10:00:00+08:00","updated_at":"2026-12-31T10:05:00+08:00","video_ids":[10,11]}
+        """
+        let preflightJSON = """
+        {"project_id":801,"revision":3,"kind":"trim_intro","mode":"precise","sources":[],"outputs":[],"conflicts":[],"warnings":[{"code":"dolby_vision","key":"dolby_vision:1","message":"《雾港 E1》杜比视界无法保留","video_id":10,"seq":1}],"errors":[],"ready":true}
+        """
+        if let summary = try? JSONDecoder().decode(EditProjectSummary.self, from: Data(summaryJSON.utf8)),
+           let preflight = try? JSONDecoder().decode(EditPreflight.self, from: Data(preflightJSON.utf8)) {
+            // Idle state -> Esc dismisses
+            var idleCancelCount = 0
+            let idleReview = StudioHubView.RequeueReviewState(
+                summary: summary,
+                preflight: preflight,
+                unacknowledged: ["dolby_vision:1"],
+                acknowledged: [],
+                isSubmitting: false,
+                errorMessage: nil
+            )
+            let idleWin = makeStrictStudioWindow(width: 500, height: 420)
+            let idleHost = FirstMouseHostingView(rootView: StudioRequeueReviewSheet(
+                review: idleReview,
+                onToggleWarning: { _ in },
+                onCancel: { idleCancelCount += 1 },
+                onSubmit: {}
+            ))
+            idleWin.contentView = idleHost
+            idleHost.frame = idleWin.contentView!.bounds
+            idleWin.orderBack(nil)
+            idleWin.makeKey()
+            idleWin.layoutIfNeeded()
+            idleHost.layoutSubtreeIfNeeded()
+            pumpRunLoop(0.06)
+            sendEscKey(in: idleWin)
+            expect(idleCancelCount == 1, "Suite L2 (Requeue Review Sheet): Esc dismisses when idle (got \(idleCancelCount))")
+            idleWin.contentView = nil
+            idleWin.close()
+
+            // Submitting state -> Esc MUST NOT dismiss
+            var busyCancelCount = 0
+            let busyReview = StudioHubView.RequeueReviewState(
+                summary: summary,
+                preflight: preflight,
+                unacknowledged: ["dolby_vision:1"],
+                acknowledged: ["dolby_vision:1"],
+                isSubmitting: true,
+                errorMessage: nil
+            )
+            let busyWin = makeStrictStudioWindow(width: 500, height: 420)
+            let busyHost = FirstMouseHostingView(rootView: StudioRequeueReviewSheet(
+                review: busyReview,
+                onToggleWarning: { _ in },
+                onCancel: { busyCancelCount += 1 },
+                onSubmit: {}
+            ))
+            busyWin.contentView = busyHost
+            busyHost.frame = busyWin.contentView!.bounds
+            busyWin.orderBack(nil)
+            busyWin.makeKey()
+            busyWin.layoutIfNeeded()
+            busyHost.layoutSubtreeIfNeeded()
+            pumpRunLoop(0.06)
+            sendEscKey(in: busyWin)
+            expect(busyCancelCount == 0, "Suite L2 (Requeue Review Sheet): Esc does NOT dismiss while submitting (got \(busyCancelCount))")
+            busyWin.contentView = nil
+            busyWin.close()
+        } else {
+            expect(false, "Suite L2 (Requeue Review Sheet): decode fixture")
+        }
+    }
+
+    // L3: StudioMergePreviewSheet — Esc closes when idle; Esc does NOT close while creating drafts
+    do {
+        let api = APIClient(profile: profile)
+        let dirJSON = """
+        {"dir_id":"dir_1","name":"北海道短片","video_count":6,"total_duration_seconds":140,"total_size_bytes":69000000,"landscape_count":6,"portrait_count":0,"square_count":0,"unknown_orientation_count":0}
+        """
+        if let dir = try? JSONDecoder().decode(MergeDirectory.self, from: Data(dirJSON.utf8)) {
+            var dismissCount = 0
+            let sheet = StudioMergePreviewSheet(
+                directory: dir,
+                maxDurationSeconds: 60,
+                api: api,
+                onCreated: { _ in },
+                onDismiss: { dismissCount += 1 }
+            ).frame(width: 580, height: 540)
+
+            let hosting = FirstMouseHostingView(rootView: sheet)
+            let win = makeStrictStudioWindow(width: 580, height: 540)
+            win.contentView = hosting
+            hosting.frame = win.contentView!.bounds
+            win.orderBack(nil)
+            win.makeKey()
+            win.layoutIfNeeded()
+            hosting.layoutSubtreeIfNeeded()
+            let loadDeadline = Date().addingTimeInterval(2.0)
+            while Date() < loadDeadline && findButtonFrames(in: hosting).inScroll.isEmpty {
+                pumpRunLoop(0.04)
+                win.layoutIfNeeded()
+                hosting.layoutSubtreeIfNeeded()
+            }
+
+            // Idle Esc MUST dismiss
+            sendEscKey(in: win)
+            expect(dismissCount == 1, "Suite L3 (Merge Preview Sheet): Esc dismisses when idle (got \(dismissCount))")
+
+            // While creating drafts: block POST /merge/create, press Esc -> MUST NOT dismiss
+            dismissCount = 0
+            stub.blockNextMergeCreate = true
+            stub.mergeCreateEntered = DispatchSemaphore(value: 0)
+            stub.mergeCreateRelease = DispatchSemaphore(value: 0)
+            let footerBtns = findButtonFrames(in: hosting).outsideScroll.sorted {
+                abs($0.midY - $1.midY) > 6 ? ($0.midY < $1.midY) : ($0.minX < $1.minX)
+            }
+            if let createRect = footerBtns.first(where: { $0.minX > 350 }) ?? footerBtns.last {
+                sendClick(in: win, atWindowPoint: NSPoint(x: createRect.midX, y: createRect.midY))
+                let entered = waitSem(stub.mergeCreateEntered, timeout: 2.0)
+                expect(entered, "Suite L3 (Merge Preview Sheet): create request entered in-flight state")
+                win.layoutIfNeeded()
+                hosting.layoutSubtreeIfNeeded()
+                pumpRunLoop(0.04)
+                sendEscKey(in: win)
+                expect(dismissCount == 0, "Suite L3 (Merge Preview Sheet): Esc does NOT dismiss while creating (got \(dismissCount))")
+                stub.mergeCreateRelease.signal()
+                pumpRunLoop(0.2)
+            }
+
+            win.contentView = nil
+            win.close()
+        }
+    }
+
+    // L4: StudioHDPickerSheet — IME markedText cancels composition on Esc #1 without dismissing; Esc #2 dismisses
+    stub.resetPickerAndDiscovery()
+    do {
+        let appState = AppState()
+        appState.activeProfile = profile
+        appState.api = APIClient(profile: profile)
+        var cancelCount = 0
+        let longVideo = VideoCard(id: 1, title: "长夜", duration: 7200, width: 1280, height: 720)
+        let sheet = StudioHDPickerSheet(
+            longVideo: longVideo,
+            onSelectHD: { _ in },
+            onCancel: { cancelCount += 1 }
+        )
+        .environment(appState)
+        .frame(width: 580, height: 520)
+
+        let hosting = FirstMouseHostingView(rootView: sheet)
+        let win = makeStrictStudioWindow(width: 580, height: 520)
+        win.contentView = hosting
+        hosting.frame = win.contentView!.bounds
+        win.orderBack(nil)
+        win.makeKey()
+        win.layoutIfNeeded()
+        hosting.layoutSubtreeIfNeeded()
+        pumpRunLoop(0.12)
+
+        if let tf = findFirstTextField(in: hosting) {
+            win.makeFirstResponder(tf)
+            pumpRunLoop(0.05)
+            if let editor = win.fieldEditor(true, for: tf) as? NSTextView {
+                editor.setMarkedText(
+                    "zhongwen",
+                    selectedRange: NSRange(location: 8, length: 0),
+                    replacementRange: NSRange(location: editor.string.utf16.count, length: 0)
+                )
+                expect(editor.hasMarkedText(), "Suite L4 (HD Picker Sheet): IME markedText active before Esc #1")
+
+                // Esc #1 while composing Pinyin -> cancels composition ONLY, does NOT close sheet
+                sendEscKey(in: win)
+                expect(!editor.hasMarkedText() && cancelCount == 0,
+                       "Suite L4 (HD Picker Sheet): Esc #1 clears IME markedText without closing (hasMarked=\(editor.hasMarkedText()), cancelCount=\(cancelCount))")
+
+                // Esc #2 with no markedText -> closes sheet
+                sendEscKey(in: win)
+                expect(cancelCount == 1,
+                       "Suite L4 (HD Picker Sheet): Esc #2 closes sheet once composition ended (cancelCount=\(cancelCount))")
+            } else {
+                expect(false, "Suite L4 (HD Picker Sheet): obtained field editor NSTextView")
+            }
+        } else {
+            expect(false, "Suite L4 (HD Picker Sheet): found search NSTextField")
+        }
+
+        win.contentView = nil
+        win.close()
+    }
+}
+
+// MARK: - Suite M: VideoDetailView Action Bar Uniform Height & No Wrapping / Overflow at 1060, 900, 1400
+
+@MainActor
+private func runVideoDetailActionBarLayoutChecks(profile: ServerProfile) {
+    for width in [CGFloat(1060), CGFloat(900), CGFloat(1400)] {
+        let appState = AppState()
+        appState.activeProfile = profile
+        appState.api = APIClient(profile: profile)
+        Task { _ = try? await appState.api.ping() }
+        let pingDeadline = Date().addingTimeInterval(2.0)
+        while Date() < pingDeadline && !appState.api.capabilities.videoEdit {
+            pumpRunLoop(0.02)
+        }
+
+        let hosting = FirstMouseHostingView(
+            rootView: VideoDetailView(videoID: 777)
+                .environment(appState)
+                .frame(width: width, height: 820)
+        )
+        let win = makeStrictStudioWindow(width: width, height: 820)
+        win.contentView = hosting
+        hosting.frame = win.contentView!.bounds
+        win.orderBack(nil)
+        win.layoutIfNeeded()
+        hosting.layoutSubtreeIfNeeded()
+
+        let deadline = Date().addingTimeInterval(2.5)
+        while Date() < deadline {
+            pumpRunLoop(0.05)
+            win.layoutIfNeeded()
+            hosting.layoutSubtreeIfNeeded()
+            if findButtonFrames(in: hosting).inScroll.count >= 9 {
+                break
+            }
+        }
+        pumpRunLoop(0.1)
+        win.layoutIfNeeded()
+        hosting.layoutSubtreeIfNeeded()
+
+        let allScrollBtns = findButtonFrames(in: hosting).inScroll
+        let sortedTopDown = allScrollBtns.sorted { $0.maxY > $1.maxY }
+        guard let topY = sortedTopDown.first?.maxY else {
+            expect(false, "Suite M (width=\(Int(width))): VideoDetailView loaded action buttons")
+            win.contentView = nil
+            win.close()
+            continue
+        }
+        let actionBtns = sortedTopDown.filter { $0.maxY <= topY + 2 && $0.minY >= topY - 115 && $0.height >= 26 }
+        expect(actionBtns.count == 9,
+               "Suite M (width=\(Int(width))): found all 9 action deck buttons (got \(actionBtns.count), heights=\(actionBtns.map { Int($0.height.rounded()) }))")
+
+        if actionBtns.count == 9 {
+            let heights = actionBtns.map(\.height)
+            let minH = heights.min() ?? 0
+            let maxH = heights.max() ?? 0
+            expect(maxH - minH <= 1.0 && maxH <= 40.0,
+                   "Suite M (width=\(Int(width))): all 9 action buttons have uniform single-line height (minH=\(minH), maxH=\(maxH), heights=\(heights.map { String(format: "%.1f", $0) }))")
+
+            let allInside = actionBtns.allSatisfy { $0.minX >= 20 && $0.maxX <= width - 20 }
+            expect(allInside,
+                   "Suite M (width=\(Int(width))): no action button overflows container bounds (minX=\(actionBtns.map(\.minX).min() ?? 0), maxX=\(actionBtns.map(\.maxX).max() ?? 0))")
+
+            var hasOverlap = false
+            for i in 0..<actionBtns.count {
+                for j in (i + 1)..<actionBtns.count {
+                    if actionBtns[i].insetBy(dx: 0.5, dy: 0.5).intersects(actionBtns[j].insetBy(dx: 0.5, dy: 0.5)) {
+                        hasOverlap = true
+                    }
+                }
+            }
+            expect(!hasOverlap, "Suite M (width=\(Int(width))): no two action buttons overlap")
+        }
+
+        win.contentView = nil
+        win.close()
+    }
+}
+
 MainActor.assumeIsolated {
     let app = NSApplication.shared
     app.setActivationPolicy(.prohibited)
@@ -2294,6 +2741,8 @@ MainActor.assumeIsolated {
     runHDPickerPrefillFallbackChecks(stub: stub, profile: profile)
     runMergePreviewGroupDetailChecks(stub: stub, profile: profile)
     runStudioHubLayoutAndSubtitleChecks(stub: stub, profile: profile)
+    runStudioSheetsEscChecks(stub: stub, profile: profile)
+    runVideoDetailActionBarLayoutChecks(profile: profile)
 
     if failures > 0 {
         fputs("StudioPhase2Check: \(failures) failed out of \(checks) assertions\n", stderr)
