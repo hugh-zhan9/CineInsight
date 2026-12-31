@@ -21,6 +21,7 @@ struct StudioCommonExportSheet<SummaryContent: View, ExtraOptions: View>: View {
     @ViewBuilder let extraOptions: (_ preflight: EditPreflight?, _ isSubmitting: Bool) -> ExtraOptions
 
     @State private var preflight: EditPreflight?
+    @State private var awaitingConfirmation = false
     @State private var isChecking: Bool = true
     @State private var isSubmitting: Bool = false
     @State private var errorMessage: String?
@@ -129,10 +130,15 @@ struct StudioCommonExportSheet<SummaryContent: View, ExtraOptions: View>: View {
                 }
                 StudioPrimaryButton(
                     title: primaryButtonTitle,
-                    isDisabled: !canSubmitExport,
+                    isDisabled: !awaitingConfirmation && !canSubmitExport,
                     isBusy: isSubmitting
                 ) {
-                    submitExport()
+                    if awaitingConfirmation {
+                        awaitingConfirmation = false
+                        startCheck(commitOptions: true, submitWhenReady: true)
+                    } else {
+                        submitExport()
+                    }
                 }
             }
         }
@@ -146,7 +152,11 @@ struct StudioCommonExportSheet<SummaryContent: View, ExtraOptions: View>: View {
         )
         .shadow(color: Color.black.opacity(0.45), radius: 28, y: 12)
         .onAppear {
-            startCheck(commitOptions: true)
+            if awaitingConfirmation {
+                isChecking = false
+            } else {
+                startCheck(commitOptions: true)
+            }
         }
         .onChange(of: recheckTrigger) { _, _ in
             startCheck(commitOptions: true)
@@ -339,7 +349,7 @@ struct StudioCommonExportSheet<SummaryContent: View, ExtraOptions: View>: View {
         startCheck(commitOptions: true, tracksOverride: updatedTracks)
     }
 
-    private func startCheck(commitOptions: Bool, tracksOverride: EditTrackChoices? = nil) {
+    private func startCheck(commitOptions: Bool, tracksOverride: EditTrackChoices? = nil, submitWhenReady: Bool = false) {
         checkTask?.cancel()
         checkGeneration += 1
         let gen = checkGeneration
@@ -375,6 +385,7 @@ struct StudioCommonExportSheet<SummaryContent: View, ExtraOptions: View>: View {
                 self.highlightedUnacknowledged = self.highlightedUnacknowledged.intersection(validKeys)
                 self.onPreflightUpdated?(result)
                 self.isChecking = false
+                if submitWhenReady && canSubmitExport { submitExport() }
             } catch is CancellationError {
                 return
             } catch {
@@ -499,6 +510,8 @@ extension StudioCommonExportSheet {
             summaryContent: summaryContent,
             extraOptions: extraOptions
         )
+        // HD matched segments must remain untouched until the user accepts the sheet.
+        _awaitingConfirmation = State(initialValue: beforeCommit != nil && draft.recipe.hdReplace != nil)
     }
 }
 

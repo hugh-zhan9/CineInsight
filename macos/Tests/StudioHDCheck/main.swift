@@ -1,0 +1,218 @@
+import AppKit
+import SwiftUI
+
+@MainActor
+private func logic() {
+    let session = StudioHDEditorSession()
+    expect(!session.canExport, "An empty timeline cannot export")
+    let matched = EditHDSegment(longStartMS: 0, longEndMS: 1000, hdStartMS: 0, hdEndMS: 1000)
+    let conflict = EditHDSegment(longStartMS: 2000, longEndMS: 3000, hdStartMS: 83, hdEndMS: 1083,
+                                audioSource: "hd", status: "conflict")
+    session.draft.recipe.hdReplace = EditHDRecipe(longVideoID: 10, hdVideoID: 20, segments: [matched, conflict])
+    session.select(1)
+    expect(session.offsetMS == 500 && session.pending == 1 && !session.canExport, "Review blocks export, starts in middle")
+    session.openExport()
+    expect(!session.showingExport && !session.segments[1].confirmed, "No batch acceptance of conflicts")
+    expect(session.audio == nil, "Mixed audio has no active chip")
+    session.useAudio("long")
+    expect(session.segments.map(\.audioSource) == ["long", "long"], "Global long audio")
+    session.useAudio("hd")
+    expect(session.segments.map(\.audioSource) == ["hd", "hd"], "Global HD audio")
+    session.undo()
+    expect(session.audio == "long", "Undo global audio")
+    session.redo()
+    expect(session.audio == "hd", "Redo global audio")
+
+    let frames = StudioExactFrameCatalog(windowStartMS: 0, windowEndMS: 1200, frameTimesMS: [0, 31, 83, 126, 198], isExhaustive: true)
+    expect(matched.shifted(by: -1, in: frames, durationMS: 1200) == nil, "No frame before 0")
+    expect(conflict.shifted(by: 1, in: frames, durationMS: 1125) == nil, "End overflow disables Later")
+    var between = conflict
+    between.hdStartMS = 75
+    between.hdEndMS = 1075
+    expect(between.shifted(by: 1, in: frames, durationMS: 1200)?.hdStartMS == 126,
+           "Between timestamps, step from the first displayed frame at or after the in-point")
+    let earlier = conflict.shifted(by: -1, in: frames, durationMS: 1200)
+    expect(earlier?.hdStartMS == 31 && earlier?.hdEndMS == 1031, "Earlier uses real VFR timestamps and preserves length")
+    let later = conflict.shifted(by: 1, in: frames, durationMS: 1126)
+    expect(later?.hdStartMS == 126 && later?.hdEndMS == 1126, "Exactly touching EOF is allowed")
+    session.remove()
+    expect(session.pending == 0 && session.canExport && session.segments.count == 1, "Skip keeps the original picture")
+    session.remove()
+    expect(!session.canExport, "Cannot export all-skipped timeline")
+    session.undo()
+    session.undo()
+    session.confirm()
+    expect(session.canExport && session.segments.map(\.confirmed) == [false, true], "Individual confirmation only")
+    session.openExport()
+    session.cancelExport()
+    expect(session.segments.map(\.confirmed) == [false, true], "Cancel leaves matched untouched")
+    session.openExport()
+    session.confirmMatches()
+    expect(session.segments.map(\.confirmed) == [true, true], "Accept confirms matched")
+    session.cancelExport()
+    expect(session.segments.map(\.confirmed) == [false, true], "Cancel after warnings only reverts batch acceptance")
+
+    expect(StudioHDCalibration.correction(longMS: 100, hdMS: 141) == .advanceLong, "Long lags 41 ms")
+    expect(StudioHDCalibration.correction(longMS: 141, hdMS: 100) == .advanceHD, "HD lags 41 ms")
+    expect(StudioHDCalibration.correction(longMS: 100, hdMS: 140) == .none, "At threshold")
+    expect(StudioHDCalibration.correction(longMS: 100, hdMS: 73) == .none, "Within threshold")
+    expect(StudioHDCalibration.correction(longMS: 151, hdMS: 100, previous: .advanceLong) == .none,
+           "An overshoot must not send the opposite player seeking immediately")
+    let edl = studioHDEditList([("长夜, 1;.mp4", 1500, 3102), ("/a", 0, 90)])
+    expect(edl == "edl://%14%长夜, 1;.mp4,1.500,3.102;%2%/a,0.000,0.090", "EDL uses UTF-8 byte counts and exact ms")
+}
+
+@MainActor
+private func waitUntil(_ message: String, _ condition: () -> Bool) {
+    let deadline = Date().addingTimeInterval(4)
+    while !condition() && Date() < deadline { pumpRunLoop(0.03) }
+    expect(condition(), message)
+}
+
+@MainActor
+private func windowFlow(_ appearance: NSAppearance.Name) {
+    let server = HDStubServer()
+    guard server.start() else { expect(false, "Start loopback stub"); return }
+    defer { server.stop() }
+    let app = AppState()
+    let profile = ServerProfile(id: "studio-hd-test", name: "Stub", host: "127.0.0.1", port: Int(server.port),
+                                useTLS: false, fingerprint: "", isLocal: true)
+    app.activeProfile = profile
+    app.api = APIClient(profile: profile)
+    let request = StudioEditorRequest(kind: .hdReplace, videoIDs: [10, 20], title: "长夜")
+    var closed = false
+    let hosting = FirstMouseHostingView(rootView: StudioHDEditorView(request: request) { closed = true }
+        .environment(app).frame(width: 1060, height: 700))
+    func open() -> NSWindow {
+        let window = makeStrictStudioWindow()
+        window.appearance = NSAppearance(named: appearance)
+        window.contentView = hosting
+        hosting.frame = window.contentView!.bounds
+        window.orderBack(nil)
+        window.layoutIfNeeded()
+        hosting.layoutSubtreeIfNeeded()
+        pumpRunLoop(0.1)
+        return window
+    }
+    var win = open()
+    func detach() {
+        win.contentView = nil
+        win.close()
+        pumpRunLoop(0.05)
+    }
+    defer { detach() }
+    var draft: StudioDraftSession? { app.activeStudioSession as? StudioDraftSession }
+    var buttons: [NSRect] {
+        let frames = findButtonFrames(in: hosting)
+        return frames.inScroll + frames.outsideScroll
+    }
+    func click(_ rect: NSRect?, _ label: String) {
+        guard let rect else { expect(false, "No hit target for \(label)"); return }
+        let pt = NSPoint(x: rect.midX, y: rect.midY)
+        sendClick(in: win, atWindowPoint: pt)
+    }
+    waitUntil("Opening starts analysis") { server.snapshot.polls > 0 }
+    detach()
+    win = open()
+    waitUntil("Reopen resumes monitoring") { server.snapshot.polls >= 2 }
+    expect(server.snapshot.cancels == 0 && server.snapshot.starts == 1, "Closing never cancels or restarts analysis")
+    if appearance == .aqua {
+        click(buttons.first { $0.midY == win.frame.height - 27 && $0.midX < 140 }, "返回")
+        expect(closed && server.snapshot.cancels == 0 && server.snapshot.analyzing, "Back leaves alignment running")
+        detach()
+        closed = false
+        win = open()
+        waitUntil("Resume after Back") { draft?.project?.status == "analyzing" && server.snapshot.polls >= 3 }
+        click(buttons.first { $0.height == 30 && $0.midX < 800 }, "取消对齐")
+        waitUntil("Explicit Cancel stops analysis") { server.snapshot.cancels == 1 && draft?.project?.analysis?.status == "cancelled" }
+        detach()
+        win = open()
+        waitUntil("Reopen a cancelled draft") { draft?.sources.count == 2 }
+        expect(server.snapshot.starts == 1, "An already analysed empty project does not auto-start")
+        var emptyButtons: [NSRect] { buttons.filter { $0.height == 30 && $0.midX < 800 }.sorted { $0.midX < $1.midX } }
+        click(emptyButtons.first, "重新对齐")
+        waitUntil("Restart after cancellation") { server.snapshot.starts == 2 }
+        server.complete(empty: true)
+        waitUntil("No matches offers two actions") { draft?.project?.analysis?.status == "completed" && emptyButtons.count == 2 }
+        click(emptyButtons.last, "换一部高清版")
+        expect(app.pickedLong?.id == 10 && app.pickedLong?.height == 720, "Reuses picker with original long movie")
+        click(emptyButtons.first, "重新对齐")
+        waitUntil("Restart after zero matches") { server.snapshot.starts == 3 }
+    }
+    server.complete()
+    waitUntil("Analysis completed and both paused stills loaded") { server.snapshot.stills >= 2 }
+    pumpRunLoop(0.2)
+
+    expect(server.snapshot.positions[10] == 6000 && server.snapshot.positions[20] == 4000,
+           "First unresolved interval selected before any click")
+    let export = buttons.first { $0.midY == win.frame.height - 27 && $0.maxX > 1000 }
+    var sheet: [NSRect] { buttons.filter { $0.midX > 500 && $0.midX < 780 && $0.midY > 170 && $0.midY < 420 && $0.height <= 32 } }
+    click(export, "disabled export")
+    expect(sheet.isEmpty && server.snapshot.exportCalls.isEmpty, "No early export with a conflict")
+    let clips = buttons.filter { $0.height == 40 && $0.midY < 80 }.sorted { $0.minX < $1.minX }
+    expect(clips.count == 2, "Both HD intervals are selectable")
+    click(clips.first, "第一段")
+    waitUntil("First frame at or after midpoint 1500 ms") { server.snapshot.positions[10] == 1520 && server.snapshot.positions[20] == 1520 }
+    click(clips.last, "第二段")
+    waitUntil("Second clip previews different source timestamps") {
+        server.snapshot.positions[10] == 6000 && server.snapshot.positions[20] == 4000
+    }
+    let transport = buttons.filter { $0.height == 32 && $0.midY < 160 && $0.midX < 160 }.sorted { $0.minX < $1.minX }
+    click(transport.last, "段尾")
+    waitUntil("End uses last real frame before exclusive bound") {
+        server.snapshot.positions[10] == 7960 && server.snapshot.positions[20] == 5960
+    }
+    click(transport.first, "段首")
+    waitUntil("Beginning uses each source in-point") { server.snapshot.positions[10] == 4000 && server.snapshot.positions[20] == 2000 }
+    let inspector = buttons.filter { $0.midX > 800 && $0.height == 30 }.sorted {
+        $0.midY == $1.midY ? $0.midX < $1.midX : $0.midY > $1.midY
+    }
+    guard inspector.count == 5 else { expect(false, "Expected adjustment, decision and alignment buttons"); return }
+    click(inspector[1], "晚一帧")
+    expect(draft?.recipe.hdReplace?.segments.last?.hdStartMS == 2040, "Later moves HD to real next frame")
+    click(buttons.first { $0.midY == win.frame.height - 27 && $0.midX > 850 && $0.midX < 910 }, "撤销")
+    expect(draft?.recipe.hdReplace?.segments.last?.hdStartMS == 2000, "Top-bar undo restores original alignment")
+    click(inspector[2], "对上了")
+    expect(draft?.recipe.hdReplace?.segments.map(\.confirmed) == [false, true], "First pending segment was preselected")
+    let starts = server.snapshot.starts
+    click(inspector[4], "重新对齐")
+    waitUntil("Realign started") { server.snapshot.starts == starts + 1 }
+    expect(server.snapshot.analyzedInputs.last?.last?["confirmed"] as? Bool == true, "Realign sees flushed manual confirmation")
+    server.complete()
+    waitUntil("New result retained manual decision") {
+        draft?.project?.status == "draft" && draft?.recipe.hdReplace?.segments.map(\.confirmed) == [false, true]
+    }
+    pumpRunLoop(0.2)
+    let audio = buttons.filter { $0.midX > 800 && $0.height == 26 }.min { $0.midY < $1.midY }
+    click(buttons.filter { $0.height == 26 && $0.midY == audio?.midY }.max { $0.midX < $1.midX }, "用高清版")
+    detach()
+    win = open()
+    waitUntil("Immediate close and reopen keeps audio edits") {
+        draft?.recipe.hdReplace?.segments.map(\.audioSource) == ["hd", "hd"] && draft?.sources.count == 2
+    }
+    pumpRunLoop(0.15)
+    click(export, "导出…")
+    expect(sheet.count == 2, "Top bar opens the common sheet")
+    let puts = server.snapshot.puts
+    click(sheet.min { $0.midX < $1.midX }, "取消")
+    expect(sheet.isEmpty && server.snapshot.puts == puts && server.snapshot.exportCalls.isEmpty && draft?.recipe.hdReplace?.segments.first?.confirmed == false, "Cancel never writes or checks")
+    click(export, "导出…")
+    click(sheet.max { $0.midX < $1.midX }, "导出")
+    waitUntil("Queue success closes editor") { closed }
+    expect(server.snapshot.exportCalls == ["confirmed", "preflight", "queue"], "Confirm, preflight, then queue: \(server.snapshot.exportCalls)")
+    expect(server.snapshot.errors.isEmpty, "No unexpected requests: \(server.snapshot.errors)")
+}
+
+MainActor.assumeIsolated {
+    NSApplication.shared.setActivationPolicy(.prohibited)
+    signal(SIGPIPE, SIG_IGN)
+    logic()
+    windowFlow(.darkAqua)
+    windowFlow(.aqua)
+
+    if failures > 0 {
+        fputs("StudioHDCheck: \(failures) failed out of \(checks) assertions\n", stderr)
+        exit(1)
+    }
+    print("StudioHDCheck: all \(checks) assertions passed.")
+}

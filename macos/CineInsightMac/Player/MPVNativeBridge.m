@@ -689,6 +689,7 @@ static NSString *readMPVStringProp(mpv_handle *mpv, const char *key) {
     for (int i = 0; i < 32; i++) {
         mpv_event *event = fn_mpv_wait_event(_mpv, 0);
         if (!event || event->event_id == MPV_EVENT_NONE) break;
+        if (event->event_id == MPV_EVENT_PLAYBACK_RESTART) snap.playbackRestarted = YES;
         if (event->event_id == MPV_EVENT_END_FILE) {
             mpv_event_end_file *end = (mpv_event_end_file *)event->data;
             if (end && end->reason == MPV_END_FILE_REASON_ERROR) {

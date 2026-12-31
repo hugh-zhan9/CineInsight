@@ -8,7 +8,7 @@ trap 'rm -rf "$TMP_DIR"' EXIT
 DEVELOPER_DIR="${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer}"
 export DEVELOPER_DIR
 
-# Compile and run the 3 independent test targets in parallel to keep total time well under 90s.
+# Each target compiles independently. Run two at a time so local compilers do not overload the machine.
 
 build_and_run_logic() {
   xcrun swiftc \
@@ -126,27 +126,60 @@ build_and_run_merge_check() {
   "$TMP_DIR/StudioMergeCheck"
 }
 
-build_and_run_logic >"$TMP_DIR/logic.log" 2>&1 &
-PID_LOGIC=$!
+build_and_run_hd_check() {
+  xcrun clang -c -arch arm64 -mmacosx-version-min=15.0 -fobjc-arc -DGL_SILENCE_DEPRECATION=1 \
+    -I "$ROOT_DIR/native/playback/include" \
+    "$ROOT_DIR/macos/CineInsightMac/Player/MPVNativeBridge.m" \
+    -o "$TMP_DIR/MPVNativeBridgeHD.o"
 
-build_and_run_phase1_hittest >"$TMP_DIR/phase1.log" 2>&1 &
-PID_P1=$!
+  xcrun swiftc -Onone -target arm64-apple-macos15.0 \
+    -import-objc-header "$ROOT_DIR/macos/CineInsightMac/Player/CineInsightMac-Bridging-Header.h" \
+    -I "$ROOT_DIR/native/playback/include" \
+    -framework AppKit -framework SwiftUI -framework OpenGL -framework QuartzCore -framework AVFoundation -framework AVKit -framework Security \
+    "$TMP_DIR/MPVNativeBridgeHD.o" \
+    "$ROOT_DIR/macos/CineInsightMac/DesignSystem/CinemaTheme.swift" \
+    "$ROOT_DIR/macos/CineInsightMac/Models/CoreModels.swift" \
+    "$ROOT_DIR/macos/CineInsightMac/Models/FeatureModels.swift" \
+    "$ROOT_DIR/macos/CineInsightMac/Models/VideoEditModels.swift" \
+    "$ROOT_DIR/macos/CineInsightMac/Core/KeychainStore.swift" \
+    "$ROOT_DIR/macos/CineInsightMac/Core/TLSPinningDelegate.swift" \
+    "$ROOT_DIR/macos/CineInsightMac/Core/ImageCache.swift" \
+    "$ROOT_DIR/macos/CineInsightMac/Core/APIClient.swift" \
+    "$ROOT_DIR/macos/CineInsightMac/Core/APIClient+VideoEdit.swift" \
+    "$ROOT_DIR/macos/CineInsightMac/Player/LocalMediaRelay.swift" \
+    "$ROOT_DIR/macos/CineInsightMac/Features/Studio/StudioSharedComponents.swift" \
+    "$ROOT_DIR/macos/CineInsightMac/Features/Studio/StudioTimelineModel.swift" \
+    "$ROOT_DIR/macos/CineInsightMac/Features/Studio/StudioExportModel.swift" \
+    "$ROOT_DIR/macos/CineInsightMac/Features/Studio/StudioDraftSession.swift" \
+    "$ROOT_DIR/macos/CineInsightMac/Features/Studio/StudioCommonExportSheet.swift" \
+    "$ROOT_DIR/macos/CineInsightMac/Features/Studio/StudioHDPlayback.swift" \
+    "$ROOT_DIR/macos/CineInsightMac/Features/Studio/StudioHDEditorSession.swift" \
+    "$ROOT_DIR/macos/CineInsightMac/Features/Studio/StudioHDComparison.swift" \
+    "$ROOT_DIR/macos/CineInsightMac/Features/Studio/StudioHDEditorView.swift" \
+    "$ROOT_DIR/macos/Tests/StudioHDCheck/"*.swift -o "$TMP_DIR/StudioHDCheck"
+  "$TMP_DIR/StudioHDCheck"
+}
 
-build_and_run_phase2_check >"$TMP_DIR/phase2.log" 2>&1 &
-PID_P2=$!
-
-build_and_run_merge_check >"$TMP_DIR/merge.log" 2>&1 &
-PID_MERGE=$!
-
+# macOS ships bash 3.2 (no `wait -n`), so run fixed pairs.
 STATUS=0
-wait "$PID_LOGIC" || STATUS=1
-wait "$PID_P1" || STATUS=1
-wait "$PID_P2" || STATUS=1
-wait "$PID_MERGE" || STATUS=1
+run_pair() {
+  "build_and_run_$1" >"$TMP_DIR/$1.log" 2>&1 &
+  local first=$!
+  local second=""
+  if [ $# -gt 1 ]; then
+    "build_and_run_$2" >"$TMP_DIR/$2.log" 2>&1 &
+    second=$!
+  fi
+  wait "$first" || STATUS=1
+  cat "$TMP_DIR/$1.log"
+  if [ -n "$second" ]; then
+    wait "$second" || STATUS=1
+    cat "$TMP_DIR/$2.log"
+  fi
+}
 
-cat "$TMP_DIR/logic.log"
-cat "$TMP_DIR/phase1.log"
-cat "$TMP_DIR/phase2.log"
-cat "$TMP_DIR/merge.log"
+run_pair logic phase1_hittest
+run_pair phase2_check merge_check
+run_pair hd_check
 
 exit "$STATUS"
