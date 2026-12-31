@@ -111,7 +111,8 @@ struct StudioSourceCleanupSheet: View {
                 Spacer()
                 StudioPillButton(
                     title: cleanupState.items.isEmpty ? "完成" : "取消",
-                    isDisabled: cleanupState.isSubmitting
+                    isDisabled: cleanupState.isSubmitting,
+                    keyboardShortcut: .cancelAction
                 ) {
                     onDismiss()
                 }

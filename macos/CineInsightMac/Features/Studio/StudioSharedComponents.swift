@@ -89,6 +89,7 @@ struct StudioPillButton: View {
     var active: Bool = false
     var destructive: Bool = false
     var isDisabled: Bool = false
+    var keyboardShortcut: KeyboardShortcut? = nil
     let action: () -> Void
 
     @State private var isHovered = false
@@ -115,6 +116,7 @@ struct StudioPillButton: View {
         }
         .buttonStyle(.plain)
         .disabled(isDisabled)
+        .keyboardShortcut(keyboardShortcut)
         .opacity(isDisabled ? 0.45 : 1.0)
         .onHover { isHovered = $0 }
     }

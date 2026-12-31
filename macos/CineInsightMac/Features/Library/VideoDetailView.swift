@@ -228,85 +228,94 @@ struct VideoDetailView: View {
         let isResumable = !video.isWatched && video.watchPosition > 2
 
         return VStack(alignment: .leading, spacing: 14) {
-            HStack(spacing: 10) {
-                Button {
-                    appState.playVideo(
-                        id: video.id,
-                        title: video.effectiveTitle,
-                        startSeconds: isResumable ? video.watchPosition : 0,
-                        duration: video.duration,
-                        sourceVersion: detail.sourceVersion,
-                        forceEmbedded: true
-                    )
-                } label: {
-                    HStack(spacing: 7) {
-                        Image(systemName: "play.fill")
-                            .font(.system(size: 13, weight: .bold))
-                        Text(isResumable ? "继续播放 (\(MediaFormatting.durationString(seconds: video.watchPosition)))" : "播放")
-                            .font(.system(size: 14, weight: .bold))
+            HStack(alignment: .top, spacing: 10) {
+                CinemaFlowLayout(spacing: 10, lineSpacing: 10) {
+                    Button {
+                        appState.playVideo(
+                            id: video.id,
+                            title: video.effectiveTitle,
+                            startSeconds: isResumable ? video.watchPosition : 0,
+                            duration: video.duration,
+                            sourceVersion: detail.sourceVersion,
+                            forceEmbedded: true
+                        )
+                    } label: {
+                        HStack(spacing: 7) {
+                            Image(systemName: "play.fill")
+                                .font(.system(size: 13, weight: .bold))
+                            Text(verbatim: isResumable ? "继续播放 (\(MediaFormatting.durationString(seconds: video.watchPosition)))" : "播放")
+                                .font(.system(size: 14, weight: .bold))
+                                .lineLimit(1)
+                        }
+                        .foregroundStyle(CinemaTheme.canvas)
+                        .padding(.horizontal, 20)
+                        .frame(height: 36)
+                        .background(CinemaTheme.amberGradient)
+                        .clipShape(Capsule())
+                        .shadow(color: CinemaTheme.amber.opacity(0.32), radius: 10, y: 3)
+                        .fixedSize(horizontal: true, vertical: false)
                     }
-                    .foregroundStyle(CinemaTheme.canvas)
-                    .padding(.horizontal, 20)
-                    .padding(.vertical, 10)
-                    .background(CinemaTheme.amberGradient)
-                    .clipShape(Capsule())
-                    .shadow(color: CinemaTheme.amber.opacity(0.32), radius: 10, y: 3)
-                }
-                .buttonStyle(.plain)
+                    .buttonStyle(.plain)
 
-                actionPill(icon: "play.rectangle.on.rectangle", title: "用 IINA 打开") {
-                    Task { await appState.openVideoInIINA(videoID: video.id) }
-                }
-
-                if appState.activeProfile.isLocal {
-                    actionPill(icon: "folder", title: "在访达中显示") {
-                        Task { await appState.revealVideoInFinder(videoID: video.id) }
-                    }
-                }
-
-                actionPill(
-                    icon: video.isFavorite ? "heart.fill" : "heart",
-                    title: video.isFavorite ? "已收藏" : "收藏",
-                    tint: video.isFavorite ? CinemaTheme.crimson : CinemaTheme.inkPrimary
-                ) {
-                    toggleFavorite(video)
-                }
-
-                actionPill(
-                    icon: video.isWatched ? "checkmark.circle.fill" : "checkmark.circle",
-                    title: video.isWatched ? "已看" : "标为已看",
-                    tint: video.isWatched ? CinemaTheme.emerald : CinemaTheme.inkPrimary
-                ) {
-                    toggleWatched(video)
-                }
-
-                if appState.api.capabilities.videoEdit {
-                    actionPill(icon: "scissors", title: "剪辑") {
-                        appState.openStudioEditor(videoID: video.id, title: video.effectiveTitle)
+                    actionPill(icon: "play.rectangle.on.rectangle", title: "用 IINA 打开") {
+                        Task { await appState.openVideoInIINA(videoID: video.id) }
                     }
 
-                    actionPill(icon: "rectangle.2.swap", title: "换成高清画面…") {
-                        appState.openHDPicker(for: video)
+                    if appState.activeProfile.isLocal {
+                        actionPill(icon: "folder", title: "在访达中显示") {
+                            Task { await appState.revealVideoInFinder(videoID: video.id) }
+                        }
+                    }
+
+                    actionPill(
+                        icon: video.isFavorite ? "heart.fill" : "heart",
+                        title: video.isFavorite ? "已收藏" : "收藏",
+                        tint: video.isFavorite ? CinemaTheme.crimson : CinemaTheme.inkPrimary
+                    ) {
+                        toggleFavorite(video)
+                    }
+
+                    actionPill(
+                        icon: video.isWatched ? "checkmark.circle.fill" : "checkmark.circle",
+                        title: video.isWatched ? "已看" : "标为已看",
+                        tint: video.isWatched ? CinemaTheme.emerald : CinemaTheme.inkPrimary
+                    ) {
+                        toggleWatched(video)
+                    }
+
+                    if appState.api.capabilities.videoEdit {
+                        actionPill(icon: "scissors", title: "剪辑") {
+                            appState.openStudioEditor(videoID: video.id, title: video.effectiveTitle)
+                        }
+
+                        actionPill(icon: "rectangle.2.swap", title: "换成高清画面…") {
+                            appState.openHDPicker(for: video)
+                        }
+                    }
+
+                    actionPill(icon: "square.and.pencil", title: "编辑资料") {
+                        prepareEditMetadata(detail)
                     }
                 }
-
-                actionPill(icon: "square.and.pencil", title: "编辑资料") {
-                    prepareEditMetadata(detail)
-                }
-
-                Spacer()
+                .frame(maxWidth: .infinity, alignment: .leading)
 
                 Button {
                     showTrashConfirm = true
                 } label: {
-                    Label("移入废纸篓", systemImage: "trash")
-                        .font(.system(size: 12.5, weight: .medium))
-                        .foregroundStyle(CinemaTheme.crimson)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 8)
-                        .background(CinemaTheme.crimson.opacity(0.12))
-                        .clipShape(Capsule())
-                        .overlay(Capsule().stroke(CinemaTheme.crimson.opacity(0.28), lineWidth: 1))
+                    HStack(spacing: 6) {
+                        Image(systemName: "trash")
+                            .font(.system(size: 12.5, weight: .semibold))
+                        Text("移入废纸篓")
+                            .font(.system(size: 12.5, weight: .medium))
+                            .lineLimit(1)
+                    }
+                    .foregroundStyle(CinemaTheme.crimson)
+                    .padding(.horizontal, 13)
+                    .frame(height: 36)
+                    .background(CinemaTheme.crimson.opacity(0.12))
+                    .clipShape(Capsule())
+                    .overlay(Capsule().stroke(CinemaTheme.crimson.opacity(0.28), lineWidth: 1))
+                    .fixedSize(horizontal: true, vertical: false)
                 }
                 .buttonStyle(.plain)
             }
@@ -362,10 +371,12 @@ struct VideoDetailView: View {
                 Text(title)
                     .font(.system(size: 12.5, weight: .semibold))
                     .foregroundStyle(CinemaTheme.inkPrimary)
+                    .lineLimit(1)
             }
             .padding(.horizontal, 13)
-            .padding(.vertical, 9)
+            .frame(height: 36)
             .cinemaPill(active: false)
+            .fixedSize(horizontal: true, vertical: false)
         }
         .buttonStyle(.plain)
     }

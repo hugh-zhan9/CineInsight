@@ -277,7 +277,13 @@ struct StudioHDPickerSheet: View {
             // Footer: Cancel left, Primary CTA right
             HStack(spacing: 10) {
                 Spacer()
-                StudioPillButton(title: "取消") {
+                StudioPillButton(title: "取消", keyboardShortcut: .cancelAction) {
+                    if let ev = NSApp.currentEvent, ev.type == .keyDown,
+                       let editor = (ev.window?.firstResponder ?? NSApp.keyWindow?.firstResponder) as? NSTextView,
+                       editor.hasMarkedText() {
+                        editor.insertText("", replacementRange: editor.markedRange())
+                        return
+                    }
                     cancelTasks()
                     onCancel()
                 }
