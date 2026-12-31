@@ -70,8 +70,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         let state = AppState.shared
         let hasOpenEditor = state.activeStudioSession != nil
+        let hasPendingStudioDrain = StudioPendingSaveRegistry.shared.hasPendingDrains
         let shouldCheckExports = state.api.isConnected && state.api.capabilities.videoEdit
-        guard hasOpenEditor || shouldCheckExports else {
+        guard hasOpenEditor || hasPendingStudioDrain || shouldCheckExports else {
             return .terminateNow
         }
 
@@ -117,9 +118,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     }
                 }
 
-                // 3. Termination is now confirmed: clean up untouched empty draft if applicable
+                // 3. Termination is now confirmed: clean up untouched empty draft and mark terminated so onDisappear won't double-save
                 await session.cleanupEmptyDraftBeforeConfirmedExit()
+                session.shutdownImmediately()
             }
+
+            // 4. Wait for any in-flight window-close background save drain to finish before terminating
+            await StudioPendingSaveRegistry.shared.waitForAllPendingDrains()
 
             NSApp.reply(toApplicationShouldTerminate: true)
         }

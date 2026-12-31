@@ -2,6 +2,54 @@ import AppKit
 import Foundation
 import Observation
 
+/// Tracks in-flight window-close save drains so reopening the same draft, switching server,
+/// or quitting the app waits for the previous session's save to settle before proceeding.
+@MainActor
+final class StudioPendingSaveRegistry {
+    static let shared = StudioPendingSaveRegistry()
+
+    private struct Entry {
+        let id: UUID
+        let videoID: Int
+        let projectID: Int?
+        let task: Task<Void, Never>
+    }
+
+    private var entries: [Entry] = []
+
+    var hasPendingDrains: Bool { !entries.isEmpty }
+
+    func register(id: UUID, videoID: Int, projectID: Int?, task: Task<Void, Never>) {
+        entries.append(Entry(id: id, videoID: videoID, projectID: projectID, task: task))
+    }
+
+    func unregister(id: UUID) {
+        entries.removeAll { $0.id == id }
+    }
+
+    func waitForPendingDrains(videoID: Int, projectID: Int?) async {
+        while true {
+            let matching = entries.filter { entry in
+                entry.videoID == videoID ||
+                (projectID != nil && entry.projectID == projectID)
+            }
+            guard !matching.isEmpty else { return }
+            for entry in matching {
+                await entry.task.value
+            }
+        }
+    }
+
+    func waitForAllPendingDrains() async {
+        while !entries.isEmpty {
+            let snapshot = entries
+            for entry in snapshot {
+                await entry.task.value
+            }
+        }
+    }
+}
+
 struct StudioSelectedCutEdge: Equatable {
     var cutIndex: Int
     var isEnd: Bool
@@ -152,6 +200,9 @@ final class StudioEditorSession {
 
     // Pending close continuation when save fails/conflicts on exit
     @ObservationIgnored private var pendingCloseCallback: (() -> Void)?
+    // Guards against duplicate drain/delete after clean exit (back / export / quit / switch profile)
+    @ObservationIgnored private(set) var isTerminated: Bool = false
+    @ObservationIgnored private var hasStartedDisappearDrain: Bool = false
 
     /// Rule 1: Only expose paused still image when it matches the current playhead position.
     var currentStillImage: NSImage? {
@@ -236,6 +287,8 @@ final class StudioEditorSession {
         isOpening = true
         openError = nil
         isClosing = false
+        isTerminated = false
+        hasStartedDisappearDrain = false
         project = nil
         source = nil
         created = false
@@ -294,6 +347,13 @@ final class StudioEditorSession {
         profile: ServerProfile,
         generation: Int
     ) async {
+        // Wait for any window-close background save of the same draft to finish before loading from server
+        await StudioPendingSaveRegistry.shared.waitForPendingDrains(
+            videoID: request.videoID,
+            projectID: request.projectID
+        )
+        guard generation == sessionGeneration, !Task.isCancelled else { return }
+
         do {
             let opened = try await api.openVideoEdit(videoID: request.videoID)
             guard generation == sessionGeneration, !Task.isCancelled else { return }
@@ -1816,46 +1876,138 @@ final class StudioEditorSession {
         )
     }
 
-    func saveAsNewDraft(closeAfterSave: Bool = false, toast: @escaping (String, Bool) -> Void) {
-        guard let api, let project else { return }
-        let gen = sessionGeneration
+    /// Shared duplicate-and-save flow used by both UI conflict recovery and window-close conflict drain.
+    private func performDuplicateAndSave(generation: Int) async -> Result<Void, Error> {
+        guard let api, let project else {
+            return .failure(APIError.networkError("草稿未就绪"))
+        }
         saveDebounceTask?.cancel()
         saveDebounceTask = nil
         saveState = .saving
 
+        await waitForInFlightSaveToFinish()
+        guard generation == sessionGeneration else {
+            return .failure(CancellationError())
+        }
+        do {
+            let dup = try await api.duplicateVideoEditProject(id: project.id)
+            guard generation == sessionGeneration else {
+                return .failure(CancellationError())
+            }
+            self.project = dup
+            self.serverRevision = dup.revision
+            self.created = false
+            self.saveCoordinator.markEdited()
+            let ok = await self.performSerializedSpecialSave(generation: generation)
+            if ok {
+                self.pendingCloseFailure = nil
+                return .success(())
+            }
+            if case .failed(let msg, _) = self.saveState {
+                return .failure(APIError.networkError(msg))
+            }
+            return .failure(APIError.networkError("保存新草稿未完成"))
+        } catch {
+            return .failure(error)
+        }
+    }
+
+    func saveAsNewDraft(closeAfterSave: Bool = false, toast: @escaping (String, Bool) -> Void) {
+        guard api != nil, project != nil else { return }
+        let gen = sessionGeneration
         Task { [weak self] in
             guard let self else { return }
-            await self.waitForInFlightSaveToFinish()
+            let result = await self.performDuplicateAndSave(generation: gen)
             guard gen == self.sessionGeneration else { return }
-            do {
-                let dup = try await api.duplicateVideoEditProject(id: project.id)
-                guard gen == self.sessionGeneration else { return }
-                self.project = dup
-                self.serverRevision = dup.revision
-                self.created = false
-                self.saveCoordinator.markEdited()
-                let ok = await self.performSerializedSpecialSave(generation: gen)
-                if ok {
-                    self.pendingCloseFailure = nil
-                    toast("已另存为新草稿", false)
-                    if closeAfterSave, let finish = self.pendingCloseCallback {
-                        self.pendingCloseCallback = nil
-                        self.shutdownImmediately()
-                        finish()
-                    }
-                } else if closeAfterSave, case .failed(let msg, let isConf) = self.saveState {
-                    self.pendingCloseFailure = StudioPendingCloseFailure(message: msg, isConflict: isConf)
+            switch result {
+            case .success:
+                toast("已另存为新草稿", false)
+                if closeAfterSave, let finish = self.pendingCloseCallback {
+                    self.pendingCloseCallback = nil
+                    self.shutdownImmediately()
+                    finish()
                 }
-            } catch {
-                guard gen == self.sessionGeneration else { return }
-                let msg = "另存新草稿失败：\(error.localizedDescription)"
-                self.saveState = .failed(message: msg, isConflict: false)
+            case .failure(let error):
+                if error is CancellationError { return }
+                let msg: String
+                if case .failed(let failMsg, _) = self.saveState {
+                    msg = failMsg
+                } else {
+                    msg = "另存新草稿失败：\(error.localizedDescription)"
+                    self.saveState = .failed(message: msg, isConflict: false)
+                }
                 if closeAfterSave {
-                    self.pendingCloseFailure = StudioPendingCloseFailure(message: msg, isConflict: false)
+                    let isConf: Bool = {
+                        if case .failed(_, let c) = self.saveState { return c }
+                        return false
+                    }()
+                    self.pendingCloseFailure = StudioPendingCloseFailure(message: msg, isConflict: isConf)
                 }
                 toast(msg, true)
             }
         }
+    }
+
+    /// Invoked from `StudioEditorView.onDisappear`.
+    /// - If already cleanly terminated (via Back / Export / Quit / Profile Switch), does nothing.
+    /// - If unsaved edits / analyzing / conflict remain (e.g. red close button or ⌘W), stops playback immediately,
+    ///   keeps `self` alive in a registered background task to drain via `flushSavesNow()` (and duplicate on 409 conflict),
+    ///   then shuts down cleanly.
+    func handleViewDisappear(onToast: @escaping (String, Bool) -> Void) {
+        guard !isTerminated, !hasStartedDisappearDrain else { return }
+
+        // Stop playback and UI-only background fetches immediately
+        player.shutdown()
+        cancelNonSaveUITasks()
+
+        guard !isOpening, openError == nil, project != nil, hasPendingUnsavedWork else {
+            shutdownImmediately()
+            return
+        }
+
+        hasStartedDisappearDrain = true
+        let gen = sessionGeneration
+        let vid = source?.videoID ?? activeRequest?.videoID ?? 0
+        let pid = project?.id
+        let drainID = UUID()
+
+        let drainTask = Task { @MainActor in
+            defer {
+                self.shutdownImmediately()
+                StudioPendingSaveRegistry.shared.unregister(id: drainID)
+            }
+
+            let alreadyConflicted = (
+                self.saveInFlightTask == nil &&
+                !self.isDetectingCrop &&
+                self.saveCoordinator.lastFailure?.isConflict == true
+            )
+
+            let saved: Bool
+            if alreadyConflicted {
+                saved = false
+            } else {
+                saved = await self.flushSavesNow()
+            }
+            guard !saved else { return }
+
+            let isConflict: Bool = {
+                if case .failed(_, let conflict) = self.saveState, conflict { return true }
+                return self.saveCoordinator.lastFailure?.isConflict == true
+            }()
+
+            if isConflict {
+                let dupResult = await self.performDuplicateAndSave(generation: gen)
+                if case .success = dupResult {
+                    onToast("草稿已在别处更新，已将刚才的修改另存为新草稿", false)
+                } else {
+                    onToast("刚才的修改没有保存", true)
+                }
+            } else {
+                onToast("刚才的修改没有保存", true)
+            }
+        }
+        StudioPendingSaveRegistry.shared.register(id: drainID, videoID: vid, projectID: pid, task: drainTask)
     }
 
     // MARK: - Safe Exit & Confirmed-Only Empty Draft Cleanup (Rules 1, 4b, 8)
@@ -1971,25 +2123,30 @@ final class StudioEditorSession {
     }
 
     func shutdownImmediately() {
+        isTerminated = true
         sessionGeneration += 1
         isClosing = false
         cancelAllTasks()
         player.shutdown()
     }
 
-    private func cancelAllTasks() {
+    private func cancelNonSaveUITasks() {
         openTask?.cancel(); openTask = nil; openTaskToken += 1
         playerLoadTask?.cancel(); playerLoadTask = nil; playerLoadTaskToken += 1
-        saveDebounceTask?.cancel(); saveDebounceTask = nil; saveDebounceTaskToken += 1
-        saveInFlightTask?.cancel(); saveInFlightTask = nil; saveInFlightTaskToken += 1
         filmstripTask?.cancel(); filmstripTask = nil; filmstripTaskToken += 1
         suggestionsTask?.cancel(); suggestionsTask = nil; suggestionsTaskToken += 1
         stillFrameTask?.cancel(); stillFrameTask = nil; stillFrameGeneration += 1
         cutPairTask?.cancel(); cutPairTask = nil; cutPairGeneration += 1
         frameStepTask?.cancel(); frameStepTask = nil; frameStepTaskToken += 1
         framePrefetchTask?.cancel(); framePrefetchTask = nil; framePrefetchTaskToken += 1
-        detectCropTask?.cancel(); detectCropTask = nil; detectCropTaskToken += 1
         sourceRefreshTask?.cancel(); sourceRefreshTask = nil; sourceRefreshTaskToken += 1
+    }
+
+    private func cancelAllTasks() {
+        cancelNonSaveUITasks()
+        saveDebounceTask?.cancel(); saveDebounceTask = nil; saveDebounceTaskToken += 1
+        saveInFlightTask?.cancel(); saveInFlightTask = nil; saveInFlightTaskToken += 1
+        detectCropTask?.cancel(); detectCropTask = nil; detectCropTaskToken += 1
     }
 
     private static func parseFrameRate(_ raw: String?) -> Double {

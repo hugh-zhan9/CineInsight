@@ -290,6 +290,14 @@ final class AppState {
                 await session.cleanupEmptyDraftBeforeConfirmedExit()
                 session.shutdownImmediately()
                 self.activeStudioSession = nil
+                await StudioPendingSaveRegistry.shared.waitForAllPendingDrains()
+                self.commitProfileSwitch(profile, tokenOverride: tokenOverride)
+            }
+            return
+        }
+        if StudioPendingSaveRegistry.shared.hasPendingDrains {
+            Task { @MainActor in
+                await StudioPendingSaveRegistry.shared.waitForAllPendingDrains()
                 self.commitProfileSwitch(profile, tokenOverride: tokenOverride)
             }
             return
