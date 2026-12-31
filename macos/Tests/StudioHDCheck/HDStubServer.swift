@@ -1,4 +1,4 @@
-import Foundation
+import AppKit
 import Darwin
 
 final class HDStubServer: @unchecked Sendable {
@@ -155,6 +155,26 @@ final class HDStubServer: @unchecked Sendable {
         var exportCalls: [String] = []
         var errors: [String] = []
     }
+    private let pixel = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+    private let stillImages: [Int: Data] = [
+        6000: [0, 255, 0, 255], 4000: [0, 0, 255, 255], 4040: [0, 255, 255, 255],
+        3960: [255, 0, 255, 255], 1520: [255, 255, 0, 255],
+        7960: [0, 0, 255, 255], 5960: [0, 255, 0, 255]
+    ].mapValues { color in
+        let image = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 1, pixelsHigh: 1, bitsPerSample: 8,
+            samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 4, bitsPerPixel: 32)!
+        var components = color
+        image.setPixel(&components, atX: 0, y: 0)
+        return image.representation(using: .png, properties: [:])!
+    }
+    private var nextHDStill: (gate: DispatchSemaphore, fail: Bool)?
+
+    func holdNextHDStill(fail: Bool = false) -> DispatchSemaphore {
+        let gate = DispatchSemaphore(value: 0)
+        lock.withLock { nextHDStill = (gate, fail) }
+        return gate
+    }
+
     private var state = State()
     var snapshot: State { lock.withLock { state } }
 
@@ -174,6 +194,25 @@ final class HDStubServer: @unchecked Sendable {
     }
 
     private func route(method: String, path: String, body: String, url: String) -> (String, String, Data) {
+        let endpoint = path.replacingOccurrences(of: "/api/ios/v1/video-edit/", with: "")
+        if method == "GET" && (endpoint == "videos/10/still" || endpoint == "videos/20/still") {
+            let videoID = endpoint == "videos/10/still" ? 10 : 20
+            let ms = Int(URLComponents(string: url)!.queryItems!.first { $0.name == "ms" }!.value!)!
+            let pending = lock.withLock { () -> (gate: DispatchSemaphore, fail: Bool)? in
+                state.stills += 1
+                state.positions[videoID] = ms
+                guard videoID == 20 else { return nil }
+                defer { nextHDStill = nil }
+                return nextHDStill
+            }
+            if let pending {
+                _ = pending.gate.wait(timeout: .now() + 8)
+                if pending.fail {
+                    return ("500 Internal Server Error", "application/json", Data(#"{"code":"frame_unavailable","message":"读取静帧失败"}"#.utf8))
+                }
+            }
+            return ("200 OK", "image/png", stillImages[ms] ?? Data(base64Encoded: pixel)!)
+        }
         lock.lock()
         defer { lock.unlock() }
         let json = (try? JSONSerialization.jsonObject(with: Data(body.utf8)) as? [String: Any]) ?? [:]
@@ -191,8 +230,6 @@ final class HDStubServer: @unchecked Sendable {
             }
             return value
         }
-        let endpoint = path.replacingOccurrences(of: "/api/ios/v1/video-edit/", with: "")
-        let pixel = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
         if ["projects/72/analyze", "projects/72/recipe", "projects/72/queue"].contains(endpoint),
            json["expected_revision"] as? Int != state.revision {
             state.errors.append("wrong revision for \(endpoint)")
@@ -231,11 +268,6 @@ final class HDStubServer: @unchecked Sendable {
             let frames = Array(stride(from: 0, to: end, by: 40))
             return ok(["at_ms": frames.first { $0 >= time } ?? frames.last!,
                        "window_start_ms": 0, "window_end_ms": end, "frame_times_ms": frames])
-        case ("GET", "videos/10/still"), ("GET", "videos/20/still"):
-            state.stills += 1
-            let ms = URLComponents(string: url)?.queryItems?.first { $0.name == "ms" }?.value
-            state.positions[endpoint == "videos/10/still" ? 10 : 20] = ms.flatMap(Int.init)
-            return ("200 OK", "image/png", Data(base64Encoded: pixel)!)
         case ("GET", "videos/10/filmstrip"):
             return ok(["source_version": "L", "tile_width": 1, "tile_height": 1, "exact": true,
                        "frames": [["at_ms": 0]], "image_base64": pixel])

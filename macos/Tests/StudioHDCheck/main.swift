@@ -70,6 +70,98 @@ private func waitUntil(_ message: String, _ condition: () -> Bool) {
 }
 
 @MainActor
+private func stillFlow() {
+    let server = HDStubServer()
+    guard server.start() else { expect(false, "Start loopback stub"); return }
+    defer { server.stop() }
+    let app = AppState()
+    let profile = ServerProfile(id: "studio-hd-test", name: "Stub", host: "127.0.0.1", port: Int(server.port),
+                                useTLS: false, fingerprint: "", isLocal: true)
+    app.activeProfile = profile
+    app.api = APIClient(profile: profile)
+    let request = StudioEditorRequest(kind: .hdReplace, videoIDs: [10, 20], title: "长夜")
+    server.complete()
+    let hosting = FirstMouseHostingView(rootView: StudioHDEditorView(request: request) {}
+        .environment(app).frame(width: 1060, height: 700))
+    let win = makeStrictStudioWindow()
+    win.appearance = NSAppearance(named: .aqua)
+    win.contentView = hosting
+    hosting.frame = win.contentView!.bounds
+    win.orderBack(nil)
+    defer { win.contentView = nil; win.close() }
+    var buttons: [NSRect] {
+        let frames = findButtonFrames(in: hosting)
+        return frames.inScroll + frames.outsideScroll
+    }
+    func click(_ rect: NSRect?, _ label: String) {
+        guard let rect else { expect(false, "No hit target for \(label)"); return }
+        sendClick(in: win, atWindowPoint: NSPoint(x: rect.midX, y: rect.midY))
+    }
+    waitUntil("Initial pair rendered") { stillColors(in: hosting) == ["G", "B"] }
+    let clips = buttons.filter { $0.height == 40 && $0.midY < 80 }.sorted { $0.minX < $1.minX }
+    let steps = buttons.filter { $0.midX > 800 && $0.height == 30 }.sorted {
+        $0.midY == $1.midY ? $0.midX < $1.midX : $0.midY > $1.midY
+    }
+    guard steps.count >= 2 else { expect(false, "Frame buttons available"); return }
+    let earlier = steps[0], later = steps[1]
+
+    let slow = server.holdNextHDStill()
+    click(later, "晚一帧")
+    waitUntil("HD frame 4040 requested") { server.snapshot.positions[20] == 4040 }
+    expect(stillColors(in: hosting) == ["G", "B"], "Keep both old frames while waiting for HD")
+    expect(!hasVisibleStillSpinner(in: hosting), "No spinner flash on a quick adjustment")
+    pumpRunLoop(0.35)
+    expect(stillColors(in: hosting) == ["G", "B"], "Slow HD frame must not black out either half")
+    expect(hasVisibleStillSpinner(in: hosting), "Light mode shows a bright spinner during a slow adjustment")
+    slow.signal()
+    waitUntil("Replace the pair once HD arrives") { stillColors(in: hosting) == ["G", "GB"] }
+    expect(!hasVisibleStillSpinner(in: hosting), "Spinner disappears with the new pair")
+
+    let stale = server.holdNextHDStill()
+    click(earlier, "早一帧")
+    waitUntil("First rapid click reached the server") { server.snapshot.positions[20] == 4000 }
+    let latest = server.holdNextHDStill()
+    click(earlier, "再早一帧")
+    waitUntil("Second rapid click reached the server") { server.snapshot.positions[20] == 3960 }
+    expect(stillColors(in: hosting) == ["G", "GB"], "Rapid clicks keep the last complete pair")
+    latest.signal()
+    waitUntil("Render most recent frame") { stillColors(in: hosting) == ["G", "RB"] }
+    stale.signal()
+    pumpRunLoop(0.15)
+    expect(stillColors(in: hosting) == ["G", "RB"], "A late response cannot replace the latest pair")
+
+    let failure = server.holdNextHDStill(fail: true)
+    click(later, "晚一帧")
+    waitUntil("Failing request reached the server") { server.snapshot.positions[20] == 4000 }
+    expect(stillColors(in: hosting) == ["G", "RB"], "Retain previous pair until failure is known")
+    failure.signal()
+    var retry: NSRect? { buttons.first { $0.midX < 750 && $0.midY > 250 && $0.midY < 550 && $0.height == 30 } }
+    waitUntil("Frame failure offers retry") { retry != nil }
+    expect(stillColors(in: hosting) == ["", ""], "Failure clears both frames")
+    click(retry, "重试")
+    waitUntil("Retry loads the current pair") { stillColors(in: hosting) == ["G", "B"] }
+
+    let end = server.holdNextHDStill()
+    let transport = buttons.filter { $0.height == 32 && $0.midY < 160 && $0.midX < 160 }
+    click(transport.max { $0.midX < $1.midX }, "段尾")
+    waitUntil("Seeking requests both end frames") {
+        server.snapshot.positions[10] == 7960 && server.snapshot.positions[20] == 5960
+    }
+    expect(stillColors(in: hosting) == ["G", "B"], "A new long frame cannot be paired with the old HD frame")
+    end.signal()
+    waitUntil("Seeking replaces both halves together") { stillColors(in: hosting) == ["B", "G"] }
+
+    let switching = server.holdNextHDStill()
+    click(clips.first, "第一段")
+    waitUntil("First frame at or after midpoint 1500 ms") { server.snapshot.positions[10] == 1520 && server.snapshot.positions[20] == 1520 }
+    expect(stillColors(in: hosting) == ["", ""], "Switching clears the old pair and hides the new long frame until HD arrives")
+    expect(hasVisibleStillSpinner(in: hosting), "A blank canvas shows a visible spinner immediately")
+    switching.signal()
+    waitUntil("Both new segment frames become visible together") { stillColors(in: hosting) == ["RG", "RG"] }
+    expect(server.snapshot.errors.isEmpty, "No unexpected frame requests")
+}
+
+@MainActor
 private func windowFlow(_ appearance: NSAppearance.Name) {
     let server = HDStubServer()
     guard server.start() else { expect(false, "Start loopback stub"); return }
@@ -230,6 +322,7 @@ MainActor.assumeIsolated {
     logic()
     windowFlow(.darkAqua)
     windowFlow(.aqua)
+    stillFlow()
 
     if failures > 0 {
         fputs("StudioHDCheck: \(failures) failed out of \(checks) assertions\n", stderr)
