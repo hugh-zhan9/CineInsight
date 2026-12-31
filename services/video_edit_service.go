@@ -158,7 +158,7 @@ type EditProjectCreateRequest struct {
 	VideoIDs []uint `json:"video_ids"`
 }
 
-// EditRecipeUpdateRequest 以 expected_revision 做乐观并发更新配方；mode/title 为空表示不改。
+// EditRecipeUpdateRequest 以 expected_revision 做乐观并发更新配方；mode 为空保留原模式，title 为空表示未主动改名。
 type EditRecipeUpdateRequest struct {
 	ProjectID        uint       `json:"project_id"`
 	ExpectedRevision uint64     `json:"expected_revision"`
@@ -290,7 +290,7 @@ func clampEditTitle(title string) string {
 func defaultEditTitle(kind string, videoIDs []uint, videos map[uint]models.Video) string {
 	first := ""
 	if len(videoIDs) > 0 {
-		first = editVideoDisplayName(videos[videoIDs[0]])
+		first = scrubAbsolutePaths(editVideoDisplayName(videos[videoIDs[0]]))
 	}
 	switch kind {
 	case models.VideoEditKindCrop:
@@ -534,6 +534,39 @@ func (s *VideoEditService) ListProjectsBefore(ctx context.Context, beforeID uint
 	return summaries, nil
 }
 
+// 原生端会回传当前标题。仅在未主动改名且旧标题仍是默认值时，随首项或数量更新。
+func updatedEditTitle(db *gorm.DB, project models.VideoEditProject, requested string, ids []uint, videos map[uint]models.Video) (string, error) {
+	if title := clampEditTitle(requested); title != "" && title != project.Title {
+		return title, nil
+	}
+	if !oneOf(project.Kind, models.VideoEditKindMerge, models.VideoEditKindTrimIntro) {
+		return project.Title, nil
+	}
+	old, err := parseEditRecipe(project.RecipeJSON)
+	if err != nil {
+		return "", err
+	}
+	oldIDs := old.VideoIDs()
+	if len(oldIDs) == 0 || (len(oldIDs) == len(ids) && oldIDs[0] == ids[0]) {
+		return project.Title, nil
+	}
+	// 新来源已经批量查过。仅移出旧首项时补查其片名，记录已删除则无法确认原标题。
+	if _, ok := videos[oldIDs[0]]; !ok {
+		var first models.Video
+		if err := db.Select("id", "name", "display_title").Where("id = ?", oldIDs[0]).Find(&first).Error; err != nil {
+			return "", err
+		}
+		if first.ID == 0 {
+			return project.Title, nil
+		}
+		videos[first.ID] = first
+	}
+	if project.Title != clampEditTitle(defaultEditTitle(project.Kind, oldIDs, videos)) {
+		return project.Title, nil
+	}
+	return clampEditTitle(defaultEditTitle(project.Kind, ids, videos)), nil
+}
+
 // UpdateRecipe 以 CAS 更新草稿配方：WHERE id AND revision AND status='draft'，零行时重读并报
 // edit_project_conflict（合同「状态模型」）。
 func (s *VideoEditService) UpdateRecipe(ctx context.Context, request EditRecipeUpdateRequest) (*EditProjectView, error) {
@@ -544,7 +577,9 @@ func (s *VideoEditService) UpdateRecipe(ctx context.Context, request EditRecipeU
 	if err := validateEditRecipeStructure(project.Kind, request.Recipe); err != nil {
 		return nil, err
 	}
-	if _, err := loadEditVideos(ctx, editRecipeVideoIDs(request.Recipe)); err != nil {
+	ids := request.Recipe.VideoIDs()
+	videos, err := loadEditVideos(ctx, ids)
+	if err != nil {
 		return nil, err
 	}
 	mode := project.Mode
@@ -554,15 +589,15 @@ func (s *VideoEditService) UpdateRecipe(ctx context.Context, request EditRecipeU
 		}
 		mode = request.Mode
 	}
-	title := project.Title
-	if trimmed := clampEditTitle(request.Title); trimmed != "" {
-		title = trimmed
-	}
-	raw, err := encodeEditRecipe(request.Recipe)
+	db, err := editDB(ctx)
 	if err != nil {
 		return nil, err
 	}
-	db, err := editDB(ctx)
+	title, err := updatedEditTitle(db, project, request.Title, ids, videos)
+	if err != nil {
+		return nil, err
+	}
+	raw, err := encodeEditRecipe(request.Recipe)
 	if err != nil {
 		return nil, err
 	}

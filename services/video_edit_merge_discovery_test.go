@@ -453,3 +453,32 @@ func TestVideoEditMergeEmbeddedChaptersAndInheritance(t *testing.T) {
 		t.Fatalf("collection member: %+v, %v", member, err)
 	}
 }
+
+func TestShortVideoMergeGroupFrameRateTitles(t *testing.T) {
+	var clips []ShortVideoMergeClipInfo
+	probes := map[uint]editProbe{}
+	for i, rate := range []string{"25/1", "25/1", "30000/1001", "30000/1001"} {
+		id := uint(i + 1)
+		clips = append(clips, ShortVideoMergeClipInfo{VideoID: id, Orientation: "landscape", DisplayWidth: 1280, DisplayHeight: 720, FrameRate: rate})
+		probes[id] = editProbe{Video: &editStream{Codec: "h264", Width: 1280, Height: 720, FrameRate: rate}}
+	}
+	const base = "Trip 横屏 SDR · 1280×720"
+	for _, tc := range []struct {
+		mode string
+		want []string
+	}{
+		{"auto_spec", []string{base + " · 25 帧/秒", base + " · 29.97 帧/秒"}},
+		{"orientation", []string{base}},
+		{"single", []string{base}},
+	} {
+		preview := &ShortVideoMergeDirPreview{DirName: "Trip", GroupMode: tc.mode, Clips: clips}
+		groupMergeClips(preview, probes)
+		var titles []string
+		for _, group := range preview.Groups {
+			titles = append(titles, group.SuggestedTitle)
+		}
+		if !slices.Equal(titles, tc.want) {
+			t.Errorf("%s titles=%q, want %q", tc.mode, titles, tc.want)
+		}
+	}
+}

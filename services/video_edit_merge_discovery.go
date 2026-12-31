@@ -415,8 +415,13 @@ func groupMergeClips(preview *ShortVideoMergeDirPreview, probes map[uint]editPro
 				g.GroupKey = fmt.Sprintf("%s/part/%d", key, part)
 				g.Label += fmt.Sprintf(" · Part %d", part)
 			}
+			title := fmt.Sprintf("%s %s", preview.DirName, g.Label)
+			// auto_spec 中未凑成同规格的素材仍按方向分组，不能用第一段的帧率代表整组。
+			if strings.HasPrefix(key, "spec/") && editFrameRateValue(g.FrameRate) > 0 {
+				title += " · " + formatEditFrameRate(g.FrameRate)
+			}
+			g.SuggestedTitle = clampEditTitle(title)
 			// Numbered prefixes keep group names unique even after sanitizing or truncating a long directory name.
-			g.SuggestedTitle = clampEditTitle(fmt.Sprintf("%s %s", preview.DirName, g.Label))
 			g.SuggestedOutputName = sanitizeEditBaseName(fmt.Sprintf("%d - %s (合并)", len(preview.Groups)+1, preview.DirName))
 			preview.Groups = append(preview.Groups, g)
 		}
