@@ -8,6 +8,65 @@ struct StudioHDPickerCandidate: Identifiable, Equatable, Sendable {
 
 /// Pure ranking & validation helpers for the HD replacement video picker (unit-testable).
 enum StudioHDPickerLogic {
+    /// Generates progressively shortened keywords for automatic prefill search when the full title
+    /// yields no other candidate videos. Splits on whitespace, dots, underscores, hyphens, and brackets,
+    /// stopping at the first token. Never used for user-typed manual queries.
+    static func prefillSearchFallbackQueries(for rawTitle: String) -> [String] {
+        let trimmed = rawTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return [""] }
+
+        let separators = CharacterSet.whitespacesAndNewlines.union(
+            CharacterSet(charactersIn: "._-·/\\,，()[]{}（）【】「」《》—–")
+        )
+        let closingForOpening: [Character: Character] = [
+            "(": ")", "[": "]", "{": "}",
+            "（": "）", "【": "】", "「": "」", "《": "》",
+        ]
+
+        var tokenRanges: [Range<String.Index>] = []
+        var idx = trimmed.startIndex
+        while idx < trimmed.endIndex {
+            while idx < trimmed.endIndex, trimmed[idx].unicodeScalars.allSatisfy({ separators.contains($0) }) {
+                idx = trimmed.index(after: idx)
+            }
+            let start = idx
+            while idx < trimmed.endIndex, !trimmed[idx].unicodeScalars.allSatisfy({ separators.contains($0) }) {
+                idx = trimmed.index(after: idx)
+            }
+            if start < idx {
+                tokenRanges.append(start..<idx)
+            }
+        }
+
+        guard !tokenRanges.isEmpty else { return [trimmed] }
+
+        var queries: [String] = [trimmed]
+        func appendUnique(_ q: String) {
+            let clean = q.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !clean.isEmpty, queries.last != clean else { return }
+            queries.append(clean)
+        }
+
+        if tokenRanges.count > 1 {
+            for keepCount in stride(from: tokenRanges.count - 1, through: 1, by: -1) {
+                var endIdx = tokenRanges[keepCount - 1].upperBound
+                if endIdx < trimmed.endIndex {
+                    let nextChar = trimmed[endIdx]
+                    let prefixSoFar = trimmed[..<endIdx]
+                    if let matchingOpen = closingForOpening.first(where: { $0.value == nextChar })?.key,
+                       prefixSoFar.contains(matchingOpen) {
+                        endIdx = trimmed.index(after: endIdx)
+                    }
+                }
+                appendUnique(String(trimmed[..<endIdx]))
+            }
+        }
+
+        let firstToken = String(trimmed[tokenRanges[0]])
+        appendUnique(firstToken)
+        return queries
+    }
+
     /// Excludes `currentVideoID`, puts same-version-group members first, then deduplicated search results.
     static func candidates(
         currentVideoID: Int,
@@ -67,6 +126,7 @@ struct StudioHDPickerSheet: View {
     @State private var searchGeneration: Int = 0
     @State private var searchTask: Task<Void, Never>?
     @State private var versionGroupTask: Task<Void, Never>?
+    @State private var programmaticQueryUpdate: String?
     @FocusState private var isSearchFocused: Bool
 
     init(
@@ -238,9 +298,14 @@ struct StudioHDPickerSheet: View {
         .onAppear {
             isSearchFocused = true
             startVersionGroupLoad()
-            triggerSearch(keyword: query, immediate: true)
+            triggerPrefillSearch(rawTitle: query)
         }
         .onChange(of: query) { _, newValue in
+            if programmaticQueryUpdate == newValue {
+                programmaticQueryUpdate = nil
+                return
+            }
+            programmaticQueryUpdate = nil
             triggerSearch(keyword: newValue, immediate: false)
         }
         .onDisappear {
@@ -348,6 +413,48 @@ struct StudioHDPickerSheet: View {
                 versionGroupMembers = vg.members
                     .filter { $0.videoID != videoID }
                     .map { $0.toVideoCard() }
+            }
+        }
+    }
+
+    private func triggerPrefillSearch(rawTitle: String) {
+        searchTask?.cancel()
+        searchGeneration += 1
+        let gen = searchGeneration
+        let fallbackQueries = StudioHDPickerLogic.prefillSearchFallbackQueries(for: rawTitle)
+        let currentID = longVideo.id
+        isLoading = true
+        loadError = nil
+
+        searchTask = Task {
+            for (index, candidateKeyword) in fallbackQueries.enumerated() {
+                guard gen == searchGeneration, !Task.isCancelled else { return }
+                do {
+                    let res = try await appState.api.queryVideos(
+                        keyword: candidateKeyword,
+                        collapseVersions: false,
+                        limit: 40
+                    )
+                    guard gen == searchGeneration, !Task.isCancelled else { return }
+                    let hasOtherCandidate = res.videos.contains { $0.id != currentID }
+                    let isLast = (index == fallbackQueries.count - 1)
+                    if hasOtherCandidate || isLast {
+                        if query != candidateKeyword {
+                            programmaticQueryUpdate = candidateKeyword
+                            query = candidateKeyword
+                        }
+                        searchResults = res.videos
+                        isLoading = false
+                        return
+                    }
+                } catch is CancellationError {
+                    return
+                } catch {
+                    guard gen == searchGeneration, !Task.isCancelled else { return }
+                    loadError = error.localizedDescription
+                    isLoading = false
+                    return
+                }
             }
         }
     }

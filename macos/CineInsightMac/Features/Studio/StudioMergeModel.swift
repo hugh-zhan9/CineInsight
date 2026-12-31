@@ -111,12 +111,6 @@ struct StudioMergeAddResult: Equatable, Sendable {
 // MARK: - Pure libmpv EDL Seam Concatenation URL Builder
 
 enum StudioMergeEDLBuilder {
-    struct Segment: Equatable, Sendable {
-        let target: String
-        let startMS: Int64
-        let durationMS: Int64
-    }
-
     struct SeamPreviewPlan: Equatable, Sendable {
         let edlURL: String
         let leftStartMS: Int64
@@ -125,40 +119,6 @@ enum StudioMergeEDLBuilder {
         let rightDurationMS: Int64
 
         var totalDurationMS: Int64 { leftDurationMS + rightDurationMS }
-    }
-
-    /// Formats milliseconds as seconds without locale variance (e.g., 0 -> "0", 3000 -> "3", 1250 -> "1.25").
-    static func formatSeconds(_ ms: Int64) -> String {
-        let clamped = max(0, ms)
-        let whole = clamped / 1000
-        let rem = clamped % 1000
-        if rem == 0 {
-            return String(whole)
-        }
-        var frac = String(format: "%03lld", rem)
-        while frac.last == "0" {
-            frac.removeLast()
-        }
-        return "\(whole).\(frac)"
-    }
-
-    /// Builds a libmpv `edl://` concatenation address using exact UTF-8 byte lengths so paths
-    /// containing Chinese characters, spaces, commas, or semicolons play continuously.
-    ///
-    /// Format:
-    /// `edl://%<utf8-bytes>%<target>,<startSec>,<durSec>;%<utf8-bytes>%<target>,<startSec>,<durSec>`
-    static func buildEDL(segments: [Segment]) -> String? {
-        guard !segments.isEmpty else { return nil }
-        var parts: [String] = []
-        parts.reserveCapacity(segments.count)
-        for seg in segments {
-            guard !seg.target.isEmpty, seg.durationMS > 0 else { return nil }
-            let byteCount = seg.target.utf8.count
-            let startStr = formatSeconds(seg.startMS)
-            let durStr = formatSeconds(seg.durationMS)
-            parts.append("%\(byteCount)%\(seg.target),\(startStr),\(durStr)")
-        }
-        return "edl://" + parts.joined(separator: ";")
     }
 
     /// Builds a seam preview plan playing the last `windowMS` (default 3s) of the left clip
@@ -189,10 +149,10 @@ enum StudioMergeEDLBuilder {
         let rightClipMS = max(1, clampedRightEnd - clampedRightStart)
 
         let segments = [
-            Segment(target: leftTarget, startMS: clampedLeftStart, durationMS: leftClipMS),
-            Segment(target: rightTarget, startMS: clampedRightStart, durationMS: rightClipMS),
+            StudioMPVEDLSegment(target: leftTarget, startMS: clampedLeftStart, durationMS: leftClipMS),
+            StudioMPVEDLSegment(target: rightTarget, startMS: clampedRightStart, durationMS: rightClipMS),
         ]
-        guard let url = buildEDL(segments: segments) else { return nil }
+        guard let url = StudioMPVEDLBuilder.buildURL(segments: segments) else { return nil }
         return SeamPreviewPlan(
             edlURL: url,
             leftStartMS: clampedLeftStart,

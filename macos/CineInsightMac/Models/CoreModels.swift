@@ -189,6 +189,31 @@ enum MediaFormatting {
         return String(trimmed.prefix(10))
     }
 
+    static func shortDateTime(_ iso: String) -> String {
+        let trimmed = iso.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "" }
+
+        let fractional = ISO8601DateFormatter()
+        fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        let standard = ISO8601DateFormatter()
+        standard.formatOptions = [.withInternetDateTime]
+
+        if let date = fractional.date(from: trimmed) ?? standard.date(from: trimmed) {
+            let out = DateFormatter()
+            out.locale = Locale(identifier: "en_US_POSIX")
+            out.timeZone = .current
+            out.dateFormat = "yyyy-MM-dd HH:mm:ss"
+            return out.string(from: date)
+        }
+        if trimmed.count >= 19 {
+            return String(trimmed.prefix(19)).replacingOccurrences(of: "T", with: " ")
+        }
+        if trimmed.count >= 16 {
+            return String(trimmed.prefix(16)).replacingOccurrences(of: "T", with: " ")
+        }
+        return shortDate(trimmed)
+    }
+
     private static let mediaExtensions: Set<String> = [
         "mp4", "mkv", "mov", "avi", "webm", "m4v", "ts", "flv", "wmv", "mpg", "mpeg", "rmvb", "rm", "3gp",
         "jpg", "jpeg", "png", "webp", "heic", "heif", "gif", "bmp", "tiff", "jxl"

@@ -552,6 +552,47 @@ enum StudioSpecFormatting {
     }
 }
 
+// MARK: - Shared libmpv EDL URI Builder
+
+struct StudioMPVEDLSegment: Equatable, Hashable, Sendable {
+    let target: String
+    let startMS: Int64
+    let durationMS: Int64
+}
+
+enum StudioMPVEDLBuilder {
+    /// Formats milliseconds as locale-independent seconds (e.g. 0 -> "0", 1500 -> "1.5", 3102 -> "3.102").
+    static func formatSeconds(milliseconds ms: Int64) -> String {
+        let clamped = max(0, ms)
+        let whole = clamped / 1000
+        let rem = clamped % 1000
+        if rem == 0 {
+            return String(whole)
+        }
+        var frac = String(format: "%03lld", rem)
+        while frac.last == "0" {
+            frac.removeLast()
+        }
+        return "\(whole).\(frac)"
+    }
+
+    /// Builds a libmpv `edl://` URI using exact UTF-8 byte lengths so targets containing
+    /// commas, semicolons, spaces, CJK characters, or emoji are parsed unambiguously.
+    static func buildURL(segments: [StudioMPVEDLSegment]) -> String? {
+        guard !segments.isEmpty else { return nil }
+        var parts: [String] = []
+        parts.reserveCapacity(segments.count)
+        for seg in segments {
+            guard !seg.target.isEmpty, seg.durationMS > 0 else { return nil }
+            let byteCount = seg.target.utf8.count
+            let startStr = formatSeconds(milliseconds: seg.startMS)
+            let durStr = formatSeconds(milliseconds: seg.durationMS)
+            parts.append("%\(byteCount)%\(seg.target),\(startStr),\(durStr)")
+        }
+        return "edl://" + parts.joined(separator: ";")
+    }
+}
+
 // MARK: - Timeline Viewport (Zoom & Pan)
 
 struct StudioTimelineViewport: Equatable, Sendable {

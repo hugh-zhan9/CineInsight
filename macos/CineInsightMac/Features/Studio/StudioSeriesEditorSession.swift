@@ -1875,7 +1875,13 @@ final class StudioSeriesEditorSession {
 
                 if self.previewLibraryPath != nil,
                    !self.mpvDisabledDueToFailure,
-                   let edlURL = StudioSeriesEditorModel.buildEDLURL(segments: segments) {
+                   let edlURL = StudioMPVEDLBuilder.buildURL(segments: segments.map {
+                       StudioMPVEDLSegment(
+                           target: $0.target,
+                           startMS: Int64(($0.startSeconds * 1000.0).rounded()),
+                           durationMS: Int64(($0.durationSeconds * 1000.0).rounded())
+                       )
+                   }) {
                     self.previewUseAVKitFallback = false
                     self.isPreviewPlaying = true
                     self.previewMPVHandle.onLoadError = { [weak self] message in

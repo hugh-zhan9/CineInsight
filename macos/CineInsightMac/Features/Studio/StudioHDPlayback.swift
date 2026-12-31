@@ -12,14 +12,6 @@ enum StudioHDCalibration: Equatable {
     }
 }
 
-/// Each comparison player gets its own bounded timeline. mpv counts bytes, not characters.
-func studioHDEditList(_ clips: [(target: String, startMS: Int64, lengthMS: Int64)]) -> String {
-    func seconds(_ ms: Int64) -> String { String(format: "%lld.%03lld", ms / 1000, ms % 1000) }
-    return "edl://" + clips.map {
-        "%\($0.target.utf8.count)%\($0.target),\(seconds($0.startMS)),\(seconds($0.lengthMS))"
-    }.joined(separator: ";")
-}
-
 @MainActor
 @Observable
 final class StudioHDPlayback {
@@ -102,9 +94,12 @@ final class StudioHDPlayback {
             self.startMS = startMS
             self.lengthMS = lengthMS
             let deadline = ContinuousClock.now + .seconds(30)
-            if libraryPath != nil {
+            if libraryPath != nil,
+               let edlURL = StudioMPVEDLBuilder.buildURL(segments: [
+                   StudioMPVEDLSegment(target: target.target, startMS: startMS, durationMS: lengthMS)
+               ]) {
                 handle.onLoadError = { [weak self] in self?.loadError = $0 }
-                handle.load(target: studioHDEditList([(target.target, startMS, lengthMS)]), start: 0, startPaused: true)
+                handle.load(target: edlURL, start: 0, startPaused: true)
                 // EDL's first frame is the exact in-point. Wait for decode, not just loadfile.
                 while libraryPath != nil {
                     try await waitTick(until: deadline)

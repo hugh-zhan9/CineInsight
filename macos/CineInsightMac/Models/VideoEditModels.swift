@@ -1285,6 +1285,8 @@ struct EditProjectSummary: Decodable, Identifiable, Equatable, Hashable, Sendabl
     var updatedAt: String
     var finishedAt: String?
     var videoIDs: [Int]
+    var hdTitle: String?
+    var sourceTitles: [String]?
 
     enum CodingKeys: String, CodingKey {
         case id, kind, title, status, revision, mode
@@ -1297,6 +1299,8 @@ struct EditProjectSummary: Decodable, Identifiable, Equatable, Hashable, Sendabl
         case updatedAt = "updated_at"
         case finishedAt = "finished_at"
         case videoIDs = "video_ids"
+        case hdTitle = "hd_title"
+        case sourceTitles = "source_titles"
     }
 
     init(from decoder: Decoder) throws {
@@ -1316,6 +1320,20 @@ struct EditProjectSummary: Decodable, Identifiable, Equatable, Hashable, Sendabl
         updatedAt = c.decodeString(.updatedAt)
         finishedAt = c.decodeOptionalString(.finishedAt)
         videoIDs = c.decodeArray(Int.self, forKey: .videoIDs)
+        hdTitle = c.decodeOptionalString(.hdTitle)
+        sourceTitles = try? c.decodeIfPresent([String].self, forKey: .sourceTitles)
+    }
+
+    /// HD version title if carried directly in project summary data (no extra fetch).
+    var hdSourceTitle: String? {
+        if let t = hdTitle?.trimmingCharacters(in: .whitespacesAndNewlines), !t.isEmpty {
+            return t
+        }
+        if let titles = sourceTitles, titles.count >= 2 {
+            let t = titles[1].trimmingCharacters(in: .whitespacesAndNewlines)
+            if !t.isEmpty { return t }
+        }
+        return nil
     }
 
     var isSingleCropDraft: Bool {

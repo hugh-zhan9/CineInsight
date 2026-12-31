@@ -769,33 +769,6 @@ enum StudioSeriesEditorModel {
         return segments
     }
 
-    /// Formats a libmpv EDL URI:
-    /// `edl://%<UTF-8 byte length>%<target>,<startSec>,<durSec>;%<UTF-8 byte length>%<target>,<startSec>,<durSec>`
-    static func buildEDLURL(segments: [StudioEDLSegment]) -> String? {
-        let valid = segments.filter { !$0.target.isEmpty && $0.durationSeconds > 0 }
-        guard !valid.isEmpty else { return nil }
-        let parts = valid.map { seg -> String in
-            let byteCount = seg.target.utf8.count
-            let startStr = formatEDLSeconds(max(0, seg.startSeconds))
-            let durStr = formatEDLSeconds(seg.durationSeconds)
-            return "%\(byteCount)%\(seg.target),\(startStr),\(durStr)"
-        }
-        return "edl://" + parts.joined(separator: ";")
-    }
-
-    private static func formatEDLSeconds(_ seconds: Double) -> String {
-        let raw = String(format: "%.3f", locale: Locale(identifier: "en_US_POSIX"), seconds)
-        if !raw.contains(".") { return raw }
-        var trimmed = raw
-        while trimmed.last == "0" {
-            trimmed.removeLast()
-        }
-        if trimmed.last == "." {
-            trimmed.removeLast()
-        }
-        return trimmed
-    }
-
     // MARK: - Plain Chinese Labels
 
     static func cellStatusText(cut: EditTrimCut, targetEnabled: Bool) -> String {
