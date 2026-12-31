@@ -831,6 +831,363 @@ do {
     expectEqual(mCut.undoStack.count, 1, "1 undo entry pushed for fine cut adjustment")
 }
 
+// MARK: - 20. Phase 2 & 3 Models Round-Trip Unknown-Field Preservation
+
+do {
+    // (a) trim_intro new mode (targets + cuts + unknown fields at every level)
+    let trimJSON = """
+    {
+      "v": 1,
+      "future_root": "keep-root",
+      "trim_intro": {
+        "targets": ["intro", "outro"],
+        "analysis_window_ms": 600000,
+        "future_trim_meta": 99,
+        "items": [
+          {
+            "video_id": 12,
+            "remove_start_ms": 0,
+            "remove_end_ms": 0,
+            "origin": "manual",
+            "confidence": 0,
+            "detect_status": "",
+            "confirmed": false,
+            "future_item_flag": true,
+            "cuts": [
+              {"kind": "intro", "status": "detected", "start_ms": 62000, "end_ms": 152000, "match_rate": 0.94, "future_cut_tag": "op"},
+              {"kind": "outro", "status": "skipped", "start_ms": 0, "end_ms": 0, "match_rate": 0}
+            ]
+          }
+        ]
+      },
+      "tracks": {"audio": [], "subtitle": []}
+    }
+    """
+    let decodedTrim = try JSONDecoder().decode(EditRecipe.self, from: Data(trimJSON.utf8))
+    expectEqual(decodedTrim.trimIntro?.targets, [VideoEditCutKind.intro, VideoEditCutKind.outro], "trim_intro targets decoded")
+    expect(decodedTrim.trimIntro?.isNewMode == true, "trim_intro new mode detected")
+    expectEqual(decodedTrim.trimIntro?.items.first?.cuts?.count, 2, "trim_intro cuts decoded")
+    expectEqual(decodedTrim.trimIntro?.items.first?.cuts?[0].status, VideoEditCutStatus.detected, "intro cut status decoded")
+    expectEqual(decodedTrim.trimIntro?.items.first?.cuts?[1].status, VideoEditCutStatus.skipped, "outro cut status decoded")
+    expect(VideoEditCutStatus.canExport(VideoEditCutStatus.detected), "detected can export")
+    expect(VideoEditCutStatus.canExport(VideoEditCutStatus.manual), "manual can export")
+    expect(VideoEditCutStatus.canExport(VideoEditCutStatus.skipped), "skipped can export")
+    expect(!VideoEditCutStatus.canExport(VideoEditCutStatus.unrecognized), "empty cannot export")
+    expect(!VideoEditCutStatus.canExport(VideoEditCutStatus.undetected), "undetected cannot export")
+    expect(!VideoEditCutStatus.canExport(VideoEditCutStatus.ambiguous), "ambiguous cannot export")
+    expect(!VideoEditCutStatus.canExport(VideoEditCutStatus.unreadable), "unreadable cannot export")
+
+    let trimOut = try JSONEncoder().encode(decodedTrim)
+    let trimObj = try JSONSerialization.jsonObject(with: trimOut) as? [String: Any]
+    expectEqual(trimObj?["future_root"] as? String, "keep-root", "trim recipe keeps root unknown field")
+    let trimSection = trimObj?["trim_intro"] as? [String: Any]
+    expectEqual(trimSection?["future_trim_meta"] as? Int, 99, "trim_intro keeps unknown field")
+    let trimItem = (trimSection?["items"] as? [[String: Any]])?.first
+    expectEqual(trimItem?["future_item_flag"] as? Bool, true, "trim item keeps unknown field")
+    let trimCut0 = (trimItem?["cuts"] as? [[String: Any]])?.first
+    expectEqual(trimCut0?["future_cut_tag"] as? String, "op", "trim cut keeps unknown field")
+
+    // (b) merge recipe unknown-field preservation
+    let mergeJSON = """
+    {
+      "v": 1,
+      "merge": {
+        "sources": [
+          {"video_id": 101, "chapter_title": "第 1 段", "future_src": "s1"},
+          {"video_id": 102, "chapter_title": "第 2 段"}
+        ],
+        "spec_source_video_id": 101,
+        "output_base_name": "旅行合集",
+        "write_chapters": true,
+        "inherit_tags": true,
+        "inherit_collections": false,
+        "future_merge_opt": "keep"
+      },
+      "tracks": {"audio": [], "subtitle": []}
+    }
+    """
+    let decodedMerge = try JSONDecoder().decode(EditRecipe.self, from: Data(mergeJSON.utf8))
+    expectEqual(decodedMerge.merge?.sources.count, 2, "merge sources decoded")
+    expectEqual(decodedMerge.merge?.specSourceVideoID, 101, "merge spec source decoded")
+    expectEqual(decodedMerge.merge?.writeChapters, true, "merge write_chapters decoded")
+    expectEqual(decodedMerge.merge?.inheritCollections, false, "merge inherit_collections decoded")
+    let mergeOut = try JSONEncoder().encode(decodedMerge)
+    let mergeObj = try JSONSerialization.jsonObject(with: mergeOut) as? [String: Any]
+    let mergeSection = mergeObj?["merge"] as? [String: Any]
+    expectEqual(mergeSection?["future_merge_opt"] as? String, "keep", "merge keeps unknown field")
+    let mergeSrc0 = (mergeSection?["sources"] as? [[String: Any]])?.first
+    expectEqual(mergeSrc0?["future_src"] as? String, "s1", "merge source keeps unknown field")
+
+    // (c) hd_replace recipe unknown-field preservation
+    let hdJSON = """
+    {
+      "v": 1,
+      "hd_replace": {
+        "long_video_id": 201,
+        "hd_video_id": 202,
+        "future_hd_meta": "v2",
+        "segments": [
+          {
+            "long_start_ms": 0,
+            "long_end_ms": 30000,
+            "hd_start_ms": 500,
+            "hd_end_ms": 30500,
+            "audio_source": "long",
+            "origin": "detected",
+            "match_rate": 0.98,
+            "status": "matched",
+            "confirmed": false,
+            "future_seg_flag": 123
+          }
+        ]
+      },
+      "tracks": {"audio": [], "subtitle": []}
+    }
+    """
+    let decodedHD = try JSONDecoder().decode(EditRecipe.self, from: Data(hdJSON.utf8))
+    expectEqual(decodedHD.hdReplace?.longVideoID, 201, "hd long_video_id decoded")
+    expectEqual(decodedHD.hdReplace?.hdVideoID, 202, "hd hd_video_id decoded")
+    expectEqual(decodedHD.hdReplace?.segments.first?.status, VideoEditHDSegmentStatus.matched, "hd segment status decoded")
+    let hdOut = try JSONEncoder().encode(decodedHD)
+    let hdObj = try JSONSerialization.jsonObject(with: hdOut) as? [String: Any]
+    let hdSection = hdObj?["hd_replace"] as? [String: Any]
+    expectEqual(hdSection?["future_hd_meta"] as? String, "v2", "hd_replace keeps unknown field")
+    let hdSeg0 = (hdSection?["segments"] as? [[String: Any]])?.first
+    expectEqual(hdSeg0?["future_seg_flag"] as? Int, 123, "hd segment keeps unknown field")
+
+    // (d) analysis.cuts, EditSourceInfo & BatchMergeGroupSpec chapter_titles JSON object encoding
+    let analysisJSON = """
+    {
+      "kind": "trim_intro",
+      "status": "completed",
+      "error": "",
+      "window_ms": 600000,
+      "cuts": [
+        {"video_id": 12, "kind": "intro", "status": "detected", "start_ms": 0, "end_ms": 90000, "match_rate": 0.95, "matched_with": 5, "source": "episodes", "applied": true, "duration_ms": 2700000}
+      ]
+    }
+    """
+    let analysis = try JSONDecoder().decode(EditAnalysisResult.self, from: Data(analysisJSON.utf8))
+    expectEqual(analysis.cuts.count, 1, "analysis.cuts decoded")
+    expectEqual(analysis.cuts[0].source, VideoEditCutSource.episodes, "analysis.cuts source decoded")
+    expectEqual(analysis.cuts[0].durationMS, 2_700_000, "analysis.cuts duration_ms decoded")
+
+    let spec = BatchMergeGroupSpec(
+        title: "旅行",
+        outputBaseName: "旅行",
+        mode: VideoEditMode.precise,
+        videoIDs: [12, 13],
+        chapterTitles: [12: "第一段", 13: "第二段"],
+        specSourceVideoID: 12,
+        writeChapters: true,
+        inheritTags: true,
+        inheritCollections: true
+    )
+    let specData = try JSONEncoder().encode(spec)
+    let specObj = try JSONSerialization.jsonObject(with: specData) as? [String: Any]
+    let chapDict = specObj?["chapter_titles"] as? [String: String]
+    expectEqual(chapDict?["12"], "第一段", "BatchMergeGroupSpec encodes chapter_titles as JSON object with stringified uint keys")
+    expectEqual(chapDict?["13"], "第二段", "BatchMergeGroupSpec encodes second chapter title")
+}
+
+// MARK: - 21. Library Multi-Select Pure Logic (Click, ⌘, ⇧ Range Anchor, ⌘A, LoadMore, Clear, Limits)
+
+do {
+    let page1 = [10, 20, 30, 40, 50]
+    var sel = LibrarySelectionState()
+
+    // Normal click outside selection mode does NOT trigger selection
+    expect(!sel.handleCardClick(videoID: 10, orderedIDs: page1, modifier: .none), "normal click outside selection mode opens detail")
+    expect(!sel.isSelecting && sel.selectedIDs.isEmpty, "still not selecting")
+
+    // ⌘ click enters selection mode and sets anchor
+    expect(sel.handleCardClick(videoID: 20, orderedIDs: page1, modifier: .command), "⌘ click enters selection mode")
+    expect(sel.isSelecting && sel.selectedIDs == [20] && sel.anchorID == 20, "⌘ click selects 20 and sets anchor=20")
+    expect(!sel.canMerge && !sel.canTrimIntro, "1 video disables both merge and trim_intro")
+
+    // ⇧ click selects inclusive range [20, 30, 40] and preserves anchor=20
+    expect(sel.handleCardClick(videoID: 40, orderedIDs: page1, modifier: .shift), "⇧ click selects range")
+    expectEqual(sel.selectedIDs, [20, 30, 40], "⇧ click selects 20..40")
+    expectEqual(sel.anchorID, 20, "⇧ click preserves anchor")
+    expect(sel.canMerge && sel.canTrimIntro, "3 videos enables both merge and trim_intro")
+
+    // Plain click while in selection mode toggles item without opening detail
+    expect(sel.handleCardClick(videoID: 30, orderedIDs: page1, modifier: .none), "plain click in selection mode toggles selection")
+    expectEqual(sel.selectedIDs, [20, 40], "toggling 30 removes it")
+    expectEqual(sel.anchorID, 30, "plain toggle updates anchor to 30")
+
+    // Load more appends items -> selection preserved
+    let page2 = page1 + [60, 70, 80]
+    sel.preserveAcrossRefresh(loadedIDs: page2)
+    expectEqual(sel.selectedIDs, [20, 40], "selection preserved after load more")
+
+    // ⌘A selects all loaded
+    sel.selectAll(orderedIDs: page2)
+    expectEqual(sel.selectedIDs, Set(page2), "⌘A selects all 8 loaded videos")
+
+    // Silent refresh preserves selection
+    sel.preserveAcrossRefresh(loadedIDs: page1)
+    expectEqual(sel.selectedIDs, Set(page2), "selection preserved across silent refresh")
+    expectEqual(sel.orderedSelectedIDs(matching: page1), [10, 20, 30, 40, 50, 60, 70, 80], "orderedSelectedIDs keeps display order then remainder")
+
+    // Filter / search / sort / tab change clears selection
+    sel.exitSelectionMode()
+    expect(!sel.isSelecting && sel.selectedIDs.isEmpty && sel.anchorID == nil, "exitSelectionMode clears everything")
+
+    // Batch count limits: 200 vs 201 vs 500 vs 501
+    let ids200 = Array(1...200)
+    sel.selectAll(orderedIDs: ids200)
+    expect(sel.canTrimIntro && sel.canMerge, "200 videos allows both trim_intro and merge")
+
+    let ids201 = Array(1...201)
+    sel.selectAll(orderedIDs: ids201)
+    expect(!sel.canTrimIntro && sel.canMerge, "201 videos disables trim_intro while allowing merge")
+    expect(sel.trimIntroDisabledReason?.contains("200") == true, "trim_intro disabled reason explains 200 limit")
+
+    let ids500 = Array(1...500)
+    sel.selectAll(orderedIDs: ids500)
+    expect(!sel.canTrimIntro && sel.canMerge, "500 videos allows merge")
+
+    let ids501 = Array(1...501)
+    sel.selectAll(orderedIDs: ids501)
+    expect(!sel.canTrimIntro && !sel.canMerge, "501 videos disables both")
+    expect(sel.mergeDisabledReason?.contains("500") == true, "merge disabled reason explains 500 limit")
+}
+
+// MARK: - 22. Multi-Output Export Summary, Per-Episode Errors & Grouped Warnings (200 Warnings -> 2 Checkboxes -> 200 Keys)
+
+do {
+    var warningsJSON: [String] = []
+    var outputsJSON: [String] = []
+    var sourcesJSON: [String] = []
+    for i in 1...200 {
+        sourcesJSON.append("{\"video_id\":\(i),\"name\":\"雾港 E\(i).mkv\",\"duration_ms\":2700000,\"display_width\":1920,\"display_height\":1080,\"source_version\":\"v\(i)\"}")
+        outputsJSON.append("{\"publish_mode\":\"save_copy\",\"seq\":\(i),\"video_ids\":[\(i)],\"planned_name\":\"雾港 E\(i) (去片头).mkv\",\"duration_ms\":2520000,\"estimated_bytes\":100000000,\"free_bytes\":50000000000}")
+        let code = i <= 120 ? "subtitle_shift" : "hdr_tonemap"
+        let msg = i <= 120 ? "内嵌字幕位置可能偏移" : "HDR 画面将转为 SDR"
+        warningsJSON.append("{\"code\":\"\(code)\",\"key\":\"\(code):\(i)\",\"message\":\"\(msg)\",\"video_id\":\(i),\"seq\":\(i)}")
+    }
+    let preflightRaw = """
+    {
+      "project_id": 88,
+      "revision": 3,
+      "kind": "trim_intro",
+      "mode": "precise",
+      "sources": [\(sourcesJSON.joined(separator: ","))],
+      "outputs": [\(outputsJSON.joined(separator: ","))],
+      "conflicts": [],
+      "warnings": [\(warningsJSON.joined(separator: ","))],
+      "errors": [
+        {"code": "unresolved_cut", "key": "unresolved_cut:4:intro", "message": "第 4 集片头未处理", "video_id": 4, "seq": 4},
+        {"code": "unresolved_cut", "key": "unresolved_cut:4:outro", "message": "第 4 集片尾未处理", "video_id": 4, "seq": 4},
+        {"code": "unresolved_cut", "key": "unresolved_cut:7:outro", "message": "第 7 集片尾未处理", "video_id": 7, "seq": 7}
+      ],
+      "ready": false
+    }
+    """
+    let preflight = try JSONDecoder().decode(EditPreflight.self, from: Data(preflightRaw.utf8))
+    let summary = StudioExportMultiSummary.summarize(preflight: preflight)
+    expectEqual(summary.outputCount, 200, "multi-output count is 200")
+    expectEqual(summary.totalSourceDurationMS, Int64(200) * 2_700_000, "total source duration summed")
+    expectEqual(summary.totalOutputDurationMS, Int64(200) * 2_520_000, "total output duration summed")
+    expectEqual(summary.durationDeltaMS, Int64(200) * (-180_000), "total duration delta computed")
+    expectEqual(summary.totalEstimatedBytes, Int64(200) * 100_000_000, "total estimated bytes summed")
+    expectEqual(summary.freeBytes, 50_000_000_000, "min free bytes tracked")
+
+    let errorGroups = StudioExportIssueOrganizer.groupErrors(preflight.errors, sources: preflight.sources, isMultiOutput: true)
+    expectEqual(errorGroups.count, 2, "errors grouped into 2 episodes (ep 4 and ep 7)")
+    expectEqual(errorGroups[0].issues.count, 2, "ep 4 has 2 errors")
+    expectEqual(errorGroups[1].issues.count, 1, "ep 7 has 1 error")
+
+    let warningGroups = StudioExportIssueOrganizer.groupWarnings(preflight.warnings, sources: preflight.sources, isMultiOutput: true)
+    expectEqual(warningGroups.count, 2, "200 warnings collapsed into 2 grouped checkboxes")
+    expectEqual(warningGroups[0].count, 120, "first warning group holds 120 keys")
+    expectEqual(warningGroups[1].count, 80, "second warning group holds 80 keys")
+    expect(warningGroups[0].headlineText.contains("120"), "grouped warning headline displays count")
+
+    var ackSet: Set<String> = []
+    var hiSet: Set<String> = ["subtitle_shift:1", "hdr_tonemap:121"]
+    warningGroups[0].toggle(in: &ackSet, highlightedKeys: &hiSet)
+    warningGroups[1].toggle(in: &ackSet, highlightedKeys: &hiSet)
+    let orderedKeys = StudioExportIssueOrganizer.orderedAcknowledgedKeys(from: preflight.warnings, acknowledgedSet: ackSet)
+    expectEqual(orderedKeys.count, 200, "checking 2 merged warning groups yields all 200 individual acknowledged_warnings keys")
+    expectEqual(orderedKeys.first, "subtitle_shift:1", "first key preserved")
+    expectEqual(orderedKeys.last, "hdr_tonemap:200", "last key preserved")
+    expect(hiSet.isEmpty, "highlighted keys cleared when groups checked")
+}
+
+// MARK: - 23. Source Cleanup Logic (Partial Filtering, Default Selection, Review Gate, Partial Trash Failure)
+
+do {
+    // Partial trim_intro: ep1 & ep2 completed, ep3 failed -> ONLY ep1 & ep2 listed!
+    let partialProjectRaw = """
+    {
+      "id": 50,
+      "kind": "trim_intro",
+      "title": "雾港",
+      "status": "partial",
+      "revision": 2,
+      "mode": "precise",
+      "recipe": {"v": 1},
+      "items": [
+        {"id": 1, "seq": 1, "status": "completed", "source_video_ids": [301], "output_video_id": 901},
+        {"id": 2, "seq": 2, "status": "completed", "source_video_ids": [302], "output_video_id": 902},
+        {"id": 3, "seq": 3, "status": "failed", "source_video_ids": [303]}
+      ]
+    }
+    """
+    let partialProject = try JSONDecoder().decode(EditProjectView.self, from: Data(partialProjectRaw.utf8))
+    let sources = [
+        EditSourceInfo(videoID: 301, name: "E01.mkv", sizeBytes: 1_000_000, sourceVersion: "sv301"),
+        EditSourceInfo(videoID: 302, name: "E02.mkv", sizeBytes: 2_000_000, sourceVersion: "sv302", errorCode: VideoEditErrorCode.sourceMissing),
+        EditSourceInfo(videoID: 303, name: "E03.mkv", sizeBytes: 3_000_000, sourceVersion: "sv303"),
+    ]
+    var state = StudioSourceCleanupLogic.buildState(project: partialProject, sources: sources)
+    expectEqual(state.items.map(\.videoID), [301, 302], "partial project lists ONLY completed episodes' sources (excludes failed 303)")
+    expect(state.items[0].isSelected && state.items[0].isAvailable, "available trim_intro source default checked")
+    expect(!state.items[1].isSelected && !state.items[1].isAvailable, "missing source unchecked and unavailable")
+    expect(!state.canSubmit, "cannot submit before checking review confirmation gate")
+
+    state.hasReviewedOutputs = true
+    expect(state.canSubmit, "can submit once review gate is checked and available source selected")
+
+    // Simulate failure on 301 -> stays in list with error
+    state.applyTrashResult(videoID: 301, errorMessage: "原文件已变化")
+    expectEqual(state.items.first?.videoID, 301, "failed item remains in list")
+    expectEqual(state.items.first?.failureMessage, "原文件已变化", "failure reason attached")
+    expectEqual(state.succeededCount, 0, "succeededCount unchanged on failure")
+
+    // Retry succeeds -> removed from list
+    state.applyTrashResult(videoID: 301, errorMessage: nil)
+    expect(!state.items.contains(where: { $0.videoID == 301 }), "succeeded item removed from list")
+    expectEqual(state.succeededCount, 1, "succeededCount incremented")
+
+    // HD replace: default checks ONLY long version, NOT HD version
+    let hdProjectRaw = """
+    {
+      "id": 51,
+      "kind": "hd_replace",
+      "title": "长夜",
+      "status": "completed",
+      "revision": 2,
+      "mode": "precise",
+      "recipe": {"v": 1, "hd_replace": {"long_video_id": 401, "hd_video_id": 402, "segments": []}},
+      "items": [
+        {"id": 10, "seq": 1, "status": "completed", "source_video_ids": [401, 402], "output_video_id": 910}
+      ]
+    }
+    """
+    let hdProject = try JSONDecoder().decode(EditProjectView.self, from: Data(hdProjectRaw.utf8))
+    let hdSources = [
+        EditSourceInfo(videoID: 401, name: "长夜_长版.mp4", sizeBytes: 5_000_000, sourceVersion: "sv401"),
+        EditSourceInfo(videoID: 402, name: "长夜_高清版.mp4", sizeBytes: 8_000_000, sourceVersion: "sv402"),
+    ]
+    let hdState = StudioSourceCleanupLogic.buildState(project: hdProject, sources: hdSources)
+    expectEqual(hdState.items.count, 2, "HD replace lists both long and HD sources")
+    expect(hdState.items[0].videoID == 401 && hdState.items[0].isSelected && hdState.items[0].roleLabel == "长版", "HD replace defaults to checking ONLY long version")
+    expect(hdState.items[1].videoID == 402 && !hdState.items[1].isSelected && hdState.items[1].roleLabel == "高清版", "HD replace leaves HD version unchecked by default")
+}
+
 if failures > 0 {
     fputs("StudioLogicTests: \(failures) failed out of \(checks) assertions\n", stderr)
     exit(1)
